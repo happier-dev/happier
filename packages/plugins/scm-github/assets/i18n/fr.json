@@ -1784,5 +1784,21 @@
   "plugins.triage.operation.notCompleted": "Modification non terminée",
   "plugins.triage.operation.readiness.ready": "Prête à être fusionnée",
   "plugins.triage.operation.readiness.blocked": "Exigences de fusion non remplies",
-  "plugins.triage.operation.readiness.unknown": "Exigences de fusion inconnues"
+  "plugins.triage.operation.readiness.unknown": "Exigences de fusion inconnues",
+  "plugins.scm.forge.github.failure.github_repository_not_found": "Le dépôt GitHub sélectionné est introuvable.",
+  "plugins.scm.forge.github.failure.github_repository_unavailable": "Le compte GitHub sélectionné n’a pas pu lire ce dépôt.",
+  "plugins.scm.forge.github.failure.github_repository_response_invalid": "Le compte GitHub sélectionné n’a pas pu lire ce dépôt.",
+  "plugins.scm.forge.github.failure.github_setup_input_invalid": "Choisis un compte GitHub et un dépôt.",
+  "plugins.scm.forge.github.failure.github_setup_repository_invalid": "Saisis le dépôt sous la forme propriétaire/nom.",
+  "plugins.scm.forge.github.failure.github_setup_credential_invalid": "Choisis la connexion GitHub de cette machine ou un compte GitHub connecté.",
+  "plugins.scm.forge.github.failure.github_app_selection_invalid": "Sélectionne de nouveau l’installation de la GitHub App et le dépôt.",
+  "plugins.scm.forge.github.failure.github_account_access_required": "Connecte un compte GitHub qui peut lire ce dépôt.",
+  "plugins.scm.forge.github.failure.github_channel_credential_unavailable": "Le compte GitHub utilisé ici n’est pas disponible. Sélectionne-le de nouveau.",
+  "plugins.scm.forge.github.failure.github_credential_unavailable": "Le compte GitHub utilisé ici n’est pas disponible. Sélectionne-le de nouveau.",
+  "plugins.scm.forge.github.failure.credential_unavailable": "Le compte GitHub utilisé ici n’est pas disponible. Sélectionne-le de nouveau.",
+  "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "GitHub n’est pas connecté sur cette machine. Connecte-toi dessus avec la commande gh.",
+  "plugins.scm.forge.github.failure.github_session_relation_write_failed": "Le lien entre la session et GitHub n’a pas été enregistré.",
+  "plugins.scm.forge.github.failure.github_session_relations_not_applied": "Le lien entre la session et GitHub n’a pas été enregistré.",
+  "plugins.scm.forge.github.failure.github_checks_source_invalid": "Choisis une pull request et les vérifications à surveiller.",
+  "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Choisis une pull request et les vérifications à surveiller."
 }

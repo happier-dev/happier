@@ -465,5 +465,7 @@
   "plugins.triage.status.priority.medium": "mitjana",
   "plugins.triage.status.priority.low": "baixa",
   "plugins.triage.status.failingCount": "{count} amb errors",
-  "plugins.triage.operation.removeAgentCoAuthors": "Treu els crèdits de coautoria dels agents"
+  "plugins.triage.operation.removeAgentCoAuthors": "Treu els crèdits de coautoria dels agents",
+  "plugins.scm.forge.bitbucket.failure.bitbucket_setup_input_invalid": "Tria un compte de Bitbucket i un repositori.",
+  "plugins.scm.forge.bitbucket.failure.bitbucket_source_unavailable": "El compte de Bitbucket seleccionat no ha pogut llegir aquest repositori."
 }

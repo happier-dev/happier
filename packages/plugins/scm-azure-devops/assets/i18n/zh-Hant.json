@@ -508,5 +508,9 @@
   "plugins.triage.status.priority.high": "高",
   "plugins.triage.status.priority.medium": "中",
   "plugins.triage.status.priority.low": "低",
-  "plugins.triage.status.failingCount": "{count} 項失敗"
+  "plugins.triage.status.failingCount": "{count} 項失敗",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-setup-input-invalid": "請選擇 Azure DevOps 帳號，並輸入專案 ID 和儲存庫 ID。",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-unavailable": "所選的 Azure DevOps 帳號無法讀取此儲存庫。",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-repository-mismatch": "Azure DevOps 傳回的不是你選擇的專案和儲存庫。",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-address-unsupported": "這裡不支援此 Azure DevOps 位址。"
 }

@@ -1337,5 +1337,20 @@
   "plugins.triage.surface.sort.repository.asc": "Repozytorium: od A do Z",
   "plugins.triage.surface.sort.repository.desc": "Repozytorium: od Z do A",
   "plugins.triage.surface.sort.due.asc": "Termin: od najwcześniejszych",
-  "plugins.triage.surface.sort.due.desc": "Termin: od najpóźniejszych"
+  "plugins.triage.surface.sort.due.desc": "Termin: od najpóźniejszych",
+  "plugins.triage.failure.sourceUnavailable": "Nie udało się odczytać pull requesta z połączonego źródła.",
+  "plugins.triage.failure.repositoryMismatch": "Wybierz sesję z kopią roboczą repozytorium tego pull requesta.",
+  "plugins.triage.failure.invalid_input": "Nie można użyć tych danych. Sprawdź je i spróbuj ponownie.",
+  "plugins.triage.failure.review_comment_not_found": "Ten komentarz recenzji już nie istnieje.",
+  "plugins.triage.failure.triage_configured_fix_unavailable": "Miejsce docelowe tej poprawki jest teraz niedostępne. Zachowaj poprawkę i spróbuj ponownie później.",
+  "plugins.triage.failure.triage_fix_pull_request_kind_invalid": "Wybrany wpis nie jest pull requestem.",
+  "plugins.triage.failure.triage_issue_sources_unavailable": "Nie można teraz odczytać połączonych źródeł zgłoszeń.",
+  "plugins.triage.failure.triage_issue_subject_cursor_invalid": "Źródła zgłoszeń się zmieniły. Wczytaj listę ponownie.",
+  "plugins.triage.failure.triage_issue_source_unavailable": "Wybierz źródło zgłoszeń, które jest nadal połączone.",
+  "plugins.triage.failure.triage_entry_session_drop_invalid": "Tego wpisu nie można połączyć z tym elementem.",
+  "plugins.triage.failure.unsupportedOperation": "Ta zmiana jest niedostępna dla tego zadania.",
+  "plugins.triage.failure.unsupportedKind": "Ta zmiana jest niedostępna dla tego zadania.",
+  "plugins.triage.failure.unsupportedTransition": "Ta zmiana jest niedostępna dla tego zadania.",
+  "plugins.triage.failure.linear/transitionUnavailable": "Ta zmiana jest niedostępna dla tego zadania.",
+  "plugins.triage.failure.jira/transitionUnavailable": "Ta zmiana jest niedostępna dla tego zadania."
 }

@@ -10,6 +10,7 @@ import { EntityDropAdmissionV1Schema, PluginUiJsonValueV1Schema, type EntityDrag
 import type { EntityDragCarry, EntityDragDropRuntime, EntityDragSource, EntityDropResolveContext, EntityDragSourceDescription } from '@/components/ui/treeDragDrop/entityDragDropTypes';
 import type { WindowBounds } from '@/components/ui/treeDragDrop/treeDragDropTypes';
 import { randomUUID } from '@/platform/randomUUID';
+import { resolvePluginOwnFailureText } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readPluginSurfaceHostApiErrorPayload, type PluginSurfaceHostApiV1 } from '../createPluginSurfaceHostApi';
 
 export type PluginEntityDragSourceRegistration = Readonly<{
@@ -83,6 +84,14 @@ export function settlePluginEntityDropActionResult(result: unknown, action: stri
         return entityReorderOutcome(parsed.success ? parsed.data : { status: 'unknown', reason: 'invalid_reorder_outcome' });
     }
     return settle ? settle(result) : { status: 'applied' };
+}
+
+/** A plugin's drop code has no translator: its own failure texts say a refusal it named, and its sentence stays below. */
+function sayPluginRefusal<T extends EntityDropAdmissionV1 | EntityDropOutcomeV1>(result: T, pluginId: string): T {
+    if (result.status !== 'refused') return result;
+    const said = resolvePluginOwnFailureText(result.reason, pluginId);
+    return said === null ? result : { ...result, reason: { ...result.reason,
+        message: [said.reason, said.original].filter(line => line !== null).join('\n') } };
 }
 
 /** Each completed physical drop is a new intent; only replay retains an issued request identity. */
@@ -219,7 +228,7 @@ export function createPluginEntityDragDropBinding(input: CreatePluginEntityDragD
                         parentTargetInput: context.parentTargetInput ?? null }));
                     if (!parsed.success) return refusal('plugin-drop-admission-invalid');
                     return parsed.data.status === 'allowed' && !allowedAction(parsed.data.effect.actionId)
-                        ? refusal('plugin-drop-action-not-declared') : parsed.data;
+                        ? refusal('plugin-drop-action-not-declared') : sayPluginRefusal(parsed.data, input.pluginId);
                 },
                 execute: async effect => {
                     if (!isCurrent() || !interactionEnabled() || !allowedAction(effect.actionId)) {
@@ -228,7 +237,7 @@ export function createPluginEntityDragDropBinding(input: CreatePluginEntityDragD
                     const action = effect.actionId.startsWith('plugin:')
                         ? parseQualifiedPluginContributionKey(effect.actionId.slice(7)) : effect.actionId;
                     if (!action) return { status: 'refused', reason: { code: 'plugin-drop-action-invalid', message: 'plugin-drop-action-invalid' } };
-                    return input.executeAction(action, effect.input, registration.settle);
+                    return sayPluginRefusal(await input.executeAction(action, effect.input, registration.settle), input.pluginId);
                 },
             });
             return Object.freeze({ id: targetId, isCurrent, dispose: ownRetirement(() => { mounted = false; retire(); }, mount.refreshBounds) });

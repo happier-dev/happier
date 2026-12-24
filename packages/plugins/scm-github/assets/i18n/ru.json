@@ -1784,5 +1784,21 @@
   "plugins.triage.operation.notCompleted": "Изменение не завершено",
   "plugins.triage.operation.readiness.ready": "Готов к слиянию",
   "plugins.triage.operation.readiness.blocked": "Требования для слияния не выполнены",
-  "plugins.triage.operation.readiness.unknown": "Требования для слияния неизвестны"
+  "plugins.triage.operation.readiness.unknown": "Требования для слияния неизвестны",
+  "plugins.scm.forge.github.failure.github_repository_not_found": "Выбранный репозиторий GitHub не найден.",
+  "plugins.scm.forge.github.failure.github_repository_unavailable": "Выбранному аккаунту GitHub не удалось прочитать этот репозиторий.",
+  "plugins.scm.forge.github.failure.github_repository_response_invalid": "Выбранному аккаунту GitHub не удалось прочитать этот репозиторий.",
+  "plugins.scm.forge.github.failure.github_setup_input_invalid": "Выберите аккаунт GitHub и репозиторий.",
+  "plugins.scm.forge.github.failure.github_setup_repository_invalid": "Укажите репозиторий в виде владелец/название.",
+  "plugins.scm.forge.github.failure.github_setup_credential_invalid": "Выберите вход в GitHub на этом компьютере или один подключённый аккаунт GitHub.",
+  "plugins.scm.forge.github.failure.github_app_selection_invalid": "Снова выберите установку приложения GitHub и репозиторий.",
+  "plugins.scm.forge.github.failure.github_account_access_required": "Подключите аккаунт GitHub, которому доступен этот репозиторий.",
+  "plugins.scm.forge.github.failure.github_channel_credential_unavailable": "Аккаунт GitHub для этого недоступен. Выберите его снова.",
+  "plugins.scm.forge.github.failure.github_credential_unavailable": "Аккаунт GitHub для этого недоступен. Выберите его снова.",
+  "plugins.scm.forge.github.failure.credential_unavailable": "Аккаунт GitHub для этого недоступен. Выберите его снова.",
+  "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "На этом компьютере не выполнен вход в GitHub. Войдите на нём с помощью команды gh.",
+  "plugins.scm.forge.github.failure.github_session_relation_write_failed": "Связь между сессией и GitHub не сохранена.",
+  "plugins.scm.forge.github.failure.github_session_relations_not_applied": "Связь между сессией и GitHub не сохранена.",
+  "plugins.scm.forge.github.failure.github_checks_source_invalid": "Выберите запрос на слияние и проверки, за которыми нужно следить.",
+  "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Выберите запрос на слияние и проверки, за которыми нужно следить."
 }

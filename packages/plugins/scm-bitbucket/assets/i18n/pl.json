@@ -465,5 +465,7 @@
   "plugins.triage.status.priority.medium": "średni",
   "plugins.triage.status.priority.low": "niski",
   "plugins.triage.status.failingCount": "Niezaliczone: {count}",
-  "plugins.triage.operation.removeAgentCoAuthors": "Usuń wpisy agentów jako współautorów"
+  "plugins.triage.operation.removeAgentCoAuthors": "Usuń wpisy agentów jako współautorów",
+  "plugins.scm.forge.bitbucket.failure.bitbucket_setup_input_invalid": "Wybierz konto Bitbucket i repozytorium.",
+  "plugins.scm.forge.bitbucket.failure.bitbucket_source_unavailable": "Wybrane konto Bitbucket nie mogło odczytać tego repozytorium."
 }

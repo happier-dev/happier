@@ -15,6 +15,7 @@ import type { GithubHomeAppApproval } from './githubHomeAppDelivery';
 import type { PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
 import { resolvePluginExecutionOriginReasonDetail as originReasonDetail } from '@/sync/domains/surfaces/copy';
 import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolvePluginOwnFailureText } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveGithubHomeAppFailureCopy } from '@/components/plugins/homeChannelApps/githubHomeAppFailureCopy';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -331,7 +332,9 @@ export function PluginEventAutomationComposerContent(props: Props) {
     const sourceSettingsPath = props.model.sourceFailure?.remediation?.kind === 'openSettings'
         ? props.model.sourceFailure.remediation.path
         : null;
-    const sourceFailureCopy = resolvePluginEventSourceFailureCopy(props.model.sourceFailure);
+    const sourceFailureCopy = resolvePluginEventSourceFailureCopy(props.model.sourceFailure)
+        ?? (props.model.sourceFailure && selectedEvent
+            ? resolvePluginOwnFailureText(props.model.sourceFailure, selectedEvent.event.identity.pluginId)?.reason : null);
     const sourceUnavailableCopy = sourceUnavailable
         ? sourceFailureCopy ?? (selectedWatcherFailure
             ? watcherFailureDetail(selectedWatcherFailure)

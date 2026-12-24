@@ -1337,5 +1337,20 @@
   "plugins.triage.surface.sort.repository.asc": "リポジトリ：A→Z",
   "plugins.triage.surface.sort.repository.desc": "リポジトリ：Z→A",
   "plugins.triage.surface.sort.due.asc": "期限：早い順",
-  "plugins.triage.surface.sort.due.desc": "期限：遅い順"
+  "plugins.triage.surface.sort.due.desc": "期限：遅い順",
+  "plugins.triage.failure.sourceUnavailable": "接続済みのソースからプルリクエストを読み取れませんでした。",
+  "plugins.triage.failure.repositoryMismatch": "このプルリクエストのリポジトリをチェックアウトしているセッションを選んでください。",
+  "plugins.triage.failure.invalid_input": "この入力内容は使えません。確認してから、もう一度お試しください。",
+  "plugins.triage.failure.review_comment_not_found": "このレビューコメントはもう存在しません。",
+  "plugins.triage.failure.triage_configured_fix_unavailable": "この修正の送り先は現在利用できません。修正を残しておき、後でもう一度お試しください。",
+  "plugins.triage.failure.triage_fix_pull_request_kind_invalid": "選択した項目はプルリクエストではありません。",
+  "plugins.triage.failure.triage_issue_sources_unavailable": "接続済みのIssue のソースを現在読み取れません。",
+  "plugins.triage.failure.triage_issue_subject_cursor_invalid": "Issue のソースが変更されました。一覧を再読み込みしてください。",
+  "plugins.triage.failure.triage_issue_source_unavailable": "まだ接続されているIssue のソースを選んでください。",
+  "plugins.triage.failure.triage_entry_session_drop_invalid": "この項目はその対象にリンクできません。",
+  "plugins.triage.failure.unsupportedOperation": "このタスクではこの変更を利用できません。",
+  "plugins.triage.failure.unsupportedKind": "このタスクではこの変更を利用できません。",
+  "plugins.triage.failure.unsupportedTransition": "このタスクではこの変更を利用できません。",
+  "plugins.triage.failure.linear/transitionUnavailable": "このタスクではこの変更を利用できません。",
+  "plugins.triage.failure.jira/transitionUnavailable": "このタスクではこの変更を利用できません。"
 }

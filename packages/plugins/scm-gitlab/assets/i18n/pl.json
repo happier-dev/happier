@@ -587,5 +587,7 @@
   "plugins.triage.status.priority.high": "wysoki",
   "plugins.triage.status.priority.medium": "średni",
   "plugins.triage.status.priority.low": "niski",
-  "plugins.triage.status.failingCount": "Niezaliczone: {count}"
+  "plugins.triage.status.failingCount": "Niezaliczone: {count}",
+  "plugins.scm.forge.gitlab.failure.gitlab_setup_input_invalid": "Wybierz konto GitLab i repozytorium.",
+  "plugins.scm.forge.gitlab.failure.gitlab_source_unavailable": "Wybrane konto GitLab nie mogło odczytać tego repozytorium."
 }

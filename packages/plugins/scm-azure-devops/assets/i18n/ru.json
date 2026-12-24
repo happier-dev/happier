@@ -508,5 +508,9 @@
   "plugins.triage.status.priority.high": "высокий",
   "plugins.triage.status.priority.medium": "средний",
   "plugins.triage.status.priority.low": "низкий",
-  "plugins.triage.status.failingCount": "Сбоев: {count}"
+  "plugins.triage.status.failingCount": "Сбоев: {count}",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-setup-input-invalid": "Выберите аккаунт Azure DevOps и укажите идентификаторы проекта и репозитория.",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-unavailable": "Выбранному аккаунту Azure DevOps не удалось прочитать этот репозиторий.",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-repository-mismatch": "Azure DevOps вернул не тот проект и репозиторий, которые вы выбрали.",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-address-unsupported": "Этот адрес Azure DevOps здесь не поддерживается."
 }

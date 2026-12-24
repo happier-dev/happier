@@ -587,5 +587,7 @@
   "plugins.triage.status.priority.high": "élevée",
   "plugins.triage.status.priority.medium": "moyenne",
   "plugins.triage.status.priority.low": "faible",
-  "plugins.triage.status.failingCount": "{count} en échec"
+  "plugins.triage.status.failingCount": "{count} en échec",
+  "plugins.scm.forge.gitlab.failure.gitlab_setup_input_invalid": "Choisis un compte GitLab et un dépôt.",
+  "plugins.scm.forge.gitlab.failure.gitlab_source_unavailable": "Le compte GitLab sélectionné n’a pas pu lire ce dépôt."
 }

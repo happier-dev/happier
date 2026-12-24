@@ -449,5 +449,6 @@
   "plugins.triage.status.priority.high": "élevée",
   "plugins.triage.status.priority.medium": "moyenne",
   "plugins.triage.status.priority.low": "faible",
-  "plugins.triage.status.failingCount": "{count} en échec"
+  "plugins.triage.status.failingCount": "{count} en échec",
+  "plugins.sentry.failure.sentry/evidence-unavailable": "Cette entrée Sentry ne peut pas être lue pour le moment."
 }

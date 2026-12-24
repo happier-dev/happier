@@ -19,6 +19,10 @@ installAutomationComponentCommonModuleMocks({
         const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeNativeMock({ platformOS: 'ios' });
     },
+    text: async () => {
+        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+        return createTextModuleMock({ hasTranslation: key => key === 'plugins.database.failure.database_connection_refused' });
+    },
 });
 
 vi.mock('@/components/plugins/shared/installedPluginBrandPresentation', () => ({
@@ -329,6 +333,21 @@ describe('PluginEventAutomationComposerContent currentness', () => {
             .toBe('errors.machineNotAnswering');
         expect(screen.findByProps({ testID: 'automation-event-configure-source' }).props.accessibilityHint)
             .toBe('errors.machineNotAnswering');
+    });
+
+    it("says a plugin's own set-up refusal in that plugin's words", async () => {
+        const model = createModel({ eventAvailable: true });
+        const selected = model.selectedEvent!;
+        const screen = await renderScreen(<PluginEventAutomationComposerContent model={{
+            ...model,
+            selectedEvent: { ...selected, event: { ...selected.event,
+                identity: { ...selected.event.identity, pluginId: 'happier.database' } } },
+            sourceStatus: 'unavailable',
+            sourceFailure: { code: 'database_connection_refused', reason: 'database_connection_refused' },
+        }} />);
+
+        expect(screen.findByProps({ testID: 'automation-event-source-unavailable' }).props.children)
+            .toBe('plugins.database.failure.database_connection_refused');
     });
 
     it('does not invite a source setup Action while the Event filter is invalid', async () => {

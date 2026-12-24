@@ -508,5 +508,9 @@
   "plugins.triage.status.priority.high": "高",
   "plugins.triage.status.priority.medium": "中",
   "plugins.triage.status.priority.low": "低",
-  "plugins.triage.status.failingCount": "{count} 项失败"
+  "plugins.triage.status.failingCount": "{count} 项失败",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-setup-input-invalid": "请选择 Azure DevOps 账号，并输入项目 ID 和仓库 ID。",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-unavailable": "所选的 Azure DevOps 账号无法读取此仓库。",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-repository-mismatch": "Azure DevOps 返回的不是你选择的项目和仓库。",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-address-unsupported": "此处不支持该 Azure DevOps 地址。"
 }

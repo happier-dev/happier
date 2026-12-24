@@ -449,5 +449,6 @@
   "plugins.triage.status.priority.high": "высокий",
   "plugins.triage.status.priority.medium": "средний",
   "plugins.triage.status.priority.low": "низкий",
-  "plugins.triage.status.failingCount": "Сбоев: {count}"
+  "plugins.triage.status.failingCount": "Сбоев: {count}",
+  "plugins.sentry.failure.sentry/evidence-unavailable": "Эту запись Sentry сейчас не удаётся прочитать."
 }

@@ -1337,5 +1337,20 @@
   "plugins.triage.surface.sort.repository.asc": "仓库：A 到 Z",
   "plugins.triage.surface.sort.repository.desc": "仓库：Z 到 A",
   "plugins.triage.surface.sort.due.asc": "截止日期：最早优先",
-  "plugins.triage.surface.sort.due.desc": "截止日期：最晚优先"
+  "plugins.triage.surface.sort.due.desc": "截止日期：最晚优先",
+  "plugins.triage.failure.sourceUnavailable": "无法从已连接的来源读取该拉取请求。",
+  "plugins.triage.failure.repositoryMismatch": "请选择检出了该拉取请求所属仓库的会话。",
+  "plugins.triage.failure.invalid_input": "这些内容无法使用。请检查后重试。",
+  "plugins.triage.failure.review_comment_not_found": "此审查评论已不存在。",
+  "plugins.triage.failure.triage_configured_fix_unavailable": "此修复的目标目前不可用。请保留该修复，稍后再试。",
+  "plugins.triage.failure.triage_fix_pull_request_kind_invalid": "所选条目不是拉取请求。",
+  "plugins.triage.failure.triage_issue_sources_unavailable": "目前无法读取你已连接的议题来源。",
+  "plugins.triage.failure.triage_issue_subject_cursor_invalid": "你的议题来源已更改。请重新加载列表。",
+  "plugins.triage.failure.triage_issue_source_unavailable": "请选择仍处于连接状态的议题来源。",
+  "plugins.triage.failure.triage_entry_session_drop_invalid": "此条目无法链接到该对象。",
+  "plugins.triage.failure.unsupportedOperation": "此任务不支持这项更改。",
+  "plugins.triage.failure.unsupportedKind": "此任务不支持这项更改。",
+  "plugins.triage.failure.unsupportedTransition": "此任务不支持这项更改。",
+  "plugins.triage.failure.linear/transitionUnavailable": "此任务不支持这项更改。",
+  "plugins.triage.failure.jira/transitionUnavailable": "此任务不支持这项更改。"
 }

@@ -13,7 +13,7 @@ import { createPluginSurfaceHostApi } from '../createPluginSurfaceHostApi';
 
 const scope = { serverId: 'home', accountId: 'account' };
 const effect: EntityDropAdmissionV1 = { status: 'allowed', effect: { actionId: 'plugin:acme.board/add', input: { title: 'Issue' }, preview: { verb: 'Add', target: 'Board' } } };
-function fixture() {
+function fixture(pluginId = 'acme.board') {
     const runtime = createEntityDragDropRuntime();
     const writes: PluginUiJsonValueV1[] = [];
     let current = true;
@@ -23,10 +23,10 @@ function fixture() {
         describe: () => ({ title: 'Issue' }), isCurrent: () => current,
     };
     const target: PluginEntityDropTargetRegistration = {
-        descriptor: { id: 'board', title: 'Board', client: { artifactId: 'ui', exportName: 'activate' }, platforms: ['web'], acceptedKinds: ['plugin:acme.board/issue', 'session'], actions: [{ kind: 'plugin', action: 'add' }] },
+        descriptor: { id: 'board', title: 'Board', client: { artifactId: 'ui', exportName: 'activate' }, platforms: ['web'], acceptedKinds: [`plugin:${pluginId}/issue`, 'session'], actions: [{ kind: 'plugin', action: 'add' }] },
         resolve: () => admission, isCurrent: () => current,
     };
-    const binding = createPluginEntityDragDropBinding({ runtime, pluginId: 'acme.board', mountKey: 'surface', scope,
+    const binding = createPluginEntityDragDropBinding({ runtime, pluginId, mountKey: 'surface', scope,
         isCurrent: () => current, readSource: () => source, readTarget: () => target,
         executeAction: async (_action, input) => { writes.push(input); return { status: 'applied' }; } });
     return { runtime, binding, writes, setCurrent: (next: boolean) => { current = next; }, setAdmission: (next: EntityDropAdmissionV1) => { admission = next; } };
@@ -162,6 +162,21 @@ describe('mounted plugin entity bridge', () => {
         expect(f.runtime.getSnapshot().admission).toEqual(effect);
         expect(await carry.release()).toEqual({ status: 'applied' });
         expect(f.writes).toEqual([{ title: 'Issue' }]);
+    });
+    it("says a plugin's refused drop in the reader's language and keeps what the plugin said", async () => {
+        const { getTranslationValue, preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text');
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        try {
+            const f = fixture('happier.database');
+            const source = f.binding.mountSource({ mountId: 'source', sourceId: 'issue', reference: { id: 'x' } })!;
+            f.binding.mountTarget({ mountId: 'target', targetId: 'board', getBounds: () => ({ x: 0, y: 0, width: 100, height: 100 }) });
+            f.setAdmission({ status: 'refused', reason: { code: 'database_connection_refused', message: 'orders.example refused the connection.' } });
+            const carry = source.begin()!;
+            carry.move({ x: 20, y: 20 });
+            expect(f.runtime.getSnapshot().admission).toEqual({ status: 'refused', reason: { code: 'database_connection_refused',
+                message: `${getTranslationValue('plugins.database.failure.database_connection_refused', 'de')}\norders.example refused the connection.` } });
+        } finally { setPreferredLanguageFromSettings('en'); }
     });
     it('refuses undeclared Actions, nested refusal and retired occurrences without writes', async () => {
         const f = fixture();

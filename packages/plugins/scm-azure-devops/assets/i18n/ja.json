@@ -508,5 +508,9 @@
   "plugins.triage.status.priority.high": "高",
   "plugins.triage.status.priority.medium": "中",
   "plugins.triage.status.priority.low": "低",
-  "plugins.triage.status.failingCount": "{count}件失敗"
+  "plugins.triage.status.failingCount": "{count}件失敗",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-setup-input-invalid": "Azure DevOps のアカウントを選び、プロジェクトとリポジトリの ID を入力してください。",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-unavailable": "選択した Azure DevOps アカウントでは、このリポジトリを読み取れませんでした。",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-repository-mismatch": "Azure DevOps から、選択したプロジェクトとリポジトリが返されませんでした。",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-address-unsupported": "この Azure DevOps のアドレスには対応していません。"
 }

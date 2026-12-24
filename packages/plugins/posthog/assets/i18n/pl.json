@@ -432,5 +432,6 @@
   "plugins.triage.status.priority.high": "wysoki",
   "plugins.triage.status.priority.medium": "średni",
   "plugins.triage.status.priority.low": "niski",
-  "plugins.triage.status.failingCount": "Niezaliczone: {count}"
+  "plugins.triage.status.failingCount": "Niezaliczone: {count}",
+  "plugins.posthog.failure.posthog/evidence-unavailable": "Tego wpisu PostHog nie można teraz odczytać."
 }

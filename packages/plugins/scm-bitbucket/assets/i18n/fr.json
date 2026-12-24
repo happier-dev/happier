@@ -465,5 +465,7 @@
   "plugins.triage.status.priority.medium": "moyenne",
   "plugins.triage.status.priority.low": "faible",
   "plugins.triage.status.failingCount": "{count} en échec",
-  "plugins.triage.operation.removeAgentCoAuthors": "Retirer les mentions de co-auteur des agents"
+  "plugins.triage.operation.removeAgentCoAuthors": "Retirer les mentions de co-auteur des agents",
+  "plugins.scm.forge.bitbucket.failure.bitbucket_setup_input_invalid": "Choisis un compte Bitbucket et un dépôt.",
+  "plugins.scm.forge.bitbucket.failure.bitbucket_source_unavailable": "Le compte Bitbucket sélectionné n’a pas pu lire ce dépôt."
 }

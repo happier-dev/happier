@@ -61,7 +61,7 @@ export const triageTaskStatusDropTargetRuntime: PluginDropTargetRuntime = {
       && item.contribution.localId === TRIAGE_ENTRY_DRAG_SOURCE_ID_V1
       ? TriageEntryDragReferenceV1Schema.safeParse(item.reference) : null;
     if (!target.success || !reference?.success) return { status: 'refused', reason: {
-      code: 'triage_task_status_unavailable', message: 'This task cannot change status here. Use its status menu.',
+      code: 'triage_task_status_unavailable', message: target.success ? target.data.unavailableReason : 'This task cannot change status here. Use its status menu.',
     } };
     // Indexing is the group producer's job; a pointer frame validates only this dragged entry's Action input.
     const candidates = targetRecord?.candidatesByEntry;

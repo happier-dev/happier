@@ -432,5 +432,6 @@
   "plugins.triage.status.priority.high": "alta",
   "plugins.triage.status.priority.medium": "media",
   "plugins.triage.status.priority.low": "baja",
-  "plugins.triage.status.failingCount": "{count} con fallos"
+  "plugins.triage.status.failingCount": "{count} con fallos",
+  "plugins.posthog.failure.posthog/evidence-unavailable": "Esta entrada de PostHog no se puede leer en este momento."
 }

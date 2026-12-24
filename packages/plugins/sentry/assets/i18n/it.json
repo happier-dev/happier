@@ -449,5 +449,6 @@
   "plugins.triage.status.priority.high": "alta",
   "plugins.triage.status.priority.medium": "media",
   "plugins.triage.status.priority.low": "bassa",
-  "plugins.triage.status.failingCount": "{count} non superati"
+  "plugins.triage.status.failingCount": "{count} non superati",
+  "plugins.sentry.failure.sentry/evidence-unavailable": "Al momento non è possibile leggere questa voce di Sentry."
 }

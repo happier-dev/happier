@@ -1337,5 +1337,20 @@
   "plugins.triage.surface.sort.repository.asc": "Dépôt : de A à Z",
   "plugins.triage.surface.sort.repository.desc": "Dépôt : de Z à A",
   "plugins.triage.surface.sort.due.asc": "Échéance : plus proches d’abord",
-  "plugins.triage.surface.sort.due.desc": "Échéance : plus lointaines d’abord"
+  "plugins.triage.surface.sort.due.desc": "Échéance : plus lointaines d’abord",
+  "plugins.triage.failure.sourceUnavailable": "Impossible de lire la pull request depuis sa source connectée.",
+  "plugins.triage.failure.repositoryMismatch": "Sélectionne une session dont la copie de travail provient du dépôt de cette pull request.",
+  "plugins.triage.failure.invalid_input": "Ces informations ne peuvent pas être utilisées. Vérifie-les, puis réessaie.",
+  "plugins.triage.failure.review_comment_not_found": "Ce commentaire de revue n’existe plus.",
+  "plugins.triage.failure.triage_configured_fix_unavailable": "La destination de cette correction n’est pas disponible pour le moment. Garde la correction et réessaie plus tard.",
+  "plugins.triage.failure.triage_fix_pull_request_kind_invalid": "L’entrée sélectionnée n’est pas une pull request.",
+  "plugins.triage.failure.triage_issue_sources_unavailable": "Tes sources d’issues connectées ne peuvent pas être lues pour le moment.",
+  "plugins.triage.failure.triage_issue_subject_cursor_invalid": "Tes sources d’issues ont changé. Recharge la liste.",
+  "plugins.triage.failure.triage_issue_source_unavailable": "Choisis une source d’issues encore connectée.",
+  "plugins.triage.failure.triage_entry_session_drop_invalid": "Cette entrée ne peut pas être liée à cet élément.",
+  "plugins.triage.failure.unsupportedOperation": "Cette modification est indisponible pour cette tâche.",
+  "plugins.triage.failure.unsupportedKind": "Cette modification est indisponible pour cette tâche.",
+  "plugins.triage.failure.unsupportedTransition": "Cette modification est indisponible pour cette tâche.",
+  "plugins.triage.failure.linear/transitionUnavailable": "Cette modification est indisponible pour cette tâche.",
+  "plugins.triage.failure.jira/transitionUnavailable": "Cette modification est indisponible pour cette tâche."
 }

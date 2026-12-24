@@ -1337,5 +1337,20 @@
   "plugins.triage.surface.sort.repository.asc": "Репозиторий: от А до Я",
   "plugins.triage.surface.sort.repository.desc": "Репозиторий: от Я до А",
   "plugins.triage.surface.sort.due.asc": "Срок: сначала ближайшие",
-  "plugins.triage.surface.sort.due.desc": "Срок: сначала дальние"
+  "plugins.triage.surface.sort.due.desc": "Срок: сначала дальние",
+  "plugins.triage.failure.sourceUnavailable": "Не удалось прочитать запрос на слияние из подключённого источника.",
+  "plugins.triage.failure.repositoryMismatch": "Выберите сессию с рабочей копией репозитория этого запроса на слияние.",
+  "plugins.triage.failure.invalid_input": "Эти данные нельзя использовать. Проверьте их и повторите попытку.",
+  "plugins.triage.failure.review_comment_not_found": "Этот комментарий ревью больше не существует.",
+  "plugins.triage.failure.triage_configured_fix_unavailable": "Место, куда предназначалось это исправление, сейчас недоступно. Сохраните исправление и повторите попытку позже.",
+  "plugins.triage.failure.triage_fix_pull_request_kind_invalid": "Выбранная запись не является запросом на слияние.",
+  "plugins.triage.failure.triage_issue_sources_unavailable": "Подключённые источники задач сейчас не удаётся прочитать.",
+  "plugins.triage.failure.triage_issue_subject_cursor_invalid": "Источники задач изменились. Обновите список.",
+  "plugins.triage.failure.triage_issue_source_unavailable": "Выберите источник задач, который всё ещё подключён.",
+  "plugins.triage.failure.triage_entry_session_drop_invalid": "Эту запись нельзя связать с этим объектом.",
+  "plugins.triage.failure.unsupportedOperation": "Это изменение недоступно для задачи.",
+  "plugins.triage.failure.unsupportedKind": "Это изменение недоступно для задачи.",
+  "plugins.triage.failure.unsupportedTransition": "Это изменение недоступно для задачи.",
+  "plugins.triage.failure.linear/transitionUnavailable": "Это изменение недоступно для задачи.",
+  "plugins.triage.failure.jira/transitionUnavailable": "Это изменение недоступно для задачи."
 }

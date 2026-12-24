@@ -465,5 +465,7 @@
   "plugins.triage.status.priority.medium": "média",
   "plugins.triage.status.priority.low": "baixa",
   "plugins.triage.status.failingCount": "{count} com falha",
-  "plugins.triage.operation.removeAgentCoAuthors": "Remover os créditos de coautoria de agentes"
+  "plugins.triage.operation.removeAgentCoAuthors": "Remover os créditos de coautoria de agentes",
+  "plugins.scm.forge.bitbucket.failure.bitbucket_setup_input_invalid": "Escolha uma conta do Bitbucket e um repositório.",
+  "plugins.scm.forge.bitbucket.failure.bitbucket_source_unavailable": "A conta do Bitbucket selecionada não conseguiu ler este repositório."
 }

@@ -1784,5 +1784,21 @@
   "plugins.triage.operation.notCompleted": "Canvi no completat",
   "plugins.triage.operation.readiness.ready": "Preparada per fusionar-se",
   "plugins.triage.operation.readiness.blocked": "Requisits de fusió no complerts",
-  "plugins.triage.operation.readiness.unknown": "Requisits de fusió desconeguts"
+  "plugins.triage.operation.readiness.unknown": "Requisits de fusió desconeguts",
+  "plugins.scm.forge.github.failure.github_repository_not_found": "No s’ha trobat el repositori de GitHub seleccionat.",
+  "plugins.scm.forge.github.failure.github_repository_unavailable": "El compte de GitHub seleccionat no ha pogut llegir aquest repositori.",
+  "plugins.scm.forge.github.failure.github_repository_response_invalid": "El compte de GitHub seleccionat no ha pogut llegir aquest repositori.",
+  "plugins.scm.forge.github.failure.github_setup_input_invalid": "Tria un compte de GitHub i un repositori.",
+  "plugins.scm.forge.github.failure.github_setup_repository_invalid": "Introdueix el repositori com a propietari/nom.",
+  "plugins.scm.forge.github.failure.github_setup_credential_invalid": "Tria la sessió de GitHub d’aquest ordinador o un compte de GitHub connectat.",
+  "plugins.scm.forge.github.failure.github_app_selection_invalid": "Torna a seleccionar la instal·lació de GitHub App i el repositori.",
+  "plugins.scm.forge.github.failure.github_account_access_required": "Connecta un compte de GitHub que pugui llegir aquest repositori.",
+  "plugins.scm.forge.github.failure.github_channel_credential_unavailable": "El compte de GitHub per a això no està disponible. Torna’l a seleccionar.",
+  "plugins.scm.forge.github.failure.github_credential_unavailable": "El compte de GitHub per a això no està disponible. Torna’l a seleccionar.",
+  "plugins.scm.forge.github.failure.credential_unavailable": "El compte de GitHub per a això no està disponible. Torna’l a seleccionar.",
+  "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "No s’ha iniciat sessió a GitHub en aquest ordinador. Inicia-hi sessió amb l’ordre gh.",
+  "plugins.scm.forge.github.failure.github_session_relation_write_failed": "L’enllaç entre la sessió i GitHub no s’ha desat.",
+  "plugins.scm.forge.github.failure.github_session_relations_not_applied": "L’enllaç entre la sessió i GitHub no s’ha desat.",
+  "plugins.scm.forge.github.failure.github_checks_source_invalid": "Tria una pull request i les comprovacions que vols vigilar.",
+  "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Tria una pull request i les comprovacions que vols vigilar."
 }

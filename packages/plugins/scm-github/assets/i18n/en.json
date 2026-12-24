@@ -1784,5 +1784,21 @@
   "plugins.triage.operation.notCompleted": "Change not completed",
   "plugins.triage.operation.readiness.ready": "Ready to merge",
   "plugins.triage.operation.readiness.blocked": "Merge requirements unmet",
-  "plugins.triage.operation.readiness.unknown": "Merge requirements unknown"
+  "plugins.triage.operation.readiness.unknown": "Merge requirements unknown",
+  "plugins.scm.forge.github.failure.github_repository_not_found": "The selected GitHub repository was not found.",
+  "plugins.scm.forge.github.failure.github_repository_unavailable": "The selected GitHub account could not read this repository.",
+  "plugins.scm.forge.github.failure.github_repository_response_invalid": "The selected GitHub account could not read this repository.",
+  "plugins.scm.forge.github.failure.github_setup_input_invalid": "Choose a GitHub account and a repository.",
+  "plugins.scm.forge.github.failure.github_setup_repository_invalid": "Enter the repository as owner/name.",
+  "plugins.scm.forge.github.failure.github_setup_credential_invalid": "Choose the GitHub sign-in on this Machine or one connected GitHub account.",
+  "plugins.scm.forge.github.failure.github_app_selection_invalid": "Select the GitHub App installation and repository again.",
+  "plugins.scm.forge.github.failure.github_account_access_required": "Connect a GitHub account that can read this repository.",
+  "plugins.scm.forge.github.failure.github_channel_credential_unavailable": "The GitHub account for this isn’t available. Select it again.",
+  "plugins.scm.forge.github.failure.github_credential_unavailable": "The GitHub account for this isn’t available. Select it again.",
+  "plugins.scm.forge.github.failure.credential_unavailable": "The GitHub account for this isn’t available. Select it again.",
+  "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "GitHub isn’t signed in on this Machine. Sign in there with the gh command.",
+  "plugins.scm.forge.github.failure.github_session_relation_write_failed": "The link between the Session and GitHub was not saved.",
+  "plugins.scm.forge.github.failure.github_session_relations_not_applied": "The link between the Session and GitHub was not saved.",
+  "plugins.scm.forge.github.failure.github_checks_source_invalid": "Choose a pull request and the checks to watch.",
+  "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Choose a pull request and the checks to watch."
 }

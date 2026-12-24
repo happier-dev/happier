@@ -465,5 +465,7 @@
   "plugins.triage.status.priority.medium": "中",
   "plugins.triage.status.priority.low": "低",
   "plugins.triage.status.failingCount": "{count}件失敗",
-  "plugins.triage.operation.removeAgentCoAuthors": "エージェントの共同作成者表記を削除"
+  "plugins.triage.operation.removeAgentCoAuthors": "エージェントの共同作成者表記を削除",
+  "plugins.scm.forge.bitbucket.failure.bitbucket_setup_input_invalid": "Bitbucket のアカウントとリポジトリを選んでください。",
+  "plugins.scm.forge.bitbucket.failure.bitbucket_source_unavailable": "選択した Bitbucket アカウントでは、このリポジトリを読み取れませんでした。"
 }

@@ -508,5 +508,9 @@
   "plugins.triage.status.priority.high": "alta",
   "plugins.triage.status.priority.medium": "mitjana",
   "plugins.triage.status.priority.low": "baixa",
-  "plugins.triage.status.failingCount": "{count} amb errors"
+  "plugins.triage.status.failingCount": "{count} amb errors",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-setup-input-invalid": "Tria un compte d’Azure DevOps i introdueix els identificadors del projecte i del repositori.",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-unavailable": "El compte d’Azure DevOps seleccionat no ha pogut llegir aquest repositori.",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-repository-mismatch": "Azure DevOps no ha retornat el projecte i el repositori que has triat.",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-address-unsupported": "Aquesta adreça d’Azure DevOps no s’admet aquí."
 }

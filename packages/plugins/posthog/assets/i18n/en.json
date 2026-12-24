@@ -432,5 +432,6 @@
   "plugins.triage.status.priority.high": "high",
   "plugins.triage.status.priority.medium": "medium",
   "plugins.triage.status.priority.low": "low",
-  "plugins.triage.status.failingCount": "{count} failing"
+  "plugins.triage.status.failingCount": "{count} failing",
+  "plugins.posthog.failure.posthog/evidence-unavailable": "This PostHog entry can’t be read right now."
 }

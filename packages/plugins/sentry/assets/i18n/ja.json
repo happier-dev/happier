@@ -449,5 +449,6 @@
   "plugins.triage.status.priority.high": "高",
   "plugins.triage.status.priority.medium": "中",
   "plugins.triage.status.priority.low": "低",
-  "plugins.triage.status.failingCount": "{count}件失敗"
+  "plugins.triage.status.failingCount": "{count}件失敗",
+  "plugins.sentry.failure.sentry/evidence-unavailable": "この Sentry の項目は現在読み込めません。"
 }

@@ -237,6 +237,18 @@ function pluginFailureTextKey(pluginId: string, code: string): string {
     return `plugins.${pluginId.replace(/^happier\./, '')}.failure.${code}`;
 }
 
+/** What a plugin says about its own error code, for a screen that has its own words for every other code. */
+export function resolvePluginOwnFailureText(
+    failure: Readonly<{ code: string; message?: string }>,
+    pluginId: string,
+): Readonly<{ reason: string; original: string | null }> | null {
+    const text = readPluginFailureText(failure.code, null, { pluginId });
+    if (text === null) return null;
+    const authored = failure.message?.trim() || null;
+    const reason = readPluginFailureText(failure.code, authored, { pluginId }) ?? authored ?? text;
+    return { reason, original: readReplacedAuthorSentence({ ok: false, errorCode: failure.code, ...(authored === null ? {} : { message: authored }) }, { pluginId }) };
+}
+
 /** The author's sentence behind a plugin text that replaced it, unless it is that same text in English. */
 function readReplacedAuthorSentence(failure: PluginUiActionFailureV1, options?: FailurePresentationOptions): string | null {
     const authored = failure.message?.trim();

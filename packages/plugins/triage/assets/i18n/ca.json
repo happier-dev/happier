@@ -1337,5 +1337,20 @@
   "plugins.triage.surface.sort.repository.asc": "Repositori: de la A a la Z",
   "plugins.triage.surface.sort.repository.desc": "Repositori: de la Z a la A",
   "plugins.triage.surface.sort.due.asc": "Venciment: primer els més propers",
-  "plugins.triage.surface.sort.due.desc": "Venciment: primer els més llunyans"
+  "plugins.triage.surface.sort.due.desc": "Venciment: primer els més llunyans",
+  "plugins.triage.failure.sourceUnavailable": "No s’ha pogut llegir la pull request des de la font connectada.",
+  "plugins.triage.failure.repositoryMismatch": "Selecciona una sessió amb una còpia de treball del repositori d’aquesta pull request.",
+  "plugins.triage.failure.invalid_input": "Aquestes dades no es poden fer servir. Revisa-les i torna-ho a provar.",
+  "plugins.triage.failure.review_comment_not_found": "Aquest comentari de revisió ja no existeix.",
+  "plugins.triage.failure.triage_configured_fix_unavailable": "El lloc on havia d’anar aquesta correcció no està disponible ara. Conserva la correcció i torna-ho a provar més tard.",
+  "plugins.triage.failure.triage_fix_pull_request_kind_invalid": "L’entrada seleccionada no és una pull request.",
+  "plugins.triage.failure.triage_issue_sources_unavailable": "Ara mateix no es poden llegir les fonts d’incidències connectades.",
+  "plugins.triage.failure.triage_issue_subject_cursor_invalid": "Les teves fonts d’incidències han canviat. Torna a carregar la llista.",
+  "plugins.triage.failure.triage_issue_source_unavailable": "Tria una font d’incidències que encara estigui connectada.",
+  "plugins.triage.failure.triage_entry_session_drop_invalid": "Aquesta entrada no es pot enllaçar amb aquest element.",
+  "plugins.triage.failure.unsupportedOperation": "Aquest canvi no està disponible per a aquesta tasca.",
+  "plugins.triage.failure.unsupportedKind": "Aquest canvi no està disponible per a aquesta tasca.",
+  "plugins.triage.failure.unsupportedTransition": "Aquest canvi no està disponible per a aquesta tasca.",
+  "plugins.triage.failure.linear/transitionUnavailable": "Aquest canvi no està disponible per a aquesta tasca.",
+  "plugins.triage.failure.jira/transitionUnavailable": "Aquest canvi no està disponible per a aquesta tasca."
 }

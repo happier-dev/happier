@@ -1784,5 +1784,21 @@
   "plugins.triage.operation.notCompleted": "Modifica non completata",
   "plugins.triage.operation.readiness.ready": "Pronta per l’unione",
   "plugins.triage.operation.readiness.blocked": "Requisiti di unione non soddisfatti",
-  "plugins.triage.operation.readiness.unknown": "Requisiti di unione sconosciuti"
+  "plugins.triage.operation.readiness.unknown": "Requisiti di unione sconosciuti",
+  "plugins.scm.forge.github.failure.github_repository_not_found": "Il repository GitHub selezionato non è stato trovato.",
+  "plugins.scm.forge.github.failure.github_repository_unavailable": "L’account GitHub selezionato non è riuscito a leggere questo repository.",
+  "plugins.scm.forge.github.failure.github_repository_response_invalid": "L’account GitHub selezionato non è riuscito a leggere questo repository.",
+  "plugins.scm.forge.github.failure.github_setup_input_invalid": "Scegli un account GitHub e un repository.",
+  "plugins.scm.forge.github.failure.github_setup_repository_invalid": "Inserisci il repository come proprietario/nome.",
+  "plugins.scm.forge.github.failure.github_setup_credential_invalid": "Scegli l’accesso GitHub di questo computer o un account GitHub collegato.",
+  "plugins.scm.forge.github.failure.github_app_selection_invalid": "Seleziona di nuovo l’installazione della GitHub App e il repository.",
+  "plugins.scm.forge.github.failure.github_account_access_required": "Collega un account GitHub che possa leggere questo repository.",
+  "plugins.scm.forge.github.failure.github_channel_credential_unavailable": "L’account GitHub usato qui non è disponibile. Selezionalo di nuovo.",
+  "plugins.scm.forge.github.failure.github_credential_unavailable": "L’account GitHub usato qui non è disponibile. Selezionalo di nuovo.",
+  "plugins.scm.forge.github.failure.credential_unavailable": "L’account GitHub usato qui non è disponibile. Selezionalo di nuovo.",
+  "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "Su questo computer non è stato effettuato l’accesso a GitHub. Accedi lì con il comando gh.",
+  "plugins.scm.forge.github.failure.github_session_relation_write_failed": "Il collegamento tra la sessione e GitHub non è stato salvato.",
+  "plugins.scm.forge.github.failure.github_session_relations_not_applied": "Il collegamento tra la sessione e GitHub non è stato salvato.",
+  "plugins.scm.forge.github.failure.github_checks_source_invalid": "Scegli una pull request e i controlli da seguire.",
+  "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Scegli una pull request e i controlli da seguire."
 }

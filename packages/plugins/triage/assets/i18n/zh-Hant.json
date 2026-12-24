@@ -1337,5 +1337,20 @@
   "plugins.triage.surface.sort.repository.asc": "儲存庫：A 到 Z",
   "plugins.triage.surface.sort.repository.desc": "儲存庫：Z 到 A",
   "plugins.triage.surface.sort.due.asc": "到期日：最早優先",
-  "plugins.triage.surface.sort.due.desc": "到期日：最晚優先"
+  "plugins.triage.surface.sort.due.desc": "到期日：最晚優先",
+  "plugins.triage.failure.sourceUnavailable": "無法從已連線的來源讀取該提取請求。",
+  "plugins.triage.failure.repositoryMismatch": "請選擇簽出了該提取請求所屬儲存庫的工作階段。",
+  "plugins.triage.failure.invalid_input": "這些內容無法使用。請檢查後重試。",
+  "plugins.triage.failure.review_comment_not_found": "此審查評論已不存在。",
+  "plugins.triage.failure.triage_configured_fix_unavailable": "此修正的目標目前無法使用。請保留該修正，稍後再試。",
+  "plugins.triage.failure.triage_fix_pull_request_kind_invalid": "所選項目不是提取請求。",
+  "plugins.triage.failure.triage_issue_sources_unavailable": "目前無法讀取你已連線的議題來源。",
+  "plugins.triage.failure.triage_issue_subject_cursor_invalid": "你的議題來源已變更。請重新載入清單。",
+  "plugins.triage.failure.triage_issue_source_unavailable": "請選擇仍處於連線狀態的議題來源。",
+  "plugins.triage.failure.triage_entry_session_drop_invalid": "此項目無法連結到該對象。",
+  "plugins.triage.failure.unsupportedOperation": "此任務不支援這項變更。",
+  "plugins.triage.failure.unsupportedKind": "此任務不支援這項變更。",
+  "plugins.triage.failure.unsupportedTransition": "此任務不支援這項變更。",
+  "plugins.triage.failure.linear/transitionUnavailable": "此任務不支援這項變更。",
+  "plugins.triage.failure.jira/transitionUnavailable": "此任務不支援這項變更。"
 }

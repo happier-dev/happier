@@ -1337,5 +1337,20 @@
   "plugins.triage.surface.sort.repository.asc": "Repositório: de A a Z",
   "plugins.triage.surface.sort.repository.desc": "Repositório: de Z a A",
   "plugins.triage.surface.sort.due.asc": "Prazo: mais próximos primeiro",
-  "plugins.triage.surface.sort.due.desc": "Prazo: mais distantes primeiro"
+  "plugins.triage.surface.sort.due.desc": "Prazo: mais distantes primeiro",
+  "plugins.triage.failure.sourceUnavailable": "Não foi possível ler o pull request na sua fonte conectada.",
+  "plugins.triage.failure.repositoryMismatch": "Selecione uma sessão com um checkout do repositório deste pull request.",
+  "plugins.triage.failure.invalid_input": "Não é possível usar estes dados. Confira-os e tente novamente.",
+  "plugins.triage.failure.review_comment_not_found": "Este comentário de revisão não existe mais.",
+  "plugins.triage.failure.triage_configured_fix_unavailable": "O destino desta correção não está disponível agora. Guarde a correção e tente novamente mais tarde.",
+  "plugins.triage.failure.triage_fix_pull_request_kind_invalid": "O item selecionado não é um pull request.",
+  "plugins.triage.failure.triage_issue_sources_unavailable": "Não é possível ler suas fontes de issues conectadas agora.",
+  "plugins.triage.failure.triage_issue_subject_cursor_invalid": "Suas fontes de issues mudaram. Recarregue a lista.",
+  "plugins.triage.failure.triage_issue_source_unavailable": "Escolha uma fonte de issues que ainda esteja conectada.",
+  "plugins.triage.failure.triage_entry_session_drop_invalid": "Este item não pode ser vinculado a esse elemento.",
+  "plugins.triage.failure.unsupportedOperation": "Esta alteração não está disponível para esta tarefa.",
+  "plugins.triage.failure.unsupportedKind": "Esta alteração não está disponível para esta tarefa.",
+  "plugins.triage.failure.unsupportedTransition": "Esta alteração não está disponível para esta tarefa.",
+  "plugins.triage.failure.linear/transitionUnavailable": "Esta alteração não está disponível para esta tarefa.",
+  "plugins.triage.failure.jira/transitionUnavailable": "Esta alteração não está disponível para esta tarefa."
 }

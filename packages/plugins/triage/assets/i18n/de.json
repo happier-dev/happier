@@ -1337,5 +1337,20 @@
   "plugins.triage.surface.sort.repository.asc": "Repository: A bis Z",
   "plugins.triage.surface.sort.repository.desc": "Repository: Z bis A",
   "plugins.triage.surface.sort.due.asc": "Fällig: früheste zuerst",
-  "plugins.triage.surface.sort.due.desc": "Fällig: späteste zuerst"
+  "plugins.triage.surface.sort.due.desc": "Fällig: späteste zuerst",
+  "plugins.triage.failure.sourceUnavailable": "Der Pull Request konnte nicht aus seiner verbundenen Quelle gelesen werden.",
+  "plugins.triage.failure.repositoryMismatch": "Wähle eine Session, deren Checkout zum Repository dieses Pull Requests gehört.",
+  "plugins.triage.failure.invalid_input": "Diese Angaben können nicht verwendet werden. Prüfe sie und versuche es erneut.",
+  "plugins.triage.failure.review_comment_not_found": "Dieser Review-Kommentar existiert nicht mehr.",
+  "plugins.triage.failure.triage_configured_fix_unavailable": "Das Ziel dieser Korrektur ist gerade nicht verfügbar. Behalte die Korrektur und versuche es später erneut.",
+  "plugins.triage.failure.triage_fix_pull_request_kind_invalid": "Der ausgewählte Eintrag ist kein Pull Request.",
+  "plugins.triage.failure.triage_issue_sources_unavailable": "Deine verbundenen Issue-Quellen können gerade nicht gelesen werden.",
+  "plugins.triage.failure.triage_issue_subject_cursor_invalid": "Deine Issue-Quellen haben sich geändert. Lade die Liste neu.",
+  "plugins.triage.failure.triage_issue_source_unavailable": "Wähle eine Issue-Quelle, die noch verbunden ist.",
+  "plugins.triage.failure.triage_entry_session_drop_invalid": "Dieser Eintrag kann nicht mit diesem Element verknüpft werden.",
+  "plugins.triage.failure.unsupportedOperation": "Diese Änderung ist für diese Aufgabe nicht verfügbar.",
+  "plugins.triage.failure.unsupportedKind": "Diese Änderung ist für diese Aufgabe nicht verfügbar.",
+  "plugins.triage.failure.unsupportedTransition": "Diese Änderung ist für diese Aufgabe nicht verfügbar.",
+  "plugins.triage.failure.linear/transitionUnavailable": "Diese Änderung ist für diese Aufgabe nicht verfügbar.",
+  "plugins.triage.failure.jira/transitionUnavailable": "Diese Änderung ist für diese Aufgabe nicht verfügbar."
 }

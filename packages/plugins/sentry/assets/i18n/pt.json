@@ -449,5 +449,6 @@
   "plugins.triage.status.priority.high": "alta",
   "plugins.triage.status.priority.medium": "média",
   "plugins.triage.status.priority.low": "baixa",
-  "plugins.triage.status.failingCount": "{count} com falha"
+  "plugins.triage.status.failingCount": "{count} com falha",
+  "plugins.sentry.failure.sentry/evidence-unavailable": "Não é possível ler este item do Sentry agora."
 }

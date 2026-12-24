@@ -1337,5 +1337,20 @@
   "plugins.triage.surface.sort.repository.asc": "Repository: A to Z",
   "plugins.triage.surface.sort.repository.desc": "Repository: Z to A",
   "plugins.triage.surface.sort.due.asc": "Due: earliest first",
-  "plugins.triage.surface.sort.due.desc": "Due: latest first"
+  "plugins.triage.surface.sort.due.desc": "Due: latest first",
+  "plugins.triage.failure.sourceUnavailable": "The pull request could not be read from its connected source.",
+  "plugins.triage.failure.repositoryMismatch": "Select a Session whose checkout belongs to this pull request’s repository.",
+  "plugins.triage.failure.invalid_input": "These details can’t be used. Check them and try again.",
+  "plugins.triage.failure.review_comment_not_found": "This review comment no longer exists.",
+  "plugins.triage.failure.triage_configured_fix_unavailable": "The place this fix was meant for isn’t available now. Keep the fix and try again later.",
+  "plugins.triage.failure.triage_fix_pull_request_kind_invalid": "The selected entry is not a pull request.",
+  "plugins.triage.failure.triage_issue_sources_unavailable": "Your connected issue sources can’t be read right now.",
+  "plugins.triage.failure.triage_issue_subject_cursor_invalid": "Your issue sources changed. Reload the list.",
+  "plugins.triage.failure.triage_issue_source_unavailable": "Choose an issue source that is still connected.",
+  "plugins.triage.failure.triage_entry_session_drop_invalid": "This entry can’t be linked to that item.",
+  "plugins.triage.failure.unsupportedOperation": "This change is not available for this task.",
+  "plugins.triage.failure.unsupportedKind": "This change is not available for this task.",
+  "plugins.triage.failure.unsupportedTransition": "This change is not available for this task.",
+  "plugins.triage.failure.linear/transitionUnavailable": "This change is not available for this task.",
+  "plugins.triage.failure.jira/transitionUnavailable": "This change is not available for this task."
 }

@@ -508,5 +508,9 @@
   "plugins.triage.status.priority.high": "hoch",
   "plugins.triage.status.priority.medium": "mittel",
   "plugins.triage.status.priority.low": "niedrig",
-  "plugins.triage.status.failingCount": "{count} fehlgeschlagen"
+  "plugins.triage.status.failingCount": "{count} fehlgeschlagen",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-setup-input-invalid": "Wähle ein Azure-DevOps-Konto und gib die IDs des Projekts und des Repositorys ein.",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-unavailable": "Das ausgewählte Azure-DevOps-Konto konnte dieses Repository nicht lesen.",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-repository-mismatch": "Azure DevOps hat nicht das gewählte Projekt und Repository zurückgegeben.",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-address-unsupported": "Diese Azure-DevOps-Adresse wird hier nicht unterstützt."
 }

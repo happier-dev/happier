@@ -1337,5 +1337,20 @@
   "plugins.triage.surface.sort.repository.asc": "Repository: dalla A alla Z",
   "plugins.triage.surface.sort.repository.desc": "Repository: dalla Z alla A",
   "plugins.triage.surface.sort.due.asc": "Scadenza: prima le più vicine",
-  "plugins.triage.surface.sort.due.desc": "Scadenza: prima le più lontane"
+  "plugins.triage.surface.sort.due.desc": "Scadenza: prima le più lontane",
+  "plugins.triage.failure.sourceUnavailable": "Non è stato possibile leggere la pull request dalla sua fonte collegata.",
+  "plugins.triage.failure.repositoryMismatch": "Seleziona una sessione con un checkout del repository di questa pull request.",
+  "plugins.triage.failure.invalid_input": "Questi dati non possono essere usati. Controllali e riprova.",
+  "plugins.triage.failure.review_comment_not_found": "Questo commento di revisione non esiste più.",
+  "plugins.triage.failure.triage_configured_fix_unavailable": "La destinazione di questa correzione non è disponibile al momento. Conserva la correzione e riprova più tardi.",
+  "plugins.triage.failure.triage_fix_pull_request_kind_invalid": "La voce selezionata non è una pull request.",
+  "plugins.triage.failure.triage_issue_sources_unavailable": "Al momento non è possibile leggere le fonti di issue collegate.",
+  "plugins.triage.failure.triage_issue_subject_cursor_invalid": "Le tue fonti di issue sono cambiate. Ricarica l’elenco.",
+  "plugins.triage.failure.triage_issue_source_unavailable": "Scegli una fonte di issue ancora collegata.",
+  "plugins.triage.failure.triage_entry_session_drop_invalid": "Questa voce non può essere collegata a quell’elemento.",
+  "plugins.triage.failure.unsupportedOperation": "Questa modifica non è disponibile per questa attività.",
+  "plugins.triage.failure.unsupportedKind": "Questa modifica non è disponibile per questa attività.",
+  "plugins.triage.failure.unsupportedTransition": "Questa modifica non è disponibile per questa attività.",
+  "plugins.triage.failure.linear/transitionUnavailable": "Questa modifica non è disponibile per questa attività.",
+  "plugins.triage.failure.jira/transitionUnavailable": "Questa modifica non è disponibile per questa attività."
 }

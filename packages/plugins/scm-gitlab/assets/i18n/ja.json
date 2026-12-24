@@ -587,5 +587,7 @@
   "plugins.triage.status.priority.high": "高",
   "plugins.triage.status.priority.medium": "中",
   "plugins.triage.status.priority.low": "低",
-  "plugins.triage.status.failingCount": "{count}件失敗"
+  "plugins.triage.status.failingCount": "{count}件失敗",
+  "plugins.scm.forge.gitlab.failure.gitlab_setup_input_invalid": "GitLab のアカウントとリポジトリを選んでください。",
+  "plugins.scm.forge.gitlab.failure.gitlab_source_unavailable": "選択した GitLab アカウントでは、このリポジトリを読み取れませんでした。"
 }

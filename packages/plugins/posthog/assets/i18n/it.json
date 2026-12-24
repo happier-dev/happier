@@ -432,5 +432,6 @@
   "plugins.triage.status.priority.high": "alta",
   "plugins.triage.status.priority.medium": "media",
   "plugins.triage.status.priority.low": "bassa",
-  "plugins.triage.status.failingCount": "{count} non superati"
+  "plugins.triage.status.failingCount": "{count} non superati",
+  "plugins.posthog.failure.posthog/evidence-unavailable": "Al momento non è possibile leggere questa voce di PostHog."
 }

@@ -1784,5 +1784,21 @@
   "plugins.triage.operation.notCompleted": "Zmiana nieukończona",
   "plugins.triage.operation.readiness.ready": "Gotowe do scalenia",
   "plugins.triage.operation.readiness.blocked": "Wymagania scalania niespełnione",
-  "plugins.triage.operation.readiness.unknown": "Wymagania scalania nieznane"
+  "plugins.triage.operation.readiness.unknown": "Wymagania scalania nieznane",
+  "plugins.scm.forge.github.failure.github_repository_not_found": "Nie znaleziono wybranego repozytorium GitHub.",
+  "plugins.scm.forge.github.failure.github_repository_unavailable": "Wybrane konto GitHub nie mogło odczytać tego repozytorium.",
+  "plugins.scm.forge.github.failure.github_repository_response_invalid": "Wybrane konto GitHub nie mogło odczytać tego repozytorium.",
+  "plugins.scm.forge.github.failure.github_setup_input_invalid": "Wybierz konto GitHub i repozytorium.",
+  "plugins.scm.forge.github.failure.github_setup_repository_invalid": "Podaj repozytorium w postaci właściciel/nazwa.",
+  "plugins.scm.forge.github.failure.github_setup_credential_invalid": "Wybierz logowanie GitHub na tym komputerze albo jedno połączone konto GitHub.",
+  "plugins.scm.forge.github.failure.github_app_selection_invalid": "Wybierz ponownie instalację aplikacji GitHub i repozytorium.",
+  "plugins.scm.forge.github.failure.github_account_access_required": "Połącz konto GitHub, które może odczytać to repozytorium.",
+  "plugins.scm.forge.github.failure.github_channel_credential_unavailable": "Konto GitHub używane w tym miejscu jest niedostępne. Wybierz je ponownie.",
+  "plugins.scm.forge.github.failure.github_credential_unavailable": "Konto GitHub używane w tym miejscu jest niedostępne. Wybierz je ponownie.",
+  "plugins.scm.forge.github.failure.credential_unavailable": "Konto GitHub używane w tym miejscu jest niedostępne. Wybierz je ponownie.",
+  "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "Na tym komputerze nie zalogowano się do GitHub. Zaloguj się na nim poleceniem gh.",
+  "plugins.scm.forge.github.failure.github_session_relation_write_failed": "Połączenie między sesją a GitHub nie zostało zapisane.",
+  "plugins.scm.forge.github.failure.github_session_relations_not_applied": "Połączenie między sesją a GitHub nie zostało zapisane.",
+  "plugins.scm.forge.github.failure.github_checks_source_invalid": "Wybierz pull request i kontrole do obserwowania.",
+  "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Wybierz pull request i kontrole do obserwowania."
 }

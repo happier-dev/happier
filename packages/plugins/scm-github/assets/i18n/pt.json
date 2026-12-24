@@ -1784,5 +1784,21 @@
   "plugins.triage.operation.notCompleted": "Alteração não concluída",
   "plugins.triage.operation.readiness.ready": "Pronto para mesclar",
   "plugins.triage.operation.readiness.blocked": "Requisitos de mesclagem não cumpridos",
-  "plugins.triage.operation.readiness.unknown": "Requisitos de mesclagem desconhecidos"
+  "plugins.triage.operation.readiness.unknown": "Requisitos de mesclagem desconhecidos",
+  "plugins.scm.forge.github.failure.github_repository_not_found": "O repositório do GitHub selecionado não foi encontrado.",
+  "plugins.scm.forge.github.failure.github_repository_unavailable": "A conta do GitHub selecionada não conseguiu ler este repositório.",
+  "plugins.scm.forge.github.failure.github_repository_response_invalid": "A conta do GitHub selecionada não conseguiu ler este repositório.",
+  "plugins.scm.forge.github.failure.github_setup_input_invalid": "Escolha uma conta do GitHub e um repositório.",
+  "plugins.scm.forge.github.failure.github_setup_repository_invalid": "Informe o repositório no formato proprietário/nome.",
+  "plugins.scm.forge.github.failure.github_setup_credential_invalid": "Escolha o login do GitHub desta máquina ou uma conta do GitHub conectada.",
+  "plugins.scm.forge.github.failure.github_app_selection_invalid": "Selecione novamente a instalação do GitHub App e o repositório.",
+  "plugins.scm.forge.github.failure.github_account_access_required": "Conecte uma conta do GitHub que possa ler este repositório.",
+  "plugins.scm.forge.github.failure.github_channel_credential_unavailable": "A conta do GitHub usada aqui não está disponível. Selecione-a novamente.",
+  "plugins.scm.forge.github.failure.github_credential_unavailable": "A conta do GitHub usada aqui não está disponível. Selecione-a novamente.",
+  "plugins.scm.forge.github.failure.credential_unavailable": "A conta do GitHub usada aqui não está disponível. Selecione-a novamente.",
+  "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "O GitHub não está conectado nesta máquina. Entre nela com o comando gh.",
+  "plugins.scm.forge.github.failure.github_session_relation_write_failed": "O vínculo entre a sessão e o GitHub não foi salvo.",
+  "plugins.scm.forge.github.failure.github_session_relations_not_applied": "O vínculo entre a sessão e o GitHub não foi salvo.",
+  "plugins.scm.forge.github.failure.github_checks_source_invalid": "Escolha um pull request e as verificações a acompanhar.",
+  "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Escolha um pull request e as verificações a acompanhar."
 }

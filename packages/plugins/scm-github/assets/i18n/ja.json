@@ -1784,5 +1784,21 @@
   "plugins.triage.operation.notCompleted": "変更は完了していません",
   "plugins.triage.operation.readiness.ready": "マージ準備完了",
   "plugins.triage.operation.readiness.blocked": "マージ要件が未充足",
-  "plugins.triage.operation.readiness.unknown": "マージ要件が不明"
+  "plugins.triage.operation.readiness.unknown": "マージ要件が不明",
+  "plugins.scm.forge.github.failure.github_repository_not_found": "選択した GitHub リポジトリが見つかりませんでした。",
+  "plugins.scm.forge.github.failure.github_repository_unavailable": "選択した GitHub アカウントでは、このリポジトリを読み取れませんでした。",
+  "plugins.scm.forge.github.failure.github_repository_response_invalid": "選択した GitHub アカウントでは、このリポジトリを読み取れませんでした。",
+  "plugins.scm.forge.github.failure.github_setup_input_invalid": "GitHub のアカウントとリポジトリを選んでください。",
+  "plugins.scm.forge.github.failure.github_setup_repository_invalid": "リポジトリは「オーナー/名前」の形式で入力してください。",
+  "plugins.scm.forge.github.failure.github_setup_credential_invalid": "このマシンの GitHub サインインか、接続済みの GitHub アカウントを選んでください。",
+  "plugins.scm.forge.github.failure.github_app_selection_invalid": "GitHub App のインストールとリポジトリを選び直してください。",
+  "plugins.scm.forge.github.failure.github_account_access_required": "このリポジトリを読み取れる GitHub アカウントを接続してください。",
+  "plugins.scm.forge.github.failure.github_channel_credential_unavailable": "ここで使う GitHub アカウントを利用できません。選び直してください。",
+  "plugins.scm.forge.github.failure.github_credential_unavailable": "ここで使う GitHub アカウントを利用できません。選び直してください。",
+  "plugins.scm.forge.github.failure.credential_unavailable": "ここで使う GitHub アカウントを利用できません。選び直してください。",
+  "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "このマシンでは GitHub にサインインしていません。そのマシンで gh コマンドを使ってサインインしてください。",
+  "plugins.scm.forge.github.failure.github_session_relation_write_failed": "セッションと GitHub のリンクは保存されませんでした。",
+  "plugins.scm.forge.github.failure.github_session_relations_not_applied": "セッションと GitHub のリンクは保存されませんでした。",
+  "plugins.scm.forge.github.failure.github_checks_source_invalid": "プルリクエストと、見守るチェックを選んでください。",
+  "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "プルリクエストと、見守るチェックを選んでください。"
 }

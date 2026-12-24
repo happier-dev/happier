@@ -432,5 +432,6 @@
   "plugins.triage.status.priority.high": "alta",
   "plugins.triage.status.priority.medium": "mitjana",
   "plugins.triage.status.priority.low": "baixa",
-  "plugins.triage.status.failingCount": "{count} amb errors"
+  "plugins.triage.status.failingCount": "{count} amb errors",
+  "plugins.posthog.failure.posthog/evidence-unavailable": "Aquesta entrada de PostHog no es pot llegir ara mateix."
 }

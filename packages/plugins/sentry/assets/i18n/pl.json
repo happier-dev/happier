@@ -449,5 +449,6 @@
   "plugins.triage.status.priority.high": "wysoki",
   "plugins.triage.status.priority.medium": "średni",
   "plugins.triage.status.priority.low": "niski",
-  "plugins.triage.status.failingCount": "Niezaliczone: {count}"
+  "plugins.triage.status.failingCount": "Niezaliczone: {count}",
+  "plugins.sentry.failure.sentry/evidence-unavailable": "Tego wpisu Sentry nie można teraz odczytać."
 }

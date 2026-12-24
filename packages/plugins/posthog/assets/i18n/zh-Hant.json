@@ -432,5 +432,6 @@
   "plugins.triage.status.priority.high": "高",
   "plugins.triage.status.priority.medium": "中",
   "plugins.triage.status.priority.low": "低",
-  "plugins.triage.status.failingCount": "{count} 項失敗"
+  "plugins.triage.status.failingCount": "{count} 項失敗",
+  "plugins.posthog.failure.posthog/evidence-unavailable": "目前無法讀取此 PostHog 項目。"
 }

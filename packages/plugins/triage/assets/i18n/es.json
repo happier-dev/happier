@@ -1337,5 +1337,20 @@
   "plugins.triage.surface.sort.repository.asc": "Repositorio: de la A a la Z",
   "plugins.triage.surface.sort.repository.desc": "Repositorio: de la Z a la A",
   "plugins.triage.surface.sort.due.asc": "Vencimiento: primero las más próximas",
-  "plugins.triage.surface.sort.due.desc": "Vencimiento: primero las más lejanas"
+  "plugins.triage.surface.sort.due.desc": "Vencimiento: primero las más lejanas",
+  "plugins.triage.failure.sourceUnavailable": "No se pudo leer la pull request desde su fuente conectada.",
+  "plugins.triage.failure.repositoryMismatch": "Selecciona una sesión con una copia de trabajo del repositorio de esta pull request.",
+  "plugins.triage.failure.invalid_input": "Estos datos no se pueden usar. Revísalos e inténtalo de nuevo.",
+  "plugins.triage.failure.review_comment_not_found": "Este comentario de revisión ya no existe.",
+  "plugins.triage.failure.triage_configured_fix_unavailable": "El destino de esta corrección no está disponible ahora. Conserva la corrección e inténtalo más tarde.",
+  "plugins.triage.failure.triage_fix_pull_request_kind_invalid": "La entrada seleccionada no es una pull request.",
+  "plugins.triage.failure.triage_issue_sources_unavailable": "Ahora mismo no se pueden leer tus fuentes de incidencias conectadas.",
+  "plugins.triage.failure.triage_issue_subject_cursor_invalid": "Tus fuentes de incidencias cambiaron. Vuelve a cargar la lista.",
+  "plugins.triage.failure.triage_issue_source_unavailable": "Elige una fuente de incidencias que siga conectada.",
+  "plugins.triage.failure.triage_entry_session_drop_invalid": "Esta entrada no se puede enlazar con ese elemento.",
+  "plugins.triage.failure.unsupportedOperation": "Este cambio no está disponible para esta tarea.",
+  "plugins.triage.failure.unsupportedKind": "Este cambio no está disponible para esta tarea.",
+  "plugins.triage.failure.unsupportedTransition": "Este cambio no está disponible para esta tarea.",
+  "plugins.triage.failure.linear/transitionUnavailable": "Este cambio no está disponible para esta tarea.",
+  "plugins.triage.failure.jira/transitionUnavailable": "Este cambio no está disponible para esta tarea."
 }

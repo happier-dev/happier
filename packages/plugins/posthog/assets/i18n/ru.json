@@ -432,5 +432,6 @@
   "plugins.triage.status.priority.high": "высокий",
   "plugins.triage.status.priority.medium": "средний",
   "plugins.triage.status.priority.low": "низкий",
-  "plugins.triage.status.failingCount": "Сбоев: {count}"
+  "plugins.triage.status.failingCount": "Сбоев: {count}",
+  "plugins.posthog.failure.posthog/evidence-unavailable": "Эту запись PostHog сейчас не удаётся прочитать."
 }

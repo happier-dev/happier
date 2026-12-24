@@ -587,5 +587,7 @@
   "plugins.triage.status.priority.high": "высокий",
   "plugins.triage.status.priority.medium": "средний",
   "plugins.triage.status.priority.low": "низкий",
-  "plugins.triage.status.failingCount": "Сбоев: {count}"
+  "plugins.triage.status.failingCount": "Сбоев: {count}",
+  "plugins.scm.forge.gitlab.failure.gitlab_setup_input_invalid": "Выберите аккаунт GitLab и репозиторий.",
+  "plugins.scm.forge.gitlab.failure.gitlab_source_unavailable": "Выбранному аккаунту GitLab не удалось прочитать этот репозиторий."
 }
