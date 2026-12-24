@@ -1153,7 +1153,7 @@ describe('createActionExecutor (session control)', () => {
     )).resolves.toEqual({
       ok: false,
       errorCode: 'causal_permission_authority_invalid',
-      error: 'causal_permission_authority_invalid',
+      error: 'Happier can’t tell whose request this turn answers, so it didn’t run this. Ask the person to send a message, then try again.',
     });
     expect(sessionSendMessage).not.toHaveBeenCalled();
   });
@@ -1208,7 +1208,7 @@ describe('createActionExecutor (session control)', () => {
       await expect(executor.execute(actionId as any, input, agentContext)).resolves.toEqual({
         ok: false,
         errorCode: 'causal_permission_authority_invalid',
-        error: 'causal_permission_authority_invalid',
+        error: 'Happier can’t tell whose request this turn answers, so it didn’t run this. Ask the person to send a message, then try again.',
       });
     }
     expect(sessionSendMessage).not.toHaveBeenCalled();

@@ -52,6 +52,7 @@ import {
   type SessionInputRequest,
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
+import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { renderSessionInputContextBlockV1, renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isSessionProviderInputOutcomeTerminal, type DurableProviderInputAcceptanceV1, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -5057,6 +5058,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       this.emitPublicStateUpdated(runId, { alreadyRetained: true });
       return { ok: true, result: { approvalProfileId: parsed.data.approvalProfileId } };
     }
+    // Going on with a Run never gives it more than it had, whatever the caller may do.
+    const runMode = run && executionRunPermissionIntentV1(run.permissionMode);
+    const callerMode = opts?.effectiveCallerPermissionMode;
+    const held = runMode && callerMode ? resolveEffectivePermissionMode({ admittedPermissionCeiling: runMode, currentMode: callerMode }) : null;
+    const narrowedPermissionMode = held?.ok && held.effectiveMode === runMode ? run!.permissionMode : callerMode;
     // Narration selects other Reviews. Follow-up preparation reads the effective findings.
     if (run?.intent === 'review' && (params.actionId === 'review.walkthrough'
       || params.actionId === 'review.explain_findings' || params.actionId === 'review.follow_up')) {
@@ -5160,9 +5166,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(opts?.causalPermissionAuthority
           ? { causalPermissionAuthority: opts.causalPermissionAuthority }
           : {}),
-        ...(opts?.effectiveCallerPermissionMode
-          ? { effectiveCallerPermissionMode: opts.effectiveCallerPermissionMode }
-          : {}),
+        ...(narrowedPermissionMode ? { effectiveCallerPermissionMode: narrowedPermissionMode } : {}),
         ...(this.reviewComments ? { reviewComments: this.reviewComments } : {}),
         ...(opts?.reviewRoundCapture ? { reviewRoundCapture: opts.reviewRoundCapture } : {}),
         ...(opts?.reviewRoundCustody ? { reviewRoundCustody: opts.reviewRoundCustody } : {}),

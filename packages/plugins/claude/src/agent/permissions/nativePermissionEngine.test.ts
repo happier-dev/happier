@@ -23,7 +23,7 @@ describe('createClaudeNativePermissionEngine', () => {
         ...(nativeChoice ? { nativeChoice } : {}),
       }) } } } as unknown as AgentSessionRuntimeContext;
       await expect(createClaudeNativePermissionEngine(context).canCallTool('Bash', {}, { toolUseId: 'tool-denied' }))
-        .resolves.toEqual({ behavior: 'deny', message: 'Permission denied (causal_permission_authority_invalid)' });
+        .resolves.toEqual({ behavior: 'deny', message: 'Happier can’t tell whose request this turn answers, so it didn’t run this. Ask the person to send a message, then try again.' });
     },
   );
 

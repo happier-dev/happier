@@ -4810,6 +4810,9 @@ The start is also held to the calling Run's limits: denied workspace writes stay
 denied, and a Run confined to its listed tools passes on at most those. A request
 for more is narrowed, not refused. A Workflow started by a Run's Agent does not
 carry these two limits yet.
+A message that continues a finished Run is not a start: the Run keeps the write
+access it was started with, held to the permission ceiling of whoever asks for
+the turn.
 
 A fresh Session Start with no selected Role can proceed while the caller's
 applied engine is unconfirmed when the input selects a different Agent or

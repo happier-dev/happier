@@ -3432,7 +3432,7 @@ describe('createOpenCodeServerRuntime', () => {
     } } });
 
     expect(client.permissionReply).toHaveBeenCalledWith({
-      sessionId: 'ses-1', requestId: 'per_denied', reply: 'reject', message: 'causal_permission_authority_invalid',
+      sessionId: 'ses-1', requestId: 'per_denied', reply: 'reject', message: 'Happier can’t tell whose request this turn answers, so it didn’t run this. Ask the person to send a message, then try again.',
     });
   });
 

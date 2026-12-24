@@ -7,6 +7,7 @@ import { resolveCausalPermissionMode } from '@/agent/permissions/causalPermissio
 import type { PermissionMode } from '@/api/types';
 import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
 
+import { REQUESTER_UNKNOWN_MESSAGE_V1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { executionRunPermissionIntentV1 as permissionMode } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { prepareMcpToolCatalog, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 import { SessionInputCausalPermissionAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -39,7 +40,7 @@ export function resolveExecutionRunInputAuthority(input: Readonly<{
   effectiveCallerPermissionMode: PermissionMode;
 }> | Readonly<{ ok: false; errorCode: 'execution_run_not_allowed'; error: string }> {
   const failure = { ok: false as const, errorCode: 'execution_run_not_allowed' as const,
-    error: 'causal_permission_authority_invalid' };
+    error: REQUESTER_UNKNOWN_MESSAGE_V1 };
   const hasAuthority = Object.hasOwn(input, 'causalPermissionAuthority');
   // A private caller mode proves that this input must carry its original witness.
   if (!hasAuthority && input.effectiveCallerPermissionMode !== undefined) return failure;

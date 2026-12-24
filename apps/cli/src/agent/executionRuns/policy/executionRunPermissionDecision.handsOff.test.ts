@@ -37,9 +37,9 @@ describe('execution-run hands-off permission ceiling', () => {
     expect(handler.getImmediateDecision('idle-read', 'Read', { file_path: '/repo/a' }, { causalPermissionAuthority: null }))
       .toMatchObject({ decision: 'denied', reasonCode: 'causal_permission_authority_invalid' });
     expect(resolveExecutionRunInputAuthority({ permissionMode: 'yolo', effectiveCallerPermissionMode: 'read-only' }))
-      .toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed', error: 'causal_permission_authority_invalid' });
+      .toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed', error: 'Happier can’t tell whose request this turn answers, so it didn’t run this. Ask the person to send a message, then try again.' });
     expect(resolveExecutionRunInputAuthority({ permissionMode: 'yolo', causalPermissionAuthority: null }))
-      .toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed', error: 'causal_permission_authority_invalid' });
+      .toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed', error: 'Happier can’t tell whose request this turn answers, so it didn’t run this. Ask the person to send a message, then try again.' });
   });
 
   it('keeps the original authority immutable while bounding later caller and Run modes', () => {

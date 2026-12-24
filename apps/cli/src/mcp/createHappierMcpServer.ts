@@ -537,7 +537,11 @@ function createHappierMcpToolRuntime(
   /** This Session's Run takes its next turn for the person whose work asks for it. */
   const readRunTurnContext = (actionOptions?: Parameters<NonNullable<ActionExecutorDeps['executionRunAction']>>[2]): RpcLocalActionContext | undefined => {
     const actionRequestAttributionV1 = actionOptions?.runtimeAccountContext?.actionRequestAttributionV1;
-    return actionRequestAttributionV1 ? { actionRequestAttributionV1, authority: 'account_automation' } : undefined;
+    return actionRequestAttributionV1 ? { actionRequestAttributionV1, authority: 'account_automation',
+      // What this turn was admitted for goes along, never what the Run's first turn was.
+      ...(actionOptions?.causalPermissionAuthority !== undefined ? { causalPermissionAuthority: actionOptions.causalPermissionAuthority } : {}),
+      ...(actionOptions?.effectiveCallerPermissionMode !== undefined ? { callerPermissionMode: actionOptions.effectiveCallerPermissionMode } : {}),
+    } : undefined;
   };
 
   const machineAdmissionTransport = client.getMachineAdmissionTransport?.();

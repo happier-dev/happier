@@ -3,6 +3,7 @@ import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/r
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
 import { bindRequesterReviewRunPorts } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { refuseExecutionRunOutsideCallerLimits, type ExecutionRunCallerLimits } from '@/agent/runtime/bridges/executionRun/callerLimits';
+import { narrowWorkAuthority } from '@/agent/runtime/bridges/executionRun/takeExecutionRunInput';
 import type { ExecutionRunRequestedBy, ExecutionRunReviewRoundCustody, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
 import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/executionRun/requesterScope';
@@ -347,6 +348,15 @@ function readRunRequestAuthority(
   if (admitted) return { causalPermissionAuthority: admitted };
   return requestedBy === 'account_owner' && caller?.callerPermissionMode === undefined && caller?.callerInputConstraints === undefined
     ? { causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } } : {};
+}
+
+/** A Run's next turn is handed one ceiling, so the mode its caller works in has to be part of it. */
+function readRunTurnAuthority(options: Readonly<{
+  causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1; effectiveCallerPermissionMode?: string;
+}> | undefined): SessionInputCausalPermissionAuthorityV1 | undefined {
+  const admitted = options?.causalPermissionAuthority;
+  const mode = options?.effectiveCallerPermissionMode;
+  return admitted && mode !== undefined ? narrowWorkAuthority(admitted, mode) : admitted;
 }
 
 /** The same answer for a Run call its host receives outside the Action executor. */
@@ -1097,7 +1107,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ...(parsed.resultContract ? { resultContract: parsed.resultContract } : {}),
         ...(parsed.structuredInput ? { structuredInput: parsed.structuredInput } : {}),
         ...(actionOptions?.effectiveCallerPermissionMode === undefined || actionOptions.causalPermissionAuthority
-          ? readRunRequestAuthority(requestedBy, actionOptions?.runtimeAccountContext, actionOptions?.causalPermissionAuthority) : {}),
+          ? readRunRequestAuthority(requestedBy, actionOptions?.runtimeAccountContext, readRunTurnAuthority(actionOptions)) : {}),
         ...(actionOptions?.effectiveCallerPermissionMode !== undefined
           ? { effectiveCallerPermissionMode: actionOptions.effectiveCallerPermissionMode }
           : {}),
@@ -1193,6 +1203,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (!run) return executionRunNotFound();
       const refusal = admitExecutionRunCallerTurn(run, actionOptions?.authority, actionOptions?.runtimeAccountContext);
       if (refusal) return refusal;
+      const turnAuthority = readRunTurnAuthority(actionOptions);
       const started = await params.manager.startTurnStream(parsed.runId, {
         message: parsed.message,
         ...(parsed.speechSegmentTargetChars !== undefined
@@ -1202,9 +1213,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         requestedBy: readRunRequestAttribution(params.context, sessionId, actionOptions?.runtimeAccountContext,
           readRunAdmission(sessionId, actionOptions?.runtimeAccountContext, actionOptions?.externalActionExecutionAuthorization).admittedAccountId),
         resume: parsed.resume,
-        ...(actionOptions?.causalPermissionAuthority
-          ? { causalPermissionAuthority: actionOptions.causalPermissionAuthority }
-          : {}),
+        ...(turnAuthority ? { causalPermissionAuthority: turnAuthority } : {}),
       });
       if (!started.ok) {
         return { ok: false, error: started.error, errorCode: started.errorCode };
@@ -1392,6 +1401,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         }),
       } : undefined;
       const callerContext = opts?.runtimeAccountContext;
+      const turnAuthority = readRunTurnAuthority(opts);
       const acted = await params.manager.applyAction(parsed.runId, {
         actionId: parsed.actionId,
         input: parsed.input,
@@ -1416,9 +1426,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
               readNativeOfferedModel(request, signal ?? opts?.signal)
             ) }
           : {}),
-        ...(opts?.causalPermissionAuthority
-          ? { causalPermissionAuthority: opts.causalPermissionAuthority }
-          : {}),
+        ...(turnAuthority ? { causalPermissionAuthority: turnAuthority } : {}),
         ...(opts?.effectiveCallerPermissionMode
           ? { effectiveCallerPermissionMode: opts.effectiveCallerPermissionMode }
           : {}),

@@ -1996,11 +1996,13 @@ describe('ExecutionRunManager (review intent)', () => {
         findingIds: ['f1'],
         messageMarkdown: 'Please clarify why this matters.',
       },
-    });
+    }, { effectiveCallerPermissionMode: 'yolo', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } });
 
     expect(followUp.ok, JSON.stringify(followUp)).toBe(true);
     const followUpRunId = String((followUp as any).result?.runId ?? '');
     expect(followUpRunId).not.toBe('');
+    // Whoever goes on with a read-only review, however much they may do, it stays read-only.
+    expect(manager.get(followUpRunId)?.permissionMode).toBe('read_only');
     await manager.waitForTerminal(followUpRunId);
     expect(manager.get(followUpRunId)?.status, JSON.stringify(manager.get(followUpRunId)?.error)).toBe('succeeded');
 

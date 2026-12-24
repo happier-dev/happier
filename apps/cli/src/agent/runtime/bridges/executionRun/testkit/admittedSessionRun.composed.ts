@@ -60,7 +60,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { ExecutionRunManagerStartParams } from '../executionRunTypes';
 import type { AgentExecutionRunOpenRequest, AgentExecutionRunConversationEventV1,
   AgentExecutionRunConversationRuntimeV1, AgentExecutionRunRuntimeContextV1,
-  AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+  AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
@@ -114,7 +114,7 @@ import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvaila
 // An authored public-SDK Agent supplies the external sessions.open/send behavior;
 // source admission, activation, registry, Run factory and host context stay real.
 
-const nativeOpen = vi.fn<(request: AgentSessionOpenRequest) => Promise<AgentSessionRuntime>>();
+const nativeOpen = vi.fn<(request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext) => Promise<AgentSessionRuntime>>();
 const nativeConversationOpen = vi.fn<(request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) => Promise<AgentExecutionRunConversationRuntimeV1>>();
 type AdmittedSessionRunOptions = Readonly<{
   /** The parent Session's own directory; the fixture home when omitted. */
@@ -165,6 +165,8 @@ type AdmittedSessionRunOptions = Readonly<{
   runtimePluginIds?: readonly string[];
   parentCapabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   parentMetadata?: Partial<import('@/api/types').Metadata>;
+  /** The Session's own permission mode, which its Runs never go beyond. */
+  parentPermissionMode?: import('@/api/types').PermissionMode;
   /** The Account's checkouts and their Projects, read from the Home on each request. */
   projectWorkspaces?: (binding: Readonly<{ serverId: string; machineId: string; directory: string }>) =>
     readonly import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceRefV1[];
@@ -947,7 +949,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         'agent-runtime.mjs': `let openSession, openRun;
           export function configureUnitOpen(session, run) { openSession = session; openRun = run; }
           export function createRuntime() { return { sessions: {
-            open(request, context) { return 'runId' in request ? openRun(request, context) : openSession(request); }
+            open(request, context) { return 'runId' in request ? openRun(request, context) : openSession(request, context); }
           } }; }`,
         'daemon.mjs': `import * as leaf from './agent-runtime.mjs'; let onDispose;
           export function activate(api) {
@@ -966,7 +968,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       instantiateCommittedModule(module) {
         const factory = module.createActivationUnitModule;
         if (typeof factory !== 'function') throw new Error('Missing authored SDK fixture boundary');
-        const instantiated: unknown = factory((request: AgentSessionOpenRequest) => nativeOpen(request),
+        const instantiated: unknown = factory((request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext) => nativeOpen(request, context),
           (request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) => nativeConversationOpen(request, context),
           () => { activationDisposals.push(plugin.manifest.id); });
         if (!instantiated || typeof instantiated !== 'object' || !('activate' in instantiated)) {
@@ -1110,8 +1112,10 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     // Ordinary host startup installs this real permission owner before child
     // admission. Explicit child selections need no fabricated parent model.
     const permissionHandler = createProviderEnforcedPermissionHandler({ session,
-      logPrefix: '[admitted-session-test]', getAccountSettings: () => accountSettings.settings });
-    permissionHandler.setPermissionMode('read-only');
+      logPrefix: '[admitted-session-test]', getAccountSettings: () => accountSettings.settings,
+      // This Session has no Role, so none holds its Runs back from writing.
+      getWorkspaceWrites: () => undefined });
+    permissionHandler.setPermissionMode(options?.parentPermissionMode ?? 'read-only');
     parentPermissionHandler = permissionHandler;
     session.setSessionRuntimeControls({ readPermissionHandler: () => permissionHandler,
       ...(options?.resume ? { readAppliedChildSelection: async () => ({ status: 'applied' as const,

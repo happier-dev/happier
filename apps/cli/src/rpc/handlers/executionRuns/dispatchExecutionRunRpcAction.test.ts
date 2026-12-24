@@ -513,7 +513,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       { effectiveCallerPermissionMode: 'read-only' });
     if (!result || typeof result !== 'object' || !('errorCode' in result)) throw new Error('Missing input refusal');
     expect(ExecutionRunTransportErrorCodeSchema.safeParse(result.errorCode).success).toBe(true);
-    expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed', error: 'causal_permission_authority_invalid' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed', error: 'Happier can’t tell whose request this turn answers, so it didn’t run this. Ask the person to send a message, then try again.' });
   });
 
   it('returns the declared Action failure and originating request ID when the detached native Send loses its reply', async () => {
@@ -623,7 +623,8 @@ describe('createExecutionRunRpcActionExecutor', () => {
       structuredInput,
       permissionRequestStore,
       workflowObservationSink,
-      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+      // The turn is handed one ceiling, and its caller's narrower mode is part of it.
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
       effectiveCallerPermissionMode: 'read-only',
     }));
   });
@@ -1744,7 +1745,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     )).resolves.toEqual({
       ok: false,
       errorCode: 'causal_permission_authority_invalid',
-      error: 'causal_permission_authority_invalid',
+      error: 'Happier can’t tell whose request this turn answers, so it didn’t run this. Ask the person to send a message, then try again.',
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
     });
 
@@ -1765,7 +1766,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     )).resolves.toEqual({
       ok: false,
       errorCode: 'causal_permission_authority_invalid',
-      error: 'causal_permission_authority_invalid',
+      error: 'Happier can’t tell whose request this turn answers, so it didn’t run this. Ask the person to send a message, then try again.',
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
     });
 

@@ -26,7 +26,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { accountSettingsParse, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { accountSettingsParse, SessionMetadataTuplePatchV1Schema, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { applySessionCrewRowEditV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { SessionSetupBodyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
@@ -52,17 +52,30 @@ const call = async (tools: Client, actionId: string, input: unknown) => {
   return { isError: reply.isError === true, text: content.text };
 };
 
+type HomeRoutes = NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['registerHomeRoutes']>;
 /** Home's own answers about the one computer and Session. */
-const registerHomeRoutes: NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['registerHomeRoutes']> = home => {
+const homeRoutes = (keepsWhatTheSessionWrites: boolean): HomeRoutes => home => {
   const machine = { active: true, activeAt: Date.now(), revokedAt: null, replacedByMachineId: null, ...MachinePublishedRowV1Schema.parse({ id: 'admitted-machine', installationId: 'admitted-installation', metadata: null, metadataVersion: 0,
     daemonState: null, daemonStateVersion: 0, storageMode: 'plain', kind: 'persistent',
     keyBasis: { dataEncryptionKey: null, metadataVersion: 0, daemonStateVersion: 0 },
     access: { custodian: { accountId: 'alice', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } }) };
   home.get('/v1/machines/admitted-machine', async () => ({ machine }));
   home.post('/v1/machines/read-batch', async () => ({ results: [{ machineId: machine.id, status: 'found', machine }] }));
-  home.get('/v2/sessions/admitted-session', async () => ({ session: createSessionRecordFixture({ id: 'admitted-session', encryptionMode: 'plain',
-    active: true, share: null, metadata: JSON.stringify(createTestMetadata({ machineId: 'admitted-machine' })) }) }));
+  let row = { ...createSessionRecordFixture({ id: 'admitted-session', encryptionMode: 'plain',
+    active: true, share: null, metadata: JSON.stringify(createTestMetadata({ machineId: 'admitted-machine' })) }) };
+  home.get('/v2/sessions/admitted-session', async () => ({ session: row }));
+  if (!keepsWhatTheSessionWrites) return;
+  // The Session keeps the questions its Runs ask.
+  home.patch('/v2/sessions/admitted-session', async request => {
+    const patch = SessionMetadataTuplePatchV1Schema.parse(request.body);
+    if (patch.mode === 'shared_editor') throw new Error('Expected the owner to write');
+    const target = patch.mode === 'owner_migration' ? patch.target : patch;
+    row = { ...row, metadataLayoutVersion: 1, metadata: target.sharedMetadata.ciphertext, metadataVersion: row.metadataVersion + 1,
+      ownerMetadata: target.ownerMetadata, agentState: target.agentState.ciphertext, agentStateVersion: row.agentStateVersion + 1 };
+    return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } };
+  });
 };
+const registerHomeRoutes = homeRoutes(false);
 
 /** A person's own Role that may delegate but not change the workspace. */
 const readRoleSources = createRoleSourceReader({ readPluginRoles: () => [{ pluginId: 'test.roles', localId: 'careful', role: { name: 'Careful',
@@ -78,7 +91,8 @@ const accountTools: NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['to
 } };
 
 /** The tools of the Session's own Agent, in a turn the named Account asked for. */
-const openSessionAgent = async ({ session, directory, credentials, agentIdentity }: Fixture, accountId: string, turnId = 'turn-1') => {
+const openSessionAgent = async ({ session, directory, credentials, agentIdentity }: Fixture, accountId: string, turnId = 'turn-1',
+  permissionMode: 'default' | 'yolo' = 'yolo') => {
   const persona = { serverId: session.getServerBinding().serverId, sessionId: session.sessionId };
   // The Session's own turn: the Home's receipt names who sent the message, and the native host admits it.
   const turn = createNativeAgentSessionOperations({
@@ -102,7 +116,7 @@ const openSessionAgent = async ({ session, directory, credentials, agentIdentity
   const tools = createHappierMcpServer(applyRunnerMcpSessionContext(session, {
     getSessionRoleContext: () => roles, readRoleSources,
     getBackendTarget: () => ({ kind: 'agent', identity: agentIdentity }),
-    getPermissionMode: () => 'yolo',
+    getPermissionMode: () => permissionMode,
     getActiveTurnAdmissionWitness: () => turn.readActiveTurnAdmissionWitness?.() ?? null,
     getActiveTurnPermissionWitness: () => turn.readActiveTurnAdmissionWitness?.() ?? null,
   }), { authorityScope: 'account', credentials, sessionCredentials: credentials });
@@ -114,9 +128,9 @@ const openSessionAgent = async ({ session, directory, credentials, agentIdentity
 };
 
 /** Every Run's Agent does this with the tools it was given, then finishes. */
-const serveRunAgents = (fixture: Fixture, work: (tools: Client, opened: AgentSessionOpenRequest) => Promise<void>) => {
+const serveRunAgents = (fixture: Fixture, work: (tools: Client, opened: AgentSessionOpenRequest, context: AgentSessionRuntimeContext) => Promise<void>) => {
   const failures: unknown[] = [];
-  fixture.nativeOpen.mockImplementation(async opened => {
+  fixture.nativeOpen.mockImplementation(async (opened, context) => {
     let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
     let sequence = 0;
     const emit = (event: Record<string, unknown>) => listener?.({ ...event, sessionId: opened.sessionId, sequence: ++sequence,
@@ -133,7 +147,7 @@ const serveRunAgents = (fixture: Fixture, work: (tools: Client, opened: AgentSes
           if (!bridge || !('command' in bridge)) throw new Error(`Missing Run tools: ${JSON.stringify(opened.mcpServers)}`);
           const tools = await connectSessionMcpClient({ ...await readSessionMcpContextFromEnvironment(bridge.env ?? {}),
             bearerToken: bridge.env?.[SESSION_MCP_BEARER_ENV] });
-          try { await work(tools.client, opened); }
+          try { await work(tools.client, opened, context); }
           finally { await tools.close(); }
         })().catch(error => { failures.push(error); }).finally(() => {
           emit({ kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify({ summary: 'Done.', deliverables: [] }) });
@@ -394,6 +408,62 @@ it('a Run\'s later turns act for the person each one came from, on every road th
     await vi.waitFor(() => { expect([failures, turns]).toEqual([[], ['owner', 'guest']]); }, { timeout: 60_000 });
   } });
 }, 240_000);
+
+it('a Run that goes on asks before a command, as its first turn did, and never may more than who goes on with it', async () => {
+  await withAdmittedSessionRun({ resume: true, tools: accountTools, parentPermissionMode: 'yolo', parentMetadata: { machineId: 'admitted-machine' },
+    registerHomeRoutes: homeRoutes(true), async run(fixture) {
+    const outcomes: string[] = [];
+    const pendingQuestion = () => Object.entries(fixture.session.getAgentStateSnapshot()?.requests ?? {})[0];
+    // Every turn's Agent wants to run one command. A question is answered with "Allow once" by the person whose turn it is.
+    const failures = serveRunAgents(fixture, async (_tools, _opened, context) => {
+      const answer = context.services.interactions.requestApproval({ kind: 'approval', title: 'Run a command',
+        subject: { kind: 'tool', name: 'Bash', toolCallId: `command-${outcomes.length}`, input: { command: 'touch notes.md' } } });
+      const question = await Promise.race([answer.then(() => undefined), vi.waitUntil(pendingQuestion, { timeout: 20_000 })]);
+      if (question) await expect(fixture.rpc.handleRequest({ method: 'admitted-session:session.permission.respond',
+        params: { id: question[0], turnId: question[1].turnId, approved: true, decision: 'approved' }, callerAuthority: 'present_user',
+        authorization: { kind: 'session.permission.respond', sessionId: 'admitted-session', actor: { kind: 'accountUser', accountId: person,
+          relationship: person === 'alice' ? 'owner' : 'sharedApprover' } } }).then(reply => reply?.errorCode)).resolves.toBeUndefined();
+      const result = await answer;
+      outcomes.push([...question ? ['asked'] : [], result.status, ...'reasonCode' in result && result.reasonCode ? [result.reasonCode] : []].join(', '));
+    });
+    let turns = 0;
+    let person: 'guest' | 'alice' = 'alice';
+    const askIn = async (accountId: 'guest' | 'alice', permissionMode: 'default' | 'yolo', actionId: string, input: object) => {
+      person = accountId;
+      const agent = await openSessionAgent(fixture, accountId, `command-turn-${++turns}`, permissionMode);
+      try {
+        const reply = await call(agent.client, actionId, input);
+        expect(reply, reply.text).toMatchObject({ isError: false });
+        const { runId } = { ...input, ...JSON.parse(reply.text) } as { runId: string };
+        await vi.waitFor(() => { expect([failures, outcomes]).toEqual([[], expect.objectContaining({ length: turns })]); }, { timeout: 60_000 });
+        await vi.waitFor(async () => { expect(await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId },
+          { signal: new AbortController().signal, callerAuthority: 'present_user' })).toMatchObject({
+          run: { lifecycle: { state: 'recoverable_with_input' } } }); }, { timeout: 60_000, interval: 500 });
+        return { runId, outcome: outcomes.at(-1) };
+      } finally { await agent.close(); }
+    };
+    const start = (permissionMode: string) => ({ intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+      instructions: 'Keep notes.', permissionMode, retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', childSelection: 'agentDefault' });
+    const goOn = (accountId: 'guest' | 'alice', permissionMode: 'default' | 'yolo', runId: string) => askIn(accountId, permissionMode,
+      'execution.run.send', { runId, message: 'Go on.', resume: true, localInputId: `input-${turns}` });
+
+    const asking = await askIn('alice', 'yolo', 'execution.run.start', start('default'));
+    expect(asking.outcome).toBe('asked, approved');
+    expect.soft((await goOn('alice', 'yolo', asking.runId)).outcome, 'the owner goes on').toBe('asked, approved');
+    expect.soft((await goOn('guest', 'yolo', asking.runId)).outcome, 'a guest goes on').toBe('asked, approved');
+
+    // A Run that needn't ask still asks for somebody whose own Session mode does, also in the turns it later starts itself.
+    const free = await askIn('alice', 'yolo', 'execution.run.start', start('yolo'));
+    expect(free.outcome).toBe('approved');
+    expect.soft((await goOn('guest', 'default', free.runId)).outcome, 'a guest who has to be asked').toBe('asked, approved');
+    expect.soft((await readRetainedExecutionRunRecord(free.runId))?.state.launch?.workPermissionAuthority, 'its own later turns')
+      .toMatchObject({ admittedPermissionCeiling: 'default' });
+
+    const reading = await askIn('alice', 'yolo', 'execution.run.start', start('read_only'));
+    expect(reading.outcome).toMatch(/^declined/);
+    expect.soft((await goOn('alice', 'yolo', reading.runId)).outcome, 'a read-only Run stays one').toBe(reading.outcome);
+  } });
+}, 400_000);
 
 it.each([
   { sender: 'a guest', accountId: 'guest', refused: true },

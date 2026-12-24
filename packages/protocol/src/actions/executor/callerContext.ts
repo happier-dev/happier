@@ -6,6 +6,7 @@ import { normalizeId } from './inputReading.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '../invocationAuthority.js';
 import type { ActionExecuteFailure } from './types.js';
+import { REQUESTER_UNKNOWN_MESSAGE_V1 } from '../actionRefusalDiagnostic.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode, resolveNearestPermissionModeAtOrBelow, type PermissionEscalationDecision } from '../permissionPrivilege.js';
 import { SessionInputCausalPermissionAuthorityV1Schema, SessionInputSourceSessionV1Schema, type SessionInputCausalPermissionAuthorityV1 } from '../../sessions/messages/sessionInputAdmission.js';
@@ -102,7 +103,7 @@ export function causalPermissionAuthorityFailure(): ActionExecuteFailure {
   return {
     ok: false,
     errorCode: 'causal_permission_authority_invalid',
-    error: 'causal_permission_authority_invalid',
+    error: REQUESTER_UNKNOWN_MESSAGE_V1,
   };
 }
 
@@ -359,7 +360,13 @@ export function bindAgentExistingExecutionRunAuthority(
   | { ok: true; opts: ExecutionRunCallOptions | undefined }
   | { ok: false; error: ActionExecuteFailure }
 > {
-  if (!isAgentCaller(ctx) && ctx.actionCaller?.kind !== 'workflowRun') return { ok: true, opts };
+  if (!isAgentCaller(ctx) && ctx.actionCaller?.kind !== 'workflowRun') {
+    // The Session's host receives an Agent's request already admitted: its ceiling goes on with it.
+    if (!ctx.causalPermissionAuthority) return { ok: true, opts };
+    const authority = SessionInputCausalPermissionAuthorityV1Schema.safeParse(ctx.causalPermissionAuthority);
+    return authority.success ? { ok: true, opts: { ...opts, causalPermissionAuthority: authority.data } }
+      : { ok: false, error: causalPermissionAuthorityFailure() };
+  }
   if (
     ctx.actionCaller?.kind !== 'workflowRun'
     && !Object.prototype.hasOwnProperty.call(ctx, 'causalPermissionAuthority')

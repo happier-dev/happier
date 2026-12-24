@@ -3,9 +3,10 @@ import { resolve } from 'node:path';
 import {
   AgentRuntimeJsonValueSchema,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import type {
-  InteractionTransientApprovalAuthorRequestV1,
-  InteractionTransientApprovalResultV1,
+import {
+  describeToolPermissionRefusalV1,
+  type InteractionTransientApprovalAuthorRequestV1,
+  type InteractionTransientApprovalResultV1,
 } from '@happier-dev/plugin-sdk/interactions';
 
 import type { OpenCodeServerDialect } from './dialect.js';
@@ -215,5 +216,7 @@ export function mapOpenCodeApprovalResultToReply(
 export function readOpenCodeApprovalReplyMessage(
   result: InteractionTransientApprovalResultV1,
 ): string | null {
-  return result.status === 'declined' ? result.reasonCode ?? 'This request was refused.' : null;
+  if (result.status !== 'declined') return null;
+  if (!result.reasonCode) return 'This request was refused.';
+  return describeToolPermissionRefusalV1(result.reasonCode) ?? result.reasonCode;
 }

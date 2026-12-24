@@ -18,9 +18,16 @@ export function createActionRefusalDetailsV1<C extends 'target_unavailable' | 'n
 }
 
 /** A reason the person in the chat can do something about gets a sentence the Agent can pass on. */
+export const REQUESTER_UNKNOWN_MESSAGE_V1
+  = 'Happier can\u2019t tell whose request this turn answers, so it didn\u2019t run this. Ask the person to send a message, then try again.';
 const REFUSAL_SENTENCES: Partial<Record<ActionRefusalReasonV1, string>> = {
-  turn_witness_absent: 'Happier can\u2019t tell whose request this turn answers, so it didn\u2019t run this. Ask the person to send a message, then try again.',
+  turn_witness_absent: REQUESTER_UNKNOWN_MESSAGE_V1,
 };
+
+/** What the Agent hears when the host refuses a tool by itself. Other codes stay as they are. */
+export function describeToolPermissionRefusalV1(reasonCode: string): string | undefined {
+  return reasonCode === 'causal_permission_authority_invalid' ? REQUESTER_UNKNOWN_MESSAGE_V1 : undefined;
+}
 
 export function actionTargetUnavailable(reason: ActionRefusalReasonV1) {
   return { ok: false, errorCode: 'target_unavailable', error: REFUSAL_SENTENCES[reason] ?? 'target_unavailable',

@@ -35,8 +35,12 @@ export function readExecutionRunWorkAuthority(
   const work = admitted ?? { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: executionRunPermissionIntentV1(run.permissionMode) };
   if (!senderLimits) return work;
   // The first mode a sender may choose can be wider than the input itself; the lower one counts.
-  const chosen = resolveEffectivePermissionMode({ admittedPermissionCeiling: work.admittedPermissionCeiling,
-    currentMode: resolveEffectiveApiTokenPermissionModeV1(senderLimits, work.admittedPermissionCeiling) });
+  return narrowWorkAuthority(work, resolveEffectiveApiTokenPermissionModeV1(senderLimits, work.admittedPermissionCeiling));
+}
+
+/** What work was admitted for, held to a narrower mode: the lower of the two. */
+export function narrowWorkAuthority(work: SessionInputCausalPermissionAuthorityV1, mode: string): SessionInputCausalPermissionAuthorityV1 {
+  const chosen = resolveEffectivePermissionMode({ admittedPermissionCeiling: work.admittedPermissionCeiling, currentMode: mode });
   return withWorkSource({ ...work, admittedPermissionCeiling: chosen.ok && parseAgentPermissionIntentV1Alias(chosen.effectiveMode) || 'read-only' },
     work.sourceAuthority);
 }

@@ -1,3 +1,4 @@
+export { describeToolPermissionRefusalV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 export { createMcpCatalogPermissionChoiceV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { PluginActionInputById, PluginInvocableActionId } from './actions/service.js';
 import type { SessionPermissionChoicesProducerV1, SessionPermissionDecisionRequestV1 } from '@happier-dev/agents';

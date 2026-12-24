@@ -1,4 +1,5 @@
 import type { AgentSessionModesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import { describeToolPermissionRefusalV1 } from '@happier-dev/plugin-sdk/interactions';
 import {
     NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
     type SessionPermissionDecisionResult as SessionPermissionDecisionResultV1,
@@ -110,7 +111,7 @@ export function resolveClaudePermissionResult(
     return {
         behavior: 'deny',
         message: result.reasonCode
-            ? `Permission denied (${result.reasonCode})`
+            ? describeToolPermissionRefusalV1(result.reasonCode) ?? `Permission denied (${result.reasonCode})`
             : result.nativeChoice?.feedback || result.rationale || 'Permission denied',
         ...(result.decision === 'abort' ? { interrupt: true } : {}),
     };

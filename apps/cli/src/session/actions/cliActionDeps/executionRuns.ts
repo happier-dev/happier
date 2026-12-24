@@ -239,9 +239,13 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const context = opts?.runtimeAccountContext;
     const actionRequestAttributionV1 = context?.actionRequestAttributionV1;
     if (!actionRequestAttributionV1) return { ok: true as const, localActionContext: undefined };
-    const localActionContext: LocalSessionRpcActionContext = { actionRequestAttributionV1,
+    // This turn is already decided here, like a Start.
+    const localActionContext: LocalSessionRpcActionContext = { actionRequestAttributionV1, bypassApprovals: true,
       ...(opts?.authority ? { authority: opts.authority } : {}),
-      ...(opts?.actionRequestId ? { actionRequestId: opts.actionRequestId } : {}) };
+      ...(opts?.actionRequestId ? { actionRequestId: opts.actionRequestId } : {}),
+      // What this turn was admitted for goes along, never what the Run's first turn was.
+      ...(opts?.causalPermissionAuthority !== undefined ? { causalPermissionAuthority: opts.causalPermissionAuthority } : {}),
+      ...(opts?.effectiveCallerPermissionMode !== undefined ? { callerPermissionMode: opts.effectiveCallerPermissionMode } : {}) };
     if (await canUseLocalRuntimeAccount(context, readAccountIdFromToken(params.token), params.serverId)
       && resolveLocalSessionRpcRoute({ sessionId, method, token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext })) {
       return { ok: true as const, localActionContext };
