@@ -1,10 +1,12 @@
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Metadata, PermissionMode } from '@/api/types';
 import { resolveAgentCompositionPromptText } from '@/agent/prompting/coding/resolveEffectiveCodingPrompt';
@@ -22,6 +24,7 @@ import {
   type AgentCompositionResolution,
   type AgentCompositionToolSelection,
 } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { bundlePluginDaemonRuntime } from '@/plugins/authoring/bundleDaemonRuntime';
 import { evaluatePluginAuthorSource } from '@/plugins/authoring/sourceModule';
 import {
@@ -368,6 +371,12 @@ async function linkCanonicalPublicRuntimePackages(projectRoot: string): Promise<
     join(sdkRoot, 'node_modules'),
     process.platform === 'win32' ? 'junction' : 'dir',
   );
+  // The workspace installs zod above the SDK, out of reach of the copied source.
+  await symlink(
+    dirname(createRequire(join(canonicalPluginSdkRoot, 'package.json')).resolve('zod/package.json')),
+    join(projectRoot, 'node_modules', 'zod'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
 }
 
 async function createTrustedLocalLinkInstall(params: Readonly<{
@@ -438,8 +447,12 @@ async function createPublicAuthoringRuntimeRegistry(): Promise<Readonly<{
       happyHomeDir,
       generation: 1,
     });
+    // A plugin starts when one of its contributions is first asked for.
+    const activation = await runtimeRegistry.activateContributionsOnDemand([
+      { pluginId: COMPANION_PLUGIN_ID, family: 'actions', localId: 'review-summary' },
+    ]);
     const occurrenceId = runtimeRegistry.readPluginOccurrenceId?.(COMPANION_PLUGIN_ID);
-    if (!occurrenceId) throw new Error('missing_companion_plugin_occurrence');
+    if (!occurrenceId) throw new Error(`missing_companion_plugin_occurrence: ${JSON.stringify(activation)}`);
     return Object.freeze({
       runtimeRegistry,
       immutableGenerationId: fixture.immutableGenerationId,
@@ -609,6 +622,15 @@ async function runComposedTurn(params: Readonly<{
 }
 
 describe('startHappyServer Agent composition turn', () => {
+  beforeEach(() => {
+    // The Home names no Account choice, so each installed plugin keeps its own enabled state.
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const response = absentAccountPluginAvailabilityHttpResponse(url, body);
+      if (!response) throw new Error(`Unexpected Home request: ${url}`);
+      return response;
+    });
+  });
+
   it('lists and executes a contributed tool from the exact scoped registry without daemon control', async () => {
     const runtime = await createPublicAuthoringRuntimeRegistry();
     try {

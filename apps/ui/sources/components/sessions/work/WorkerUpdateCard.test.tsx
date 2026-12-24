@@ -90,7 +90,7 @@ describe('WorkerUpdateCard deliverable readers', () => {
         readerBoundaries.fetch.mockImplementation(async (url: unknown) => {
             const target = new URL(String(url));
             if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return json({});
-            if (target.pathname === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+            if (target.pathname === '/v1/features' || target.pathname === '/v1/features/authenticated') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
                 v: 1,
                 minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,

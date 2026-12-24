@@ -1,12 +1,14 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeEvent, ParsedPluginManifestV2 } from '@happier-dev/protocol';
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { PluginManifestV2Schema, PluginSettingsContributionV2Schema } from '@happier-dev/protocol';
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -62,6 +64,15 @@ vi.mock('@/api/accountProfile', async original => ({
 }));
 
 describe('captured Claude SDK local Activity through the public host', () => {
+    beforeEach(() => {
+        // The Home names no Account choice, so each installed plugin keeps its own enabled state.
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            const response = absentAccountPluginAvailabilityHttpResponse(url, body);
+            if (!response) throw new Error(`Unexpected Home request: ${url}`);
+            return response;
+        });
+    });
+
     let createClaudeAgentRuntime: AgentRuntimeFactory;
     let manifest: ParsedPluginManifestV2;
     beforeAll(async () => {
@@ -167,10 +178,10 @@ fs.appendFileSync(${JSON.stringify(nativeRecord)},JSON.stringify({pid:process.pi
                 });
                 const registry = registryLease.registry;
                 releaseRegistry = registryLease.release;
-                await registry.activateContributionsOnDemand([{ pluginId, family: 'agents', localId: 'claude' }]);
+                const activation = await registry.activateContributionsOnDemand([{ pluginId, family: 'agents', localId: 'claude' }]);
                 const lease = registry.agentRuntimesByAgentId.get('claude');
                 const agent = registry.contributes.agentDefinitionsById.get('claude');
-                if (!lease?.hasPrimaryRuntime || !agent) throw new Error('The daemon-applied Claude runtime did not activate');
+                if (!lease?.hasPrimaryRuntime || !agent) throw new Error(`The daemon-applied Claude runtime did not activate: ${JSON.stringify({ activation, declared: Boolean(agent), runtimes: [...registry.agentRuntimesByAgentId.keys()] })}`);
                 const backend = { ...createExternalContributionFixtures('claude').backend, pluginId, provenance: 'first_party' as const, source: { kind: 'bundled' as const } };
                 const runtime = await createClaudeAgentRuntime({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: 'claude' }, signal: generation.signal });
                 const seed = { plugin: { id: pluginId, version: '0.0.0' }, contribution: { id: 'claude', qualifiedId: `${pluginId}/agents/claude` }, occurrenceId: lease.occurrenceId, correlationId: 'local-activity', surface: 'agent' as const, signal: generation.signal, isOccurrenceCurrent: lease.isCurrent };

@@ -177,6 +177,7 @@ vi.mock('@/ui/logger', () => ({
     infoFile: vi.fn(),
     warn: vi.fn(),
     warnLocalFile: vi.fn(),
+    error: vi.fn(),
   },
 }));
 

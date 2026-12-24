@@ -197,6 +197,7 @@ vi.mock('@/ui/logger', () => ({
     info: vi.fn(),
     infoFile: vi.fn(),
     warn: loggerWarn,
+    error: loggerDebug,
     flushSync: vi.fn(),
     logFilePath: '/tmp/happier-daemon.log',
   },
@@ -416,7 +417,8 @@ vi.mock('@/session/runtime/catalogHooks', () => ({
   getVendorResumeSupport: vi.fn(async () => () => true),
 }));
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/persistence')>(),
   writeDaemonState: vi.fn(),
   writeDaemonStateForLockOwner: vi.fn(() => true),
   clearDaemonStateForLockOwner: vi.fn(() => true),
@@ -547,11 +549,13 @@ vi.mock('./startup/ensureSessionDirectory', () => ({
   ensureSessionDirectory: vi.fn(async () => ({ ok: true, directoryCreated: false })),
 }));
 
-vi.mock('@/daemon/ownership/evaluateCurrentDaemonOwner', () => ({
+vi.mock('@/daemon/ownership/evaluateCurrentDaemonOwner', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/daemon/ownership/evaluateCurrentDaemonOwner')>(),
   evaluateCurrentDaemonOwner: vi.fn(async () => ({ kind: 'none' })),
 }));
 
-vi.mock('@/daemon/ownership/daemonServiceInventory', () => ({
+vi.mock('@/daemon/ownership/daemonServiceInventory', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/daemon/ownership/daemonServiceInventory')>(),
   evaluateDaemonStartupServiceConflict: vi.fn(async () => ({ kind: 'ok' })),
   renderDaemonInstalledServiceConflict: vi.fn(() => ({ title: 'service-conflict', lines: [] })),
 }));
@@ -585,7 +589,8 @@ vi.mock('./shutdownPolicy', () => ({
   getDaemonShutdownWatchdogTimeoutMs: vi.fn(() => 10_000),
 }));
 
-vi.mock('@/session/transport/http/sessionsHttp', () => ({
+vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
   fetchSessionsPage: vi.fn(async () => ({
     sessions: [],
     nextCursor: null,
@@ -601,14 +606,16 @@ vi.mock('@/session/transport/http/sessionsHttp', () => ({
   ),
 }));
 
-vi.mock('./sessionAttachFile', () => ({
+vi.mock('./sessionAttachFile', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./sessionAttachFile')>(),
   createSessionAttachFile: vi.fn(async () => ({
     filePath: '/tmp/attach.json',
     cleanup: vi.fn(async () => {}),
   })),
 }));
 
-vi.mock('./machine/metadata', () => ({
+vi.mock('./machine/metadata', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./machine/metadata')>(),
   getPreferredHostName: vi.fn(async () => 'host.local'),
   initialMachineMetadata: {},
 }));

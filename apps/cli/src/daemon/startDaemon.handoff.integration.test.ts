@@ -444,6 +444,7 @@ vi.mock('@/ui/logger', () => ({
                 ? { name: error.name, message: error.message, stack: error.stack, code: (error as { code?: unknown }).code }
                 : error,
         ),
+        error: loggerDebug,
         flushSync: vi.fn(),
         logFilePath: '/tmp/happier-daemon.log',
     },
@@ -498,8 +499,12 @@ vi.mock('@/settings/accountSettings/activeAccountSettingsSnapshot', async (impor
     )),
 }));
 
-vi.mock('@/configuration', () => ({
+vi.mock('@/configuration', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/configuration')>();
+    return {
+    ...actual,
     configuration: {
+        ...actual.configuration,
         privateKeyFile: '/tmp/key',
         happyHomeDir: '/tmp/home',
         activeServerId: 'default',
@@ -514,7 +519,8 @@ vi.mock('@/configuration', () => ({
         daemonSpawnExistingSessionWaitForExitMs: 5_000,
         daemonSpawnExistingSessionWaitForExitPollIntervalMs: 50,
     },
-}));
+    };
+});
 
 
 vi.mock('@/ui/doctor', () => ({
@@ -574,7 +580,8 @@ vi.mock('./controlServer', () => ({
     }),
 }));
 
-vi.mock('./sessions/reattachFromMarkers', () => ({
+vi.mock('./sessions/reattachFromMarkers', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./sessions/reattachFromMarkers')>(),
     reattachTrackedSessionsFromMarkers: vi.fn(async () => ({
         orphanedDeadDaemonSessions: [],
         connectedServiceRestartIntents: [],
@@ -594,7 +601,8 @@ vi.mock('./sessions/visibleConsoleSpawnWaiter', () => ({
     waitForVisibleConsoleSessionWebhook: vi.fn(async () => null),
 }));
 
-vi.mock('./sessions/stopSession', () => ({
+vi.mock('./sessions/stopSession', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./sessions/stopSession')>(),
     createStopSession: vi.fn(() => vi.fn(async () => ({ status: 'stopped' as const }))),
 }));
 
@@ -612,7 +620,8 @@ vi.mock('@/integrations/tmux', () => ({
     isTmuxAvailable: vi.fn(() => false),
 }));
 
-vi.mock('@/terminal/runtime/terminalConfig', () => ({
+vi.mock('@/terminal/runtime/terminalConfig', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/terminal/runtime/terminalConfig')>(),
     resolveTerminalRequestFromSpawnOptions: vi.fn(() => ({ requested: null })),
 }));
 
@@ -620,7 +629,8 @@ vi.mock('@/terminal/runtime/envVarSanitization', () => ({
     validateEnvVarRecordStrict: vi.fn(() => ({ ok: true, env: {} })),
 }));
 
-vi.mock('./machine/metadata', () => ({
+vi.mock('./machine/metadata', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./machine/metadata')>(),
     getPreferredHostName: vi.fn(async () => 'host.local'),
     initialMachineMetadata: {},
 }));
@@ -667,16 +677,19 @@ vi.mock('./startup/ensureSessionDirectory', () => ({
     ensureSessionDirectory: vi.fn(async () => ({ ok: true, directoryCreated: false })),
 }));
 
-vi.mock('@/daemon/ownership/evaluateCurrentDaemonOwner', () => ({
+vi.mock('@/daemon/ownership/evaluateCurrentDaemonOwner', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/daemon/ownership/evaluateCurrentDaemonOwner')>(),
     evaluateCurrentDaemonOwner: vi.fn(async () => ({ kind: 'none' })),
 }));
 
-vi.mock('@/daemon/ownership/resolveDaemonTakeoverDecision', () => ({
+vi.mock('@/daemon/ownership/resolveDaemonTakeoverDecision', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/daemon/ownership/resolveDaemonTakeoverDecision')>(),
     buildDaemonTakeoverNotice: vi.fn(() => ({ title: 'takeover', lines: [] })),
     resolveDaemonTakeoverDecision: vi.fn(() => ({ kind: 'ok' })),
 }));
 
-vi.mock('@/daemon/ownership/daemonServiceInventory', () => ({
+vi.mock('@/daemon/ownership/daemonServiceInventory', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/daemon/ownership/daemonServiceInventory')>(),
     evaluateDaemonStartupServiceConflict: vi.fn(async () => ({ kind: 'ok' })),
     renderDaemonInstalledServiceConflict: vi.fn(() => ({ title: 'service-conflict', lines: [] })),
 }));

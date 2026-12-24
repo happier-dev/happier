@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -1443,7 +1444,7 @@ describe('WorkflowRunContent', () => {
           role: {
             roleId: 'reviewer',
             name: 'Frozen reviewer',
-            instructions: 'Review',
+            instructions: roleInstructionsFromTextV1('Review'),
             runsAs: { kind: 'session' },
             workspaceWrites: 'deny',
             secondOpinion: 'off',

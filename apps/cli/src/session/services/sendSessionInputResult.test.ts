@@ -149,8 +149,11 @@ describe('waitForSessionInputResult', () => {
       // would authoritatively mean that this input has not begun a turn yet.
       if (url.endsWith('/turns')) return { status: 404, data: { error: 'Not found' } };
       if (url.includes('/messages?')) {
-        if (new URL(url).searchParams.get('scope') !== 'main') return { status: 400, data: {} };
-        return { status: 200, data: { hasMore: false, messages: rows() } };
+        const query = new URL(url).searchParams;
+        if (query.get('scope') !== 'main') return { status: 400, data: {} };
+        const messageId = query.get('messageId');
+        return { status: 200, data: { hasMore: false,
+          messages: messageId === null ? rows() : rows().filter(row => row.id === messageId) } };
       }
       throw new Error(`Unexpected result HTTP read: ${url}`);
     });
