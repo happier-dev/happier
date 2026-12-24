@@ -2081,7 +2081,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                 {displayMode === 'file' && isEditorSelected ? codeIntelligence.aiFooter : null}
                 {displayMode === 'file' && isEditorSelected && editorState.comparison ? (
                     // Compare covers the editor without unmounting it, so the engine keeps its buffer, caret and undo.
-                    <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
+                    <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: theme.colors.surface.base }}>
                         <FileEditorCompareBody comparison={editorState.comparison} agentName={editorAttribution.agentName}
                             filePath={filePath} showLineNumbers={showLineNumbers}
                             onUsePlaceMine={editorState.usePlaceMine} onUsePlaceTheirs={editorState.usePlaceTheirs}

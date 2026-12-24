@@ -719,7 +719,10 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
             ) : null}
         </>
     );
-    const columns = Platform.OS === 'web' ? columnsContent : (
+    // A page that wraps the columns puts them in a box of its own, which stacks its children: they bring their row.
+    const columns = Platform.OS === 'web' ? props.wrapContent ? (
+        <View style={[styles.root, mirrored ? { flexDirection: 'row-reverse' } : null]}>{columnsContent}</View>
+    ) : columnsContent : (
         <Animated.View style={[styles.root, mirrored ? { flexDirection: 'row-reverse' } : null, { opacity: nativeSheetOpacity }]}>
             {columnsContent}
         </Animated.View>
