@@ -168,7 +168,7 @@ export function WorkflowRunSteps(props: Readonly<{
     const workflowPath = props.workflowPath ?? EMPTY_WORKFLOW_PATH;
     const scopeKey = resolveWorkflowFlowScopedNodeId('$root', workflowPath);
     const sourceKey = props.sourceKey ?? '$root';
-    const presentEngine = useRoleEnginePresentation(props.serverId);
+    const presentEngine = useRoleEnginePresentation(props.serverId, { namesDefault: false });
     const draft = React.useMemo(() => buildWorkflowEditorDraftFromDefinition({
         draftId: `run:${props.runId}:${scopeKey}`, name: '', definition: props.definition,
     }), [props.definition, props.runId, scopeKey]);

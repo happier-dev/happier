@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
-import { resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { resolveRoleRunsAsKindV1, sessionSelectionToRoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { describeRoleRunsAs } from '@/components/roles/catalog/rolePresentation';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -91,11 +91,15 @@ export function WorkflowRunRoles(props: Readonly<{
 
 /** Repeat reads only frozen role facts, never today's mutable Settings or role catalog. */
 export function WorkflowAcceptedRunRoles(props: Readonly<{ leaves: readonly WorkflowMaterializedLeafV1[] }>) {
-    const presentEngine = useRoleEnginePresentation();
-    const roles = [...new Map(props.leaves.flatMap((leaf) => leaf.role
-        ? [[JSON.stringify([leaf.sourceKey, leaf.role.roleId]), leaf.role] as const] : [])).entries()];
-    return <View>{roles.map(([key, role]) => <FieldItem key={key} label={roleDisplayName(role)}>
-        <Text style={styles.primary}>{presentEngine(role.engine).label ?? t('roles.rail.defaultEngine')}</Text>
+    const presentEngine = useRoleEnginePresentation(undefined, { namesDefault: false });
+    const roles = [...new Map(props.leaves.flatMap((leaf) => {
+        if (!leaf.role) return [];
+        // The step's own selection is what ran; a rerun with another Agent keeps the role as it was.
+        const engine = sessionSelectionToRoleEngineV1({ ...leaf.selection, agentTarget: leaf.selection.agentTarget ?? undefined }) ?? leaf.role.engine;
+        return [[JSON.stringify([leaf.sourceKey, leaf.role.roleId, engine]), { role: leaf.role, agent: presentEngine(engine).label }] as const];
+    })).entries()];
+    return <View>{roles.map(([key, { role, agent }]) => <FieldItem key={key} label={roleDisplayName(role)}>
+        {agent ? <Text style={styles.primary}>{agent}</Text> : null}
         <Text style={styles.primary}>{describeRoleRunsAs(role.runsAs.kind)}</Text>
     </FieldItem>)}</View>;
 }

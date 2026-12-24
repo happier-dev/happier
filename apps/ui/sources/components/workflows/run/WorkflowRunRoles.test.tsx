@@ -4,6 +4,8 @@ import { resolveRoleSelectionV1} from '@happier-dev/protocol/prompts/roles/resol
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { type RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { PromptLibraryRowReadResponseV1Schema, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -88,6 +90,25 @@ describe('workflow run role controls', () => {
         expect(home.requestsFor('/v1/artifacts')).toEqual([]);
         expect(home.requestsFor(ROLE_OVERRIDES_PATH)).toEqual([]);
         expect(screen.findByTestId('run-role-portable_builder-engine')).toBeNull();
+    });
+
+    it('names the Agent the Run froze, never the one a new Session would start with today', async () => {
+        const accepted = resolveRoleSelectionV1({ roleId: 'portable_builder', workflowRoles: definition.roles });
+        if (!accepted.ok) throw new Error('invalid_role_fixture');
+        const leaf = { sourceKey: '$root', blockId: 'analyze', kind: 'step' as const, authoredWorkspace: { kind: 'inherit' as const },
+            executionTarget: { kind: 'session' as const }, role: accepted.selection };
+        const ran = await renderScreen(<WorkflowAcceptedRunRoles leaves={[{ ...leaf,
+            selection: { agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex } } }]} />);
+        expect(ran.getTextContent()).toContain('Codex');
+        await ran.unmount();
+        // "Run again with another Agent" keeps the role as it was and changes only the step's own Agent.
+        const rerun = await renderScreen(<WorkflowAcceptedRunRoles leaves={[{ ...leaf,
+            role: { ...accepted.selection, engine: { agentTargetKey: resolveBackendTargetKeyV2({ kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude }) } },
+            selection: { agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex } } }]} />);
+        expect(rerun.getTextContent()).toBe('Accepted builder Codex roles.settings.runsAsSession');
+        await rerun.unmount();
+        const unnamed = await renderScreen(<WorkflowAcceptedRunRoles leaves={[{ ...leaf, selection: {} }]} />);
+        expect(unnamed.getTextContent()).toBe('Accepted builder roles.settings.runsAsSession');
     });
 
     // F-JOURNEY-UI live: "Keep going until done" listed its review role as "Second opinion" while Work, Run and

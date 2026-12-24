@@ -615,7 +615,7 @@ function WorkflowRunPagingAction(props: Readonly<{
 export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactElement {
     const testIDPrefix = props.testIDPrefix ?? 'workflow-run';
     const { theme } = useUnistyles();
-    const presentEngine = useRoleEnginePresentation();
+    const presentEngine = useRoleEnginePresentation(undefined, { namesDefault: false });
     const [technicalOpen, setTechnicalOpen] = React.useState(false);
     const [notifyOpen, setNotifyOpen] = React.useState(false);
     const operationPending = props.pendingControl !== null && props.pendingControl !== undefined;

@@ -119,17 +119,17 @@ export function useRoleEngineCatalog(serverId?: string | null) {
  * What a role or row without an engine runs on: the agent a new session would start with. The composer decides it from
  * the same facts: an Agent with a default account, then the one used last, then one the preferred Machine can run.
  */
-export function useDefaultRoleEngineEntry({ entries, ready, scope }: Pick<ReturnType<typeof useRoleEngineCatalog>, 'entries' | 'ready' | 'scope'>): ResolvedBackendCatalogEntry | null {
+export function useDefaultRoleEngineEntry({ entries, ready, scope, enabled = true }: Pick<ReturnType<typeof useRoleEngineCatalog>, 'entries' | 'ready' | 'scope'> & Readonly<{ enabled?: boolean }>): ResolvedBackendCatalogEntry | null {
     const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection();
     const purposeBindings = useConnectedAccountCatalog('purposes', scope).value;
     const purposeTargets = React.useMemo(() => readPurposeDefaultTargets(entries, purposeBindings), [entries, purposeBindings]);
-    const builtInDefault = purposeTargets.length === 0 && !lastUsedAgent && !lastUsedBackendTarget;
+    const builtInDefault = enabled && purposeTargets.length === 0 && !lastUsedAgent && !lastUsedBackendTarget;
     const { machineId } = usePreferredAuthoringPlacement({ scope, directory: null, ...(builtInDefault ? {} : { machineId: null }) });
     // Asked like any Agent chooser asks: every reader of this Machine shares one inventory read.
     const observedAgents = useMachineAgents({ serverId: scope?.serverId, machineId }).agents;
     return React.useMemo(() => {
         // Without an explicit preference, configured rows may determine the default.
-        if (entries.length === 0 || (!ready && lastUsedBackendTarget == null && purposeTargets.length === 0)) return null;
+        if (!enabled || entries.length === 0 || (!ready && lastUsedBackendTarget == null && purposeTargets.length === 0)) return null;
         const preferred = resolvePreferredBackendTarget({
             availableBackendTargets: purposeTargets.length > 0 ? purposeTargets : entries.map((entry) => entry.backendTarget),
             lastUsedAgent,
@@ -139,22 +139,26 @@ export function useDefaultRoleEngineEntry({ entries, ready, scope }: Pick<Return
             ? resolveRunnableDefaultTarget({ entries, target: preferred, observedAgents }).runnable : null;
         const key = resolveBackendTargetKeyV2(runnable ?? preferred);
         return entries.find((entry) => entry.backendTargetKey === key) ?? null;
-    }, [builtInDefault, entries, lastUsedAgent, lastUsedBackendTarget, observedAgents, purposeTargets, ready]);
+    }, [builtInDefault, enabled, entries, lastUsedAgent, lastUsedBackendTarget, observedAgents, purposeTargets, ready]);
 }
 
-export function useRoleEnginePresentation(serverId?: string | null): (engine: RoleEngineV1 | undefined, iconSize?: number) => RoleEnginePresentation {
+/**
+ * `namesDefault: false` is for work that already ran: it names only a recorded Agent, never the one a new session would
+ * start with today, and asks no machine.
+ */
+export function useRoleEnginePresentation(serverId?: string | null, { namesDefault = true }: Readonly<{ namesDefault?: boolean }> = {}): (engine: RoleEngineV1 | undefined, iconSize?: number) => RoleEnginePresentation {
     const { entries, ready, scope, snapshot } = useRoleEngineCatalog(serverId);
     const settled = ready || (serverId !== undefined && scope === null)
         || snapshot?.catalog.status === 'unavailable' || snapshot?.catalog.status === 'partial';
     const entriesByTargetKey = React.useMemo(() => new Map<string, ResolvedBackendCatalogEntry>(
         entries.map((entry) => [entry.backendTargetKey, entry]),
     ), [entries]);
-    const defaultEntry = useDefaultRoleEngineEntry({ entries, ready, scope });
+    const defaultEntry = useDefaultRoleEngineEntry({ entries, ready, scope, enabled: namesDefault });
 
     return React.useCallback((engine, iconSize = 12) => {
         if (!engine) {
             return {
-                pending: defaultEntry === null && !settled,
+                pending: namesDefault && defaultEntry === null && !settled,
                 label: defaultEntry?.title ?? null,
                 choiceLabel: defaultEntry?.title ?? null,
                 icon: defaultEntry ? (
@@ -178,5 +182,5 @@ export function useRoleEnginePresentation(serverId?: string | null): (engine: Ro
             unavailable: entry === null && settled,
             pending: false,
         };
-    }, [defaultEntry, entriesByTargetKey, settled]);
+    }, [defaultEntry, entriesByTargetKey, namesDefault, settled]);
 }
