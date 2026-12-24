@@ -73,18 +73,30 @@ export function HomeAddressCertificatePanel(props: Readonly<{
     const copy = certificate.phase === 'idle' && certificate.failure
         ? describeHomeCertificateFailure(certificate.failure.code, certificate.locked) : null;
     const notice = copy ? (
-        <View style={styles.notice} testID={`${testID}.failure`}>
-            <Text variant="body" emphasis="semiBold" style={styles.noticeTitle} accessibilityRole="alert" accessibilityLiveRegion="polite">{copy.title}</Text>
-            <Text variant="body" style={styles.secondary}>{copy.body}</Text>
-            {certificate.availability === 'native' && !certificate.locked ? (
-                <TextLinkButton testID={`${testID}.choose-another`} label={t('homesJourneys.certificate.chooseAnother')} onPress={onChoose} />
-            ) : null}
-        </View>
+        <HomeCertificateNotice {...copy} testID={`${testID}.failure`}
+            action={certificate.availability === 'native' && !certificate.locked
+                ? { testID: `${testID}.choose-another`, label: t('homesJourneys.certificate.chooseAnother'), onPress: onChoose } : undefined} />
     ) : null;
     // A chosen certificate on the address step stands alone; a saved one keeps its card above why a change failed.
     if (card && (!notice || !onRemove)) return card;
     if (!card) return notice;
     return <View style={styles.stack}>{card}{notice}</View>;
+}
+
+/** Why a certificate didn't work, with the one way out this device has. */
+export function HomeCertificateNotice({ title, body, action, testID }: Readonly<{
+    title: string;
+    body: string;
+    action?: Readonly<{ testID: string; label: string; onPress: () => void }>;
+    testID: string;
+}>) {
+    return (
+        <View style={styles.notice} testID={testID}>
+            <Text variant="body" emphasis="semiBold" style={styles.noticeTitle} accessibilityRole="alert" accessibilityLiveRegion="polite">{title}</Text>
+            <Text variant="body" style={styles.secondary}>{body}</Text>
+            {action ? <TextLinkButton testID={action.testID} label={action.label} onPress={action.onPress} /> : null}
+        </View>
+    );
 }
 
 function SavedOrChosenCertificateCard(props: Readonly<{

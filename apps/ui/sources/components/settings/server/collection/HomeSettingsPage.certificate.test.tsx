@@ -251,6 +251,37 @@ describe('A saved Home’s certificate on this device', () => {
         const screen = await renderHome();
         await vi.waitFor(() => expect(screen.findByTestId('settings.homes.home.header')).not.toBeNull());
         expect(screen.findByTestId(CARD)).toBeNull();
+        expect(screen.findByTestId(`${CERTIFICATE}.problem`)).toBeNull();
+    });
+
+    it('offers a certificate for the Home in use when its gateway asks for one, and not for another Home', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const { serverId, serverUrl, generation } = getActiveServerSnapshot();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), false);
+        const screen = await renderHome();
+        await vi.waitFor(() => expect(screen.findByTestId('settings.homes.home.header')).not.toBeNull());
+        try {
+            act(() => {
+                storage.getState().setHomeAdmission({ target: { serverId, serverUrl, generation },
+                    verdict: { kind: 'refused', code: 'client_certificate_required', retryable: false } });
+            });
+            await vi.waitFor(() => expect(screen.findByTestId(`${CERTIFICATE}.problem`)).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.requiredTitle'));
+            expect(screen.findByTestId(`${CERTIFICATE}.problem.choose`)).not.toBeNull();
+
+            await home.addHome({ name: 'Other', serverUrl: 'https://other.example.test', accountId: null, active: false });
+            const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
+            const other = listServerProfiles().find(candidate => candidate.name === 'Other');
+            const otherPage = await renderScreen(<AuthProvider initialCredentials={null}>
+                <HomesCollectionProvider><HomeSettingsPage homeId={other?.id ?? ''} /></HomesCollectionProvider>
+            </AuthProvider>);
+            await vi.waitFor(() => expect(otherPage.findByTestId('settings.homes.home.header')).not.toBeNull());
+            expect(otherPage.findByTestId(`${CERTIFICATE}.problem`)).toBeNull();
+        } finally {
+            act(() => { storage.getState().setHomeAdmission(null); });
+        }
     });
 
     it('updates the mounted Home through managed policy, grant renewal and withdrawal', async () => {

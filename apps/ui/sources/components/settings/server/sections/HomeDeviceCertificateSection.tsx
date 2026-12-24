@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
+import { View } from 'react-native';
 import Reanimated, { FadeIn, FadeOut, ReduceMotion } from 'react-native-reanimated';
-import { useUnistyles } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { HomeAddressCertificatePanel } from '@/components/homes/add/HomeAddressCertificate';
+import { HomeAddressCertificatePanel, HomeCertificateNotice } from '@/components/homes/add/HomeAddressCertificate';
+import { useScopedHomeCertificateProblem } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -21,7 +23,8 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
  * This device's certificate for a saved Home (Plan 1, lab "Coming back"): the card the address step uses, for the
  * Home's exact address, with Replace (`homes.clientCertificate.replace`) and Remove
  * (`homes.clientCertificate.remove`) through the saved certificate control.
- * Nothing shows on a device that cannot hold one, or for a Home it keeps none for.
+ * While the Home's gateway turns this device away, it says why and offers to choose one.
+ * Nothing shows on a device that cannot hold one, or for a Home that needs none.
  */
 export function HomeDeviceCertificateSection(props: Readonly<{
     home: ServerProfile;
@@ -37,8 +40,12 @@ export function HomeDeviceCertificateSection(props: Readonly<{
         fireAndForget(remove(), { tag: 'HomeDeviceCertificateSection.remove' });
     }, [remove]);
 
-    const inPlay = certificate.binding !== null || certificate.candidate !== null
-        || certificate.phase !== 'idle' || certificate.failure !== null;
+    const refusal = useScopedHomeCertificateProblem(props.home);
+    const settled = certificate.candidate === null && certificate.phase === 'idle' && certificate.failure === null;
+    // A change's own progress and outcome speak for themselves.
+    const problem = settled ? refusal : null;
+    const chooseForProblem = problem?.action?.onPress;
+    const inPlay = certificate.binding !== null || !settled || problem !== null;
     const shown = (certificate.availability === 'native' || certificate.availability === 'managed') && inPlay;
     // A section already there when the page opens just shows; one that arrives later (a binding read, a first
     // Replace) fades in, and Remove fades it out instead of cutting the page.
@@ -48,7 +55,16 @@ export function HomeDeviceCertificateSection(props: Readonly<{
         <Reanimated.View entering={shownAtMount.current ? undefined : SECTION_ENTER} exiting={SECTION_EXIT}>
             <ItemGroup title={t('homesJourneys.certificate.thisDevice')}>
                 <SectionContentRow showDivider={false}>
-                    <HomeAddressCertificatePanel certificate={certificate} onChoose={onChoose} onRemove={onRemove} testID={props.testID} />
+                    <View style={styles.stack}>
+                        <HomeAddressCertificatePanel certificate={certificate} onChoose={onChoose} onRemove={onRemove} testID={props.testID} />
+                        {problem ? (
+                            <HomeCertificateNotice title={problem.title} body={problem.body} testID={`${props.testID}.problem`}
+                                action={problem.action && chooseForProblem ? {
+                                    testID: `${props.testID}.problem.choose`, label: problem.action.label,
+                                    onPress: () => { fireAndForget(chooseForProblem(), { tag: 'HomeDeviceCertificateSection.choose' }); },
+                                } : undefined} />
+                        ) : null}
+                    </View>
                 </SectionContentRow>
                 {certificate.binding && origin ? (
                     <CertificateDetails key={`${props.home.id}:${origin}`} certificate={certificate}
@@ -97,3 +113,7 @@ function CertificateDetailsContent({ certificate, homeId, origin }: Readonly<{
 
 const SECTION_ENTER = FadeIn.duration(motionTokens.durationMs.base).reduceMotion(ReduceMotion.System);
 const SECTION_EXIT = FadeOut.duration(motionTokens.durationMs.fast).reduceMotion(ReduceMotion.System);
+
+const styles = StyleSheet.create((theme) => ({
+    stack: { gap: theme.space.s12 },
+}));
