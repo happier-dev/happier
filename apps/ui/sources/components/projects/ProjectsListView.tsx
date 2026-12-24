@@ -163,7 +163,7 @@ export const ProjectsListView = React.memo(() => {
             <MainScreenHeader
                 testID="projects-header"
                 title={t('tabs.projects')}
-                search={{ value: query, onChangeText: setQuery, placeholder: t('projects.searchPlaceholder'), testID: 'projects-search' }}
+                search={model.noProjects ? null : { value: query, onChangeText: setQuery, placeholder: t('projects.searchPlaceholder'), testID: 'projects-search' }}
                 // The same count the Projects column shows, from the list's owner.
                 {...(model.projectCount > 0 ? { count: [t('projects.projectCount', { count: model.projectCount })] } : {})}
                 create={create}

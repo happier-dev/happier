@@ -397,6 +397,7 @@ describe('ProjectsListView', () => {
     it('heads the phone main screen with search and "+" on the title row and lends the bar its "+" (owner 11-11)', async () => {
         deviceTypeMock = 'phone';
         machinesMock = [createMachine({ id: 'm1', host: 'studio' })];
+        workspaceRefsV1Mock = [{ id: 'notes', serverId, machineId: 'm1', rootPath: '/notes', createdAtMs: 1 }];
         const { PhoneTabNavRowProvider } = await import('@/components/navigation/shell/phoneTabNavRow');
         const { usePageCreateAction } = await import('@/components/navigation/mobile/chrome/pageCreateAction');
         const { ProjectsListView } = await import('./ProjectsListView');

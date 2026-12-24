@@ -211,7 +211,8 @@ export const ProjectsColumn = React.memo(function ProjectsColumn() {
                 title={t('tabs.projects')}
                 // A count speaks only once there is something to count (lab `treeCol`: no "0").
                 count={model.projectCount > 0 ? model.projectCount : undefined}
-                search={{
+                // Without a Project there is nothing to search.
+                search={model.noProjects ? null : {
                     testID: 'projects-column:search',
                     value: query,
                     onChangeText: setQuery,

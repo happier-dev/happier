@@ -372,6 +372,9 @@ describe('ProjectsColumn', () => {
         const screen = await renderProjects(<ProjectsColumn />);
         await vi.waitFor(() => expect(screen.findByTestId('projects-column:add')).toBeTruthy());
         expect(screen.findByTestId('projects-column:empty')).toBeNull();
+        // Nothing to search yet.
+        expect(screen.findAllByTestId('projects-column:search')).toHaveLength(0);
+        expect(screen.findAllByTestId('projects-column:search:toggle')).toHaveLength(0);
     });
 
     it('shows saved Sources as content without repeating a no-projects message', async () => {
