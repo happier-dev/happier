@@ -78,6 +78,9 @@ claim names for login, email and groups. Then:
 - **Remove connection** shows its blockers first: how many linked identities and Team
   connections depend on it, and which Accounts are affected. Removal re-checks those blockers
   in its own transaction, so there is no check-then-delete race.
+  Removing a **Team** connection keeps everyone who joined through it: they stay members with
+  the same role, managed in Happier. It is refused while the Team requires that sign-in, while
+  a directory or Group mapping uses it, or if somebody would lose their only way to sign in.
 
 The test start and one-time result consume operations are also part of Happier's public Action
 surface for UI, CLI, Agent, API/SDK, and trusted installed-plugin callers. Automation admission
@@ -287,9 +290,12 @@ unavailable Team, an archived Team, a disabled feature and an unknown Team ID al
 same answer — so the page cannot be used to discover which Teams exist on your Home.
 
 A Team can narrow this page to an OR-list of usable Home methods and Team connections. Saving
-that restricted policy requires every selected choice to be currently available, external
-choices to have a current successful test, and the administrator's current credential to prove
-one accepted choice. If any check fails, the previous policy remains in force.
+that restricted policy requires every selected choice to be currently available and the
+administrator to be signed in with one of them. If you aren't, the page offers that sign-in
+and brings you back to save. If any check fails, the previous policy remains in force.
+
+A member who is signed in another way sees **This Team needs a different sign-in** on the Team
+and on its Sessions, with a button to the Team's sign-in. After it the Team or Session opens.
 
 Qualification belongs to the exact credential, not to the Account as a whole. A deliberately
 authorized API Token can satisfy a restricted Team only with current evidence issued for that
@@ -308,6 +314,20 @@ from a complete observation. **Just in time** needs current evidence from the co
 or Team connection. A successful OAuth callback is evidence for the selected mode, not a generic
 membership grant; stale or mismatched continuation state restarts or denies without partial
 Account or membership changes.
+
+### When somebody leaves the company
+
+Take the person out at your provider, and remove them from the Team. With a sign-in connection
+alone, Happier hears from your provider only when somebody signs in: taking them out there stops
+the next sign-in, removing them from the Team ends their access at once. With **Just in time**,
+a person you only remove from the Team can join again as long as your provider lets them sign in.
+Suspending keeps them out: a suspended member can't leave the Team or disconnect the company
+sign-in from their Account. With directory sync, changing the directory is enough.
+
+Group mappings follow the groups your provider sends at each sign-in. Many providers send no
+groups at all once somebody is in none, so a sign-in without them ends that person's mapped
+Groups. If you switch the groups claim off by mistake, they return at the first sign-in after
+you fix it.
 
 For directory-provisioned admission, Happier binds a signing-in Account only from exact immutable
 provider evidence: the WorkOS IdP subject or GitHub user ID observed by the configured connection.

@@ -693,17 +693,25 @@ make that exchange.
 | Mapping absent | the external Group grants nothing |
 | Provider secret unreadable | that provider fails closed; other providers are unaffected |
 | Team stored authentication policy unreadable | Team identity administration and Team entry fail closed |
-| Provider or connection removal | exact blockers and an impact preview first |
+| Provider removal | exact blockers and an impact preview first |
+| Team connection removal | everyone who joined through it stays a member with the same role, managed in Happier; refused while the Team requires it, a directory source or Group mapping uses it, or somebody would lose their only way to sign in |
+| Member suspended in a Team with first-sign-in admission | cannot leave that Team or disconnect its company identity, so signing in again does not make a new membership |
 | Directory source removal | revokes only that source's facts; never deletes an Account |
 
 Home-level lockout recovery is deliberately **not** an identity-domain feature. A Home whose
 only owner is gone is recovered with the deployment-local `--claim-home-owner` command
 described in the published
 [Home owner setup and recovery](../apps/docs/content/docs/self-hosting/home-owner.mdx) guide.
-A restricted Team authentication policy can be saved only after catalog applicability, current
-external tests, prior-value compare-and-swap, and the editor's own qualifying credential have all
+A restricted Team authentication policy can be saved only after catalog applicability,
+prior-value compare-and-swap, and the editor's own qualifying credential have all
 passed. A later policy change must first qualify against the policy currently protecting the
 Team; failure leaves the prior document unchanged rather than silently recovering to inherit.
+The editor's own sign-in with an accepted choice is the proof that it works; no separate test
+is asked for. Renewing a credential keeps that proof.
+
+A Session detail, status or read-batch answer refused by such a policy is
+`team_authentication_required` with `signInTeamId`, a Team the reader belongs to. The App
+settles on it and leads to that Team's sign-in; it does not retry.
 
 A restricted policy guards reading. Whether a member may be told that something happened
 (mention, push, content-free wake, badge) asks the same access owner with
