@@ -22,7 +22,8 @@ const PORTAL_OPTIONS = { ...MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, sizeToC
 
 /**
  * A posted sticker from a public pack names its pack and offers Get pack, or says Added and offers Manage in Store
- * once the Account installed it (Plan E): pressing the sticker opens this, never the Store directly. The pack's title is the Store listing's own read, made only while the callout is open.
+ * once the Account installed it (Plan E): pressing the sticker opens this, never the Store directly. It opens above the
+ * sticker, because below the last one stands the composer and who it writes to. The pack's title is the Store listing's own read, made only while the callout is open.
  */
 export function PackListingCallout(props: Readonly<{
     testID: string;
@@ -49,7 +50,7 @@ export function PackListingCallout(props: Readonly<{
         router.push(buildPluginsHomeRoute('app', { view: 'installed', kind: 'asset' }) as Href);
     }, [onClose, router]);
     return (
-        <Popover open anchorRef={props.anchorRef as React.RefObject<View>} placement="bottom"
+        <Popover open anchorRef={props.anchorRef as React.RefObject<View>} placement="top"
             gap={theme.space.s4} onRequestClose={onClose} portal={PORTAL_OPTIONS}>
             {() => (
                 <FloatingOverlay surfaceChrome="theme" scrollEnabled={false}>
