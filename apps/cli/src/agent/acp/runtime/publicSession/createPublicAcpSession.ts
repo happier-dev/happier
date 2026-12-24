@@ -664,6 +664,20 @@ function mergeConfigurationSnapshot(
   });
 }
 
+// ACP has no message that limits an Agent's own tools. The host keeps a chosen list by its answers, so it holds only while
+// the Agent asks: not in full access, nor in a mode the Agent maps to approving edits itself. An empty list stays open,
+// because Happier's own text tasks and Workflow decisions arrive that way.
+function readToolListRefusal(
+  configuration: PublicAcpOpenRequest['configuration'],
+  intent: AgentSessionConfigurationSnapshot['permissionIntent']['value'],
+  permissionModeMapping: NonNullable<AgentAcpRuntimeOptions['definition']>['permissionModeMapping'],
+): Readonly<{ code: string; message: string }> | null {
+  if (configuration?.unlistedTools !== 'deny' || !configuration.allowedTools?.length) return null;
+  if (intent !== 'yolo' && !(intent === 'safe-yolo' && permissionModeMapping?.[intent])) return null;
+  return { code: 'acp_tool_restriction_unsupported',
+    message: 'This Agent cannot keep to a tool list in this permission mode. Choose a mode that asks first, or start without the list.' };
+}
+
 async function createPublicAcpConversationFromAwaitableAdapter(
   request: PublicAcpOpenRequest,
   options: AgentAcpRuntimeOptions,
@@ -674,6 +688,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   if (request.configuration?.workspaceWrites === 'deny') {
     throw Object.assign(new Error('This ACP Agent cannot enforce the hands-off role policy.'), { code: 'role_policy_unenforceable' });
   }
+  const toolListRefusal = readToolListRefusal(request.configuration, request.configuration?.permissionIntent.value ?? null,
+    options.definition?.permissionModeMapping);
+  if (toolListRefusal) throw new PluginError({ ...toolListRefusal, retryable: false });
   assertComposerCurrent(dependencies);
   const transport = projectPermissionModeLaunchTransport(
     PluginAgentAcpTransportSchema.parse(options.transport),
@@ -2476,6 +2493,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
 
     const nextConfiguration = mergeConfigurationSnapshot(previous, update);
+    const toolListRefusal = permissionChanged
+      ? readToolListRefusal(request.configuration, nextConfiguration.permissionIntent.value, permissionMapping) : null;
+    if (toolListRefusal) return { status: 'rejected', diagnostic: diagnostic(toolListRefusal.code, toolListRefusal.message) };
     // Only a declared agent mode the permission mode allows overrides the permission mapping; any other id is Build.
     const modeDescriptor = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(dependencies.agentId));
     const previousAgentModeId = resolveSessionAgentModeId(modeDescriptor, previous?.mode.value, previous?.permissionIntent.value);

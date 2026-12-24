@@ -318,8 +318,10 @@ describe('activate', () => {
   it.each([
     [undefined, undefined],
     [{ workspaceWrites: 'deny' }, 'role_policy_unenforceable'],
-    [{ allowedTools: ['Read'], unlistedTools: 'deny' }, 'opencode_tool_restriction_unsupported_transport'],
-    [{ allowedTools: [], unlistedTools: 'deny' }, 'opencode_tool_restriction_unsupported_transport'],
+    [{ allowedTools: ['Read'], unlistedTools: 'deny', permissionIntent: { value: 'yolo', updatedAtMs: 0 } }, 'opencode_tool_restriction_unsupported_transport'],
+    [{ allowedTools: ['Read'], unlistedTools: 'deny', permissionIntent: { value: 'default', updatedAtMs: 0 } }, 'opencode_tool_restriction_unsupported_transport'],
+    // How a Workflow decision arrives, in the mode of its step.
+    [{ allowedTools: [], unlistedTools: 'deny', permissionIntent: { value: 'yolo', updatedAtMs: 0 } }, undefined],
     // How Happier's own text tasks arrive, such as titles and commit messages.
     [{ allowedTools: [], unlistedTools: 'deny', permissionIntent: { value: 'read-only', updatedAtMs: 0 } }, undefined],
   ] as const)('opens detached ACP execution or refuses a restriction ACP cannot keep (%o)', async (restriction, refusal) => {

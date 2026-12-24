@@ -73,6 +73,9 @@ handles MCP wildcards and path-scoped rules. `unlistedTools: 'deny'` refuses
 unlisted permission requests without waiting for a person. For Claude, the
 plugin also removes unlisted built-in tools through native SDK options; the
 restriction does not rely only on the behavior of `dontAsk` for read tools.
+Pi, and OpenCode over ACP, can't keep to a list and refuse to start with one.
+Other Agents that connect over ACP keep to a list only while they ask first, so
+they refuse it in full access.
 
 Use Claude Sonnet for Wilson's intake recipe. Set the model through the normal
 Agent model selection rather than assuming that the recipe inherits Sonnet.

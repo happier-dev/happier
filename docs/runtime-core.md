@@ -5170,10 +5170,17 @@ of them because OpenCode has one permission for them, and a scoped rule asks the
 host for each call. A V1 child Agent inherits only denials, so under a list it
 has no tools. Where OpenCode asks under another name, its question carries the
 listed one; a directory outside the working folder is asked for as the listed call
-that needs it. OpenCode over ACP
-refuses a confined launch, except Read only with an empty list. Happier's own
-text tasks run that way, and a person's same choice behaves alike: OpenCode's
-read tools stay available there.
+that needs it.
+ACP has no message that limits an Agent's own tools. The host keeps an exclusive
+list by refusing each unlisted tool the Agent asks for, so the list holds only
+while the Agent asks. The shared ACP host refuses a nonempty list with
+`acp_tool_restriction_unsupported` in full access, and in the automatic edit mode
+when the Agent declares its own mode for it. It refuses a later switch to such a
+mode too. In the other modes the Session starts and resumes; tools the Agent uses
+without asking, such as Kilo's read tools, stay available. OpenCode over ACP does
+not receive the permission mode, so it refuses a nonempty list in every mode. An
+empty list starts over ACP, because Happier's own text tasks and Workflow
+decisions run that way. Pi never asks the host, so it refuses every exclusive list.
 Unsupported native surfaces refuse a confined launch rather than silently
 ignoring policy. These are source contracts, not a claim that an already-running
 daemon has loaded them; native runtime/model support must be verified at launch.

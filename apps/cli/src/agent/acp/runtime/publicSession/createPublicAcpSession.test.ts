@@ -3689,6 +3689,48 @@ describe('createPublicAcpSession', () => {
     });
   });
 
+  it.each([
+    ['a chosen tool list in full access', 'yolo', ['Read'], undefined, false],
+    ['a chosen tool list where the Agent approves edits itself', 'safe-yolo', ['Read'], { 'safe-yolo': 'auto-edit' }, false],
+    ['a chosen tool list where the Agent still asks', 'safe-yolo', ['Read'], undefined, true],
+    ['a chosen tool list in the default mode', null, ['Read'], undefined, true],
+    // How Happier's own text tasks arrive, such as titles and commit messages.
+    ['Read only without tools', 'read-only', [], undefined, true],
+    // How a Workflow decision arrives, in the mode of its step.
+    ['the default mode without tools', null, [], undefined, true],
+    ['full access without tools', 'yolo', [], undefined, true],
+  ] as const)('starts an ACP Agent only under limits it keeps: %s', async (_case, intent, allowedTools, permissionModeMapping, starts) => {
+    await withTempDir('happier-public-acp-tool-list-', async (dir) => {
+      const fixture = createFixture(dir, 'configuration-update');
+      const opening = createPublicAcpSession({
+        kind: 'create', sessionId: 'tool-list', cwd: dir,
+        configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: intent, updatedAtMs: 0 }, options: {}, allowedTools: [...allowedTools], unlistedTools: 'deny' },
+      }, { ...fixture.options, ...(permissionModeMapping ? { definition: { ...fixture.options.definition, permissionModeMapping } } : {}) },
+      fixture.dependencies);
+      if (starts) await (await opening).dispose();
+      else await expect(opening).rejects.toMatchObject({ code: 'acp_tool_restriction_unsupported', retryable: false });
+    });
+  });
+
+  it('keeps a chosen tool list when a running Session is switched to full access', async () => {
+    await withTempDir('happier-public-acp-tool-list-switch-', async (dir) => {
+      const fixture = createFixture(dir, 'configuration-update');
+      const session = await createPublicAcpSession({
+        kind: 'create', sessionId: 'tool-list-switch', cwd: dir,
+        configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {}, allowedTools: ['Read'], unlistedTools: 'deny' },
+      }, { ...fixture.options, definition: { mcp: { policy: 'drop' }, permissionModeMapping: { default: null, yolo: 'plan' } } },
+      fixture.dependencies);
+      try {
+        await expect(session.updateConfiguration({
+          mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
+        })).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'acp_tool_restriction_unsupported' } });
+      } finally { await session.dispose(); }
+    });
+  });
+
   it.each(['empty', 'config', 'current'])('preserves catalog observation semantics for %s through ACP transport', async (kind) => {
     await withTempDir('happier-public-acp-observation-', async (dir) => {
       const fixture = createFixture(dir, `model-observation-${kind}`);

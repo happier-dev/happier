@@ -94,7 +94,7 @@ import {
   resolvePiRequestAuthCompatibility,
 } from './requestAuthCompatibility.js';
 import type { PiPermissionMode, PiRpcImage, PiRpcStateData } from './types.js';
-import { readPiNoToolsRefusal, resolvePiConfiguredPermissionMode, resolvePiEffectiveLaunchPermissionPolicy } from './permissions.js';
+import { readPiToolListRefusal, resolvePiConfiguredPermissionMode, resolvePiEffectiveLaunchPermissionPolicy } from './permissions.js';
 import { createPiSessionModelsSource } from '../modelsSource.js';
 import { createPiSessionStatsUsageProjector, projectPiAssistantUsage } from './usage.js';
 import { AGENT_DEFINITION } from '../../definition.js';
@@ -1596,7 +1596,7 @@ function createPiConversationRuntime(params: Readonly<{
       if (options?.signal?.aborted) {
         return { status: 'unavailable', diagnostic: diagnostic('pi_configuration_aborted', 'Pi configuration update was aborted') };
       }
-      const toolFilterRefusal = readPiNoToolsRefusal(update);
+      const toolFilterRefusal = readPiToolListRefusal(update);
       if (toolFilterRefusal) {
         return {
           status: 'unsupported',

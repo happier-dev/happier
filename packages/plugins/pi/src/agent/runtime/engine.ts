@@ -26,7 +26,7 @@ import {
   preparePiHappierToolsExtension,
   type PreparedPiHappierToolsExtension,
 } from '../tools/assets.js';
-import { readPiNoToolsRefusal, resolvePiConfiguredPermissionMode } from './rpc/permissions.js';
+import { readPiToolListRefusal, resolvePiConfiguredPermissionMode } from './rpc/permissions.js';
 import { readPiNativeTurnFork } from './rpc/turnFork.js';
 import { readStrictCanonicalPiAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
 import { readPiProviderModelImageSupport } from '../providerBinding.js';
@@ -97,7 +97,7 @@ async function openPiConversation(
     ? admission.context.session.services : admission.context.executionRun.services;
   const sessionServices = session?.context.session.services;
   const nativeTurnFork = session?.request.kind === 'fork' ? readPiNativeTurnFork(session.request.source) : null;
-  const refusal = readPiNoToolsRefusal(request.configuration);
+  const refusal = readPiToolListRefusal(request.configuration);
   if (refusal) throw new PluginError(refusal);
   const permissionMode = resolvePiConfiguredPermissionMode(request.configuration);
   const startupInstructions = session?.request.kind === 'fork' ? undefined : session?.request.startupInstructions;

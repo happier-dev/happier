@@ -838,7 +838,7 @@ Fatal startup marker: ${launchKey}
     }
   });
 
-  it('refuses an exclusive empty tool allowlist before starting a Pi run', async () => {
+  it.each([[[]], [['read']]])('refuses an exclusive tool list before starting a Pi run: %j', async (allowedTools) => {
     const boundary = hostBoundaries();
     const open = (request: Parameters<typeof openFiniteAgentConversation>[1], context: AgentExecutionRunRuntimeContextV1) =>
       openFiniteAgentConversation((createPiAgentRuntime().sessions?.open as AgentConversationOpener), request, context);
@@ -849,7 +849,7 @@ Fatal startup marker: ${launchKey}
       configuration: {
         mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {},
-        allowedTools: [], unlistedTools: 'deny',
+        allowedTools, unlistedTools: 'deny',
       },
     }, { ...boundary.context, executionRun: { id: 'pi-no-tools', services: {} } } as unknown as AgentExecutionRunRuntimeContextV1)
       .then(async (run) => {
@@ -864,7 +864,7 @@ Fatal startup marker: ${launchKey}
     await expect(outcome).rejects.toMatchObject({
       code: 'unsupported',
       retryable: false,
-      message: expect.stringContaining('cannot enforce'),
+      message: expect.any(String),
     });
     expect(boundary.spawn).not.toHaveBeenCalled();
   });

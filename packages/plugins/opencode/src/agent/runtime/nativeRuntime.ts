@@ -108,13 +108,11 @@ function withOpenCodeConfigLaunchEnvironment<
     throw new PluginError({ code: 'role_policy_unenforceable',
       message: 'OpenCode workspace-write denial requires the server runtime.' });
   }
-  // Happier's own text tasks, such as titles, arrive as Read only without tools. They keep working over ACP.
-  const isTextTask = request.configuration?.allowedTools?.length === 0
-    && request.configuration.permissionIntent.value === 'read-only';
-  if (request.configuration?.unlistedTools === 'deny' && !isTextTask) {
-    // ACP takes rules only from config, where the person's own later rule could open another tool.
+  // The ACP launch does not give OpenCode the permission mode, so nothing makes it ask the host before an unlisted tool.
+  // An empty list stays open, because Happier's own text tasks and Workflow decisions arrive that way.
+  if (request.configuration?.unlistedTools === 'deny' && request.configuration.allowedTools?.length) {
     throw new PluginError({ code: 'opencode_tool_restriction_unsupported_transport',
-      message: 'OpenCode over ACP cannot keep to a tool list. Use the OpenCode server runtime for this work.',
+      message: 'OpenCode over ACP cannot keep to a tool list. Use the OpenCode server runtime, or start without the list.',
       remediation: { kind: 'openSettings', path: '/settings/agents/opencode' } });
   }
   const configuration = request.configuration;

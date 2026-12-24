@@ -5,16 +5,14 @@ import type { PiPermissionMode } from './types.js';
 
 const READ_ONLY_TOOLS = ['read', 'grep', 'find', 'ls'] as const;
 
-const NO_TOOLS_REFUSAL = {
+const TOOL_LIST_REFUSAL = {
   code: 'unsupported',
-  message: 'Native Pi cannot enforce the selected tool filter or policy.',
+  message: 'Pi cannot keep to a tool list. Choose another Agent, or start without the list.',
 } as const;
 
 // The native launch currently permits extensions to activate tools.
-export function readPiNoToolsRefusal(configuration?: AgentSessionOpenRequest['configuration']) {
-  return configuration?.unlistedTools === 'deny' && configuration.allowedTools?.length === 0
-    ? NO_TOOLS_REFUSAL
-    : null;
+export function readPiToolListRefusal(configuration?: AgentSessionOpenRequest['configuration']) {
+  return configuration?.unlistedTools === 'deny' ? TOOL_LIST_REFUSAL : null;
 }
 
 export function resolvePiConfiguredPermissionMode(
