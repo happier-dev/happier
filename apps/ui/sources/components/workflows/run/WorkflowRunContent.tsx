@@ -1366,12 +1366,13 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // outcome, where Open result or Inspect steps would otherwise sit (U8 R4 R2, R6 R4b).
     const resultIsReview = (terminalOutcome?.kind === 'open_result' || terminalOutcome?.kind === 'result_absent')
         && finalOutputIsReview;
+    const openArtifact = (artifactId: string) => router.push(artifactResourceRoute({ kind: 'artifact', artifactId },
+        navigationScope?.serverId) as never);
     const outcomeAction = resultIsReview && producedReviewId !== null ? (
         <ToolbarButton
             key="open-result"
             testID={`${testIDPrefix}-open-result`}
-            onPress={() => router.push(artifactResourceRoute({ kind: 'artifact', artifactId: producedReviewId },
-                navigationScope?.serverId) as never)}
+            onPress={() => openArtifact(producedReviewId)}
             label={t('reviewWalkthrough.detail.openReview')}
             tone="primary"
             size="md"
@@ -1388,7 +1389,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         <ToolbarButton
             key="open-result"
             testID={`${testIDPrefix}-open-result`}
-            onPress={(event) => selectInvocation(terminalOutcome.invocationId, event)}
+            onPress={(event) => (runReport?.savedArtifactId === undefined
+                ? selectInvocation(terminalOutcome.invocationId, event) : openArtifact(runReport.savedArtifactId))}
             label={t('workflows.run.openResult')}
             tone="primary"
             size="md"

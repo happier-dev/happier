@@ -138,6 +138,9 @@ vi.mock('@/utils/web/radixCjs', async () => {
     await import('@/dev/testkit/mocks/radixCjs');
   return createRadixCjsModuleMock();
 });
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () =>
+  (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -5268,6 +5271,24 @@ describe('WorkflowRunContent', () => {
     // The final value belongs only to its authenticated producer, never a neighboring step.
     await screen.update(<WorkflowRunContent {...screen.contentProps} finalOutputInvocationId="other" />);
     expect(screen.findByTestId('workflow-run-invocation-result')).toBeNull();
+  });
+
+  it('opens the document a Run saved instead of the step that saved it', async () => {
+    const definition = createWorkflowDefinitionFixture({
+      blocks: [{ kind: 'action', id: 'learn', name: 'Write takeaways', actionId: 'artifact.create', input: {} }],
+      finalOutput: { kind: 'result', producer: { blockId: 'learn', scope: { kind: 'current' } }, path: [] },
+    });
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'learn-result', lifecycle: 'completed' });
+    const result = { artifactId: 'artifact-7', posts: 3 };
+    const onSelectInvocation = vi.fn();
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'succeeded' }), definition, invocations: [invocation],
+      finalOutputInvocationId: invocation.id, result, resultLabel: JSON.stringify(result), onSelectInvocation,
+    });
+    expect(screen.getTextContent()).not.toContain('artifact-7');
+    await screen.pressByTestIdAsync('workflow-run-open-result');
+    expect(onSelectInvocation).not.toHaveBeenCalled();
+    expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('artifact-7'));
   });
 
   it('carries proven skipped step counts into the completed Run outcome', async () => {

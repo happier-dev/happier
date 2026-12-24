@@ -12,6 +12,8 @@ export type WorkflowRunReport = Readonly<{
   value: JsonValue;
   /** Absent when the reported path lands below the producer's declared fields; the value then reads by shape. */
   contract: WorkflowResultContract | undefined;
+  /** The document the reported Action saved; Open result opens it, and its id is left out of `value`. */
+  savedArtifactId?: string;
 }>;
 
 /** A Decision as the result contract admits it: the chosen value and, when the step gave one, why. */
@@ -77,6 +79,11 @@ export function resolveWorkflowRunReport(
     producer?.kind === 'code' ? producer.output
       : producer?.kind === 'step' || producer?.kind === 'wait' ? producer.result
         : undefined;
+  if (producer?.kind === 'action' && typeof input.result === 'object' && !Array.isArray(input.result)
+    && typeof input.result.artifactId === 'string') {
+    const { artifactId, ...value } = input.result;
+    return { value, contract: undefined, savedArtifactId: artifactId };
+  }
   return {
     value: input.result,
     contract: contractAtPath(producerContract, finalOutput.path),
