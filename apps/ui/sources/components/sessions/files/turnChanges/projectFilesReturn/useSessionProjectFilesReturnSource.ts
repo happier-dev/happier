@@ -9,6 +9,8 @@ export type SessionProjectFilesReturnSource = Readonly<{
   serverId: string;
   machineId: string;
   rootPath: string;
+  /** Set when the folder is on a server or sandbox that `machineId` only reaches. */
+  managedId?: string;
 }>;
 
 /**
@@ -40,6 +42,7 @@ export function useSessionProjectFilesReturnSource(
           serverId: source.serverId,
           machineId: resolveWorkspaceSyncExecutionMachineIdV1(source),
           rootPath: source.rootPath,
+          ...(source.kind === 'managed' ? { managedId: source.managedId } : {}),
         }
       : null;
   }, [raw]);

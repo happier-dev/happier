@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import { useManagedMachineName } from '@/components/approvals/approvalReferenceReading';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DiffFilesListView } from '@/components/ui/code/diff/DiffFilesListView';
@@ -59,7 +60,7 @@ function returnChrome(
     material: 'solid',
     title: t('machineDetailPage.projectFiles.reviewTitle'),
     subtitle: t('machineDetailPage.projectFiles.reviewTo', {
-      folder: formatPathRelativeToHome(input.source.rootPath, input.homeDir, {
+      folder: formatPathRelativeToHome(input.source.rootPath, input.source.managedId ? null : input.homeDir, {
         homeLabel: t('machineDetailPage.projectFiles.homeFolder'),
       }),
       machine: input.machineName,
@@ -101,6 +102,8 @@ function ProjectFilesReturnModal(
   props: CustomModalInjectedProps & ReturnInput,
 ) {
   const { sessionId, source, onClose } = props;
+  const managedName = useManagedMachineName(source.managedId ? source.serverId : null, source.managedId ?? null);
+  const machineName = managedName ?? props.machineName;
   const context = React.useMemo(
     () => ({ serverId: source.serverId }),
     [source.serverId],
@@ -293,55 +296,63 @@ function ProjectFilesReturnModal(
   useModalCardChrome(
     props.setChrome,
     React.useMemo(
-      () => returnChrome({ sessionId, source, machineName: props.machineName, homeDir: props.homeDir }, footer),
-      [footer, props.homeDir, props.machineName, sessionId, source],
+      () => returnChrome({ sessionId, source, machineName, homeDir: props.homeDir }, footer),
+      [footer, machineName, props.homeDir, sessionId, source],
     ),
   );
 
   if (phase.kind === 'loading') {
     return (
-      <SurfaceStateCard
-        testID="project-files-return.loading"
-        kind="loading"
-        layout="inline"
-        title={t('machineDetailPage.projectFiles.reviewTitle')}
-      />
+      <View style={styles.body}>
+        <SurfaceStateCard
+          testID="project-files-return.loading"
+          kind="loading"
+          layout="inline"
+          title={t('machineDetailPage.projectFiles.reviewTitle')}
+        />
+      </View>
     );
   }
   if (phase.kind === 'applied') {
     return (
-      <SurfaceStateCard
-        testID="project-files-return.applied"
-        kind="success"
-        layout="inline"
-        title={t('machineDetailPage.projectFiles.changedCount', {
-          count: phase.count,
-        })}
-      />
+      <View style={styles.body}>
+        <SurfaceStateCard
+          testID="project-files-return.applied"
+          kind="success"
+          layout="inline"
+          title={t('machineDetailPage.projectFiles.changedCount', {
+            count: phase.count,
+          })}
+        />
+      </View>
     );
   }
   const state = phase.state;
   if (state.kind === 'failed') {
     return (
-      <SurfaceStateCard
-        testID="project-files-return.failed"
-        kind="error"
-        layout="inline"
-        title={t('machineDetailPage.projectFiles.loadFailed')}
-        diagnosticCode={state.failure.errorCode}
-        action={{ label: t('common.retry'), onPress: load }}
-      />
+      <View style={styles.body}>
+        <SurfaceStateCard
+          testID="project-files-return.failed"
+          kind="error"
+          layout="inline"
+          title={t('machineDetailPage.projectFiles.loadFailed')}
+          diagnosticCode={state.failure.errorCode}
+          action={{ label: t('common.retry'), onPress: load }}
+        />
+      </View>
     );
   }
   if (state.kind === 'no_changes') {
     return (
-      <SurfaceStateCard
-        testID="project-files-return.empty"
-        kind="empty"
-        layout="inline"
-        title={t('machineDetailPage.projectFiles.nothingTitle')}
-        reason={t('machineDetailPage.projectFiles.nothingReason')}
-      />
+      <View style={styles.body}>
+        <SurfaceStateCard
+          testID="project-files-return.empty"
+          kind="empty"
+          layout="inline"
+          title={t('machineDetailPage.projectFiles.nothingTitle')}
+          reason={t('machineDetailPage.projectFiles.nothingReason')}
+        />
+      </View>
     );
   }
   const partiallyAppliedPaths = applyFailure ? readFailureAppliedPaths(applyFailure) : [];
@@ -421,7 +432,8 @@ function ProjectFilesReturnModal(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  body: { gap: theme.space.s12 },
+  // The card leaves its body's side inset to the body; it is the one of the card's title and footer.
+  body: { gap: theme.space.s12, paddingHorizontal: theme.space.s16 },
   summary: {
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,

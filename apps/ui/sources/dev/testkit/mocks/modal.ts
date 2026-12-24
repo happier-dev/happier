@@ -119,7 +119,9 @@ export function createModalModuleMock(options: ModalModuleMockOptions = {}) {
         [config.component, config.props, onClose]);
         return React.createElement(ModalContentIdProvider, { id, children: React.createElement(React.Fragment, null,
             content,
-            chrome && 'footer' in chrome ? chrome.footer : null) });
+            chrome && 'footer' in chrome ? chrome.footer : null,
+            // The head the content published, as a fact a test can read; its words are not part of the body's text.
+            chrome ? React.createElement('ModalChromeFacts', { chrome }) : null) });
     }
 
     function CustomContentProvider({ active, children }: { active?: boolean; children?: React.ReactNode }) {

@@ -3,6 +3,8 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SESSION_WORKSPACE_RETURN_APPLY_ACTION_ID_V1, SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import type { SessionWorkspaceReturnApplyResultV1, SessionWorkspaceReturnPreviewV1 } from '@happier-dev/protocol/actions/specs/session/projectFilesReturn';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { standardCleanup } from '@/dev/testkit';
@@ -48,6 +50,13 @@ async function openReturn(paths: SessionWorkspaceReturnPreviewV1['paths'],
     ]);
     fixture = await createSessionFilesViewFixture({ serverUrl, serverIdentityId, sessionId, machineId: controller.machineId,
         rootPath: copyPath, request: async (url, init) => {
+            if (new URL(String(url)).pathname === managedMachineActionEndpointPathV1('machines.managed.get')) {
+                return Response.json(ManagedMachineV1Schema.parse({ id: 'ssh-guest', homeId: serverIdentityId, custodianAccountId: 'alice',
+                    launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Shop server', choices: {} },
+                    controller, allocation: 'bound', creationState: 'active',
+                    resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: {} },
+                    desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }));
+            }
             for (const receiver of receivers) {
                 const response = await receiver.handle(new URL(String(url)), init);
                 if (response) return response;
@@ -89,6 +98,9 @@ async function openReturn(paths: SessionWorkspaceReturnPreviewV1['paths'],
 it('opens a Return review from a copied Session for its managed SSH Project', async () => {
     const screen = await openReturn([{ path: 'new.txt', files: [reviewedFile('new.txt')], conflicts: [] }]);
     expect(screen.getTextContent()).toContain('new.txt');
+    // The files go to the server, not to the computer that reaches it.
+    await vi.waitFor(() => expect(screen.root.findByType('ModalChromeFacts' as never).props.chrome)
+        .toMatchObject({ subtitle: 'To /guest/project on Shop server' }));
     expect(screen.findHostByTestId('project-files-return.apply')).not.toBeNull();
 });
 
