@@ -241,3 +241,95 @@ it('starts a kept Run at once while Home does not answer reads of it', { timeout
         }
     } });
 });
+
+it.each([
+    { end: 'Stop', turn: 'working' }, { end: 'Stop', turn: 'finished' },
+    { end: 'daemon end', turn: 'working' }, { end: 'daemon end', turn: 'finished' },
+] as const)('ends a kept Run while Home has not confirmed its message ($end, turn $turn)', { timeout: 75_000 }, async ({ end, turn }) => {
+    const transcript: unknown[] = [];
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true,
+        verifiedRunPendingSender: 'authenticatedAccount', observeLiveTranscript: () => {},
+        observeTranscriptObservation: row => transcript.push(row), run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const { bridge } = admittedRunActions(fixture);
+        const { runId } = await fixture.start({ instructions: 'Begin.', intent: 'delegate', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' });
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
+        await vi.waitFor(async () => expect(await fixture.session.readDurableProviderInputAcceptanceV1(
+            resolveExecutionRunInitialInputLocalId(runId), runId)).toBe('accepted'));
+        native.complete('Answer Home has confirmed.');
+        await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false }));
+
+        // Home takes the next message but never says whether it stored the Agent's acceptance.
+        vi.spyOn(fixture.session, 'readDurableProviderInputAcceptanceV1').mockResolvedValue('unknown');
+        await enqueuePersonMessage(fixture, runId, 'unconfirmed');
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(2), { timeout: 30_000 });
+        if (turn === 'finished') native.complete('Answer behind the unconfirmed message.');
+        else native.emit({ kind: 'message-delta', text: 'Answer behind the unconfirmed message.' });
+
+        const ended = end === 'Stop' ? bridge.stop(runId) : bridge.dispose();
+        const outcome = await Promise.race([ended.then(() => 'ended'),
+            new Promise(resolve => { setTimeout(resolve, 10_000, 'still waiting for Home'); })]);
+        expect(outcome).toBe('ended');
+        expect(bridge.getPublic(runId)).toMatchObject({ status: 'cancelled' });
+        expect(JSON.stringify(transcript)).toContain('Answer Home has confirmed.');
+        expect(JSON.stringify(transcript)).not.toContain('Answer behind the unconfirmed message.');
+    } });
+});
+
+it('stops a kept Run when Home confirms its first message only after Stop was pressed', { timeout: 75_000 }, async () => {
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const { bridge } = admittedRunActions(fixture);
+        const homeAnswers = Promise.withResolvers<void>();
+        const read = fixture.session.readDurableProviderInputAcceptanceV1.bind(fixture.session);
+        vi.spyOn(fixture.session, 'readDurableProviderInputAcceptanceV1').mockImplementation(async (...args) => {
+            await homeAnswers.promise;
+            return await read(...args);
+        });
+        const { runId } = await fixture.start({ instructions: 'Begin.', intent: 'delegate', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' });
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
+        const stopping = bridge.stop(runId);
+        homeAnswers.resolve();
+        await expect(stopping).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+    } });
+});
+
+it('stops a one-shot Run while Home has not confirmed a message added to it', { timeout: 75_000 }, async () => {
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, verifiedRunPendingSender: 'authenticatedAccount', run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const { bridge } = admittedRunActions(fixture);
+        const { runId } = await fixture.start({ instructions: 'Begin.', intent: 'delegate', permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming' });
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
+        vi.spyOn(fixture.session, 'readDurableProviderInputAcceptanceV1').mockResolvedValue('unknown');
+        await enqueuePersonMessage(fixture, runId, 'unconfirmed');
+        native.complete(JSON.stringify({ summary: 'First draft.', deliverables: [] }));
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(2), { timeout: 30_000 });
+        const outcome = await Promise.race([bridge.stop(runId),
+            new Promise(resolve => { setTimeout(resolve, 10_000, 'still waiting for Home'); })]);
+        expect(outcome).toMatchObject({ ok: true, status: 'cancelled' });
+    } });
+});
+
+it('keeps what the Agent wrote for a confirmed message when the person stops the Run', { timeout: 75_000 }, async () => {
+    const transcript: unknown[] = [];
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, observeLiveTranscript: () => {},
+        observeTranscriptObservation: row => transcript.push(row), run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const { bridge } = admittedRunActions(fixture);
+        const { runId } = await fixture.start({ instructions: 'Begin.', intent: 'delegate', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' });
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
+        await vi.waitFor(async () => expect(await fixture.session.readDurableProviderInputAcceptanceV1(
+            resolveExecutionRunInitialInputLocalId(runId), runId)).toBe('accepted'));
+        native.emit({ kind: 'message-delta', text: 'Half of the answer.' });
+        await expect(bridge.stop(runId)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+        await vi.waitFor(() => expect(JSON.stringify(transcript)).toContain('Half of the answer.'));
+    } });
+});

@@ -1,9 +1,9 @@
 import type { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import type { ExecutionRunStopResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ExecutionRunState } from './executionRunTypes';
-import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
+import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { FinishExecutionRun } from './executionRunFinishRun';
-import { isExecutionRunControllerCurrent, requestExecutionRunOwnedProcessStop, settleExecutionRunController } from './settleExecutionRunController';
+import { isExecutionRunControllerCurrent, releaseExecutionRunSessionInput, requestExecutionRunOwnedProcessStop, settleExecutionRunController } from './settleExecutionRunController';
 import { readExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurn, projectExecutionRunInputTurns } from './runOccurrenceWitness';
 
@@ -30,6 +30,16 @@ async function verifyStoppedRunProcesses(result: ExecutionRunStopResult, attempt
   }
 }
 
+/**
+ * Lets a finished turn publish its answer before its Run ends. The answer waits for Home to confirm
+ * the turn's message; without that confirmation there is no answer to join, and Home may never reply.
+ */
+export async function joinFinishedTurnPublication(controller: ExecutionRunBackendController): Promise<void> {
+  // The race reads whether the confirmation is already there; it does not wait for it.
+  if (await Promise.race([controller.pendingInputAcceptance, 'unknown']) === 'unknown') return;
+  await readExecutionRunControllerHostBarrier(controller);
+}
+
 export async function stopExecutionRun(args: Readonly<{
   runId: string;
   runs: Map<string, ExecutionRunState>;
@@ -50,7 +60,7 @@ export async function stopExecutionRun(args: Readonly<{
     && ctrl?.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn?.state === 'completed';
   if (waitingForHost) {
     // Completed input publication still owns the transcript until its host barrier drains.
-    await readExecutionRunControllerHostBarrier(ctrl)?.catch(() => undefined);
+    await joinFinishedTurnPublication(ctrl).catch(() => undefined);
   }
   // Finalization can start while the completed input's host work drains.
   const finalization = args.terminalMarkerWritePromises?.get(args.runId);
@@ -132,6 +142,8 @@ export async function stopExecutionRun(args: Readonly<{
     // the exact input still owns its request store.
     await args.closeQuestions?.(run, ctrl);
     if (ctrl?.kind === 'backend') {
+      // Output behind a message Home has not confirmed waits on this same barrier.
+      await releaseExecutionRunSessionInput(ctrl);
       const pendingWorkflowFacts = readExecutionRunControllerHostBarrier(ctrl);
       if (pendingWorkflowFacts) await pendingWorkflowFacts;
     }

@@ -38,6 +38,20 @@ export function requestExecutionRunOwnedProcessStop(args: Readonly<{
   return attempt;
 }
 
+/**
+ * Ends this occurrence's Session input. An input Home has not confirmed settles as `unknown`,
+ * so work held behind it is let go instead of waiting for Home.
+ */
+export async function releaseExecutionRunSessionInput(controller: ExecutionRunController): Promise<void> {
+  const release = controller.releaseSessionInputAttachment;
+  controller.releaseSessionInputAttachment = undefined;
+  try {
+    await release?.();
+  } catch {
+    // Retirement is best effort; the terminal waiter still has to settle.
+  }
+}
+
 export async function settleExecutionRunController(args: Readonly<{
   runId: string;
   controller: ExecutionRunController;
@@ -81,15 +95,7 @@ export async function settleExecutionRunController(args: Readonly<{
       }
       // Both controller families retire their occurrence before provider
       // cleanup. Backend registrations also carry target input custody.
-      const release = args.controller.releaseSessionInputAttachment;
-      args.controller.releaseSessionInputAttachment = undefined;
-      if (release) {
-        try {
-          await release();
-        } catch {
-          // Retirement is best effort; the terminal waiter still has to settle.
-        }
-      }
+      await releaseExecutionRunSessionInput(args.controller);
       if (args.controller.kind === 'backend') {
         const backend = args.controller.backend;
         try {

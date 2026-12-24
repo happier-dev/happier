@@ -119,7 +119,7 @@ import {
   startVoiceAgentTurnStream,
 } from './voiceAgentTurnStreams';
 import { sendBackendLongLivedRun } from './send/backendLongLivedPrompt';
-import { stopExecutionRun } from './executionRunStop';
+import { joinFinishedTurnPublication, stopExecutionRun } from './executionRunStop';
 import { applyExecutionRunAction } from './executionRunApplyAction';
 import { getExecutionRunAvailableActionIds } from './availableActionIds';
 import { executeBoundedBackendRun } from './bounded/loop';
@@ -211,7 +211,7 @@ import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/rev
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
 import { createExecutionRunProjectSetup, createExecutionRunProjectSetupOperationOwner } from './executionRunProjectSetup';
 import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
-import { appendExecutionRunControllerHostBarrier, readExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
+import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { EXECUTION_RUN_REPLY_REFUSALS_META_KEY, fulfillExecutionRunInputReply, isExecutionRunCommittedAssistantResult, observeExecutionRunCommittedReply } from './messages/sessionMessageReply';
 
 type ExecutionRunProfileCatalogResolution = Readonly<{
@@ -4500,8 +4500,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           // Native completion can precede its host-owned structured publication.
           // Publication itself is active for replacement, but retirement must
           // still join that work before deciding whether a result survived.
-          const publication = readExecutionRunControllerHostBarrier(controller);
-          if (publication) await publication;
+          await joinFinishedTurnPublication(controller);
           run = this.captureRetainedState(runId);
         }
         if (run?.status === 'running' && run.retentionPolicy === 'resumable'
