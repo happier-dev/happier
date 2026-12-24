@@ -19,7 +19,10 @@ export function readNativeFirewallCaddyBindings(rules: string): MachineFirewallT
 }
 
 export function renderNativeFirewallCaddyBindings(bindings: MachineFirewallTransitionBindingsV1): string {
-  return bindings.publicBindings?.length || bindings.privateBinding ? `${caddyMarker}${JSON.stringify(bindings)}\n` : '';
+  // The reader's own form: rules rendered from an observation and from the saved
+  // declaration have to be the same text, or an applied recipe reads as drift.
+  return bindings.publicBindings?.length || bindings.privateBinding
+    ? `${caddyMarker}${JSON.stringify(MachineFirewallTransitionBindingsV1Schema.parse(bindings))}\n` : '';
 }
 
 /** Applied declarations stay with the root-owned policy they produced. The

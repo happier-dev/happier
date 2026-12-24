@@ -10,7 +10,7 @@ import { DeploymentPreviewCleanupV1Schema } from './deploymentTeardownVolumesV1.
 export const DeploymentNativeCleanupWarningV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: DeploymentIdentifierV1Schema,
   code: z.enum(['container_observation_unavailable', 'container_removal_failed', 'image_observation_unavailable',
-    'image_removal_failed', 'image_archive_removal_failed']),
+    'image_removal_failed', 'image_archive_removal_failed', 'firewall_permit_removal_failed']),
 }));
 export type DeploymentNativeCleanupWarningV1 = z.infer<typeof DeploymentNativeCleanupWarningV1Schema>;
 

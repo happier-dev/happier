@@ -105,6 +105,7 @@ import { useDeploymentActorPresentations } from './useDeploymentActorPresentatio
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { describeReceipt, DeployOutcomeBanner, type DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import { hasDeploymentPressAttention, useDeploymentPress, type DeploymentRecoveryTarget } from './deploymentActionOutcome';
+import { describeDeploymentCleanupWarnings } from './deploymentCleanupWarnings';
 import { useDeploymentCancellation } from './useDeploymentCancellation';
 import type { createDeploymentActions } from './deploymentActions';
 import { useDeploymentEnvironmentDomains, useDeploymentReceipt } from './useDeploymentReads';
@@ -833,9 +834,7 @@ export const DeploymentReceiptDetail = React.memo(
                 testID="project-deployments.receipt.cleanupWarning"
                 tone="warning"
                 title={t('projects.deployments.receipt.cleanupWarningTitle')}
-                description={t('projects.deployments.receipt.cleanupWarningBody', {
-                  machines: [...new Set(nativeCleanupWarnings.map(warning => machineName(warning.machineId)))].join(', '),
-                })}
+                description={describeDeploymentCleanupWarnings(nativeCleanupWarnings, machineName)}
                 details={[...new Set(nativeCleanupWarnings.map(warning => `${machineName(warning.machineId)} · ${warning.code}`))]}
               />
             ) : null}

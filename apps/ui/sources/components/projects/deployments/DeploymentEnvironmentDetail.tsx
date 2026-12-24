@@ -122,6 +122,7 @@ import {
   readManagedDatabaseBackupRebind,
   deploymentCardRunWords,
 } from './deploymentPresentation';
+import { describeDeploymentCleanupWarnings } from './deploymentCleanupWarnings';
 import {
   useDeploymentPress,
   useDeploymentChangePress,
@@ -1049,9 +1050,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             if (outcome.kind !== 'deleted') return;
             if (outcome.nativeCleanupWarnings?.length) {
               Modal.alert(t('projects.deployments.receipt.cleanupWarningTitle'),
-                t('projects.deployments.receipt.cleanupWarningBody', {
-                  machines: [...new Set(outcome.nativeCleanupWarnings.map(warning => machineName(warning.machineId)))].join(', '),
-                }));
+                describeDeploymentCleanupWarnings(outcome.nativeCleanupWarnings, machineName));
             }
             onDeleted?.();
           },

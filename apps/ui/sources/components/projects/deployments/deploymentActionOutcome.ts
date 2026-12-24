@@ -7,6 +7,7 @@ export { readDeploymentPartialResult };
 import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentDestinationV1, DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
 import type { DeploymentDomainHealthCoverageV1, DeploymentPreviewEnrollmentV1, DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -230,8 +231,10 @@ export function useDeploymentPress(
     isLastPress: (controlKey: string) => lastOptions.current?.controlKey === controlKey };
 }
 
+const NO_CLEANUP_WARNINGS: readonly DeploymentNativeCleanupWarningV1[] = Object.freeze([]);
+
 type SettledChange = Readonly<{ ok: true; previewEnrollment?: DeploymentPreviewEnrollmentV1; secretRecipients?: readonly DeploymentSecretRecipientV1[];
-  healthCoverage?: DeploymentDomainHealthCoverageV1 }> | Extract<ReceiptResult, { ok: false }>;
+  healthCoverage?: DeploymentDomainHealthCoverageV1; nativeCleanupWarnings?: readonly DeploymentNativeCleanupWarningV1[] }> | Extract<ReceiptResult, { ok: false }>;
 
 /**
  * One Environment change that settles in place (a Domain, the controller, who may deploy): no receipt to open. A held
@@ -244,6 +247,7 @@ export function useDeploymentChangePress(
   const [running, setRunning] = React.useState(false);
   const [outcome, setOutcome] = React.useState<DeploymentActionOutcome | null>(null);
   const [followup, setFollowup] = React.useState<Extract<DeploymentPreviewEnrollmentV1, { status: 'unavailable' }> | null>(null);
+  const [cleanupWarnings, setCleanupWarnings] = React.useState<readonly DeploymentNativeCleanupWarningV1[]>(NO_CLEANUP_WARNINGS);
   const busy = React.useRef(false);
   const lastPress = React.useRef<(() => Promise<SettledChange>) | null>(null);
   // The page section whose control pressed, so its outcome shows where the person acted.
@@ -258,6 +262,7 @@ export function useDeploymentChangePress(
     setRunning(true);
     setOutcome(null);
     setFollowup(null);
+    setCleanupWarnings(NO_CLEANUP_WARNINGS);
     let next: DeploymentActionOutcome | null = null;
     let saved: DeploymentActionOutcome | null = null;
     try {
@@ -265,6 +270,7 @@ export function useDeploymentChangePress(
       if (!result.ok) next = readDeploymentActionResult(result);
       else {
         if (result.secretRecipients) saved = { kind: 'saved', secretRecipients: result.secretRecipients };
+        if (result.nativeCleanupWarnings?.length) setCleanupWarnings(result.nativeCleanupWarnings);
         const enrollment = result.previewEnrollment ?? result.healthCoverage;
         if (enrollment?.status === 'unavailable') setFollowup(enrollment);
       }
@@ -284,5 +290,5 @@ export function useDeploymentChangePress(
     if (lastPress.current) await press(lastPress.current, lastAt.current ?? undefined);
   }, [press]);
   const banner = createDeploymentOutcomeController(outcome, review, retry);
-  return { running, outcome, outcomeAt, followup, press, retry, banner };
+  return { running, outcome, outcomeAt, followup, cleanupWarnings, press, retry, banner };
 }

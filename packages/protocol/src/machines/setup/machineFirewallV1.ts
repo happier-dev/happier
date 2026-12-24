@@ -48,6 +48,10 @@ export type MachineFirewallTransitionBindingsV1 = z.infer<typeof MachineFirewall
 /** Host-captured scope for the existing protected Caddy CHECK. */
 export const MachineCaddyFirewallObservationInputV1Schema = lazyZodSchema(() => z.object({
   privateNetworks: z.array(MachinePrivateNetworkObservationV1Schema),
+  /** What Caddy serves in a Docker of the daemon's own user, which root's Docker does not know. */
+  daemonBindings: MachineFirewallTransitionBindingsV1Schema.optional(),
+  /** That Docker is rootless, so its answer counts even when it serves nothing. */
+  daemonRootless: z.literal(true).optional(),
 }).strict());
 export type MachineCaddyFirewallObservationInputV1 = z.infer<typeof MachineCaddyFirewallObservationInputV1Schema>;
 /** The same native Caddy observation is carried by the existing protected CHECK. */

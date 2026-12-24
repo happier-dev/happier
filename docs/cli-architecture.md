@@ -163,11 +163,9 @@ is absent. An item with that origin can remove the exact rules it installed,
 including the effective table and boot service. A conflicting footprint or
 unknown first origin leaves removal unavailable.
 
-Domain setup requires a saved Network posture before it starts a firewall
-transition. A clean Machine with no posture also needs its first reviewed
-posture; a previous failed SSH close is not required to produce this refusal.
-The Domain result names the serving Machine and the missing
-`reachabilityPosture` review. Use `reviewCurrentPosture: true` in the
+Domain setup and private sharing need no saved Network posture and never turn
+Happier's firewall on. To review a Machine's first posture, use
+`reviewCurrentPosture: true` in the
 `machines reachability inspect` Action input to review that Machine's protected
 firewall facts. Submit the returned `initialPostureReview.configureInput` for an unchanged first save when
 available. If native rules and the effective table disagree,
@@ -461,9 +459,21 @@ For PID 1 listeners, it joins the actual socket address to its activated service
 and verifies that service's protected `sshd` executable. It does not infer SSH
 from port 22 or a unit name. Unreadable activation facts remain unavailable.
 
+Adding a Domain or a private share never turns Happier's firewall on. The firewall
+is on when its saved rules exist and its service is enabled or the `inet happier`
+table is loaded; it is off without saved rules, and after someone disabled the
+service and removed the table. The daemon asks this without root first, so a
+firewall that is off never asks for administrator access. The root helper asks the
+same owner again inside its one CHECK and answers a `preserveSsh` intent with no
+plans, before SSH, Caddy or private-network facts are read. Turning the firewall on is the Firewall recipe or a reviewed
+Network change. The recipe keeps live SSH and the addresses Happier's Caddy
+already serves; it refuses with `caddyFirewall` when it cannot read them. Private
+shares made while the firewall was off have no saved declaration, so they are
+closed until their source Environment is deployed again.
+
 Domain Caddy reconciliation uses `preserveSsh`: both firewall stages preserve
 the observed SSH addresses, ports, interfaces and accepted source ranges.
-A first Domain can reconcile its firewall before any reachability posture has
+A first Domain can pass through a firewall that is on before any reachability posture has
 been saved. Reconciliation leaves the stored posture alone. Only an explicitly reviewed
 `retainSsh` posture-transition intent may remove those allows or ensure a declared new endpoint.
 The broad host/Docker closure from Plan 21 remains in effect for undeclared

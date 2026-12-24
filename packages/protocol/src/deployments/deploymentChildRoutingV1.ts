@@ -74,7 +74,7 @@ export function projectDeploymentChildRoutingV1(job: DeploymentChildRpcV1): Depl
             contentArtifactId: job.input.contentArtifactId, contentHeaderVersion: job.input.contentHeaderVersion,
             contentBodyVersion: job.input.contentBodyVersion } } : {}) };
     if (job.kind === 'domain') {
-        const { topology: _privateTopology, cloudflareConnector: _privateConnector, ...routing } = job;
+        const { topology: _privateTopology, cloudflareConnector: _privateConnector, firewallSettledLater: _privateOrder, ...routing } = job;
         return routing;
     }
     if (job.kind === 'domainTemporary') {

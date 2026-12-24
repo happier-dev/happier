@@ -9,7 +9,7 @@ import { nativeCaddyImage } from '@happier-dev/cli-common/machineSetup';
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
-import { DeploymentChildRpcV1Schema, type DeploymentChildRpcV1, type ActionExecutorContext } from '@happier-dev/protocol';
+import { createEmptyMachineSetupDesiredV1, DeploymentChildRpcV1Schema, type DeploymentChildRpcV1, type ActionExecutorContext } from '@happier-dev/protocol';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { resolveOwnServerImageArchivePathForHost } from './releaseProvenance';
 import { resolveNativeComposeDeploymentImageReferences } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
@@ -19,6 +19,7 @@ import * as persistence from '@/persistence';
 import * as installationStore from '@/daemon/identity/store';
 import { createOwnServerDeploymentRuntimeForHost } from './ownServerDeploymentHostRuntime';
 import type { OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTarget';
+import type { DomainNativeSetupForHost } from './ownServerDomainNative';
 import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
 import { createOwnServerTeardownForHost } from './teardown';
 import { acquirePrivateServiceContainerBridge, type PrivateServiceContainerBridge } from './privateServiceContainerBridge';
@@ -318,6 +319,12 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
             ];
         }
         const credentials = { token: 'test-token', encryption: null };
+        // The app shares a port on a private network; Happier's firewall lets it through until the app is gone.
+        const sharesPrivately = scenario === 'local-native' || scenario === 'remote-already-absent' || scenario === 'removal-denied';
+        if (sharesPrivately) environment.content!.ownServer = { rollout: 'recreate', autoRestorePreviousRelease: false,
+            serviceExports: [{ key: 'database', service: 'database', containerPort: 5432, scheme: 'tcp', exposure: 'privateNetwork',
+                privateNetwork: 'shop-net' }] };
+        const firewallChanges: unknown[] = [];
         const observesRetirement = imageInUse || scenario === 'local-native' || telemetryRelay || scenario === 'remote-already-absent'
             || scenario === 'remote-native' || caddyPrimary || scenario === 'remote-observation-denied' || scenario === 'remote-caddy-other-endpoint';
         let mounted: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
@@ -428,7 +435,16 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                     return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                         deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: input.state };
                 } };
-            const targetTeardown = createOwnServerTeardownForHost({ ...host, ...headers, async findReceipt() { return null; },
+            // Administrator access and the root writer are the boundary; machineFirewall.composed owns what they do.
+            const captureNativeSetup = (): DomainNativeSetupForHost => ({
+                readDesired: async () => ({ status: 'ready', policy: createEmptyMachineSetupDesiredV1(), metadataVersion: 0 }),
+                elevation: { observe: async () => { throw new Error('Unexpected administrator observation'); },
+                    readPolicy: async () => { throw new Error('Unexpected administrator policy'); } },
+                async settleCaddyFirewall(change) {
+                    firewallChanges.push({ machineId: change.machineId, share: change.privateWorkloadBindings });
+                    if (scenario === 'remote-already-absent') throw new Error('administrator_access_refused');
+                } });
+            const targetTeardown = createOwnServerTeardownForHost({ ...host, ...headers, captureNativeSetup, async findReceipt() { return null; },
                 async createCandidate() { throw new Error('Native child cannot create a candidate'); } });
             const secondTeardown = createOwnServerTeardownForHost({ ...host, ...headers, machineId: 'machine-b',
                 runtime: createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home',
@@ -577,7 +593,7 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                         async stop() { observerStops++; return { status: 'stopped' }; },
                     } });
             }
-            const teardown = createOwnServerTeardownForHost({ ...host, ...headers,
+            const teardown = createOwnServerTeardownForHost({ ...host, ...headers, captureNativeSetup,
                 ...(remote ? { machineId: 'controller-machine',
                     runtime: { ...host.runtime, async acquireTeardown() { throw new Error('Controller cannot acquire native target'); } },
                     async sendChild(job: DeploymentChildRpcV1, childContext: ActionExecutorContext) {
@@ -650,7 +666,8 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                         resources: [{ resourceId: environment.environment.id, disposition: 'absent' }] })));
                 if (scenario === 'remote-retry' || reconcile) expect(receipt.content.failure).toBeUndefined();
                 expect(receipt.content.teardown?.proofs.find(proof => proof.step === 'removeTarget'))
-                    .toMatchObject({ state: 'succeeded', ...(imageInUse ? { reason: 'image_removal_failed' } : {}),
+                    .toMatchObject({ state: 'succeeded', ...(imageInUse ? { reason: 'image_removal_failed' }
+                        : scenario === 'remote-already-absent' ? { reason: 'firewall_permit_removal_failed' } : {}),
                         resources: [{ resourceId: environment.environment.id, disposition: 'absent' },
                         ...(scenario === 'remote-native' ? [{ resourceId: 'app_data', disposition: 'absent' },
                             { resourceId: 'app_logs', disposition: 'retained' }, { resourceId: 'a'.repeat(64), disposition: 'absent' }] : [])] });
@@ -666,6 +683,12 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                 expect(receipt.content.teardown?.proofs.find(proof => proof.step === 'removeTarget'))
                     .toMatchObject({ state: scenario === 'remote-caddy-other-endpoint' ? 'failed' : 'outcome_unknown', reason });
             }
+            expect(firewallChanges).toEqual(sharesPrivately && scenario !== 'removal-denied' ? [{ machineId: 'machine-a',
+                share: { environmentId: environment.environment.id, bindings: [] } }] : []);
+            // The app is gone either way; what stays open is named beside that result.
+            if (scenario === 'remote-already-absent') expect(result).toMatchObject({ ok: true,
+                nativeCleanupWarnings: [{ machineId: 'machine-a', code: 'firewall_permit_removal_failed' }] });
+            else if (result.ok && !imageInUse) expect(result).not.toHaveProperty('nativeCleanupWarnings');
             if (observesRetirement) {
                 expect(mounted.registry.projectManagedServices.listProjectServices().map(handle =>
                     handle.kind === 'environment' ? `${handle.homeServerIdentityId}/${handle.environmentId}` : 'workspace')).toEqual(

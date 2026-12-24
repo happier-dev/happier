@@ -31,6 +31,7 @@ import { createDeploymentLiveReferencesForHost } from '../../readReceiptForHost'
 import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 import { projectDeploymentException } from '../../deploymentFailure';
 import { admitOwnServerDeploymentTargetLink } from './ownServerTargetAdmission';
+import { withdrawFirewallPermitForHost } from './privateServicePublicationHost';
 import { readOwnServerTeardownVolumes, observeOwnServerTeardownVolumes, settleOwnServerTeardownVolumes, type OwnServerTeardownVolume } from './teardownVolumes';
 import { DeploymentTeardownPreviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentTeardownRequestInputV1 } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
@@ -43,6 +44,7 @@ type Host = OwnServerDeploymentTargetHostInput & Readonly<{
     sendChild?(job: DeploymentChildRpcV1, context: ActionExecutorContext): Promise<unknown>;
     createCandidate(environment: DeploymentEnvironmentDetailV1, content: DeploymentContentV1,
         context: ActionExecutorContext): Promise<Reference>;
+    captureNativeSetup?: Parameters<typeof withdrawFirewallPermitForHost>[0]['captureNativeSetup'];
 }>;
 const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
 const unsupported = (reason: DeploymentTeardownRefusalDetailsV1['reason'], remedy: DeploymentTeardownRefusalDetailsV1['remedy'], error: unknown = new Error('unsupported_action'), requiredFact?: string): ActionExecuteFailure => ({
@@ -330,7 +332,23 @@ export function createOwnServerTeardownForHost(host: Host) {
                     });
                 },
             };
-            return { boundary, release: () => runtime.release() };
+            const sharesPrivately = environment.content?.ownServer?.serviceExports?.some(item => item.exposure === 'privateNetwork') === true;
+            /** The firewall lets an app's private shares through until the app itself is gone. */
+            const withdrawing = (step: DeploymentTeardownBoundary['observe']): DeploymentTeardownBoundary['observe'] => async operation => {
+                const result = await step(operation);
+                if (!sharesPrivately || operation.step !== 'removeTarget' || result.kind !== 'proved') return result;
+                const reason = await withdrawFirewallPermitForHost({ captureNativeSetup: host.captureNativeSetup,
+                    machineId: host.machineId, installationId: member.installationId,
+                    operationId: operation.actionOperationId, actionId: request.actionId, signal: request.context.signal,
+                    privateWorkloadBindings: { environmentId: operation.environmentId, bindings: [] },
+                    runNative: async command => {
+                        const native = await run(command.args);
+                        return { code: native.exitCode, stdout: native.stdout, stderr: native.stderr ?? '' };
+                    } });
+                return reason ? { ...result, reason } : result;
+            };
+            return { boundary: { observe: withdrawing(boundary.observe), execute: withdrawing(boundary.execute) },
+                release: () => runtime.release() };
         } catch (error) { await runtime.release(); throw error; }
     };
     async function executeNative(job: Extract<DeploymentChildRpcV1, { actionId: 'deployments.teardown' }>, context: ActionExecutorContext) {

@@ -107,6 +107,7 @@ export async function executeRetainedSshTransition(input: RetainedSshTransitionI
           input.elevation.emit?.(event);
         },
       }));
+    if (elevated.outcome === 'unchanged') return result('unchanged');
     restoration = 'restoration' in elevated ? elevated.restoration : undefined;
     failure = ('failure' in elevated ? elevated.failure : undefined) ?? failure;
     nativeRestored = restoration?.status === 'verified';

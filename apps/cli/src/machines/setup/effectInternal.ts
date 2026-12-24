@@ -247,7 +247,11 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
         if (request.mode === 'check') {
             const plans: { plan: machineSetup.MachineSetupEffectPlanV1 }[] = [];
             let programs: readonly Pick<machineSetup.MachineSetupEffectPlanV1, 'basis' | 'steps' | 'checks' | 'selectedCheckIds'>[];
-            if ('firewallIntent' in request) {
+            if ('firewallIntent' in request && request.firewallIntent.kind === 'preserveSsh'
+                && await backend.isFirewallOn?.() === false) {
+                // Adding or removing an address or a share never turns the firewall on.
+                programs = [];
+            } else if ('firewallIntent' in request) {
                 const observation = await backend.observe(machineSetup.createMachineFirewallTransitionObservationStepV1(request.firewallIntent));
                 const native = machineSetup.readMachineFirewallTransitionFactsV1(observation);
                 const materialized = machineSetup.materializeMachineFirewallTransitionV1(request.firewallIntent, native);
@@ -270,7 +274,7 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
             }
             if (controller.signal.aborted) return refused('cancelled', 'cancelled');
             finish('plans' in request || 'firewallIntent' in request ? { status: 'checked', plans } : { status: 'checked', plan: plans[0]!.plan });
-            if (!continues) return 0;
+            if (!continues || !plans.length) return 0;
             const next = await frames.next();
             if (next.done) return refused('cancelled', 'input_closed');
             const followup = MachineEffectInternalRequestSchema.safeParse(parseFrame(next.value));

@@ -43,7 +43,7 @@ export { createMachineFirewallTransitionObservationStepV1, readMachineFirewallTr
     type MachineFirewallTransitionMaterializationV1 } from './nativeFirewallTransition.js';
 export { nativeCaddyProfile, createNativeCaddySetupInput, createCaddyContainerSetupSteps, ensureNativeCaddyContainer, readCaddyContainerFirewallExposures, nativeCaddyImage, nativeCaddyTelemetryNetwork,
     checkNativeCaddyPortAvailability,
-    createNativeCaddyBindings, observeNativeCaddyContainer, readNativeCaddyServiceDeclaration, nativeCaddyContainerMatchesDeclaration,
+    createNativeCaddyBindings, observeNativeCaddyIdlePorts, captureNativeCaddyFirewallScope, isNativeCaddySeedRoute, observeNativeCaddyContainer, readNativeCaddyServiceDeclaration, nativeCaddyContainerMatchesDeclaration,
     observeNativeCaddyFirewallBindings, connectNativeCaddyNetworks, disconnectNativeCaddyNetworks,
     observeNativeCaddyRetainedNetwork, type NativeCaddyObservationResult,
     createNativeCaddyAdminExchange, hashNativeCaddyPassword, type NativeCaddyAdminExchange,
@@ -84,6 +84,8 @@ export interface MachineSetupBackend {
     readTargetFacts?(facts: readonly MachineRecipeTargetFactKeyV1[]): Promise<MachineRecipeTargetFactsV1>;
     onChange?(service: Extract<MachineRecipeStepV1, { kind: 'serviceUnit' }>, action: 'reload' | 'restart'): Promise<void>;
     stage?(step: Extract<MachineRecipeStepV1, { kind: 'firewall' }>): Promise<MachineSetupNativeStageV1>;
+    /** Whether Happier's own firewall is turned on; an address or a share never turns it on. */
+    isFirewallOn?(): Promise<boolean>;
     establishAdministrator?(input: Readonly<{ step: Extract<MachineRecipeStepV1, { kind: 'user' }>; password: Uint8Array }>): Promise<void>;
 }
 /** Package authority belongs to the native interpreter, not recipe or UI ids.

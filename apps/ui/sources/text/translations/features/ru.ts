@@ -1040,7 +1040,7 @@ const deploymentSettingsTranslations = {
     privateSharingAddress: "Адрес хоста",
     privateSharingHostPort: "Публикуемый порт хоста",
     privateSharingHostPortAutomatic: "Назначается при развёртывании",
-    privateSharingJoinedPortReason: "Для подключённой сети нужен порт хоста, чтобы Happier мог открыть его в брандмауэре машины до запуска сервиса.",
+    privateSharingJoinedPortReason: "Эта сеть обращается к сервису через порт машины. Когда брандмауэр Happier включён, к этому порту есть доступ только у этой сети. Когда он выключен, к порту может подключиться и любой другой, кому машина доступна по этому адресу.",
     privateSharingReview: "Проверить доступ",
     privateSharingNeeds: ({ field }) => `Заполните «${field}», чтобы проверить доступ.`,
     privateSharingReviewBody: "Следующее развёртывание привяжет этот адрес и порт. Другие приложения смогут использовать частный экспорт.",

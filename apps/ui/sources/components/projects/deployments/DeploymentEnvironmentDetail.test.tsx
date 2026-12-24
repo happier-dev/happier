@@ -4261,7 +4261,7 @@ describe('Project deployments page', () => {
       await waitForHomeGovernance(() => expect(screen.findByTestId(`${id}.outcome`)).not.toBeNull());
       expect(screen.findByTestId(`${id}.hostPort`)).toBeNull();
       expect(screen.findByTestId(`${id}.scheme`)).toBeNull();
-      expect(screen.getTextContent()).not.toMatch(/open it in the Machine’s firewall/i);
+      expect(screen.getTextContent()).not.toMatch(/Happier’s firewall is on/i);
       await waitForHomeGovernance(() => {
         expect(screen.findByTestId(`${id}.needs`), screen.getTextContent()).toBeNull();
       });
@@ -4303,7 +4303,7 @@ describe('Project deployments page', () => {
       expect(screen.findByTestId(`${id}.address`)).toBeNull();
       await screen.pressByTestIdAsync(`${id}.reach:network:shop-net`);
       expect(screen.findByTestId(`${id}.address`)).not.toBeNull();
-      expect(screen.getTextContent()).toMatch(/open it in the Machine’s firewall before the service starts/i);
+      expect(screen.getTextContent()).toMatch(/While Happier’s firewall is on, only this network/i);
       expect(screen.findByTestId(`${id}.hostPort`)).toBeNull();
       await fill('15432');
       await screen.pressByTestIdAsync(`${id}.review`);

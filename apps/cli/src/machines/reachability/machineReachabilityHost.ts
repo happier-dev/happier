@@ -18,7 +18,7 @@ import { MachineRecipeSelectionV1Schema, type MachineRecipeStepV1 } from '@happi
 import { machineSetupRecipeInputsAcceptedV1 } from '@happier-dev/protocol/machines/setup/machineSetupPreparationV1';
 import { buildMachineReachabilityConfigureInput, MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityPlanV1Schema, type MachineReachabilityChangeV1, type MachineReachabilityInspectInputV1, type MachineReachabilityConfigureInputV1, type MachineReachabilityConfigureResultV1, type MachineReachabilityPlanBasisV1, type MachineReachabilityPlanV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import type { MachineReachabilityObservationV1 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
-import { reviewMachineFirewallClosureV1, checkMachineSetupEffectPlan, createMachineSetupEffectPlan, createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1,
+import { captureNativeCaddyFirewallScope, reviewMachineFirewallClosureV1, checkMachineSetupEffectPlan, createMachineSetupEffectPlan, createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1,
   type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -333,7 +333,8 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
       // Current/first-save reviews also encounter Caddy's existing permits.
       // Read their owner in the same protected CHECK instead of classifying
       // those Happier-written rules as unmanaged.
-      caddyObservation: { privateNetworks: observation.privateNetworks },
+      caddyObservation: await captureNativeCaddyFirewallScope(observation.privateNetworks,
+        { ...(deps.runNative ? { run: deps.runNative } : {}), signal: deps.context.signal }),
       basis: { kind: 'setup', machineId: deps.target.machineId, desiredRevision: setup.policy.revision } },
     { ...deps.elevation, verifyCurrent: deps.isCurrent });
     if (!native.ok) return native;
@@ -908,6 +909,12 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
 }
 
 
+/** Asked as the daemon, without root: an address or a share asks for
+ * administrator access only when there is a firewall to change. */
+export async function isMachineFirewallOn(signal?: AbortSignal): Promise<boolean> {
+  return createMachineSetupNativeBackend(signal ? { signal } : {}).isFirewallOn?.() ?? false;
+}
+
 /** The deployed Domain supplies the exact new owned Caddy bindings. Root CHECK
  * and the existing retained-SSH transaction remain the only firewall writer.
  * Preserve observed SSH access even if posture metadata declares it closed;
@@ -915,15 +922,19 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
  */
 export async function settleMachineCaddyFirewallForHost(input: Pick<RetainedSshTransitionInput,
   'machineId' | 'installationId' | 'operationId' | 'basis' | 'native' | 'elevation' | 'readDaemonProof' | 'signal'>
-  & Readonly<{ caddy: Pick<import('@happier-dev/cli-common/machineSetup').NativeCaddySetupInput, 'privateBinding' | 'publicBindings'>;
+  & Readonly<{ isFirewallOn?: () => Promise<boolean>;
+    runNative?: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>;
+    caddy: Pick<import('@happier-dev/cli-common/machineSetup').NativeCaddySetupInput, 'privateBinding' | 'publicBindings'>;
     privateWorkloadBindings?: RetainedSshTransitionInput['firewallIntent']['privateWorkloadBindings'];
     caddyObservation?: RetainedSshTransitionInput['firewallIntent']['caddyObservation'] }>) {
+  if (!await (input.isFirewallOn ?? (() => isMachineFirewallOn(input.signal)))()) return;
   const transitioned = await executeRetainedSshTransition({ ...input,
     firewallIntent: { v: 1, kind: 'preserveSsh', caddy: {
       ...(input.caddy.privateBinding ? { privateBinding: { ...input.caddy.privateBinding,
         sourceRanges: [...input.caddy.privateBinding.sourceRanges] } } : {}),
       publicBindings: [...(input.caddy.publicBindings ?? [])],
-    }, ...(input.caddyObservation ? { caddyObservation: input.caddyObservation } : {}),
+    }, ...(input.caddyObservation ? { caddyObservation: await captureNativeCaddyFirewallScope(input.caddyObservation.privateNetworks,
+      { ...(input.runNative ? { run: input.runNative } : {}), signal: input.signal }) } : {}),
     ...(input.privateWorkloadBindings ? { privateWorkloadBindings: input.privateWorkloadBindings } : {}),
     // The V1 operand is required; preserveSsh derives access from live native scopes.
     publicSsh: { kind: 'closed' } } });
@@ -950,6 +961,7 @@ export async function settleMachineCaddyFirewallForHost(input: Pick<RetainedSshT
 export async function settleMachinePrivateWorkloadFirewallForHost(input: Pick<RetainedSshTransitionInput,
   'machineId' | 'installationId' | 'operationId' | 'basis' | 'native' | 'elevation' | 'readDaemonProof' | 'signal'>
   & Readonly<{
+    isFirewallOn?: () => Promise<boolean>;
     privateWorkloadBindings: NonNullable<RetainedSshTransitionInput['firewallIntent']['privateWorkloadBindings']>;
     privateNetworks: readonly import('@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1').MachinePrivateNetworkObservationV1[];
     runNative?: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>;

@@ -1031,7 +1031,7 @@ const deploymentSettingsTranslations = {
     privateSharingAddress: "Adres hosta",
     privateSharingHostPort: "Publikowany port hosta",
     privateSharingHostPortAutomatic: "Przydzielany podczas wdrażania",
-    privateSharingJoinedPortReason: "Dołączona sieć wymaga portu hosta, aby Happier mógł go otworzyć w zaporze maszyny przed uruchomieniem usługi.",
+    privateSharingJoinedPortReason: "Ta sieć łączy się z usługą przez port maszyny. Gdy zapora Happier jest włączona, do tego portu dociera tylko ta sieć. Gdy jest wyłączona, do portu może dotrzeć także każdy, kto ma dostęp do maszyny pod tym adresem.",
     privateSharingReview: "Sprawdź udostępnianie",
     privateSharingNeeds: ({ field }) => `Uzupełnij „${field}”, aby sprawdzić udostępnianie.`,
     privateSharingReviewBody: "Następne wdrożenie przypisze ten adres i port. Inne aplikacje będą mogły używać tego prywatnego eksportu.",

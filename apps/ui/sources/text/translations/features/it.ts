@@ -1032,7 +1032,7 @@ const deploymentSettingsTranslations = {
     privateSharingAddress: "Indirizzo host",
     privateSharingHostPort: "Porta host pubblicata",
     privateSharingHostPortAutomatic: "Assegnata al deployment",
-    privateSharingJoinedPortReason: "Una rete a cui hai aderito richiede una porta host affinché Happier possa aprirla nel firewall della macchina prima di avviare il servizio.",
+    privateSharingJoinedPortReason: "Questa rete raggiunge il servizio su una porta della macchina. Con il firewall di Happier attivo, solo questa rete può raggiungere quella porta. Se è disattivato, anche chiunque altro possa raggiungere la macchina a questo indirizzo potrebbe raggiungere la porta.",
     privateSharingReview: "Verifica condivisione",
     privateSharingNeeds: ({ field }) => `Compila «${field}» per verificare la condivisione.`,
     privateSharingReviewBody: "Il prossimo deployment userà questo indirizzo e questa porta. Le altre app potranno usare l’esportazione privata.",

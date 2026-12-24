@@ -15,7 +15,7 @@ import { nativeCaddyImage, nativeCaddyProfile, nativeCaddyTelemetryNetwork } fro
 import { DeploymentDomainHeaderV1Schema, DeploymentDomainListResultV1Schema, DeploymentDomainObservationV1Schema, verifyNativeCaddyRemovalProofV1, nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDomainMachineTopologyV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { DeploymentChildRpcV1Schema, getMachineSetupDesiredV1 } from '@happier-dev/protocol';
-import { DeploymentDomainDiscoverChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
+import { DeploymentDomainDiscoverChildRpcV1Schema, DeploymentDomainReviewChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -36,7 +36,7 @@ import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
 import { createRelayDockerFixture } from './privateServiceContainerBridge.testkit';
 import { createCollectorDomainBridges } from '../../telemetry/collectorDomainBridge';
 import { caddyPublicHttpServerId, materializeCaddyDomainRouteV1 } from './caddyRouteMaterialization';
-import { createOwnServerDomainNative, createOwnServerStartFirstRoutesForHost } from './ownServerDomainNative';
+import { createOwnServerDomainNative, createOwnServerStartFirstRoutesForHost, type DomainNativeSetupForHost } from './ownServerDomainNative';
 import { readTelemetryCollectorDomainForHost } from './domainRouteSelection';
 import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
@@ -209,7 +209,13 @@ it.each([
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'boundAdd', repeatedOrdinaryDomain: 'cloudflareTunnel' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'boundAdd', repeatedOrdinaryDomain: 'cloudflareTunnel', stalePrivateListener: true },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'userspacePublicAdd', publicListener: true },
-] as const)('settles captured $encryptionMode Domain custody (cutover: $cutover, missing engine: $missingEngine, mismatched engine: $mismatchedEngine, connector: $connectorRetirement, artifact refusal: $artifactRefusal, diagnostic: $diagnostic, Desktop: $desktop, preview: $preview, public: $publicListener, DNS: $dns, collector topology: $collectorTopology, offer: $offer, repeated ordinary Domain: $repeatedOrdinaryDomain)', async scenario => withSocketTempDir(async directory => {
+    { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', publicListener: true, firewall: 'lastAddress' },
+    { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', publicListener: true, firewall: 'anotherAddress' },
+    { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', publicListener: true, firewall: 'switchedOff' },
+    { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', publicListener: true, firewall: 'accessRefused' },
+    { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', publicListener: true, firewall: 'replaced' },
+    { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'boundAdd', repeatedOrdinaryDomain: 'edgeCaddy', firewall: 'closedListener' },
+] as const)('settles captured $encryptionMode Domain custody (cutover: $cutover, missing engine: $missingEngine, mismatched engine: $mismatchedEngine, connector: $connectorRetirement, artifact refusal: $artifactRefusal, diagnostic: $diagnostic, Desktop: $desktop, preview: $preview, public: $publicListener, DNS: $dns, collector topology: $collectorTopology, offer: $offer, repeated ordinary Domain: $repeatedOrdinaryDomain, firewall: $firewall)', async scenario => withSocketTempDir(async directory => {
     const { encryptionMode, missingEngine, mismatchedEngine, cutover, connectorRetirement } = scenario;
     const verifying = 'verify' in scenario && scenario.verify;
     const preview = 'preview' in scenario && scenario.preview;
@@ -217,6 +223,7 @@ it.each([
     const desktop = 'desktop' in scenario && scenario.desktop;
     const dns = 'dns' in scenario ? scenario.dns : 'ready';
     const offer = 'offer' in scenario && scenario.offer;
+    const firewall = 'firewall' in scenario ? scenario.firewall : undefined;
     vi.spyOn(os, 'networkInterfaces').mockReturnValue(dns === 'ipv6' || offer ? { eth0: [
         { address: '93.184.216.34', family: 'IPv4', internal: false, netmask: '255.255.255.0', mac: '00:00:00:00:00:00', cidr: '93.184.216.34/24' },
     ] } : {});
@@ -247,7 +254,7 @@ it.each([
             hostAddress: network.addresses[0], networkIdentity: network.networkIdentity, providerId: 'tailscale' },
         interfaceName: network.interfaceName, sourceRanges: network.sourceRanges,
     });
-    const ports = userspaceAdd ? publicListener ? {
+    const ports = userspaceAdd || firewall && publicListener ? publicListener ? {
         '443/tcp': [{ HostIp: '0.0.0.0', HostPort: '443' }],
         '80/tcp': [{ HostIp: '0.0.0.0', HostPort: '80' }],
     } : {} : collectorTopology ? { [`${privatePort.containerPort}/tcp`]: [collectorBinding] } : {};
@@ -300,11 +307,14 @@ it.each([
         privateSourceRanges: collectorTopology === 'boundAdd' ? [...network.sourceRanges] : [],
         ...(collectorTopology && !userspaceAdd ? { telemetryPrivateHosts: [binding.exposure.hostAddress] } : {}) });
     const foreign = { '@id': 'foreign-app', match: [{ host: ['other.example.test'] }], handle: [{ handler: 'static_response', status_code: 204 }] };
+    // What Happier's Caddy answers while it serves no address.
+    const seed = { '@id': 'seed', handle: [{ handler: 'static_response', status_code: 404 }], terminal: true };
     const nativeServer = { listen: [publicListener ? ':443' : collectorTopology ? `:${privatePort.containerPort}` : ':9381'], automatic_https: { disable: !publicListener },
         ...(material.tls ? { tls_connection_policies: [material.tls.connectionPolicy] } : {}),
-        routes: missingEngine || mismatchedEngine ? [foreign] : [material.route, foreign],
+        routes: missingEngine || mismatchedEngine ? [foreign] : firewall === 'closedListener' ? [seed]
+            : firewall && firewall !== 'anotherAddress' ? [material.route, seed] : [material.route, foreign],
         errors: { routes: !missingEngine && !mismatchedEngine && material.fallbackRoute ? [material.fallbackRoute] : [] } };
-    const publicHttpServer = { listen: [':80'], routes: material.tls ? [material.tls.redirectRoute] : [] };
+    const publicHttpServer = { listen: [':80'], routes: [...(material.tls ? [material.tls.redirectRoute] : []), ...(firewall === 'anotherAddress' ? [foreign] : [])] };
     const config = { admin: { listen: 'unix//run/domain-native/admin.sock|0660' },
         apps: { http: { servers: { 'observed-private': nativeServer,
             ...(publicListener ? { [caddyPublicHttpServerId('observed-private')]: publicHttpServer } : {}) } },
@@ -318,32 +328,34 @@ it.each([
         }));
     }
     await writeFile(configPath, JSON.stringify(config));
-    let version = 1;
+    // Caddy's ETag names the path that was read and the content it had there.
+    const rootAt = (path: string): unknown => path === '/config/' ? config
+        : path === '/config/apps/tls' ? config.apps.tls
+        : path.includes(caddyPublicHttpServerId('observed-private')) ? publicHttpServer : nativeServer;
+    const etagAt = (path: string) => `"${path} ${createHash('sha256').update(JSON.stringify(rootAt(path))).digest('hex')}"`;
     const mutations: string[] = [];
     const networkOrder: string[] = [];
     const server = createServer(async (request, response) => {
-        const etag = `"${version}"`;
         if (request.method === 'GET') {
-            response.setHeader('ETag', etag);
+            response.setHeader('ETag', etagAt(request.url!));
             // Acquisition reads a valid live config. The later native route
             // read fails at the real HTTP boundary, without replacing its owner.
             if (diagnostic && request.url !== '/config/') { response.end('{"routes":'); return; }
-            response.end(JSON.stringify(request.url === '/config/' ? config
-                : request.url === '/config/apps/tls' ? config.apps.tls
-                : request.url?.includes(caddyPublicHttpServerId('observed-private')) ? publicHttpServer : nativeServer));
+            response.end(JSON.stringify(rootAt(request.url!)));
             return;
         }
-        if (request.headers['if-match'] !== etag) { response.writeHead(412).end(); return; }
+        const expected = request.headers['if-match'];
+        if (!expected || expected !== etagAt(expected.slice(1).split(' ')[0]!)) { response.writeHead(412).end(); return; }
         if (request.method === 'PUT' && request.url?.endsWith('/routes/0')) {
             let body = '';
             for await (const chunk of request) body += String(chunk);
             publicHttpServer.routes.unshift(JSON.parse(body));
-            version++; response.end(); return;
+            response.end(); return;
         }
         const id = decodeURIComponent(request.url!.slice('/id/'.length));
         if (request.method === 'DELETE' && id.startsWith('happier_dns_')) {
             publicHttpServer.routes = publicHttpServer.routes.filter(route => route['@id'] !== id);
-            version++; response.end(); return;
+            response.end(); return;
         }
         if (request.method === 'PATCH') {
             let body = '';
@@ -360,18 +372,31 @@ it.each([
                 return false;
             };
             if (!replace(nativeServer)) { response.writeHead(404).end(); return; }
-            networkOrder.push('PATCH'); version++; response.end(); return;
+            networkOrder.push('PATCH'); response.end(); return;
         }
         mutations.push(id);
         nativeServer.routes = nativeServer.routes.filter(route => route['@id'] !== id);
         nativeServer.errors.routes = nativeServer.errors.routes.filter(route => route['@id'] !== id);
-        version++;
+        publicHttpServer.routes = publicHttpServer.routes.filter(route => route['@id'] !== id);
+        if (nativeServer.tls_connection_policies) nativeServer.tls_connection_policies = nativeServer.tls_connection_policies.filter(policy => policy['@id'] !== id);
         response.end();
     });
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
     let mounted: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     let prepared: Awaited<ReturnType<Awaited<ReturnType<typeof createDeploymentChildRequesterHarness>>['prepare']>> | undefined;
     const channel = await createRequesterCurrentnessSocketHarness();
+    // The installed Machine lends its setup and its one firewall writer (covered by machineFirewall.composed).
+    const settleCaddyFirewall = vi.fn(async (_input: Parameters<NonNullable<DomainNativeSetupForHost['settleCaddyFirewall']>>[0]) => {
+        if (firewall === 'accessRefused') throw Object.assign(new Error('machine_admin_access_required'), { code: 'machine_admin_access_required' });
+    });
+    const firewallSetup = (): DomainNativeSetupForHost => ({
+        readDesired: () => getMachineSetupDesiredV1({ read: async () => ({ status: 'ready' as const, metadata: {}, metadataVersion: 1 }),
+            async compareAndSwap() { throw new Error('An address cannot change Machine setup'); } }),
+        elevation: { readPolicy: async () => ({ version: 1 as const, mode: 'none' as const }),
+            observe: async () => ({ version: 1 as const, observedAt: 0, daemonUid: 1001, daemonUsername: 'happier',
+                daemonIdentity: 'nonRoot' as const, rootEquivalentGroups: [], passwordlessSudoToRoot: 'denied' as const,
+                managedDropIn: 'absent' as const, tailscaledOperator: { authorization: 'unknown' as const } }) },
+        isFirewallOn: async () => firewall !== 'switchedOff', settleCaddyFirewall });
     try {
         const bin = join(directory, 'bin');
         const docker = await createOwnServerDockerBoundary(bin, { ...(desktop ? { operatingSystem: 'Docker Desktop' } : {}), ...(mismatchedEngine ? { engineId: 'replacement-engine' } : {}), ...(!('caddyAbsent' in scenario && scenario.caddyAbsent) ? { nativeCaddy: {
@@ -381,7 +406,7 @@ it.each([
             HostConfig: { RestartPolicy: { Name: 'unless-stopped' }, Mounts: [
                 { Type: 'bind', Source: directory, Target: '/run/domain-native' },
                 { Type: 'bind', Source: configPath, Target: '/etc/caddy/happier.json' },
-            ], ...(collectorTopology ? { PortBindings: ports } : {}),
+            ], ...(collectorTopology || firewall ? { PortBindings: ports } : {}),
                 ...(repeatedOrdinaryDomain ? { NetworkMode: 'environment_default' } : {}) },
             NetworkSettings: { Ports: ports, Networks: repeatedOrdinaryDomain
                 ? { environment_default: { IPAddress: '172.20.0.4' } } : {} },
@@ -407,6 +432,7 @@ it.each([
             input: { serverId: placement.serverId, environmentId: placement.environmentId, domainId: 'domain' },
             machineId: placement.machineId, installationId: placement.installationId, actionOperationId: placement.actionOperationId,
             ...(connectorRetirement === 'exact' || connectorRetirement === 'foreign' ? { cloudflareConnector: connector } : {}),
+            ...(firewall === 'replaced' ? { firewallSettledLater: true } : {}),
             expectedDomainRevision: 3, capture: { placement, listener, desired: verifying || collectorAdd,
                 ...(!missingEngine ? { dockerEngineId: 's0-docker-engine' } : {}),
                 environmentContent: { contentArtifactId: environment.environment.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
@@ -509,8 +535,17 @@ it.each([
                     throw new Error('Add must use captured Domain custody');
                 },
                 async readReceipt() { throw new Error('Add must use captured Domain custody'); },
+                ...(firewall ? { captureNativeSetup: () => ({ ...firewallSetup(), isFirewallOn: async () => true }) } : {}),
             });
             const member = { machineId: placement.machineId, installationId: placement.installationId };
+            if (firewall === 'closedListener') {
+                // Its port was taken back with the last address, so this one needs it let through again.
+                expect(await native(DeploymentDomainReviewChildRpcV1Schema.parse({ v: 1, kind: 'domainReview',
+                    actionId: 'deployments.domains.add', ...member, input: { ...job.input, ...job.capture.content,
+                        targetLinkId: link.id, expectedRevision: environment.environment.revision,
+                        expectedTargetLinkRevision: link.revision, requestKey: 'add-again' } }), {})).toEqual({ status: 'accessRequired' });
+                return;
+            }
             if (repeatedOrdinaryDomain) {
                 const discovery = DeploymentDomainDiscoverChildRpcV1Schema.parse({ v: 1, kind: 'domainDiscover',
                     actionId: 'deployments.domains.add', ...member, input: { ...job.input, ...job.capture.content,
@@ -747,6 +782,7 @@ it.each([
             machineId: placement.machineId,
             ...(setupClient ? { captureNativeSetup: () => ({ readDesired: setupClient!.captureMachineSetupDesired().read,
                 elevation: { ...setupClient!.captureMachineAdminAccess(), spawn, emit: (event: unknown) => { rootEvents.push(event); } } }) } : {}),
+            ...(firewall ? { captureNativeSetup: firewallSetup } : {}),
             resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
             resolveRequesterRuntime: ingress => resolveAdmittedRequesterAccountReadRuntime({ ingress,
                 serverId: fixture.profileId, machineId: placement.machineId, installationId: placement.installationId, isInstalledCurrent: () => true }),
@@ -869,6 +905,20 @@ it.each([
             expect(grantReads, JSON.stringify({ rawResult, rootEvents, rootLaunches })).toBeGreaterThan(0);
             expect(rootLaunches).not.toEqual([]);
             expect(JSON.stringify({ rawResult, rootEvents, rootLaunches })).not.toContain(token);
+            return;
+        }
+        if (firewall) {
+            expect(rawResult, JSON.stringify(rawResult)).toMatchObject({ state: 'removed' });
+            const { nativeCleanupWarnings, ...removed } = rawResult as Record<string, unknown>;
+            expect(DeploymentDomainObservationV1Schema.parse(removed).state).toBe('removed');
+            expect(JSON.stringify(nativeServer.routes)).not.toContain('app.example.test');
+            if (firewall === 'lastAddress' || firewall === 'accessRefused') {
+                expect(settleCaddyFirewall).toHaveBeenCalledOnce();
+                // The firewall owner derives what stays open from what Caddy serves now.
+                expect(settleCaddyFirewall.mock.calls[0]![0]).toMatchObject({ caddy: {}, caddyObservation: { privateNetworks: [] } });
+            } else expect(settleCaddyFirewall).not.toHaveBeenCalled();
+            expect(nativeCleanupWarnings).toEqual(firewall === 'accessRefused'
+                ? [{ machineId: placement.machineId, code: 'firewall_permit_removal_failed' }] : undefined);
             return;
         }
         expect(rawResult).toMatchObject({ state: 'removed' });

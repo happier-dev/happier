@@ -49,6 +49,7 @@ import { projectDeploymentException, projectDeploymentFailure } from '@/deployme
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, MACHINE_RPC_TIMEOUT_ERROR_CODE,
     readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { DeploymentNativeCleanupWarningV1Schema, type DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { isDeploymentDomainAdminAccessRefusalV1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { logger } from '@/ui/logger';
 import type { createDeploymentProviderDomainSettlementForHost } from '../contributedDomainActionsForHost';
@@ -800,6 +801,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                 // Both effects spend the captured admission, not another Action.
                 const observations = [];
                 let dnsComparison: DeploymentDomainDnsComparisonV1 | undefined;
+                const nativeCleanupWarnings: DeploymentNativeCleanupWarningV1[] = [];
                 const dispatchCapture = async (capture: (typeof captures)[number]) => {
                     context.signal?.throwIfAborted();
                     const cloudflareConnector = privateContent && cloudflareDomainConnectorForTarget(privateContent, capture.placement);
@@ -812,6 +814,8 @@ export function createOwnServerDomainActions(host: Readonly<{
                             ...(topology ? { topology } : {}),
                             ...(actionOperationId ? { actionOperationId } : {}),
                             ...(cloudflareConnector && (capture.desired || capture.retireSharedTunnel === true) ? { cloudflareConnector } : {}),
+                            ...(!capture.desired && captures.some((other, index) => other.placement.machineId === capture.placement.machineId
+                                && (other.desired || index > captures.indexOf(capture))) ? { firewallSettledLater: true } : {}),
                         }, context);
                     } catch (error) {
                         const diagnostic = projectDeploymentException(error, { signal: context.signal, phase: 'deployment.domain.native_execution' });
@@ -832,8 +836,14 @@ export function createOwnServerDomainActions(host: Readonly<{
                         return { ok: true as const, observation: semantic,
                             ...(capture.desired && capture.listener === 'public' ? { dnsComparison: comparison } : {}) };
                     }
-                    const observation = DeploymentDomainObservationV1Schema.safeParse(result);
+                    // A port that stays let through is named beside the finished removal; only the rest is signed.
+                    const { nativeCleanupWarnings: warnings, ...signed } = isRecord(result) ? result : { nativeCleanupWarnings: undefined };
+                    const observation = DeploymentDomainObservationV1Schema.safeParse(signed);
                     if (!observation.success) return { ok: false as const, failure: failure('invalid_action_transport_output') };
+                    for (const warning of Array.isArray(warnings) ? warnings : []) {
+                        const parsed = DeploymentNativeCleanupWarningV1Schema.safeParse(warning);
+                        if (parsed.success) nativeCleanupWarnings.push(parsed.data);
+                    }
                     return { ok: true as const, observation: observation.data };
                 };
                 for (const wave of [captures.filter(capture => !capture.desired), captures.filter(capture => capture.desired)]) {
@@ -889,7 +899,8 @@ export function createOwnServerDomainActions(host: Readonly<{
                     && (settled.data.domain.state === 'active' || settled.data.domain.state === 'warning')
                     ? await context.deploymentDomainHealthEnrollment?.(settled.data.domain, context) : undefined;
                 return { ...settled.data, ...(healthCoverage ? { healthCoverage } : {}), ...(settled.data.ok && tunnel ? { tunnel } : {}),
-                    ...(settled.data.ok && dnsComparison ? { dnsComparison } : {}) };
+                    ...(settled.data.ok && dnsComparison ? { dnsComparison } : {}),
+                    ...(settled.data.ok && isDeploymentDomainRemoveActionIdV1(actionId) && nativeCleanupWarnings.length ? { nativeCleanupWarnings } : {}) };
             } catch (error) {
                 const diagnostic = issued ? projectDeploymentFailure('outcome_unknown', error, 'deployment.domain.native_execution')
                     : projectDeploymentException(error, { signal: context.signal, phase: 'deployment.domain.native_execution' });
@@ -1021,7 +1032,7 @@ export function createOwnServerDomainActions(host: Readonly<{
         reconcileTelemetryDomains,
         async retireEnvironment(input: Pick<DeploymentTeardownInputV1, 'environmentId' | 'expectedRevision' | 'requestKey'>
             & Partial<Pick<DeploymentTeardownInputV1, 'targetLinkId' | 'machines' | 'removeEnvironment'>> & Readonly<{ deploymentId?: string }>,
-            context: ActionExecutorContext): Promise<ActionExecuteFailure | null> {
+            context: ActionExecutorContext, warnings?: DeploymentNativeCleanupWarningV1[]): Promise<ActionExecuteFailure | null> {
             const { environmentId, expectedRevision, requestKey } = input;
             let environment: DeploymentEnvironmentDetailV1 | undefined;
             if (input.machines && input.targetLinkId && input.deploymentId) {
@@ -1059,7 +1070,10 @@ export function createOwnServerDomainActions(host: Readonly<{
                     result = projectDeploymentFailure(context.signal?.aborted ? 'cancelled' : 'native_route_unavailable', error,
                         'deployment.teardown.removeDomain');
                 }
-                if ('ok' in result && result.ok) continue;
+                if ('ok' in result && result.ok) {
+                    if ('nativeCleanupWarnings' in result) warnings?.push(...result.nativeCleanupWarnings ?? []);
+                    continue;
+                }
                 // An approval hold is not a settled removal; it has no public error of its own.
                 const diagnostic = isActionExecuteFailure(result) ? result
                     : failure('error' in result && typeof result.error === 'string' ? result.error : 'invalid_action_output');

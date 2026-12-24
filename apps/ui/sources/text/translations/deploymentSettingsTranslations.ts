@@ -369,7 +369,7 @@ export const deploymentSettingsTranslations = {
     privateSharingAddress: "Host address",
     privateSharingHostPort: "Published host port",
     privateSharingHostPortAutomatic: "Assigned when deployed",
-    privateSharingJoinedPortReason: "A joined network needs a host port so Happier can open it in the Machine’s firewall before the service starts.",
+    privateSharingJoinedPortReason: "This network reaches the service on a port of the Machine. While Happier’s firewall is on, only this network gets through to that port. While it is off, anyone else who can reach the Machine at this address may reach the port too.",
     privateSharingReview: "Review sharing",
     privateSharingNeeds: ({ field }) => `Fill in “${field}” to review sharing.`,
     privateSharingReviewBody: "The next deployment binds this host address and port. Other apps can then use this private export.",

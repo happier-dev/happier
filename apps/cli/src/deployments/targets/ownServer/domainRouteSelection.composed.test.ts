@@ -1082,6 +1082,7 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
                             keys: [{ kind: 'machineSetup' }] }, native => settleMachineCaddyFirewallForHost({
                             machineId: job.machineId, installationId: job.installationId, operationId: 'domain-no-posture',
                             basis: { kind: 'setup', machineId: job.machineId, desiredRevision: 0 }, native, caddy: prepared.input,
+                            isFirewallOn: async () => true,
                             elevation: { installationId: job.installationId, installedCli: '/managed/happier',
                                 readPolicy: async () => ({ version: 1, mode: 'preauthorized' }),
                                 observe: async () => ({ version: 1, observedAt: 0, daemonUid: 1000, daemonUsername: 'happier',

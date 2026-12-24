@@ -1,6 +1,7 @@
 import type { MachineRecipeStepV1, MachineSetupApplyResultV1 } from './index.js';
 import { createCaddyContainerSetupDeclarations, nativeCaddyProfile, resolveCaddyHostPaths } from './caddyDeclarations.js';
 import { dockerEnginePresenceCheck } from './dockerEngine.js';
+import { parseNativeDockerEngineInfo } from './nativeDockerEngine.js';
 export { nativeCaddyProfile } from './caddyDeclarations.js';
 import { runMachineSetupNativeCommand, type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from './nativeBackend.js';
 import { isIP } from 'node:net';
@@ -15,7 +16,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { checkCaddyPublishedPortConflicts } from './nativeCaddyPorts.js';
 import type { DeploymentDomainCaddyRequiredFactV1, DeploymentDomainCaddyFailureV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { DeploymentDomainCaddyFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentDomainFailureV1';
-import type { MachineCaddyFirewallObservationV1, MachineCaddyPrivateBindingV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
+import type { MachineCaddyFirewallObservationInputV1, MachineCaddyFirewallObservationV1, MachineCaddyPrivateBindingV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 
 export type NativeCaddyFirewallExposure = NonNullable<Extract<MachineRecipeStepV1, { kind: 'firewall' }>['exposures']>[number];
 export type NativeCaddySetupInput = Readonly<{
@@ -392,9 +393,74 @@ function publishedEndpoints(value: unknown): NativeCaddyPublishedEndpoint[] | un
     return endpoints;
 }
 
-/** Review all owned publications, including stopped Caddy's configured binds.
- * Profile requirements own exposure intent; current private-network facts own
- * scope. No listener/admin observation can silently omit a retained permit. */
+/** What a new Caddy answers on every listener: its terminal 404 serves no address. */
+export function isNativeCaddySeedRoute(value: unknown): boolean {
+    const route = object(value);
+    if (!route || Array.isArray(route.match) && route.match.length > 0) return false;
+    const handler = Array.isArray(route.handle) && route.handle.length === 1 ? object(route.handle[0]) : undefined;
+    return handler?.handler === 'static_response' && String(handler.status_code) === '404';
+}
+
+/** The mounted seed only locates the admin socket; its live answer supplies the listeners. */
+async function readLiveCaddyConfig(container: OwnedContainer, options: NativeOptions, reading: (fact: DeploymentDomainCaddyRequiredFactV1) => void) {
+    const configPath = mountedPath(container.host, '/etc/caddy/happier.json');
+    if (!configPath) return { status: 'unavailable' as const, reason: 'foreign_effect_conflict' as const };
+    reading('caddyMountedSeed');
+    const seed = object(JSON.parse(await readFile(configPath, 'utf8')) as unknown);
+    if (!seed) return caddyFactUnavailable('caddyMountedSeed');
+    const socketPath = adminSocket(container.host, seed);
+    if (!socketPath) return caddyFactUnavailable('caddyAdminSocket');
+    reading('caddyAdminConfig');
+    const response = await createNativeCaddyAdminExchange(socketPath)({ method: 'GET', path: '/config/', signal: options.signal });
+    if (response.status !== 200) return caddyFactUnavailable('caddyAdminConfig', `HTTP_${response.status}`);
+    const config = object(response.value);
+    const servers = object(object(object(config?.apps)?.http)?.servers);
+    if (!config || adminSocket(container.host, config) !== socketPath || !servers) return caddyFactUnavailable('caddyAdminConfig');
+    return { status: 'ready' as const, socketPath, servers };
+}
+
+/** Published container ports on which a running Caddy serves no address. A
+ * configuration that cannot be read counts as serving, so nothing closes by mistake. */
+async function idlePorts(container: OwnedContainer, endpoints: readonly NativeCaddyPublishedEndpoint[], options: NativeOptions): Promise<ReadonlySet<number>> {
+    if (!container.running || !endpoints.length) return new Set();
+    try {
+        const live = await readLiveCaddyConfig(container, options, () => {});
+        if (live.status !== 'ready') return new Set();
+        const idle = new Set(endpoints.map(endpoint => endpoint.containerPort));
+        for (const value of Object.values(live.servers)) {
+            const server = object(value);
+            if (!server || !Array.isArray(server.listen)) return new Set();
+            if (server.routes === undefined || Array.isArray(server.routes) && server.routes.every(isNativeCaddySeedRoute)) continue;
+            for (const listener of server.listen) {
+                const port = typeof listener === 'string' ? listenerPort(listener, container.networks) : undefined;
+                if (port !== undefined) idle.delete(port);
+            }
+        }
+        return idle;
+    } catch { options.signal?.throwIfAborted(); return new Set(); }
+}
+
+/** The one answer to which published ports no address uses any more. */
+export async function observeNativeCaddyIdlePorts(input: ContainerInput, options: NativeOptions = {}): Promise<ReadonlySet<number>> {
+    const container = await inspectOwnedContainer(input, nativeDocker(input, options));
+    if (container.status !== 'observed') return new Set();
+    return idlePorts(container, publishedEndpoints(container.host.PortBindings) ?? [], options);
+}
+
+/** The daemon's part of a firewall change: a rootless Docker answers its own user only.
+ * Without `daemonBindings` the daemon could not read its Docker. */
+export async function captureNativeCaddyFirewallScope(privateNetworks: readonly MachinePrivateNetworkObservationV1[],
+    options: NativeOptions = {}): Promise<MachineCaddyFirewallObservationInputV1> {
+    const own = await observeNativeCaddyFirewallBindings({ privateNetworks }, options);
+    if (own.status !== 'ready') return { privateNetworks: [...privateNetworks] };
+    const rootless = !readCaddyContainerFirewallExposures(own.bindings).length
+        && parseNativeDockerEngineInfo((await nativeDocker({}, options)(['info', '--format', '{{json .}}'])).stdout)?.rootless;
+    return { privateNetworks: [...privateNetworks], daemonBindings: own.bindings, ...(rootless ? { daemonRootless: true as const } : {}) };
+}
+
+/** Review the owned publications that serve an address, including stopped
+ * Caddy's configured binds. Profile requirements own exposure intent; current
+ * private-network facts own scope. An unreadable listener keeps its permit. */
 export async function observeNativeCaddyFirewallBindings(input: ContainerInput & Readonly<{
     privateNetworks: readonly MachinePrivateNetworkObservationV1[];
 }>, options: NativeOptions = {}): Promise<MachineCaddyFirewallObservationV1> {
@@ -414,7 +480,9 @@ export async function observeNativeCaddyFirewallBindings(input: ContainerInput &
         const endpoints = publishedEndpoints(configured);
         if (!endpoints) return caddyFactUnavailable('caddyPublishedBindings');
         const exposures: NativeCaddyFirewallExposure[] = [];
+        const idle = await idlePorts(container, endpoints, options);
         for (const endpoint of endpoints) {
+            if (idle.has(endpoint.containerPort)) continue;
             const requirement = requirements.find(requirement => requirement.containerPort === endpoint.containerPort)!;
             if (requirement.exposure === 'public') {
                 const { id: requirementId, ...declaration } = requirement;
@@ -491,20 +559,10 @@ export async function observeNativeCaddyContainer(input: ContainerInput & Readon
         if (container.status !== 'observed') return container.status === 'unavailable' && container.reason === 'required_fact_unavailable'
             ? caddyFactUnavailable(requiredFact) : container;
         if (!container.running) return { status: 'stopped', containerId: container.containerId };
-        const configPath = mountedPath(container.host, '/etc/caddy/happier.json');
-        if (!configPath) return { status: 'unavailable', reason: 'foreign_effect_conflict' };
-        requiredFact = 'caddyMountedSeed';
-        const seed = object(JSON.parse(await readFile(configPath, 'utf8')) as unknown);
-        if (!seed) return caddyFactUnavailable(requiredFact);
-        const socketPath = seed && adminSocket(container.host, seed);
-        if (!socketPath) return caddyFactUnavailable('caddyAdminSocket');
-        requiredFact = 'caddyAdminConfig';
-        const response = await createNativeCaddyAdminExchange(socketPath)({ method: 'GET', path: '/config/', signal: options.signal });
-        if (response.status !== 200) return caddyFactUnavailable(requiredFact, `HTTP_${response.status}`);
-        const config = response.status === 200 ? object(response.value) : undefined;
-        const httpServers = object(object(object(config?.apps)?.http)?.servers);
+        const live = await readLiveCaddyConfig(container, options, fact => { requiredFact = fact; });
+        if (live.status !== 'ready') return live;
+        const { socketPath, servers: httpServers } = live;
         const endpoints = publishedEndpoints(container.ports);
-        if (!config || adminSocket(container.host, config) !== socketPath || !httpServers) return caddyFactUnavailable(requiredFact);
         if (!endpoints) return caddyFactUnavailable('caddyPublishedBindings');
         const servers: NativeCaddyServerObservation[] = [];
         for (const [serverId, value] of Object.entries(httpServers)) {

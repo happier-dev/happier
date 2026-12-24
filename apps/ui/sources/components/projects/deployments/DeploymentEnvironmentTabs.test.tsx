@@ -634,6 +634,27 @@ describe('Environment → Domains', () => {
     }
   });
 
+  it('says beside a finished removal that the firewall still lets a port through', async () => {
+    const detail = createDeploymentEnvironmentDetailV1();
+    const removeDomain = vi.fn(async (_input: unknown) => ({ ok: true as const, environmentId: detail.environment.id,
+      revision: detail.environment.revision + 1, domain: domain('d1', 'x', 'active').domain,
+      nativeCleanupWarnings: [{ machineId: 'machine-a', code: 'firewall_permit_removal_failed' as const }] }));
+    const { screen, controller, settle } = await renderTab('domains', detail, {
+      listDomains: async () => ({ ok: true, value: { items: [domain('d1', 'api.happier.dev', 'active')], nextCursor: null } }),
+    }, { domainActions: { addDomain: vi.fn(), verifyDomain: vi.fn(), removeDomain } });
+    const id = 'project-deployments.environment.domains';
+    try {
+      expect(await settle(`${id}.d1`)).not.toBeNull();
+      expect(screen.findByTestId(`${id}.cleanupWarning`)).toBeNull();
+      const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+      await act(async () => screen.findAllByType(DropdownMenu)
+        .find((node) => node.props.popoverAccessibilityLabel === 'api.happier.dev')!.props.onSelect('remove'));
+      expect(await settle(`${id}.cleanupWarning`)).not.toBeNull();
+      expect(screen.getTextContent()).toContain('firewall');
+      expect(screen.getTextContent()).not.toContain('deployment artifacts');
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it.each(['not_found', 'unavailable'] as const)('settles a lost removal only for typed %s, with recovery and its reason', async outcome => {
     const { machineRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
     const rpc = vi.mocked(machineRpcWithServerScope);

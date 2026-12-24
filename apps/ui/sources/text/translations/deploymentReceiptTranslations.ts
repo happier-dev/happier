@@ -22,6 +22,7 @@ type ReceiptCopy = Readonly<{
   cancelStopped: string;
   cleanupWarningTitle: string;
   cleanupWarningBody: (params: { machines: string }) => string;
+  cleanupFirewallBody: (params: { machines: string }) => string;
   headlinePromoting: (params: { sha: string }) => string;
   headlinePromoted: (params: { sha: string }) => string;
   headlinePromoteFailed: (params: { sha: string }) => string;
@@ -93,6 +94,7 @@ export const deploymentReceiptTranslations = {
   "en": {
     cleanupWarningTitle: "Cleanup incomplete",
     cleanupWarningBody: ({ machines }) => `Some deployment artifacts remain on ${machines}. Check storage on the affected Machines.`,
+    cleanupFirewallBody: ({ machines }) => `Happier couldn’t change its firewall on ${machines}, so a port that is no longer used there stays open. Check Happier’s administrator access on the Machine.`,
     homeStorageUnavailable: "This Home is temporarily unavailable.",
     platformDomainRequired: "Add a Domain in the Environment to reach this deployment.",
     restoreAmcheckCreateDenied: "The backup includes the PostgreSQL extension amcheck, which this database’s role cannot create. Restore to a PostgreSQL destination where an administrator can install amcheck, or ask your administrator to grant the required access.",
@@ -179,6 +181,7 @@ export const deploymentReceiptTranslations = {
   "fr": {
     cleanupWarningTitle: "Nettoyage incomplet",
     cleanupWarningBody: ({ machines }) => `Des éléments du déploiement restent sur ${machines}. Vérifiez le stockage des Machines concernées.`,
+    cleanupFirewallBody: ({ machines }) => `Happier n’a pas pu modifier son pare-feu sur ${machines} : un port qui n’y est plus utilisé reste ouvert. Vérifiez l’accès administrateur de Happier sur la machine.`,
     homeStorageUnavailable: "Ce Home est temporairement indisponible.",
     platformDomainRequired: "Ajoutez un domaine dans l’environnement pour accéder à ce déploiement.",
     restoreAmcheckCreateDenied: "La sauvegarde contient l’extension PostgreSQL amcheck, que le rôle de cette base de données ne peut pas créer. Restaurez la sauvegarde vers une base PostgreSQL où un administrateur peut installer amcheck, ou demandez à votre administrateur d’accorder les droits nécessaires.",
@@ -265,6 +268,7 @@ export const deploymentReceiptTranslations = {
   "de": {
     cleanupWarningTitle: "Bereinigung unvollständig",
     cleanupWarningBody: ({ machines }) => `Auf ${machines} sind Bereitstellungsartefakte verblieben. Prüfe den Speicher der betroffenen Rechner.`,
+    cleanupFirewallBody: ({ machines }) => `Happier konnte seine Firewall auf ${machines} nicht ändern. Dort bleibt ein Port offen, der nicht mehr gebraucht wird. Prüfe den Administratorzugriff von Happier auf dem Rechner.`,
     homeStorageUnavailable: "Dieses Home ist vorübergehend nicht verfügbar.",
     platformDomainRequired: "Füge in der Umgebung eine Domain hinzu, um dieses Deployment zu erreichen.",
     restoreAmcheckCreateDenied: "Die Sicherung enthält die PostgreSQL-Erweiterung amcheck. Die Rolle dieser Datenbank darf sie nicht erstellen. Stelle die Sicherung in einer PostgreSQL-Datenbank wieder her, in der ein Administrator amcheck installieren kann, oder bitten Sie Ihren Administrator um die erforderlichen Berechtigungen.",
@@ -351,6 +355,7 @@ export const deploymentReceiptTranslations = {
   "es": {
     cleanupWarningTitle: "Limpieza incompleta",
     cleanupWarningBody: ({ machines }) => `Quedan artefactos del despliegue en ${machines}. Comprueba el almacenamiento de las máquinas afectadas.`,
+    cleanupFirewallBody: ({ machines }) => `Happier no pudo cambiar su cortafuegos en ${machines}, así que sigue abierto un puerto que ya no se usa. Comprueba el acceso de administrador de Happier en la máquina.`,
     homeStorageUnavailable: "Este Home no está disponible temporalmente.",
     platformDomainRequired: "Añade un dominio en el entorno para acceder a este despliegue.",
     restoreAmcheckCreateDenied: "La copia de seguridad incluye la extensión amcheck de PostgreSQL, que el rol de esta base de datos no puede crear. Restaura la copia en una base de datos PostgreSQL donde un administrador pueda instalar amcheck o pídele que conceda los permisos necesarios.",
@@ -437,6 +442,7 @@ export const deploymentReceiptTranslations = {
   "it": {
     cleanupWarningTitle: "Pulizia incompleta",
     cleanupWarningBody: ({ machines }) => `Su ${machines} restano artefatti del deployment. Controlla lo spazio di archiviazione delle macchine interessate.`,
+    cleanupFirewallBody: ({ machines }) => `Happier non ha potuto modificare il suo firewall su ${machines}, quindi resta aperta una porta che non serve più. Controlla l’accesso amministratore di Happier sulla macchina.`,
     homeStorageUnavailable: "Questo Home non è temporaneamente disponibile.",
     platformDomainRequired: "Aggiungi un dominio nell’ambiente per raggiungere questa distribuzione.",
     restoreAmcheckCreateDenied: "Il backup contiene l’estensione PostgreSQL amcheck, che il ruolo di questo database non può creare. Ripristina il backup in un database PostgreSQL in cui un amministratore possa installare amcheck, oppure chiedi all’amministratore di concedere le autorizzazioni necessarie.",
@@ -523,6 +529,7 @@ export const deploymentReceiptTranslations = {
   "pt": {
     cleanupWarningTitle: "Limpeza incompleta",
     cleanupWarningBody: ({ machines }) => `Ainda há artefatos da implantação em ${machines}. Verifique o armazenamento das máquinas afetadas.`,
+    cleanupFirewallBody: ({ machines }) => `O Happier não conseguiu alterar o firewall dele em ${machines}, então uma porta que não é mais usada continua aberta. Verifique o acesso de administrador do Happier na máquina.`,
     homeStorageUnavailable: "Este Home está temporariamente indisponível.",
     platformDomainRequired: "Adicione um domínio no ambiente para acessar esta implantação.",
     restoreAmcheckCreateDenied: "A cópia de segurança inclui a extensão amcheck do PostgreSQL, que a função desta base de dados não pode criar. Restaure a cópia numa base de dados PostgreSQL onde um administrador possa instalar amcheck ou peça ao administrador para conceder as permissões necessárias.",
@@ -609,6 +616,7 @@ export const deploymentReceiptTranslations = {
   "ca": {
     cleanupWarningTitle: "Neteja incompleta",
     cleanupWarningBody: ({ machines }) => `Encara queden artefactes del desplegament a ${machines}. Comprova l’emmagatzematge de les màquines afectades.`,
+    cleanupFirewallBody: ({ machines }) => `Happier no ha pogut canviar el seu tallafoc a ${machines}, així que hi continua obert un port que ja no s’utilitza. Comprova l’accés d’administrador de Happier a la màquina.`,
     homeStorageUnavailable: "Aquest Home no està disponible temporalment.",
     platformDomainRequired: "Afegeix un domini a l’entorn per accedir a aquest desplegament.",
     restoreAmcheckCreateDenied: "La còpia de seguretat inclou l’extensió amcheck de PostgreSQL, que el rol d’aquesta base de dades no pot crear. Restaura la còpia en una base de dades PostgreSQL on un administrador pugui instal·lar amcheck o demana-li que concedeixi els permisos necessaris.",
@@ -695,6 +703,7 @@ export const deploymentReceiptTranslations = {
   "pl": {
     cleanupWarningTitle: "Niepełne czyszczenie",
     cleanupWarningBody: ({ machines }) => `Na ${machines} pozostały artefakty wdrożenia. Sprawdź pamięć masową tych maszyn.`,
+    cleanupFirewallBody: ({ machines }) => `Happier nie mógł zmienić swojej zapory na ${machines}, więc nieużywany już port pozostaje otwarty. Sprawdź dostęp administratora Happier na tej maszynie.`,
     homeStorageUnavailable: "Ten Home jest chwilowo niedostępny.",
     platformDomainRequired: "Dodaj domenę w środowisku, aby uzyskać dostęp do tego wdrożenia.",
     restoreAmcheckCreateDenied: "Kopia zapasowa zawiera rozszerzenie PostgreSQL amcheck, którego rola tej bazy danych nie może utworzyć. Przywróć kopię w bazie PostgreSQL, w której administrator może zainstalować amcheck, lub poproś administratora o przyznanie wymaganych uprawnień.",
@@ -781,6 +790,7 @@ export const deploymentReceiptTranslations = {
   "ru": {
     cleanupWarningTitle: "Очистка не завершена",
     cleanupWarningBody: ({ machines }) => `На ${machines} остались артефакты развёртывания. Проверьте хранилище этих машин.`,
+    cleanupFirewallBody: ({ machines }) => `Happier не удалось изменить свой брандмауэр на ${machines}, поэтому порт, который больше не используется, остаётся открытым. Проверьте права администратора Happier на этой машине.`,
     homeStorageUnavailable: "Этот Home временно недоступен.",
     platformDomainRequired: "Добавьте домен в окружении, чтобы открыть это развёртывание.",
     restoreAmcheckCreateDenied: "В резервной копии есть расширение PostgreSQL amcheck, которое роль этой базы данных не может создать. Восстановите копию в базе PostgreSQL, где администратор может установить amcheck, или попросите администратора выдать необходимые права.",
@@ -867,6 +877,7 @@ export const deploymentReceiptTranslations = {
   "ja": {
     cleanupWarningTitle: "クリーンアップが未完了です",
     cleanupWarningBody: ({ machines }) => `${machines} にデプロイの成果物が残っています。対象マシンのストレージを確認してください。`,
+    cleanupFirewallBody: ({ machines }) => `Happier が ${machines} のファイアウォールを変更できなかったため、使われなくなったポートが開いたままです。そのマシンでの Happier の管理者アクセスを確認してください。`,
     homeStorageUnavailable: "このホームは一時的に利用できません。",
     platformDomainRequired: "このデプロイにアクセスするには、環境にドメインを追加してください。",
     restoreAmcheckCreateDenied: "バックアップには PostgreSQL の拡張機能 amcheck が含まれています。このデータベースのロールには、その拡張機能を作成する権限がありません。管理者が amcheck をインストールできる PostgreSQL データベースに復元するか、管理者に必要な権限の付与を依頼してください。",
@@ -953,6 +964,7 @@ export const deploymentReceiptTranslations = {
   "zh-Hans": {
     cleanupWarningTitle: "清理未完成",
     cleanupWarningBody: ({ machines }) => `${machines} 上仍有部署产物。请检查相关机器的存储空间。`,
+    cleanupFirewallBody: ({ machines }) => `Happier 无法更改 ${machines} 上的防火墙，因此一个不再使用的端口仍然开放。请检查 Happier 在该机器上的管理员权限。`,
     homeStorageUnavailable: "此 Home 暂时不可用。",
     platformDomainRequired: "请在环境中添加域名以访问此部署。",
     restoreAmcheckCreateDenied: "备份包含 PostgreSQL 扩展 amcheck，而此数据库的角色无权创建该扩展。请还原到管理员可以安装 amcheck 的 PostgreSQL 数据库，或请管理员授予所需权限。",

@@ -63,6 +63,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentReceiptListResultV1Schema, DeploymentReceiptResultV1Schema, DeploymentTransitionInputV1Schema, computeDeploymentTransitionRequestDigestV1, DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinksListResultV1Schema, DeploymentDomainMutationResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
+import type { DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentTeardownInputV1Schema, DeploymentTeardownPreparedInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
@@ -1159,6 +1160,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         return targetHostReaders.readAnyReceipt({ environmentId: input.environmentId, deploymentId: found.id, context });
     };
     const ownServerTeardown = createOwnServerTeardownForHost({ ...targetHost, sendChild, findReceipt: findTeardownReceipt,
+        captureNativeSetup: host.captureNativeSetup,
         async *readHistoryHeaders(request) {
             yield* readDeploymentReceiptHistoryHeadersForHost(receiptHistoryPages(request, await historyLineage(request)));
         },
@@ -1383,6 +1385,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     const dispatchReceipt: NonNullable<Parameters<typeof createCliDeploymentActionDeps>[0]['dispatchReceipt']> = async request => {
         let providerTeardownReceipt: DeploymentReceiptDetailV1 | undefined;
         let admittedTeardownReceipt: DeploymentReceiptDetailV1 | undefined;
+        const domainWarnings: DeploymentNativeCleanupWarningV1[] = [];
         if (request.actionId === 'deployments.teardown') {
             let receipt = await targetHostReaders.readAnyReceipt({ environmentId: request.input.environmentId,
                 deploymentId: request.receipt.deploymentId, context: request.context });
@@ -1398,7 +1401,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 && !receipt.content.teardown?.proofs.length && receipt.deployment.state !== 'outcome_unknown') {
                 request.context.signal?.throwIfAborted();
                 const retirement = await domainActions.retireEnvironment({ ...request.input,
-                    deploymentId: receipt.deployment.id }, request.context);
+                    deploymentId: receipt.deployment.id }, request.context, domainWarnings);
                 if (retirement) {
                     const details = projectDeploymentFailureRecoveryV1(isRecord(retirement.details) ? retirement.details : {});
                     const domain = details.domainHostname ?? details.domainId;
@@ -1475,8 +1478,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         const openedEnvironment = await targetHostReaders.readEnvironment({ environmentId: request.input.environmentId,
             targetLinkId: request.input.targetLinkId, context: request.context }, environment);
         const nativeReceipt = admittedTeardownReceipt ? narrowNativeReceipt(admittedTeardownReceipt) : undefined;
-        return host.teardownBoundary ? injectedTeardown(request, openedEnvironment, nativeReceipt)
-            : ownServerTeardown.execute(request, openedEnvironment, nativeReceipt);
+        const removed = await (host.teardownBoundary ? injectedTeardown(request, openedEnvironment, nativeReceipt)
+            : ownServerTeardown.execute(request, openedEnvironment, nativeReceipt));
+        return !domainWarnings.length || !removed.ok || 'kind' in removed ? removed
+            : { ...removed, nativeCleanupWarnings: [...domainWarnings, ...removed.nativeCleanupWarnings ?? []] };
     };
     const platformVariables = createPlatformVariablesForHost({ withTargetRole: contributedTarget.withTargetRole,
         readEnvironment: targetHostReaders.readEnvironment });

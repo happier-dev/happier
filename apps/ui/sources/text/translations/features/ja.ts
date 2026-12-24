@@ -1031,7 +1031,7 @@ const deploymentSettingsTranslations = {
     privateSharingAddress: "ホストアドレス",
     privateSharingHostPort: "公開するホストポート",
     privateSharingHostPortAutomatic: "デプロイ時に割り当て",
-    privateSharingJoinedPortReason: "参加済みネットワークでは、サービスの起動前に Happier がマシンのファイアウォールで開くホストポートが必要です。",
+    privateSharingJoinedPortReason: "このネットワークは、マシンのポートを通じてサービスに接続します。Happier のファイアウォールがオンの間は、このネットワークだけがそのポートに接続できます。オフの間は、このアドレスでマシンに接続できるほかの人もポートに接続できる可能性があります。",
     privateSharingReview: "共有を確認",
     privateSharingNeeds: ({ field }) => `共有を確認するには「${field}」を入力してください。`,
     privateSharingReviewBody: "次のデプロイでこのホストアドレスとポートにバインドします。その後、他のアプリでこのプライベートエクスポートを使えます。",

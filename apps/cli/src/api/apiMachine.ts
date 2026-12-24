@@ -26,7 +26,7 @@ import { acquireDeploymentRestoreUpload } from '@/transfers/targets/deploymentRe
  */
 
 import axios from '@/api/client/credentialAxios';
-import { settleMachineCaddyFirewallForHost, settleMachinePrivateWorkloadFirewallForHost } from '@/machines/reachability/machineReachabilityHost';
+import { isMachineFirewallOn, settleMachineCaddyFirewallForHost, settleMachinePrivateWorkloadFirewallForHost } from '@/machines/reachability/machineReachabilityHost';
 import { observeOwnDaemonReachability } from '@/machines/reachability/observeOwnDaemonReachability';
 import { PluginWebhookHeartbeatReceiptEphemeralV1Schema, type PluginWebhookHeartbeatReceiptHintV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { AutomationEventSourcesInvalidatedHostEventV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
@@ -4005,7 +4005,8 @@ export class ApiMachineClient {
                 const desired = this.captureMachineSetupDesired();
                 const elevation = this.captureMachineAdminAccess();
                 const custodianAccountId = readAccountIdFromToken(this.token) ?? undefined;
-                return { readDesired: desired.read, elevation,
+                return { readDesired: desired.read, elevation, isFirewallOn: () => isMachineFirewallOn(daemonWorkSignal),
+                    readPrivateNetworks: () => this.getMachineReachabilitySnapshot()?.privateNetworks ?? [],
                     settleCaddyFirewall: input => settleMachineCaddyFirewallForHost({ ...input,
                         readDaemonProof: () => observeOwnDaemonReachability({ client: this, custodianAccountId, signal: input.signal }) }),
                     settlePrivateWorkloadFirewall: input => settleMachinePrivateWorkloadFirewallForHost({ ...input,

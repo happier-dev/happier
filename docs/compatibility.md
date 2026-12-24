@@ -16978,7 +16978,10 @@ diagnostic; existing failures without the fact remain readable.
 The unreleased private Machine firewall V1 intent distinguishes `preserveSsh`
 (preserve native management scopes in both stages) from `retainSsh`
 (apply an explicitly reviewed SSH posture). Domain reconciliation uses the
-former even when stored posture says closed. This executable declaration and
+former even when stored posture says closed. While Happier's firewall is off, the
+root helper answers a `preserveSsh` check with an empty `plans` list and the host
+changes nothing; every request and every other result still carries at least one
+plan. This executable declaration and
 its nested operands remain closed; unknown fields and intent kinds reject.
 The development daemon and installed root helper refresh together under the
 0.3 direct cut: an older root helper rejects the new `preserveSsh` kind before

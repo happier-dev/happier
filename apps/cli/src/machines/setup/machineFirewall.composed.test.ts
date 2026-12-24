@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { tmpdir, type NetworkInterfaceInfo } from 'node:os';
 import { PassThrough, Writable } from 'node:stream';
+import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { checkMachineSetupEffectPlan, createMachineSetupNativeBackend, reviewMachineFirewallClosureV1,
@@ -13,7 +14,7 @@ import { MachineEffectInternalRecordSchema, MachineEffectInternalRequestSchema }
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { MachineFirewallTransitionIntentV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { inspectMachineReachabilityNativeFirewall } from '../reachability/inspectMachineReachabilityNativeFirewall';
-import { settleMachineCaddyFirewallForHost, settleMachinePrivateWorkloadFirewallForHost } from '../reachability/machineReachabilityHost';
+import { settleMachineCaddyFirewallForHost as settleCaddyFirewall, settleMachinePrivateWorkloadFirewallForHost as settleWorkloadFirewall } from '../reachability/machineReachabilityHost';
 import { nativeCaddyImage } from '@happier-dev/cli-common/machineSetup';
 import { observeOwnDaemonReachability } from '../reachability/observeOwnDaemonReachability';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
@@ -55,6 +56,14 @@ afterEach(async () => {
     if (os.root) await fs.rm(os.root, { recursive: true, force: true });
     os.root = ''; os.owners.clear(); os.interfaces = {}; vi.restoreAllMocks();
 });
+// The daemon reads the same computer without root: every test goes through its view first.
+let isFirewallOn: () => Promise<boolean> = async () => { throw new Error('Expected a firewall fixture'); };
+/** The daemon's own Docker. It differs from root's when the daemon runs a rootless one. */
+let daemonDocker: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>;
+const denied = async (): Promise<MachineSetupNativeCommandResult> => ({ code: 1, stdout: '', stderr: 'Access denied' });
+const daemonRun = (command: MachineSetupNativeCommand) => command.executable === 'docker' ? daemonDocker(command) : denied();
+const settleMachineCaddyFirewallForHost: typeof settleCaddyFirewall = input => settleCaddyFirewall({ isFirewallOn, runNative: daemonRun, ...input });
+const settleMachinePrivateWorkloadFirewallForHost: typeof settleWorkloadFirewall = input => settleWorkloadFirewall({ isFirewallOn, runNative: daemonRun, ...input });
 const rulesPath = '/etc/happier/firewall/rules.nft', unitPath = '/etc/systemd/system/happier-firewall.service';
 
 // The retained full-value serialization is pinned by the captured pre-cut
@@ -100,11 +109,15 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
     const events: ('prompt' | 'native')[] = [];
     os.interfaces = {};
     const calls: MachineSetupNativeCommand[] = [];
-    let docker: ((command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>) | undefined;
+    // No container of Happier's unless a test installs one.
+    let docker = async (command: MachineSetupNativeCommand): Promise<MachineSetupNativeCommandResult> => {
+        if (command.args[0] === 'container' && command.args[1] === 'ls') return { code: 0, stdout: '', stderr: '' };
+        throw new Error('Unexpected Docker boundary');
+    };
     let beforeFirewallProbe: (() => Promise<void>) | undefined;
     const runNative = async (command: MachineSetupNativeCommand): Promise<MachineSetupNativeCommandResult> => {
         calls.push(command); events.push('native'); const args = command.args;
-        if (command.executable === 'docker' && docker) return docker(command);
+        if (command.executable === 'docker') return docker(command);
         if (command.executable === 'ip') {
             if (args.includes('route')) return { code: 0, stdout: JSON.stringify(args.includes('-4') ? routes4 : routes6), stderr: '' };
         }
@@ -140,6 +153,16 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
         throw new Error('Unexpected native boundary');
     };
     const backend = createMachineSetupNativeBackend({ run: runNative, daemonUsername: 'happier', platform: 'linux' });
+    // nftables answers root only; systemd's unit state is readable by everyone.
+    const daemonView = createMachineSetupNativeBackend({ daemonUsername: 'happier', platform: 'linux', run: async command =>
+        command.executable === '/usr/sbin/nft' && !command.args.includes('--version')
+            ? { code: 1, stdout: '', stderr: 'Operation not permitted (you must be root)' }
+            : command.executable === 'systemctl' && command.args[0] === 'show' || command.args.includes('--version')
+                ? (async () => { const seen = calls.length, count = events.length; const result = await runNative(command);
+                    calls.splice(seen); events.splice(count); return result; })()
+                : { code: 1, stdout: '', stderr: 'Access denied' } });
+    isFirewallOn = () => daemonView.isFirewallOn!();
+    daemonDocker = denied;
     const launches: unknown[] = [];
     const frames: unknown[] = [], authentication: string[] = [], boundaryFailures: unknown[] = [];
     let lateProgressAfterCancel = false;
@@ -187,8 +210,14 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
     return { fs, disk, backend, calls, events, launches, frames, authentication, boundaryFailures, verifyCurrent, prompt, deps, readTable: () => table,
         setEffectiveTable(value: string) { table = value; },
         setUdp(value: string) { udp4 = value; },
+        /** A person switches the firewall off by hand; the saved rules stay behind. */
+        switchOff() { table = undefined; enabled = false; active = false; },
+        /** The computer has just started: the unit is enabled and has not loaded the table yet. */
+        reboot() { table = undefined; active = false; },
+        serviceEnabled: () => enabled,
+        async removeNft() { await fs.unlink(disk('/usr/sbin/nft')); },
         setNativePolicy(value: unknown) { nativePolicy = value; },
-        setDocker(run: NonNullable<typeof docker>) { docker = run; },
+        setDocker(run: typeof docker) { docker = run; },
         holdFirewallProbe(run: NonNullable<typeof beforeFirewallProbe>) { beforeFirewallProbe = run; },
         async setFirewallFacts(input: Readonly<{ interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>; routes4?: unknown; routes6?: unknown;
             ssh4?: string; ssh6?: string; sshExecutableOwnedBy?: number }>) {
@@ -206,39 +235,241 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
         lateProgressAfterCancel: () => lateProgressAfterCancel };
 }
 
+/** A person turns Happier's firewall on through the real recipe, before the behaviour under test. */
+async function turnFirewallOn(f: Awaited<ReturnType<typeof fixture>>, tcp: string[] = ['8443'], revision = 0,
+    privateNetworks: Parameters<typeof prepareMachineSetupPlanV1>[0]['privateNetworks'] = []) {
+    const definition = PLUGIN_MANIFEST.contributes?.machineRecipes?.find(recipe => recipe.id === 'firewall');
+    if (!definition) throw new Error('Expected the built-in Firewall recipe');
+    const pluginId = PLUGIN_MANIFEST.id;
+    const deps = { ...f.deps, readPolicy: async () => ({ version: 1 as const, mode: 'preauthorized' as const }) };
+    const prepared = await prepareMachineSetupPlanV1({ privateNetworks,
+        firewallObservation: { requestId: `turn-on-${revision}`, elevation: () => deps },
+        runNative: async command => command.executable === '/usr/sbin/nft' && command.args.includes('--version')
+            ? { code: 0, stdout: 'nftables v1.0.9', stderr: '' }
+            : command.executable === 'docker' ? daemonDocker(command)
+                : { code: 1, stdout: '', stderr: 'Operation not permitted' },
+        readRecipes: async () => [{ id: `${pluginId}/${definition.id}`, pluginId,
+            pluginVersion: PLUGIN_MANIFEST.version, definition }],
+        input: { homeId: 'home', machineId: 'machine', mode: 'effects', sources: [{ kind: 'direct',
+            setup: { items: [{ kind: 'softwareRecipe', selection: {
+                ref: { pluginId, recipeId: definition.id, revision: definition.revision }, inputs: { open: { tcp } },
+            } }] } }] },
+        current: { status: 'ready', policy: { ...createEmptyMachineSetupDesiredV1(), revision }, metadataVersion: revision },
+    });
+    if ('errorCode' in prepared || !prepared.recipePlans?.length) throw new Error('Expected a Firewall recipe plan');
+    expect(await runElevatedEffect({ machineId: 'machine', operationId: `turn-on-${revision}`,
+        effect: { kind: 'setupOperation', plans: prepared.recipePlans.map(({ plan }) => ({ plan })) } }, deps))
+        .toMatchObject({ outcome: 'applied' });
+    expect(f.readTable()).toContain('ct state new drop');
+    for (const seen of [f.launches, f.frames, f.calls, f.events, f.authentication]) seen.length = 0;
+    f.verifyCurrent.mockClear(); f.prompt.mockClear();
+}
+/** Docker is the OS boundary: Happier's own Caddy with these published ports. */
+function publishedCaddy(PortBindings: Record<string, { HostIp: string; HostPort: string }[]>, Mounts: unknown[] = []) {
+    const container = { Id: 'owned-caddy', Name: '/happier-caddy',
+        Config: { Image: nativeCaddyImage, Cmd: ['caddy', 'run', '--resume', '--config', '/etc/caddy/happier.json'],
+            Labels: { 'dev.happier.machine-setup.recipe': 'caddy@1' } },
+        HostConfig: { RestartPolicy: { Name: 'unless-stopped' }, Mounts, Binds: null, PortBindings },
+        State: { Running: true }, NetworkSettings: { Networks: {}, Ports: null } };
+    return async (command: MachineSetupNativeCommand) => {
+        if (command.args[0] === 'container' && command.args[1] === 'ls') return { code: 0, stdout: JSON.stringify(container.Id), stderr: '' };
+        if (command.args[0] === 'container' && command.args[1] === 'inspect') return { code: 0, stdout: JSON.stringify([container]), stderr: '' };
+        if (command.args[0] === 'info') return { code: 0, stdout: JSON.stringify({ ID: 'engine', OperatingSystem: 'Ubuntu' }), stderr: '' };
+        throw new Error('Protected firewall inventory must not mutate Docker');
+    };
+}
+/** The same Caddy with its live configuration, read over its real admin socket. */
+async function servingCaddy(PortBindings: Parameters<typeof publishedCaddy>[0], servers: Record<string, { listen: string[]; routes: unknown[] }>) {
+    const { mkdir, writeFile } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const directory = join(os.root, 'srv/caddy'), socket = join(directory, 'admin.sock');
+    await mkdir(directory, { recursive: true });
+    const config = () => ({ admin: { listen: 'unix//run/happier-caddy/admin.sock|0660' }, apps: { http: { servers } } });
+    await writeFile(join(directory, 'happier.json'), JSON.stringify(config()));
+    const admin = createServer((_request, response) => { response.end(JSON.stringify(config())); });
+    await new Promise<void>((resolve, reject) => { admin.once('error', reject); admin.listen(socket, resolve); });
+    return { docker: publishedCaddy(PortBindings, [{ Type: 'bind', Source: directory, Target: '/run/happier-caddy' },
+        { Type: 'bind', Source: join(directory, 'happier.json'), Target: '/etc/caddy/happier.json' }]),
+        close: () => new Promise<void>(resolve => { admin.close(() => resolve()); }) };
+}
+/** What a new Caddy answers before it serves any address. */
+const seedRoute = { handle: [{ handler: 'static_response', status_code: 404 }], terminal: true };
+const addressRoute = (host: string) => ({ '@id': host, match: [{ host: [host] }], handle: [{ handler: 'reverse_proxy' }] });
+const externalInterface = (address: string): NetworkInterfaceInfo[] => [{ address, netmask: '255.255.255.0', family: 'IPv4',
+    mac: '00:00:00:00:00:01', internal: false, cidr: `${address}/24` }];
+
 describe('firewall through the same P10 installed root invocation', () => {
+    const databaseShare = MachineFirewallTransitionIntentV1Schema.parse({ v: 1, kind: 'preserveSsh', caddy: {},
+        publicSsh: { kind: 'closed' }, privateWorkloadBindings: { environmentId: 'database', bindings: [{
+            exposure: { requirementId: 'postgres', exposure: 'privateNetwork', providerId: 'selected-provider',
+                networkIdentity: 'selected-network', hostAddress: '100.96.0.4', hostPort: 25432, containerPort: 5432, protocol: 'tcp' },
+            interfaceName: 'tun42', sourceRanges: ['100.96.0.0/16'],
+        }] } }).privateWorkloadBindings!;
+    const change = (f: Awaited<ReturnType<typeof fixture>>, operationId: string,
+        input: Pick<Parameters<typeof settleCaddyFirewall>[0], 'caddy' | 'caddyObservation' | 'privateWorkloadBindings'>) =>
+        machineNativeEffectAdmission.run({ operation: { operationId, kind: 'deployments.domains.remove' },
+            keys: [{ kind: 'machineSetup' }] }, native => settleMachineCaddyFirewallForHost({ ...input, native, operationId,
+            machineId: 'machine', installationId: 'installation', elevation: f.deps, readDaemonProof: async () => ({ status: 'ready' }),
+            basis: { kind: 'setup', machineId: 'machine', desiredRevision: 0 } }));
+    const https = { publicBindings: [{ requirementId: 'https', exposure: 'public' as const, hostAddress: '0.0.0.0',
+        hostPort: 443, containerPort: 443, protocol: 'tcp' as const }] };
+    const publicPorts = { '80/tcp': [{ HostIp: '0.0.0.0', HostPort: '80' }], '443/tcp': [{ HostIp: '0.0.0.0', HostPort: '443' }] };
+
+    it('keeps 443 while one address still needs it and closes it with the last one, for good', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4'), tun42: externalInterface('100.96.0.4') } });
+        const servers = { secure: { listen: [':443'], routes: [addressRoute('one.test'), addressRoute('two.test'), seedRoute] as unknown[] },
+            plain: { listen: [':80'], routes: [addressRoute('one.test'), addressRoute('two.test'), seedRoute] as unknown[] } };
+        const caddy = await servingCaddy(publicPorts, servers);
+        try {
+            f.setDocker(caddy.docker);
+            await turnFirewallOn(f);
+            for (const port of [80, 443]) expect(f.readTable()).toContain(`tcp dport ${port} accept`);
+            for (const server of Object.values(servers)) server.routes = [addressRoute('two.test'), seedRoute];
+            await change(f, 'one-leaves', { caddy: {}, caddyObservation: { privateNetworks: [] } });
+            for (const port of [80, 443]) expect(f.readTable()).toContain(`tcp dport ${port} accept`);
+            for (const server of Object.values(servers)) server.routes = [seedRoute];
+            await change(f, 'last-leaves', { caddy: {}, caddyObservation: { privateNetworks: [] } });
+            for (const port of [80, 443]) expect(f.readTable()).not.toContain(`tcp dport ${port} accept`);
+            expect(f.readTable()).toContain('tcp dport 8443 accept');
+            // Caddy keeps publishing both ports; a later share must not open them again.
+            await change(f, 'share', { caddy: {}, caddyObservation: { privateNetworks: [] }, privateWorkloadBindings: databaseShare });
+            expect(f.readTable()).toContain('tcp dport 25432 accept');
+            for (const port of [80, 443]) expect(f.readTable()).not.toContain(`tcp dport ${port} accept`);
+            // Setting the firewall up again repairs a withdrawal that could not run.
+            for (const server of Object.values(servers)) server.routes = [addressRoute('three.test')];
+            await turnFirewallOn(f, ['9443'], 1);
+            for (const port of [80, 443, 9443, 25432]) expect(f.readTable()).toContain(`tcp dport ${port} accept`);
+        } finally { await caddy.close(); }
+    });
+
+    it('stays off when a person switched it off by hand, and finds Caddy when it is turned on again', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') } });
+        await turnFirewallOn(f);
+        f.switchOff();
+        await change(f, 'address-while-off', { caddy: https });
+        expect(f.readTable()).toBeUndefined();
+        expect(f.serviceEnabled()).toBe(false);
+        expect(f.calls.filter(call => call.args.includes('-f'))).toEqual([]);
+        f.setDocker(publishedCaddy(publicPorts));
+        await turnFirewallOn(f, ['8443'], 1);
+        for (const port of [80, 443, 8443]) expect(f.readTable()).toContain(`tcp dport ${port} accept`);
+    });
+
+    it('keeps the addresses of a rootless Docker, which root cannot see, until the last one goes', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') } });
+        const servers = { secure: { listen: [':443'], routes: [addressRoute('one.test')] as unknown[] },
+            plain: { listen: [':80'], routes: [addressRoute('one.test')] as unknown[] } };
+        const caddy = await servingCaddy(publicPorts, servers);
+        try {
+            daemonDocker = caddy.docker;
+            await turnFirewallOn(f);
+            for (const port of [80, 443]) expect(f.readTable()).toContain(`tcp dport ${port} accept`);
+            for (const server of Object.values(servers)) server.routes = [seedRoute];
+            await change(f, 'last-leaves', { caddy: {}, caddyObservation: { privateNetworks: [] } });
+            for (const port of [80, 443]) expect(f.readTable()).not.toContain(`tcp dport ${port} accept`);
+        } finally { await caddy.close(); }
+    });
+
+    it('believes a rootless Docker that serves nothing while the system Docker is stopped', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') } });
+        f.setDocker(async () => ({ code: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon' }));
+        const servers = { secure: { listen: [':443'], routes: [addressRoute('one.test')] as unknown[] } };
+        const caddy = await servingCaddy({ '443/tcp': publicPorts['443/tcp'] }, servers);
+        const rootless = (containers: typeof daemonDocker): typeof daemonDocker => async command => command.args[0] === 'info'
+            ? { code: 0, stdout: JSON.stringify({ ID: 'own', OperatingSystem: 'Ubuntu', OSType: 'linux', KernelVersion: '6.8',
+                SecurityOptions: ['name=seccomp,profile=builtin', 'name=rootless'] }), stderr: '' }
+            : containers(command);
+        const none = rootless(async () => ({ code: 0, stdout: '', stderr: '' })), serving = rootless(caddy.docker);
+        try {
+            daemonDocker = none;
+            await turnFirewallOn(f);
+            await change(f, 'first', { caddy: https, caddyObservation: { privateNetworks: [] } });
+            expect(f.readTable()).toContain('tcp dport 443 accept');
+            daemonDocker = serving;
+            servers.secure.routes = [seedRoute];
+            await change(f, 'last-leaves', { caddy: {}, caddyObservation: { privateNetworks: [] } });
+            expect(f.readTable()).not.toContain('tcp dport 443 accept');
+            await change(f, 'again', { caddy: https, caddyObservation: { privateNetworks: [] } });
+            expect(f.readTable()).toContain('tcp dport 443 accept');
+        } finally { await caddy.close(); }
+    });
+
+    it('refuses instead of closing the addresses of a readable Caddy whose private network is down', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4'), tun42: externalInterface('100.96.0.4') } });
+        f.setDocker(publishedCaddy({ ...publicPorts, '8080/tcp': [{ HostIp: '100.96.0.4', HostPort: '18080' }] }));
+        daemonDocker = async command => ({ code: 0, stderr: '', stdout: command.args[0] === 'info' ? JSON.stringify({ ID: 'own',
+            OperatingSystem: 'Ubuntu', OSType: 'linux', KernelVersion: '6.8', SecurityOptions: ['name=rootless'] }) : '' });
+        await turnFirewallOn(f, ['8443'], 0, [{ provider: { kind: 'builtin', id: 'tailscale' }, networkIdentity: 'tailnet', displayName: null,
+            dnsName: null, addresses: ['100.96.0.4'], state: 'ready', interfaceName: 'tun42', sourceRanges: ['100.96.0.0/16'], magicDnsEnabled: null }]);
+        const before = f.readTable();
+        expect(before).toContain('tcp dport 443 accept');
+        await expect(change(f, 'network-down', { caddy: {}, caddyObservation: { privateNetworks: [] } })).rejects.toThrow();
+        expect(f.readTable()).toBe(before);
+    });
+
+    it('counts as on after a restart, before its service has loaded the rules', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') } });
+        await turnFirewallOn(f);
+        f.reboot();
+        await change(f, 'address-after-boot', { caddy: https });
+        expect(f.readTable()).toContain('tcp dport 443 accept');
+    });
+
+    it.each(['nothing installed', 'nft missing', 'SSH unreadable', 'Caddy unreadable', 'access None', 'access Ask'] as const)(
+        'leaves the computer alone when an address or a private share is added without Happier\'s firewall (%s)', async state => {
+        const f = await fixture(state === 'access Ask' ? 'ask' : 'preauthorized');
+        if (state === 'access None') f.deps.readPolicy = async () => ({ version: 1 as const, mode: 'none' as never });
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4'), tun42: externalInterface('100.96.0.4') },
+            // A listener others can reach without a readable owner makes the retained-SSH fact unavailable.
+            ssh4: state === 'SSH unreadable' ? 'LISTEN 0 128 0.0.0.0:2222 0.0.0.0:*\n' : '' });
+        if (state === 'nft missing') await f.removeNft();
+        if (state === 'Caddy unreadable') f.setDocker(async () => ({ code: null, errorCode: 'ENOENT', stdout: '', stderr: '' }));
+        const readDaemonProof = vi.fn(async () => ({ status: 'ready' as const }));
+        const input = { machineId: 'machine', installationId: 'installation', elevation: f.deps, readDaemonProof,
+            basis: { kind: 'setup' as const, machineId: 'machine', desiredRevision: 0 } };
+        await machineNativeEffectAdmission.run({ operation: { operationId: 'first-address', kind: 'deployments.domains.add' },
+            keys: [{ kind: 'machineSetup' }] }, native => settleMachineCaddyFirewallForHost({ ...input, native, operationId: 'first-address',
+            caddy: { publicBindings: [{ requirementId: 'https', exposure: 'public', hostAddress: '0.0.0.0',
+                hostPort: 443, containerPort: 443, protocol: 'tcp' }] } }));
+        await machineNativeEffectAdmission.run({ operation: { operationId: 'first-share', kind: 'deployments.deploy' },
+            keys: [{ kind: 'machineSetup' }] }, native => settleMachinePrivateWorkloadFirewallForHost({ ...input, native, operationId: 'first-share',
+            privateNetworks: [], privateWorkloadBindings: databaseShare }));
+        expect(f.boundaryFailures).toEqual([]);
+        expect(f.readTable()).toBeUndefined();
+        // Nothing to change: no administrator access is asked for or used.
+        expect(f.launches).toEqual([]);
+        expect(f.prompt).not.toHaveBeenCalled();
+        expect(readDaemonProof).not.toHaveBeenCalled();
+        for (const path of [rulesPath, unitPath]) await expect(f.fs.lstat(f.disk(path))).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(f.calls.filter(call => call.args.includes('-f') || call.args[0] === 'delete'
+            || call.executable === 'systemctl' && call.args[0] !== 'show')).toEqual([]);
+    });
+    it('keeps SSH and the addresses Happier already serves open when the firewall is turned on later', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4'), tun42: externalInterface('100.96.0.4') },
+            ssh4: 'LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n' });
+        f.setDocker(publishedCaddy({ '80/tcp': [{ HostIp: '0.0.0.0', HostPort: '80' }], '443/tcp': [{ HostIp: '0.0.0.0', HostPort: '443' }],
+            '8080/tcp': [{ HostIp: '100.96.0.4', HostPort: '18080' }] }));
+        await turnFirewallOn(f, ['8443'], 0, [{ provider: { kind: 'builtin', id: 'tailscale' }, networkIdentity: 'tailnet', displayName: null,
+            dnsName: null, addresses: ['100.96.0.4'], state: 'ready', interfaceName: 'tun42', sourceRanges: ['100.96.0.0/16'], magicDnsEnabled: null }]);
+        for (const port of [80, 443, 2222, 8443]) expect(f.readTable()).toContain(`tcp dport ${port} accept`);
+        expect(f.readTable()).toContain('iifname "tun42" ip saddr 100.96.0.0/16 ip daddr 100.96.0.4 tcp dport 18080 accept');
+    });
     it('closes TCP 443 by reapplying the real Firewall recipe with narrower ports', async () => {
         const f = await fixture('preauthorized');
         await f.setFirewallFacts({ interfaces: {
             ens18: [{ address: '10.0.2.4', netmask: '255.255.255.0', family: 'IPv4',
                 mac: '00:00:00:00:00:01', internal: false, cidr: '10.0.2.4/24' }],
         } });
-        const definition = PLUGIN_MANIFEST.contributes?.machineRecipes?.find(recipe => recipe.id === 'firewall');
-        if (!definition) throw new Error('Expected the built-in Firewall recipe');
-        const pluginId = PLUGIN_MANIFEST.id;
-        const apply = async (tcp: string[], revision: number) => {
-            const prepared = await prepareMachineSetupPlanV1({
-                firewallObservation: { requestId: `narrow-${revision}`, elevation: () => f.deps },
-                runNative: async command => command.executable === '/usr/sbin/nft' && command.args.includes('--version')
-                    ? { code: 0, stdout: 'nftables v1.0.9', stderr: '' }
-                    : { code: 1, stdout: '', stderr: 'Operation not permitted' },
-                readRecipes: async () => [{ id: `${pluginId}/${definition.id}`, pluginId,
-                    pluginVersion: PLUGIN_MANIFEST.version, definition }],
-                input: { homeId: 'home', machineId: 'machine', mode: 'effects', sources: [{ kind: 'direct',
-                    setup: { items: [{ kind: 'softwareRecipe', selection: {
-                        ref: { pluginId, recipeId: definition.id, revision: definition.revision }, inputs: { open: { tcp } },
-                    } }] } }] },
-                current: { status: 'ready', policy: { ...createEmptyMachineSetupDesiredV1(), revision }, metadataVersion: revision },
-            });
-            if ('errorCode' in prepared || !prepared.recipePlans?.length) throw new Error('Expected a Firewall recipe plan');
-            expect(await runElevatedEffect({ machineId: 'machine', operationId: `narrow-${revision}`,
-                effect: { kind: 'setupOperation', plans: prepared.recipePlans.map(({ plan }) => ({ plan })) } }, f.deps))
-                .toMatchObject({ outcome: 'applied' });
-        };
-        await apply(['22', '443'], 0);
+        await turnFirewallOn(f, ['22', '443'], 0);
         expect(f.readTable()).toContain('tcp dport 443 accept');
         expect(f.readTable()).toContain('ct original proto-dst 443 accept');
-        await apply(['22'], 1);
+        await turnFirewallOn(f, ['22'], 1);
         expect(f.readTable()).toContain('tcp dport 22 accept');
         expect(f.readTable()).not.toContain('tcp dport 443 accept');
         expect(f.readTable()).not.toContain('ct original proto-dst 443 accept');
@@ -309,12 +540,13 @@ describe('firewall through the same P10 installed root invocation', () => {
         expect(f.prompt).not.toHaveBeenCalled();
     });
 
-    it('adds the first Domain without writing a posture and preserves live SSH in both firewall stages', async () => {
+    it('lets the first Domain through a firewall that is on, without writing a posture, and preserves live SSH in both stages', async () => {
         const f = await fixture('preauthorized');
         await f.setFirewallFacts({ interfaces: {
             ens18: [{ address: '10.10.0.4', netmask: '255.255.255.0', family: 'IPv4',
                 mac: '00:00:00:00:00:01', internal: false, cidr: '10.10.0.4/24' }],
         }, ssh4: 'LISTEN 0 128 10.10.0.4:2222 0.0.0.0:* users:(("sshd",pid=412,fd=4))\n' });
+        await turnFirewallOn(f);
         const read = vi.fn(async () => ({ status: 'ready' as const, metadata: { displayName: 'New Machine' }, metadataVersion: 1 }));
         const compareAndSwap = vi.fn(async () => { throw new Error('Domain setup cannot write Machine metadata'); });
         const staged: (string | undefined)[] = [];
@@ -348,6 +580,7 @@ describe('firewall through the same P10 installed root invocation', () => {
             ens18: [{ address: '10.10.0.4', netmask: '255.255.255.0', family: 'IPv4',
                 mac: '00:00:00:00:00:01', internal: false, cidr: '10.10.0.4/24' }],
         } });
+        await turnFirewallOn(f);
         await machineNativeEffectAdmission.run({ operation: { operationId: 'domain-before-review', kind: 'deployments.domains.add' },
             keys: [{ kind: 'machineSetup' }] }, native => settleMachineCaddyFirewallForHost({
             machineId: 'machine', installationId: 'installation', operationId: native.operation.operationId, native,
@@ -387,6 +620,7 @@ describe('firewall through the same P10 installed root invocation', () => {
             tun42: [{ address: '100.96.0.4', netmask: '255.255.0.0', family: 'IPv4',
                 mac: '00:00:00:00:00:02', internal: false, cidr: '100.96.0.4/16' }],
         } });
+        await turnFirewallOn(f);
         const bindings = { environmentId: 'database-environment', bindings: [{
             exposure: { requirementId: 'postgres', exposure: 'privateNetwork', providerId: 'selected-provider',
                 networkIdentity: 'selected-network', hostAddress: '100.96.0.4', hostPort: 25432, containerPort: 5432, protocol: 'tcp' },
@@ -425,6 +659,7 @@ describe('firewall through the same P10 installed root invocation', () => {
             tun42: [{ address: '100.96.0.4', netmask: '255.255.0.0', family: 'IPv4',
                 mac: '00:00:00:00:00:02', internal: false, cidr: '100.96.0.4/16' }],
         } });
+        await turnFirewallOn(f);
         const container = { Id: 'owned-caddy', Name: '/happier-caddy',
             Config: { Image: nativeCaddyImage, Cmd: ['caddy', 'run', '--resume', '--config', '/etc/caddy/happier.json'],
                 Labels: { 'dev.happier.machine-setup.recipe': 'caddy@1' } },
@@ -473,7 +708,7 @@ describe('firewall through the same P10 installed root invocation', () => {
         expect(f.readTable()).not.toContain('25433');
     });
 
-    it('settles a private workload on a Machine with absent firewall table while preserving SSH on 2222 and a public Caddy site on 443', async () => {
+    it('lets a private workload through a firewall that is on while preserving SSH on 2222 and a public Caddy site on 443', async () => {
         const f = await fixture('preauthorized');
         await f.setFirewallFacts({
             interfaces: {
@@ -484,20 +719,8 @@ describe('firewall through the same P10 installed root invocation', () => {
             },
             ssh4: 'LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n',
         });
-        const container = { Id: 'owned-caddy', Name: '/happier-caddy',
-            Config: { Image: nativeCaddyImage, Cmd: ['caddy', 'run', '--resume', '--config', '/etc/caddy/happier.json'],
-                Labels: { 'dev.happier.machine-setup.recipe': 'caddy@1' } },
-            HostConfig: { RestartPolicy: { Name: 'unless-stopped' }, Mounts: [], Binds: null,
-                PortBindings: { '443/tcp': [{ HostIp: '0.0.0.0', HostPort: '443' }] } },
-            State: { Running: true }, NetworkSettings: { Networks: {}, Ports: null } };
-        f.setDocker(async command => {
-            if (command.args[0] === 'container' && command.args[1] === 'ls')
-                return { code: 0, stdout: JSON.stringify(container.Id), stderr: '' };
-            if (command.args[0] === 'container' && command.args[1] === 'inspect')
-                return { code: 0, stdout: JSON.stringify([container]), stderr: '' };
-            throw new Error('Protected firewall inventory must not mutate Docker');
-        });
-        expect(f.readTable()).toBeUndefined();
+        f.setDocker(publishedCaddy({ '443/tcp': [{ HostIp: '0.0.0.0', HostPort: '443' }] }));
+        await turnFirewallOn(f);
         const privateWorkloadBindings = MachineFirewallTransitionIntentV1Schema.parse({
             v: 1, kind: 'preserveSsh', caddy: {}, publicSsh: { kind: 'closed' }, privateWorkloadBindings: {
                 environmentId: 'database-env',
@@ -509,7 +732,7 @@ describe('firewall through the same P10 installed root invocation', () => {
             },
         }).privateWorkloadBindings!;
         await machineNativeEffectAdmission.run({
-            operation: { operationId: 'private-workload-absent-table-2222-443', kind: 'deployments.deploy' },
+            operation: { operationId: 'private-workload-2222-443', kind: 'deployments.deploy' },
             keys: [{ kind: 'machineSetup' }],
         }, native => settleMachinePrivateWorkloadFirewallForHost({
             machineId: 'machine', installationId: 'installation', operationId: native.operation.operationId, native,
@@ -528,8 +751,12 @@ describe('firewall through the same P10 installed root invocation', () => {
         expect(table).toContain('ct state new drop');
     });
 
-    it('keeps an unavailable private-workload Caddy fact as a typed protected CHECK refusal without APPLY', async () => {
+    it.each(['cannot be read', 'serves nothing'])('keeps an unavailable private-workload Caddy fact as a typed protected CHECK refusal without APPLY while the daemon’s own Docker %s', async own => {
         const f = await fixture('ask');
+        if (own === 'serves nothing') daemonDocker = async () => ({ code: 0, stdout: '', stderr: '' });
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') } });
+        await turnFirewallOn(f);
+        const before = f.readTable();
         f.setDocker(async () => ({ code: null, errorCode: 'ENOENT', stdout: '', stderr: '' }));
         const pending = machineNativeEffectAdmission.run({ operation: { operationId: 'unavailable-private-workload', kind: 'deployments.deploy' },
             keys: [{ kind: 'machineSetup' }] }, native => settleMachinePrivateWorkloadFirewallForHost({
@@ -545,7 +772,7 @@ describe('firewall through the same P10 installed root invocation', () => {
         expect(f.boundaryFailures).toEqual([]);
         expect(f.launches).toHaveLength(1);
         expect(f.frames.map(frame => MachineEffectInternalRequestSchema.parse(frame).mode)).toEqual(['check']);
-        expect(f.readTable()).toBeUndefined();
+        expect(f.readTable()).toBe(before);
     });
 
     it.each(['ask', 'preauthorized'] as const)('inspects native SSH endpoints through the %s root CHECK without APPLY', async mode => {
@@ -579,11 +806,7 @@ describe('firewall through the same P10 installed root invocation', () => {
         expect(f.launches).toEqual([]);
     });
 
-    it.each([
-        { mode: 'preauthorized', kind: 'retainSsh' },
-        { mode: 'ask', kind: 'retainSsh' },
-        { mode: 'preauthorized', kind: 'preserveSsh' },
-    ] as const)('materializes $kind from actual protected facts inside one $mode CHECK→APPLY', async ({ mode, kind }) => {
+    it.each(['preauthorized', 'ask'] as const)('materializes a reviewed SSH change from actual protected facts inside one %s CHECK→APPLY', async mode => {
         const f = await fixture(mode);
         await f.setFirewallFacts({ interfaces: {
             ens18: [{ address: '10.10.0.4', netmask: '255.255.255.0', family: 'IPv4',
@@ -591,11 +814,10 @@ describe('firewall through the same P10 installed root invocation', () => {
         }, ssh4: 'LISTEN 0 128 0.0.0.0:2205 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n'
             + 'LISTEN 0 128 10.10.0.4:2222 0.0.0.0:* users:(("sshd",pid=412,fd=4))\n' });
         const firewallIntent = MachineFirewallTransitionIntentV1Schema.parse({
-            v: 1, kind,
+            v: 1, kind: 'retainSsh',
             caddy: { publicBindings: [{ requirementId: 'https', hostAddress: '0.0.0.0', hostPort: 443,
                 protocol: 'tcp', containerPort: 443, exposure: 'public' }] },
-            publicSsh: kind === 'preserveSsh' ? { kind: 'closed' }
-                : { kind: 'open', port: 22, sourceCidrs: ['198.51.100.0/24'] },
+            publicSsh: { kind: 'open', port: 22, sourceCidrs: ['198.51.100.0/24'] },
         });
         const basis = { kind: 'setup' as const, machineId: 'machine', desiredRevision: 1 };
         const stages: number[] = [], stageDigests: string[] = [];
@@ -612,7 +834,7 @@ describe('firewall through the same P10 installed root invocation', () => {
                     expect(f.readTable()).not.toContain('tcp dport 22 accept');
                     return 'continue';
                 }
-                expect(f.readTable()!.includes('ip saddr 198.51.100.0/24 tcp dport 22 accept')).toBe(kind === 'retainSsh');
+                expect(f.readTable()).toContain('ip saddr 198.51.100.0/24 tcp dport 22 accept');
                 return 'commit';
             },
         }, f.deps);

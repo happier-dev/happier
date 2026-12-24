@@ -9,6 +9,7 @@ import {
 import { createMachineSetupEffectPlan, isMachineSetupPackageUnavailableV1,
   isMachineSetupPackageManagerUnavailableV1, type MachineSetupBackend } from '@happier-dev/cli-common/machineSetup';
 import type { AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
+import type { MachineCaddyFirewallObservationInputV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { machineConnectorCredentialFilePath as credentialFilePath } from '@happier-dev/cli-common/machineSetup/credentialFile';
 
 const PREPARE_IN_ORDER_CONCURRENCY = 6;
@@ -100,6 +101,8 @@ export async function prepareMachineRecipeProgramV1(input: Readonly<{
   recipe: MachineRecipeV1; program: 'steps' | 'removeSteps';
   backend: Pick<MachineSetupBackend, 'observe' | 'readTargetFacts'>;
   readTargetFacts?: () => Promise<MachineRecipeTargetFactsV1>;
+  /** Turning the firewall on keeps the addresses Happier already serves; the host knows its networks and its own Docker. */
+  readFirewallScope?: () => Promise<MachineCaddyFirewallObservationInputV1>;
   signal?: AbortSignal;
 }> & (Readonly<{ basis: MachineSetupPreparationBasisV1 | MachineSetupBoundTargetBasisV1; machineId?: never; desiredRevision?: never }>
   | Readonly<{ basis?: never; machineId: string; desiredRevision: number }>)
@@ -236,7 +239,9 @@ export async function prepareMachineRecipeProgramV1(input: Readonly<{
     if (!matches) continue;
     const step = await resolve(declaration);
     if (step.kind === 'kernel') throw invalidInputs();
-    steps.push(step);
+    const caddyObservation = step.kind === 'firewall' && step.operation !== 'remove' ? await input.readFirewallScope?.() : undefined;
+    steps.push(step.kind === 'firewall' && (caddyObservation?.privateNetworks.length || caddyObservation?.daemonBindings)
+      ? { ...step, caddyObservation } : step);
     for (const checkId of branchChecks) selectedCheckIds.add(checkId);
   }
   const checks = (input.recipe.checks ?? []).flatMap(check => {

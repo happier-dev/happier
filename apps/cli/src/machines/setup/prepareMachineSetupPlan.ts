@@ -10,7 +10,8 @@ import type { PluginProjectedMachineRecipeEntryV1 } from '@happier-dev/protocol/
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineRecipeTargetFactUnavailableErrorV1, type MachineRecipeTargetFactsV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { MachineAdminAccessObservationV1 } from '@happier-dev/protocol/machines/adminAccessV1';
-import { createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1, machineSetupPlansRequireAdministratorV1,
+import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
+import { captureNativeCaddyFirewallScope, createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1, machineSetupPlansRequireAdministratorV1,
   type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import { readMachineSetupStepImpact } from './machineSetupImpacts';
 import { projectMachineSetupReviewedSteps } from './setupOperationSnapshot';
@@ -80,6 +81,7 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
   reviewAffectedServices?: (serviceIds: readonly string[]) => Promise<ActionExecuteFailure | undefined>;
   readAdminAccessObservation?: () => Promise<Pick<MachineAdminAccessObservationV1, 'daemonUsername' | 'daemonPrimaryGroup'>>;
   firewallObservation?: Readonly<{ requestId: string; elevation: () => MachineElevationDependencies }>;
+  privateNetworks?: readonly MachinePrivateNetworkObservationV1[];
   signal?: AbortSignal;
   runNative?: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>;
   groupRefreshNative?: DaemonGroupRefreshNative;
@@ -191,6 +193,9 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
       return resolved.ok ? [{ ...entry, recipe: resolved.program.recipe }] : [];
     })
     : [];
+  const readFirewallScope = () => captureNativeCaddyFirewallScope(
+    params.privateNetworks?.filter(network => network.state === 'ready') ?? [],
+    { ...(params.runNative ? { run: params.runNative } : {}), ...(params.signal ? { signal: params.signal } : {}) });
   const [executableOutcomes, candidateOutcomes, removalsOutcome] = await Promise.all([
     Promise.all(executable.map(async ({ item, sourceIndex, itemIndex, retained, recipe }) => {
       try {
@@ -198,7 +203,7 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
           ...(params.installationId ? { installationId: params.installationId } : {}),
           ...(params.onCredentialSelection ? { onCredentialSelection: params.onCredentialSelection } : {}),
           desiredRevision: current.policy.revision, selection: item.selection, recipe, program: 'steps',
-          backend, readTargetFacts, ...(params.signal ? { signal: params.signal } : {}) });
+          backend, readTargetFacts, readFirewallScope, ...(params.signal ? { signal: params.signal } : {}) });
         if (!plan) return { ok: false as const, refusal: fail('machine_recipe_unavailable') };
         return { ok: true as const, entry: { sourceIndex, itemIndex, plan } };
       } catch (error) {
@@ -223,7 +228,7 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
             ...(params.installationId ? { installationId: params.installationId } : {}),
             ...(params.onCredentialSelection ? { onCredentialSelection: selectedCredential => { candidateCredentialSelections.push(selectedCredential); } } : {}),
             desiredRevision: current.policy.revision, selection, recipe: resolved.program.recipe, program: 'steps',
-            backend, readTargetFacts, ...(params.signal ? { signal: params.signal } : {}) });
+            backend, readTargetFacts, readFirewallScope, ...(params.signal ? { signal: params.signal } : {}) });
           if (!plan) return { ok: false as const, refusal: fail('machine_recipe_unavailable') };
           return { ok: true as const, entry: { ref: selection.ref, ...summarizeRecipePlanSupport(plan) } };
         } catch (error) {

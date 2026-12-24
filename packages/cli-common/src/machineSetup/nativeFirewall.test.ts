@@ -107,7 +107,6 @@ it('removes a recipe after its installed rules compose retained SSH permits', as
 
 it('refuses undeclared public Caddy permits when observation finds no bindings', async () => {
     const f = await fixture();
-    f.emptyCaddyInventory();
     const { renderNativeFirewallTransitionStep } = await import('./nativeFirewallTransition.js');
     const installed = renderNativeFirewallTransitionStep({ publicBindings: [80, 443].map(hostPort => ({
         requirementId: `foreign-${hostPort}`, protocol: 'tcp' as const, hostAddress: '0.0.0.0', hostPort, exposure: 'public' as const,
@@ -183,12 +182,11 @@ async function fixture(listing?: Readonly<{ symbolic: string; numeric: string }>
         ] } },
     ] });
     let socketUnits = '', socketServiceExecutable = '/usr/sbin/sshd', socketUnitsReadable = true;
-    let emptyCaddyInventory = false;
     const calls: MachineSetupNativeCommand[] = [];
     const backend = createMachineSetupNativeBackend({ run: async command => {
         calls.push(command);
         const args = command.args;
-        if (emptyCaddyInventory && command.executable === 'docker' && args[0] === 'container' && args[1] === 'ls') {
+        if (command.executable === 'docker' && args[0] === 'container' && args[1] === 'ls') {
             return { code: 0, stdout: '', stderr: '' };
         }
         if (command.executable === 'getent') return { code: 0, stdout: args.includes('passwd') ? 'root:x:0:0::/root:/bin/sh\n' : 'root:x:0:\n', stderr: '' };
@@ -263,7 +261,6 @@ async function fixture(listing?: Readonly<{ symbolic: string; numeric: string }>
             socketUnits = `0.0.0.0:${port} remote-login.socket remote-login.service\n[::]:${port} remote-login.socket remote-login.service\n`;
         },
         setUdp(ipv4: string, ipv6 = '') { udp4 = ipv4; udp6 = ipv6; },
-        emptyCaddyInventory() { emptyCaddyInventory = true; },
         setNativePolicy(value: unknown) { nativePolicy = value; },
         unreadableNetwork() { networkReadable = false; },
         missingNft() { nftAvailable = false; }, rejectValidation() { validate = false; },

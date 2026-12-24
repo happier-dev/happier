@@ -206,6 +206,9 @@ Live validation of the Railway deployment and database journeys remains pending.
 - For a public address: an ingress route and, for a custom domain, a hostname
   you control. Direct public ingress needs ports 80 and 443 available to Happier's
   Caddy proxy. Tunnel ingress is an option when another proxy owns those ports.
+  Adding an address never turns a firewall on. If Happier's firewall is already on
+  for the Machine, Happier lets the address through, and closes the ports again when
+  the last address that needs them is removed.
 - For the backup steps: a deployed PostgreSQL database on your own Machine, S3-compatible backup storage,
   and Saved Secrets for its access key ID, secret access key, and repository password.
   Keep the repository password available for recovery.
@@ -439,8 +442,12 @@ will reach it.
   port when you deploy. Set **Published host port** under **Advanced** to use a
   specific port.
 - A joined private network publishes on the selected network address. Both
-  Machines need access to that network. Enter a host port so Happier can open it
-  in the Machine's firewall before the service starts.
+  Machines need access to that network. Enter a host port. If Happier's firewall
+  is on for the Machine, Happier lets only that network reach the port. Without it,
+  anything that can route to that address on the Machine can reach the port, so
+  protect the service with its own password. If you turn the firewall on later, it
+  closes the shares you made while it was off; deploy their Environments again to
+  let them through.
 
 Review and save the share, then deploy the source Environment. On the database
 page, use **Connect to an app** to choose the destination Environment and save
@@ -631,7 +638,9 @@ submitting the change. Complete any approval the app requests.
 
 Direct public routing needs DNS pointing at the serving Machine and reachable
 ports 80/443. If Caddy cannot bind a public port, free the port only when you own
-the competing proxy and can safely stop it, or configure Tunnel ingress. The
+the competing proxy and can safely stop it, or configure Tunnel ingress. A
+firewall you or your hosting provider set up has to allow those ports; Happier
+only changes its own. The
 Cloudflare tunnel controls let you choose the connection, zone, and tunnel;
 the connector must be available on the Environment's Machines.
 

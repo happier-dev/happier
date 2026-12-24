@@ -2,7 +2,6 @@ import { createMachineFirewallTransitionObservationStepV1, readMachineFirewallTr
 import type { MachineSetupEffectPlanV1, MachineFirewallTransitionFactsV1, MachineFirewallTransitionIntentV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MachineElevationDependencies } from '../adminAccess/runElevatedEffect';
-import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { readProtectedMachineFirewall } from '../setup/readProtectedMachineFirewall';
 
 /** Read the native owner's protected facts through its existing root CHECK.
@@ -13,11 +12,11 @@ export async function inspectMachineReachabilityNativeFirewall(input: Readonly<{
   caddy?: MachineFirewallTransitionIntentV1['caddy'];
   privateWorkloadBindings?: MachineFirewallTransitionIntentV1['privateWorkloadBindings'];
   allowPrompt?: false;
-  caddyObservation?: Readonly<{ privateNetworks: readonly MachinePrivateNetworkObservationV1[] }>;
+  caddyObservation?: MachineFirewallTransitionIntentV1['caddyObservation'];
 }>, elevation: MachineElevationDependencies): Promise<ActionExecuteFailure | Readonly<{ ok: true; facts: MachineFirewallTransitionFactsV1 }>> {
   const step = createMachineFirewallTransitionObservationStepV1({ caddy: input.caddy ?? {},
     ...(input.privateWorkloadBindings ? { privateWorkloadBindings: input.privateWorkloadBindings } : {}),
-    ...(input.caddyObservation ? { caddyObservation: { privateNetworks: [...input.caddyObservation.privateNetworks] } } : {}) });
+    ...(input.caddyObservation ? { caddyObservation: input.caddyObservation } : {}) });
   const result = await readProtectedMachineFirewall({ ...input, step }, elevation);
   if (result.outcome !== 'checked') {
     const code = result.outcome === 'not_applied' ? result.reasonCode

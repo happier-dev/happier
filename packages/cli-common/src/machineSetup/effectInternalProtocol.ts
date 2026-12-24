@@ -145,7 +145,8 @@ const Result = z.object({
 const Checked: z.ZodType<CheckedResult> = z.union([
     z.object({ status: z.literal('checked'), security: SecurityObservation }).strict(),
     z.object({ status: z.literal('checked'), plan: MachineSetupEffectPlanV1Schema }).strict(),
-    z.object({ status: z.literal('checked'), plans: Plans }).strict(),
+    // An address or a share has nothing to change while Happier's firewall is off.
+    z.object({ status: z.literal('checked'), plans: z.union([Plans, z.tuple([])]) }).strict(),
 ]);
 
 export const MachineEffectInternalRecordSchema: z.ZodType<MachineEffectInternalRecord> = z.discriminatedUnion('type', [

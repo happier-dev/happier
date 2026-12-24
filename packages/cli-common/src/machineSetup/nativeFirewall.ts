@@ -10,7 +10,7 @@ import { readNativeTcpListeners, type NativeTcpListener } from './nativeFirewall
 import { observeNativeCaddyFirewallBindings, readCaddyContainerFirewallExposures } from './nativeCaddy.js';
 import { nativeFirewallTransitionObservationStepId, nativeFirewallTransitionStepId, readNativeFirewallCaddyBindings, readNativeFirewallPrivateWorkloads, replaceNativeFirewallPrivateWorkloads } from './nativeFirewallWorkloads.js';
 import { createMachineFirewallTransitionObservationStepV1, renderNativeFirewallTransitionStep } from './nativeFirewallTransition.js';
-import type { MachineFirewallPrivateWorkloadBindingsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
+import type { MachineCaddyFirewallObservationV1, MachineFirewallPrivateWorkloadBindingsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { activateNativeFile, assertProtectedNativeTarget, inspectNativeAncestors, inspectNativePath, isMissingNativeFile,
     nativeFileDigest, type NativeFileState } from './nativeFileSafety.js';
 
@@ -328,15 +328,17 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
             || !['active', 'inactive', 'failed'].includes(fields.ActiveState ?? '')) throw new MachineSetupEffectError('required_fact_unavailable');
         return { present: true, enabled: fields.UnitFileState === 'enabled', running: fields.ActiveState === 'active' };
     };
-    const table = async (invoke = run): Promise<string | null> => {
+    const tablePresent = async (invoke = run): Promise<boolean> => {
         const catalog = await invoke(nft, ['-j', 'list', 'tables'], locale);
         if (catalog.code !== 0) throw new MachineSetupEffectError('required_fact_unavailable');
         const value: unknown = JSON.parse(catalog.stdout);
         if (!value || typeof value !== 'object' || !('nftables' in value) || !Array.isArray(value.nftables)) throw new MachineSetupEffectError('required_fact_unavailable');
-        const found = value.nftables.some((entry: unknown) => entry !== null && typeof entry === 'object' && 'table' in entry
+        return value.nftables.some((entry: unknown) => entry !== null && typeof entry === 'object' && 'table' in entry
             && entry.table !== null && typeof entry.table === 'object' && 'family' in entry.table && entry.table.family === 'inet'
             && 'name' in entry.table && entry.table.name === 'happier');
-        if (!found) return null;
+    };
+    const table = async (invoke = run): Promise<string | null> => {
+        if (!await tablePresent(invoke)) return null;
         // Compare the same symbolic vocabulary as the owned rules file.
         // Numeric output also rewrites ct state/direction and protocol names.
         const result = await invoke(nft, ['-s', 'list', 'table', 'inet', 'happier'], locale);
@@ -387,6 +389,17 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
         if (version.errorCode === 'ENOENT') return false;
         if (version.code !== 0) throw new MachineSetupEffectError('required_fact_unavailable');
         return true;
+    };
+    /** Whether a person has Happier's firewall on: it filters now, or systemd
+     * loads it at the next start. Saved rules alone stay behind when someone
+     * switches it off by hand. The daemon asks this without root, where a missing
+     * rules file and the unit's state are readable but the table is not; what it
+     * cannot read counts as on, and the root invocation asks again. */
+    const isOn = async (): Promise<boolean> => {
+        try {
+            await lstat(rulesPath);
+            return (await boot()).enabled || await available() && await tablePresent();
+        } catch (error) { signal?.throwIfAborted(); return !isMissingNativeFile(error); }
     };
     const satisfied = (step: Firewall, state: Snapshot) => step.operation === 'remove' ? firewallAbsent(state)
         : state.rules.kind === 'file' && state.rules.bytes!.toString('utf8') === step.rules
@@ -547,6 +560,18 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
             return { fact: { status: 'unavailable', requiredFact }, privateScopeAvailable };
         }
     };
+    /** Root sees the computer's Docker; the daemon has said what its own one serves.
+     * That stands in only for a Docker root could not read, and an empty answer only when it is a rootless one's.
+     * What root did read and could not carry stays a refusal. */
+    const observeCaddy = async ({ daemonBindings, daemonRootless, ...scope }: NonNullable<Firewall['caddyObservation']>): Promise<MachineCaddyFirewallObservationV1> => {
+        const observed = await observeNativeCaddyFirewallBindings(scope, {
+            run: command => run(command.executable, command.args, command.env), signal,
+        });
+        const rootSawNone = observed.status === 'ready' ? !readCaddyContainerFirewallExposures(observed.bindings).length
+            : observed.details?.requiredFact === 'caddyContainer';
+        return daemonBindings && rootSawNone && (daemonRootless || readCaddyContainerFirewallExposures(daemonBindings).length)
+            ? { status: 'ready', bindings: daemonBindings } : observed;
+    };
     // The recipe replaces its declaration, not other Happier writers' permits.
     // Both CHECK and APPLY consume this same candidate renderer. Unknown live
     // drift is still repairable; saved declarations retain their own lifecycle.
@@ -561,23 +586,23 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
             requiredFact: transition.fact.requiredFact,
         });
         const facts = transition.fact;
-        const saved = state.rules.kind === 'file' ? state.rules.bytes!.toString('utf8') : undefined;
-        let caddy = saved ? readNativeFirewallCaddyBindings(saved) : undefined;
         const workloads = facts.privateWorkloadBindings ?? [];
-        if (!caddy && saved && !nativeFirewallRulesCarried(saved, [
-            renderNativeFirewallTransitionStep({}, workloads, facts.retainedSshEndpoints, facts.openedPorts).rules,
-            ...legacyRecipeSshRules(facts.retainedSshEndpoints),
-        ])) {
-            // Older Domain rules have no declaration. Let the existing native
-            // Caddy observer identify their live bindings; never guess a scope.
-            const observed = await observeNativeCaddyFirewallBindings({ privateNetworks: [] }, {
-                run: command => run(command.executable, command.args, command.env), signal,
-            });
-            if (observed.status !== 'ready') throw new MachineSetupEffectError('required_fact_unavailable', {
+        // The addresses served now decide. Turning the firewall on finds those
+        // that came while it was off; never guess a scope.
+        const observed = await observeCaddy(step.caddyObservation ?? { privateNetworks: [] });
+        let caddy = observed.status === 'ready' ? observed.bindings : undefined;
+        if (!caddy || !step.caddyObservation?.daemonBindings && !readCaddyContainerFirewallExposures(caddy).length) {
+            // Only rules in force still say what was served when Caddy cannot be read,
+            // or when root sees none and the daemon could not look in its own Docker.
+            const saved = state.table !== null && state.rules.kind === 'file' ? state.rules.bytes!.toString('utf8') : undefined;
+            caddy = (saved ? readNativeFirewallCaddyBindings(saved) : undefined) ?? caddy;
+            if (!caddy && (!saved || !nativeFirewallRulesCarried(saved, [
+                renderNativeFirewallTransitionStep({}, workloads, facts.retainedSshEndpoints, facts.openedPorts).rules,
+                ...legacyRecipeSshRules(facts.retainedSshEndpoints),
+            ]))) throw new MachineSetupEffectError('required_fact_unavailable', {
                 kind: 'native_check_unavailable', reason: 'required_fact_unavailable', phase: 'apply', stepId: step.id,
                 requiredFact: 'caddyFirewall',
             });
-            caddy = observed.bindings;
         }
         const candidate = renderNativeFirewallTransitionStep(caddy ?? {}, workloads, facts.retainedSshEndpoints, opened);
         return { ...step, rules: candidate.rules, exposures: [...(step.exposures ?? []), ...(candidate.exposures ?? [])] };
@@ -586,18 +611,15 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
         try {
             candidateRules(step.rules);
             if (!await available()) return { stepId: step.id, status: 'unsupported', reason: 'required_fact_unavailable', facts: { requiredFact: 'systemNft' } };
-            const caddy = step.caddyObservation ? await observeNativeCaddyFirewallBindings(step.caddyObservation, {
-                run: command => run(command.executable, command.args, command.env), signal,
-            }) : undefined;
+            const caddy = step.caddyObservation && step.id === nativeFirewallTransitionObservationStepId
+                ? await observeCaddy(step.caddyObservation) : undefined;
             if (caddy?.status === 'unavailable') return { stepId: step.id, status: 'unavailable',
                 reason: 'required_fact_unavailable', facts: { firewallTransition: { status: 'unavailable',
                     requiredFact: caddy.details?.requiredFact ?? 'caddyFirewall',
                     ...(caddy.details ? { remedy: caddy.details.remedy } : {}), caddy } } };
             const observedStep = caddy?.status === 'ready' ? { ...step,
-                ...(step.id === nativeFirewallTransitionObservationStepId ? {
-                    rules: createMachineFirewallTransitionObservationStepV1({ caddy: caddy.bindings,
-                        privateWorkloadBindings: readNativeFirewallPrivateWorkloads(step.rules)[0] }).rules,
-                } : {}),
+                rules: createMachineFirewallTransitionObservationStepV1({ caddy: caddy.bindings,
+                    privateWorkloadBindings: readNativeFirewallPrivateWorkloads(step.rules)[0] }).rules,
                 exposures: [...(step.exposures ?? []), ...readCaddyContainerFirewallExposures(caddy.bindings)] } : step;
             const state = await inspect(observedStep);
             if (step.operation === 'remove') return { stepId: step.id, status: satisfied(step, state) ? 'satisfied' : 'drifted', facts: {} };
@@ -735,7 +757,7 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
             }, undo };
         } catch (error) { await undo(); throw error; }
     };
-    return { observe, stage, async apply(step: Firewall) {
+    return { isOn, observe, stage, async apply(step: Firewall) {
         const pending = await stage(step);
         try {
             if (!await pending.verify()) throw new MachineSetupEffectError('required_fact_unavailable');

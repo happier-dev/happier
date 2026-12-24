@@ -759,8 +759,9 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
             const exposures: NativeCaddyFirewallExposure[] = [];
             // Caddy is shared: reconciling a Tunnel's network must retain the
             // public listeners/publications already serving sibling Domains.
-            const publicIngress = !request.environment.ingress || request.environment.ingress.kind === 'edgeCaddy'
-                && request.environment.ingress.edgeMachineId === host.machineId
+            const servesPublicly = !request.environment.ingress || request.environment.ingress.kind === 'edgeCaddy'
+                && request.environment.ingress.edgeMachineId === host.machineId;
+            const publicIngress = servesPublicly
                 || request.retainedCaddy?.servers.some(server => server.tls && server.endpoints.length > 0) === true;
             if (publicIngress) exposures.push(...nativeCaddyProfile.publicPortRequirements.map(requirement => ({
                 requirementId: requirement.id, exposure: requirement.exposure, protocol: requirement.protocol,
@@ -827,8 +828,12 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         const setupResult = applied;
                         const result = await machineNativeEffectAdmission.runStage(native, () => ensureNativeCaddyContainer(input, { run, signal, setupResult,
                             settleBindings: async () => {
+                                // This address names the ports it is about to serve; what others serve is observed.
                                 if (input.privateBinding || input.publicBindings?.length) await setup.settleCaddyFirewall!({ machineId: host.machineId, installationId,
-                                    operationId, basis, caddy: input, native, elevation, signal });
+                                    operationId, basis, caddy: { privateBinding: input.privateBinding,
+                                        ...(servesPublicly ? { publicBindings: input.publicBindings } : {}) },
+                                    caddyObservation: { privateNetworks: [...request.privateNetworks] },
+                                    runNative: run, native, elevation, signal });
                             } }));
                         notifyInstalledCaddyDeclarationChanged(host.machineId);
                         return result;

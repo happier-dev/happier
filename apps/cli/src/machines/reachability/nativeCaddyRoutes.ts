@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { HealthCheckResultV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { nativeCaddyDnsResult, readNativeCaddyDnsReadiness, readNativeCaddyDnsChallenge } from './nativeCaddyDnsReadiness';
 import tweetnacl from 'tweetnacl';
-import { type NativeCaddyAdminExchange, type NativeCaddyObservationResult } from '@happier-dev/cli-common/machineSetup';
+import { isNativeCaddySeedRoute, type NativeCaddyAdminExchange, type NativeCaddyObservationResult } from '@happier-dev/cli-common/machineSetup';
 export { createNativeCaddyAdminExchange, type NativeCaddyAdminExchange } from '@happier-dev/cli-common/machineSetup';
 import { nativeCaddyRemovalSigningBytes as removalBytes, nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { NativeCaddyRoutePlacement, NativeCaddyRemoval, DeploymentDomainNetworkExposureV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
@@ -154,11 +154,8 @@ function pathsOverlap(left: string, right: string): boolean {
 /** Native hostname ownership is decided here, once, before exact config effects. */
 function foreignHostRoute(value: unknown, material: Pick<CaddyDomainRouteMaterial, 'route'>, hostname: string): boolean {
     if (!object(value) || id(value) === material.route['@id']) return false;
-    if (!Array.isArray(value.match) || value.match.length === 0) {
-        // The seed's terminal 404 cannot serve a removed host as another app.
-        return !(Array.isArray(value.handle) && value.handle.length === 1 && object(value.handle[0])
-            && value.handle[0].handler === 'static_response' && String(value.handle[0].status_code) === '404');
-    }
+    // The seed's terminal 404 cannot serve a removed host as another app.
+    if (!Array.isArray(value.match) || value.match.length === 0) return !isNativeCaddySeedRoute(value);
     return value.match.some(matcher => {
         if (!object(matcher)) return true;
         if (Array.isArray(matcher.host) && !matcher.host.some(host => typeof host !== 'string'

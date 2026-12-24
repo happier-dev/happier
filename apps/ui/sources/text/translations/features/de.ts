@@ -1030,7 +1030,7 @@ const deploymentSettingsTranslations = {
     privateSharingAddress: "Hostadresse",
     privateSharingHostPort: "Veröffentlichter Hostport",
     privateSharingHostPortAutomatic: "Wird beim Deployment zugewiesen",
-    privateSharingJoinedPortReason: "Ein verbundenes Netzwerk benötigt einen Host-Port, damit Happier ihn vor dem Start des Dienstes in der Firewall des Rechners öffnen kann.",
+    privateSharingJoinedPortReason: "Dieses Netzwerk erreicht den Dienst über einen Port des Rechners. Ist die Firewall von Happier eingeschaltet, kommt nur dieses Netzwerk an den Port. Ist sie ausgeschaltet, können auch andere, die den Rechner unter dieser Adresse erreichen, an den Port gelangen.",
     privateSharingReview: "Freigabe prüfen",
     privateSharingNeeds: ({ field }) => `Fülle „${field}“ aus, um die Freigabe zu prüfen.`,
     privateSharingReviewBody: "Das nächste Deployment bindet diese Adresse und diesen Port. Andere Apps können dann den privaten Export nutzen.",

@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { readCaddyExpectedIngressIpv4, readCaddyGeneratedAddressOffer, readCaddyWildcardAddressOffer } from '@happier-dev/cli-common/relayAccess';
 import {
-    observeNativeCaddyContainer, connectNativeCaddyNetworks, createNativeCaddyAdminExchange, hashNativeCaddyPassword, checkNativeCaddyPortAvailability,
+    observeNativeCaddyContainer, observeNativeCaddyIdlePorts, nativeCaddyProfile, connectNativeCaddyNetworks, createNativeCaddyAdminExchange, hashNativeCaddyPassword, checkNativeCaddyPortAvailability,
     nativeCaddyTelemetryNetwork,
     type MachineSetupNativeCommand, type MachineSetupNativeCommandResult,
 } from '@happier-dev/cli-common/machineSetup';
@@ -46,6 +46,7 @@ import { readDomainCaddyStartFirstLegs, selectDomainPublicCaddyServer, resolveDo
 import type { CaddyDomainRouteInput } from './caddyRouteMaterialization';
 import { createNativeCaddyStartFirstRoutes } from '@/machines/reachability/nativeCaddyStartFirst';
 import type { OwnServerDeploymentTargetHostInput, OwnServerDeploymentRuntime } from './ownServerDeploymentTarget';
+import { withdrawFirewallPermitForHost } from './privateServicePublicationHost';
 import { readEnvironmentDomainSecretLaunchAdmissionForHost } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
 import { notifyInstalledInfrastructureDeclarationChanged } from '@/daemon/local/services/launch/installedInfrastructureObservation';
@@ -53,6 +54,7 @@ import { createCloudflareConnectorSetupSteps, createCloudflareConnectorRemovalSt
     ensureNativeCloudflareConnector, observeNativeCloudflareConnector, removeNativeCloudflareConnector,
     type MachineSetupApplyResultV1 } from '@happier-dev/cli-common/machineSetup';
 import type { getMachineSetupDesiredV1 } from '@happier-dev/protocol';
+import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { readMachineElevationReadiness, runElevatedMachineSetupIntent,
     type MachineElevationDependencies } from '@/machines/adminAccess/runElevatedEffect';
 import { resolveMachineEffectCli } from '@/machines/adminAccess/machineEffectCli';
@@ -65,6 +67,9 @@ import { MachineCaddyPrivateBindingV1Schema } from '@happier-dev/protocol/machin
 /** Captured by the ApiMachine metadata owner, never a synthetic Machine RPC. */
 export type DomainNativeSetupForHost = Readonly<{
     readDesired(): ReturnType<typeof getMachineSetupDesiredV1>;
+    /** Asked without root; nothing about a firewall that is off needs administrator access. */
+    isFirewallOn?(): Promise<boolean>;
+    readPrivateNetworks?(): readonly MachinePrivateNetworkObservationV1[];
     elevation: Pick<MachineElevationDependencies, 'readPolicy' | 'observe' | 'spawn' | 'prompt' | 'emit'>;
     settleCaddyFirewall?(input: Omit<Parameters<typeof import('@/machines/reachability/machineReachabilityHost').settleMachineCaddyFirewallForHost>[0],
         'readDaemonProof'>): Promise<void>;
@@ -378,6 +383,16 @@ export function createOwnServerDomainNative(host: Readonly<{
             // removal and deployment observations retain their read-only paths.
             const membershipReplay = 'membershipDeploymentId' in job.input && job.input.membershipDeploymentId !== undefined;
             const telemetryReconcile = telemetry && 'telemetryMachineId' in job.input && job.input.telemetryMachineId !== undefined;
+            const servesPublicly = !!environmentContent && (!environmentContent.ingress
+                || environmentContent.ingress.kind === 'edgeCaddy' && environmentContent.ingress.edgeMachineId === host.machineId);
+            // The firewall lets through only ports that serve an address, so the first one asks again.
+            const portsTakenBack = async () => {
+                if (!retainedCaddy || !await host.captureNativeSetup?.().isFirewallOn?.()) return false;
+                const idle = await observeNativeCaddyIdlePorts({}, { run, signal });
+                return servesPublicly && nativeCaddyProfile.publicPortRequirements.some(port => idle.has(port.containerPort))
+                    || idle.has(nativeCaddyProfile.portRequirement.containerPort) && privateNetworks.some(network => network.state === 'ready')
+                        && (telemetry || members.length > 1 || environmentContent?.ingress?.kind === 'edgeCaddy' && !servesPublicly);
+            };
             const needsCaddySetup = (!telemetry || !membershipReplay || telemetryReconcile) && (job.kind === 'domainDiscover' || reviewing) && isDeploymentDomainAddActionIdV1(job.actionId) && !!member && !!environmentContent
                 && ((telemetry || environmentContent.ingress?.kind === 'edgeCaddy' && !retainedCaddy?.privateOrigins?.length)
                     && privateNetworks.some(network => network.state === 'ready')
@@ -386,9 +401,8 @@ export function createOwnServerDomainNative(host: Readonly<{
                     || retainedCaddy && ((!telemetry && retainedCaddy.containerOrigins?.length === 0)
                         || standaloneTelemetry && !retainedCaddy.networkNames.includes(nativeCaddyTelemetryNetwork)
                         || replicas.some(replica => replica.networkNames.some(name => !retainedCaddy.networkNames.includes(name)))
-                        || (!environmentContent.ingress
-                            || environmentContent.ingress.kind === 'edgeCaddy' && environmentContent.ingress.edgeMachineId === host.machineId)
-                        && !retainedCaddy.servers.some(server => server.tls && server.endpoints.length)));
+                        || servesPublicly && !retainedCaddy.servers.some(server => server.tls && server.endpoints.length))
+                    || await portsTakenBack());
             if (!reviewing && needsCaddySetup && environmentContent) {
                 const setup = host.captureNativeSetup?.();
                 if (!setup) return refuse('admin_access_unavailable');
@@ -640,7 +654,12 @@ export function createOwnServerDomainNative(host: Readonly<{
                     }));
                 if (removal.kind !== 'removed') return failure(job, 'reason' in removal ? removal.reason : 'native_route_unavailable',
                     'details' in removal ? removal.details : undefined, 'failureCause' in removal ? removal.failureCause : undefined);
-                return signObservation({ capture: job.capture, state: 'removed', removal });
+                const removed = signObservation({ capture: job.capture, state: 'removed', removal });
+                const code = job.firewallSettledLater ? undefined : await withdrawFirewallPermitForHost({
+                    captureNativeSetup: host.captureNativeSetup, machineId: host.machineId, installationId: identity.installationId,
+                    operationId: job.actionOperationId!, actionId: job.actionId, signal, runNative: acquired.run,
+                    isNeeded: async () => (await observeNativeCaddyIdlePorts({}, { run: acquired.run, signal })).size > 0 });
+                return code ? { ...removed, nativeCleanupWarnings: [{ machineId: host.machineId, code }] } : removed;
             }
             const environmentContent = acquired.environmentContent;
             if (!environmentContent) return refuse('target_mismatch');

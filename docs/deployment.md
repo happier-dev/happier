@@ -2779,8 +2779,9 @@ and host port before calling that same update Action. Happier network publishes
 TCP on `127.0.0.1` and declares the Iroh export. When the host port is unset, Docker
 assigns it at deployment and Machine Services reports the bound endpoint to the
 Iroh service resolver. A joined network requires a current network observation,
-an address on that network, and a host port for the firewall permit installed
-before the service starts.
+an address on that network, and a host port. When Happier's firewall is on, its
+permit for that port is installed before the service starts; a share never turns
+the firewall on.
 
 The editor authors a stored definition for one native Machine. Connect opens
 Private sharing when the source needs an export and writes an `auto` reference
@@ -2791,12 +2792,20 @@ declarations. The target daemon checks those applied declarations on the next
 tunnel open.
 
 An explicit deployment supplies its exact private workload binding to the
-existing Machine firewall transition. The native writer retains the applied
+existing Machine firewall transition, which changes nothing while Happier's
+firewall is off. The native writer retains the applied
 Environment declarations in the root-owned `rules.nft`; replacing one
 Environment's bindings preserves the others. Network and Domain transitions
 read and preserve that same applied policy through the existing writer, without
 a separate Machine desired-state record. Private sharing does not create public
 sharing or copy database credentials.
+
+Removing a Domain or tearing down an app that shares privately calls the same
+transition through `withdrawFirewallPermitForHost`. Caddy's listener derives from
+the addresses it still serves, so 80 and 443 close with the last public address and
+the private listener with the last private one. The removal is already done when the
+firewall is asked: a refused or failed change is returned beside it as the cleanup
+warning `firewall_permit_removal_failed`.
 
 Deployment approval observation uses the existing `approval.request.get` result's
 optional `deploymentReceipt` projection. An open request reports
@@ -3941,8 +3950,8 @@ telemetry Action. The Action resolves the HTTPS endpoint for the exporter.
 Own-server Deploy review shows the selected remote telemetry collector Machine
 and when its private route resolves. When the deploy starts, the executor reads
 the collector Domain topology under the accepted Receipt and uses the shared
-private origin. Reviewed Domain setup saves the firewall's settled binding for
-the exact private placement in the protected Domain body. Verify and launch
+private origin. Reviewed Domain setup saves the binding it reviewed for
+the exact private placement in the protected Domain body, with or without a firewall. Verify and launch
 require Caddy's live publication to match that binding exactly. Add leaves the
 private placement unavailable when it cannot retain an enforceable binding. If
 the Machine has no native interface for the selected private network, restore

@@ -1053,7 +1053,7 @@ const deploymentSettingsTranslations = {
     privateSharingAddress: "Adresse de l’hôte",
     privateSharingHostPort: "Port publié de l’hôte",
     privateSharingHostPortAutomatic: "Attribué au déploiement",
-    privateSharingJoinedPortReason: "Un réseau rejoint nécessite un port hôte pour que Happier puisse l’ouvrir dans le pare-feu de la machine avant le démarrage du service.",
+    privateSharingJoinedPortReason: "Ce réseau accède au service par un port de la machine. Quand le pare-feu de Happier est activé, seul ce réseau peut atteindre ce port. Quand il est désactivé, toute autre personne qui peut joindre la machine à cette adresse peut aussi atteindre le port.",
     privateSharingReview: "Vérifier le partage",
     privateSharingNeeds: ({ field }) => `Renseignez « ${field} » pour vérifier le partage.`,
     privateSharingReviewBody: "Le prochain déploiement utilisera cette adresse et ce port. Les autres applications pourront utiliser cet export privé.",

@@ -162,7 +162,7 @@ function projectMachineSetupPlanResult(result: MachineSetupLocalPlanResultV1,
 export function createMachineSetupPlanAction(params: Readonly<{
   apiMachine: Pick<ApiMachineClient, 'getMachineSetupDesiredSnapshot'> & Partial<Pick<ApiMachineClient,
     'resolveMachineSetupRuntime' | 'captureMachineAdminAccess' | 'refreshMachineSetupUpdates' | 'publishMachineSetupUpdates'
-    | 'getMachineSetupObservationSnapshot' | 'observeActionExecution' | 'projectMachineSecurityObservation'>>;
+    | 'getMachineSetupObservationSnapshot' | 'getMachineReachabilitySnapshot' | 'observeActionExecution' | 'projectMachineSecurityObservation'>>;
   machineId: string; homeId: string;
   installation?: MachineSetupInstallation;
   acquirePluginRuntimeRegistryLease?: () => Promise<PluginRuntimeRegistryLease>;
@@ -362,6 +362,7 @@ export function createMachineSetupPlanAction(params: Readonly<{
     try {
       result = await prepareMachineSetupPlanV1({ input: localInput, current, candidate: candidateScope,
         observation: params.apiMachine.getMachineSetupObservationSnapshot?.(),
+        privateNetworks: params.apiMachine.getMachineReachabilitySnapshot?.()?.privateNetworks,
         ...(installationId ? { installationId } : {}),
         ...(administrator ? { readAdminAccessObservation: administrator.readDaemonIdentity } : {}),
         ...(input.mode === 'effects' && administrator && installationId && requestId ? { firewallObservation: { requestId,
@@ -600,6 +601,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         const planned = await prepareMachineSetupPlanV1({ readAdminAccessObservation: administrator.readDaemonIdentity,
           installationId: params.installation.installationId,
           firewallObservation: { requestId: operationId, elevation: readElevation },
+          privateNetworks: params.apiMachine.getMachineReachabilitySnapshot?.()?.privateNetworks,
           onCredentialSelection: selection => {
             if (credentialSelection && !sameStrictJsonValue(credentialSelection, selection)) {
               throw Object.assign(new Error('invalid_machine_recipe_inputs'), { code: 'invalid_machine_recipe_inputs' });

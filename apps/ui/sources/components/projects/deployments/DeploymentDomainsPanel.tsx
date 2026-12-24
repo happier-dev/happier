@@ -36,6 +36,7 @@ import { AddCheckSetup } from './AddCheckSetup';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { useDeploymentChangePress } from './deploymentActionOutcome';
+import { describeDeploymentCleanupWarnings } from './deploymentCleanupWarnings';
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import type { createDeploymentActions } from './deploymentActions';
 import {
@@ -49,6 +50,7 @@ import { readDeploymentComposeServiceFacts } from './deploymentPreflightWarnings
 import { useDeploymentEnvironmentDomains } from './useDeploymentReads';
 import { isDeploymentDomainAttachedV1, projectDeploymentDomainDnsReadinessV1, projectDeploymentDomainDraftCheckV1, selectDeploymentEdgeDomainControllerV1, type DeploymentDomainDnsReadinessV1 } from '@happier-dev/deployments';
 import { DeploymentDomainsList, projectDeploymentBuiltInAddresses, type DeploymentDomainRowActions, type DomainCredentialRole, type DomainItem } from './DeploymentDomainRow';
+import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { inlineAddDraftKey, INLINE_ADD_OPEN, useInlineAddDraftField } from './inlineAddDraft';
@@ -182,7 +184,9 @@ export function DeploymentDomainsPanel(
     void refresh();
   }, [editing, refresh]);
   const change = useDeploymentChangePress(editing?.review ?? null, onSettled);
-  const { running, outcome, press } = change;
+  const { running, outcome, press, cleanupWarnings } = change;
+  const cleanupMachineIds = React.useMemo(() => cleanupWarnings.map(warning => warning.machineId), [cleanupWarnings]);
+  const cleanupMachineNames = useMachineDisplayNamesById(cleanupMachineIds, { serverId: props.controller.scope.serverId });
   const content = editing?.content ?? null;
   // A recorded export names a service's port; otherwise the port its stored Compose service declares fills Port.
   const explicitExports = content?.ownServer?.serviceExports ?? NO_EXPORTS;
@@ -349,6 +353,12 @@ export function DeploymentDomainsPanel(
           reason={readDeploymentRefusalRecovery(change.followup.errorCode, undefined, undefined,
             change.followup.failureCause?.errorCode, { failureCause: change.followup.failureCause })?.remedy}
           diagnosticCode={change.followup.errorCode} />
+      ) : null}
+      {cleanupWarnings.length ? (
+        <SurfaceStateCard testID="project-deployments.environment.domains.cleanupWarning"
+          kind="warning" size="line" title={t('projects.deployments.receipt.cleanupWarningTitle')}
+          reason={describeDeploymentCleanupWarnings(cleanupWarnings,
+            machineId => cleanupMachineNames[machineId] ?? t('projects.deployments.aMachine'))} />
       ) : null}
       {outcome && editing && !addOutcome && !dnsOutcome ? (
         <DeployOutcomeBanner

@@ -85,6 +85,8 @@ export const DeploymentDomainChildRpcV1Schema = lazyZodSchema(() => z.safeExtend
     cloudflareConnector: z.optional(z.strictObject({ tunnelId: id,
         connectorsPerMachine: z.optional(CloudflareTunnelConnectorsPerMachineV1Schema),
         connector: z.strictObject({ imageRef: id, version: id }), networkName: id, grantRef: id })),
+    /** This run still changes another route on this Machine, which may need the same ports. */
+    firewallSettledLater: z.optional(z.literal(true)),
 }));
 export type DeploymentDomainChildRpcV1 = z.infer<typeof DeploymentDomainChildRpcV1Schema>;
 export const DeploymentDomainTemporaryChildRoutingV1Schema = lazyZodSchema(() => z.strictObject({

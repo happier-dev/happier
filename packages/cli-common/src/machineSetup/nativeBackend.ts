@@ -502,5 +502,6 @@ export function createMachineSetupNativeBackend(options: Readonly<{
             await requireProtectedDaemon();
             return firewall.stage(step);
         },
+        isFirewallOn: () => firewall.isOn(),
     };
 }

@@ -60,7 +60,7 @@ export * from './deploymentReceiptEventsV1.js';
 import { DeploymentReceiptFailureSummaryV1Schema, DeploymentReceiptInvestigationV1Schema, PlatformFailureEnrollmentReadBackV1Schema, PlatformFailureEnrollmentV1Schema } from './deploymentReceiptEventsV1.js';
 
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
-import { DeploymentReceiptAcceptedResultV1Schema } from './deploymentReceiptResultV1.js';
+import { DeploymentNativeCleanupWarningV1Schema, DeploymentReceiptAcceptedResultV1Schema } from './deploymentReceiptResultV1.js';
 import { DeploymentFailureRecoveryV1Schema, DeploymentRuntimeReinstallV1Schema } from './deploymentFailureRecoveryV1.js';
 import { DeploymentBackupRestoreInputV1Schema, DeploymentBackupRestoreResultV1Schema } from './deploymentBackupRestoreV1.js';
 export * from './deploymentBackupRestoreV1.js';
@@ -514,6 +514,11 @@ const DeploymentDomainAddResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export const DeploymentDomainMutationResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject(domainMutationSuccess()),
+  DeploymentDomainIdInUseFailureV1Schema, DeploymentActionFailureV1Schema,
+]));
+/** The address is gone; a port it could not take back is named beside that. */
+export const DeploymentDomainRemoveResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...domainMutationSuccess(), nativeCleanupWarnings: z.optional(z.array(DeploymentNativeCleanupWarningV1Schema)) }),
   DeploymentDomainIdInUseFailureV1Schema, DeploymentActionFailureV1Schema,
 ]));
 export const DeploymentDomainAttachedVerifyResultV1Schema = lazyZodSchema(() => z.union([
@@ -1336,7 +1341,7 @@ export const DeploymentActionOutputSchemasV1 = lazyDefinition(() => ({
   'deployments.domains.dns.verify': DeploymentDomainDnsResultV1Schema,
   [DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1]: DeploymentEnvironmentMaintenanceSetResultV1Schema,
   'deployments.domains.add': DeploymentDomainAddResultV1Schema,
-  'deployments.domains.remove': DeploymentDomainMutationResultV1Schema,
+  'deployments.domains.remove': DeploymentDomainRemoveResultV1Schema,
   'deployments.domains.verify': lazyZodSchema(() => z.union([
     DeploymentDomainAttachedVerifyResultV1Schema, DeploymentDomainDnsPreviewResultV1Schema,
     DeploymentDomainAddressOfferResultV1Schema, DeploymentDomainTemporaryOfferResultV1Schema,

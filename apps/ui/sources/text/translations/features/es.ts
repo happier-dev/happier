@@ -1033,7 +1033,7 @@ const deploymentSettingsTranslations = {
     privateSharingAddress: "Dirección del host",
     privateSharingHostPort: "Puerto publicado del host",
     privateSharingHostPortAutomatic: "Se asigna al desplegar",
-    privateSharingJoinedPortReason: "Una red conectada necesita un puerto del host para que Happier pueda abrirlo en el cortafuegos de la máquina antes de iniciar el servicio.",
+    privateSharingJoinedPortReason: "Esta red accede al servicio por un puerto de la máquina. Con el cortafuegos de Happier activado, solo esta red puede llegar a ese puerto. Si está desactivado, cualquiera que pueda acceder a la máquina en esta dirección también podría llegar al puerto.",
     privateSharingReview: "Revisar acceso",
     privateSharingNeeds: ({ field }) => `Rellena «${field}» para revisar el acceso.`,
     privateSharingReviewBody: "El próximo despliegue usará esta dirección y puerto. Otras aplicaciones podrán usar esta exportación privada.",

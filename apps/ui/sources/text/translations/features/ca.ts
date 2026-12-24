@@ -1034,7 +1034,7 @@ const deploymentSettingsTranslations = {
     privateSharingAddress: "Adreça de l’amfitrió",
     privateSharingHostPort: "Port publicat de l’amfitrió",
     privateSharingHostPortAutomatic: "Assignat en desplegar",
-    privateSharingJoinedPortReason: "Una xarxa connectada necessita un port de l’amfitrió perquè Happier pugui obrir-lo al tallafoc de la màquina abans que s’iniciï el servei.",
+    privateSharingJoinedPortReason: "Aquesta xarxa accedeix al servei per un port de la màquina. Amb el tallafoc de Happier activat, només aquesta xarxa pot arribar a aquest port. Si està desactivat, qualsevol altra persona que pugui accedir a la màquina en aquesta adreça també podria arribar al port.",
     privateSharingReview: "Revisar accés",
     privateSharingNeeds: ({ field }) => `Omple «${field}» per revisar l’accés.`,
     privateSharingReviewBody: "El pròxim desplegament farà servir aquesta adreça i port. Altres aplicacions podran utilitzar aquesta exportació privada.",
