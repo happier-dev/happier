@@ -1163,6 +1163,9 @@ export type ActionExecutorContext = Readonly<{
   /** Exact machine associated with the current session for declared contextual Action inputs. */
   defaultSessionMachineId?: string | null;
 
+  /** What the current Session's Project is named by: its key and its checkout, as the Session's host holds them. */
+  defaultSessionProjectIds?: readonly string[];
+
   /** Invocation-private original placement from admitted host preparation; never requester or wire authority. */
   admittedMachineTarget?: ActionPreparedMachineTargetV1;
 

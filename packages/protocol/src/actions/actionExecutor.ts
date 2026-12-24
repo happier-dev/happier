@@ -54,7 +54,7 @@ import { isSessionAgentReadinessRootActionIdV1, readSessionAgentReadinessRoleV1,
 import { dispatchSessionOrganizationAppearance } from './executor/session/organizationAppearance.js';
 import type { SessionSpaceMembershipSetInputV1 } from './sessionSpaceMembership.js';
 import { dispatchProjectsDispatch1, dispatchProjectsDispatch2, dispatchProjectsDispatch3, projectStarterChildContext, readProjectOrganizationProfileChange, readProjectSourceProfileChange } from './executor/projects/dispatch.js';
-import { readActionAccountChangeRefusalV1 } from './executor/accountChangeRefusal.js';
+import { readActionAccountChangeRefusalV1, readActionAccountReadRefusalV1 } from './executor/accountChangeRefusal.js';
 import { prepareTypedArtifactWriteV1, refuseGenericTypedArtifactWriteV1, restoresTypedArtifactV1 } from './executor/typedArtifactWrite.js';
 import { admitDeliveredApprovalV1, admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './executor/approvalReview.js';
 import { withScmRefineInputAuthorizationV1 } from './executor/scmRefineInputPurpose.js';
@@ -427,8 +427,10 @@ import {
 import {
   resolveActionCurrentSessionScopeFailure,
   resolveActionSessionListAccessFailure,
+  readOtherPersonRecordRefusal,
   resolveOtherPersonSessionScopeFailure,
 } from './executor/sessionListAccess.js';
+import { ReviewGetResponseV1Schema } from '../reviews/reviewListV1.js';
 import { isWorkflowReviewSessionScopeAction, resolveActionWorkflowSessionScopeV1 } from './executor/workflowSessionScope.js';
 import { parseSessionFollowActionResponse } from '../sessions/follow/actionTransport.js';
 import { parseSessionReadStateActionResponse } from '../sessions/readState/actionTransport.js';
@@ -3811,6 +3813,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const accountChangeRefusal = requestedEffect
         ? readActionAccountChangeRefusalV1(requestedEffect, asks ? readRecord(input).actionArgs : input, ctx) : null;
       if (accountChangeRefusal) return accountChangeRefusal;
+      // A read an admitted Action makes itself was decided with that Action.
+      const accountReadRefusal = options?.hostInternal ? null : readActionAccountReadRefusalV1(actionId, input, ctx);
+      if (accountReadRefusal) return accountReadRefusal;
       const otherSessionFailure = await resolveOtherPersonSessionScopeFailure(requestedEffect ?? actionId,
         asks ? readRecord(input).actionArgs : input, ctx, deps);
       if (otherSessionFailure) return otherSessionFailure;
@@ -6378,6 +6383,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (actionId === 'memory.read') {
           const request = (admittedInput as z.infer<typeof MemoryDocReadInputV1Schema>);
           assertMemoryHomeV1(deps.memoryLibrary, request.ref.serverId);
+          const accountMemoryRefusal = await readAccountMemoryRefusalV1(deps.memoryLibrary, request.ref.artifactId, ctx);
+          if (accountMemoryRefusal) return accountMemoryRefusal;
           return completeActionResult(await readMemoryDocInLibrary({ store: deps.memoryLibrary.storeForContext?.(ctx) ?? deps.memoryLibrary.store, artifactId: request.ref.artifactId,
             ...(request.topic === undefined ? {} : { topic: request.topic }), nowMs: deps.memoryLibrary.nowMs, signal: ctx.signal }));
         }
@@ -7880,7 +7887,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }) : await executeItemShareActionV1({ actionId, input: parsed.data, callHome: () => callHome(parsed.data),
           openRecord: async itemKind => await deps.itemShareRecord?.({ actionId, itemKind }, ctx) ?? { mode: 'needs_key' },
         });
-        const failure = readActionFailureEnvelope(result);
+        const failure = readActionFailureEnvelope(result)
+          ?? (actionId === 'review.get' ? await readOtherPersonRecordRefusal(ReviewGetResponseV1Schema.shape.review.safeParse(readRecord(result).review).data?.sourceSessionId, ctx, deps) : null);
         return failure ?? { ok: true, result };
       }
 

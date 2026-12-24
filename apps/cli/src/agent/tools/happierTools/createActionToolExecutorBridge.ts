@@ -133,6 +133,7 @@ async function buildActionExecutorContext(params: Readonly<{
   input: unknown;
   defaultSessionId?: string;
   defaultSessionMachineId?: string | null;
+  defaultSessionProjectIds?: readonly string[];
   surface: import('./actionToolCatalog').HappierBuiltInToolSurface;
   options?: ActionToolExecutionOptions;
   resolveCallerPermissionMode?: (() => Promise<string | null> | string | null) | null;
@@ -148,6 +149,7 @@ async function buildActionExecutorContext(params: Readonly<{
 }>): Promise<Readonly<{
   defaultSessionId?: string;
   defaultSessionMachineId?: string | null;
+  defaultSessionProjectIds?: readonly string[];
   surface: import('./actionToolCatalog').HappierBuiltInToolSurface;
   approvalOrigin?: ApprovalRequestOriginV1 | null;
   authority?: 'account_automation';
@@ -236,6 +238,7 @@ async function buildActionExecutorContext(params: Readonly<{
     defaultSessionId: params.defaultSessionId,
     ...(runtimeRunId ? { runtimeRunId } : {}),
     ...(params.defaultSessionMachineId ? { defaultSessionMachineId: params.defaultSessionMachineId } : {}),
+    ...(params.defaultSessionProjectIds ? { defaultSessionProjectIds: params.defaultSessionProjectIds } : {}),
     surface: params.surface,
     ...(reviewActor && reviewActor.sessionId === params.defaultSessionId ? { reviewCommentPrincipal: { actor: reviewActor } } : {}),
     ...(params.surface === 'agent' ? { authority: 'account_automation' as const } : {}),
@@ -392,6 +395,8 @@ export function createActionToolExecutorBridge(params: Readonly<{
   defaultSessionRootPath?: string | null;
   defaultSessionWorkspace?: WorkspaceAddressV1 | null;
   getDefaultSessionWorkspace?: (() => WorkspaceAddressV1 | null) | null;
+  /** The Session's Project as its host already holds it. */
+  getDefaultSessionProjectKey?: () => string | null | undefined;
   /** Exact host-owned Session corpus available to non-Agent tool surfaces. */
   resolveSessionListAccess?: (defaultSessionId: string) => 'current_session' | 'led_subtree' | undefined;
 }>): Readonly<{
@@ -410,6 +415,8 @@ export function createActionToolExecutorBridge(params: Readonly<{
   const readDefaultSessionWorkspace = () => params.getDefaultSessionWorkspace
     ? params.getDefaultSessionWorkspace()
     : params.defaultSessionWorkspace;
+  const readDefaultSessionProjectIds = () => [params.getDefaultSessionProjectKey?.(), readDefaultSessionWorkspace()?.workspaceId]
+    .filter((id): id is string => Boolean(id));
   const readRequiredDirectActionIds = (sessionWorkspace?: WorkspaceAddressV1 | null) => params.getRequiredDirectActionIds
     ? params.getRequiredDirectActionIds(sessionWorkspace)
     : params.requiredDirectActionIds;
@@ -448,6 +455,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
           input: argsRecord?.input,
           defaultSessionId,
           defaultSessionMachineId: params.defaultSessionMachineId,
+          defaultSessionProjectIds: readDefaultSessionProjectIds(),
           surface,
           options,
           resolveCallerPermissionMode: params.resolveCallerPermissionMode,
@@ -559,6 +567,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
           input: actionInput,
           defaultSessionId,
           defaultSessionMachineId: params.defaultSessionMachineId,
+          defaultSessionProjectIds: readDefaultSessionProjectIds(),
           surface,
           options,
           resolveCallerPermissionMode: params.resolveCallerPermissionMode,

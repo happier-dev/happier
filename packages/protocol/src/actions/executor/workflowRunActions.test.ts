@@ -47,6 +47,7 @@ import { ActionIdSchema, type ActionId } from '../actionIds.js';
 import { resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
 import { ActionSessionAddressV1Schema } from '../sessionTargetV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
+import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { markSessionListQueryResultV1 } from '../../sessions/awareness/action.js';
 import { createActionExecutor } from '../actionExecutor.js';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '../../workflows/workflowStepSelectionV1.js';
@@ -1084,7 +1085,8 @@ definition:
         }
         if (operation.operation === 'invocations.list') return { invocations: [] };
         if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
-        admitted = { ...runSnapshot(), acceptedEnvelope: String(operation.acceptedEnvelope) };
+        const created = runSnapshot();
+        admitted = { ...created, run: { ...created.run, origin: { kind: 'direct', originSessionId: 'shared' } }, acceptedEnvelope: String(operation.acceptedEnvelope) };
         return { run: admitted.run, kind: 'created' };
       } }),
         resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
@@ -1153,7 +1155,7 @@ definition:
       if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
       const accepted = acceptedSnapshotResult.snapshot;
       const snapshot = runSnapshot();
-      snapshot.run = { ...snapshot.run, state: 'interrupted', revision: 2 };
+      snapshot.run = { ...snapshot.run, origin: { kind: 'direct', originSessionId: 'shared' }, state: 'interrupted', revision: 2 };
       snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
         mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
         acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({ ...accepted,
@@ -4141,6 +4143,34 @@ definition:
     expect(result).toMatchObject({ invocationProvenance: [{ index, stepOrdinal: '1', notificationCondition: 'suppressed' }] });
     expect(result).toHaveProperty('invocationProvenance.length', 1);
     expect(requests).toEqual([input]);
+  });
+
+  it('gives another person\u2019s work only the Runs of its own Session, before anything is stopped or opened', async () => {
+    const attempt = async (requester: 'owner' | 'guest', originSessionId: string | undefined, actionId: 'workflow.run.get' | 'workflow.run.cancel' | 'workflow.run.invocations.list',
+      actionCaller: ActionExecutorContext['actionCaller'] = { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 }) => {
+      const snapshot = runSnapshot();
+      const operations: string[] = [];
+      const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+        operations.push(operation.operation);
+        if (operation.operation === 'get') return { ...snapshot, run: { ...snapshot.run, origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}) } } };
+        throw new Error('unexpected_storage_operation');
+      } }), sessionRead: async ({ sessionIds, underSessionId }) => createSessionMembershipReadFixture(sessionIds, underSessionId === 'origin-1' ? ['origin-1', 'led'] : []) });
+      const outcome = await owner.execute({ actionId, input: { runId }, context: { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account-1',
+        defaultSessionId: 'origin-1', actionCaller, actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId: requester === 'owner' ? 'account-1' : 'guest' },
+          persona: { serverId: 'home', sessionId: 'origin-1' }, origin: null } } } as Parameters<typeof owner.execute>[0])
+        .then(() => 'done', error => String(readActionFailureEnvelope(error)?.errorCode ?? error));
+      return { refused: outcome === 'permission_denied', operations };
+    };
+    for (const actionId of ['workflow.run.get', 'workflow.run.cancel', 'workflow.run.invocations.list'] as const) {
+      for (const own of ['origin-1', 'led']) expect((await attempt('guest', own, actionId)).refused, `${actionId} ${own}`).toBe(false);
+      for (const foreign of ['private', undefined]) {
+        expect(await attempt('guest', foreign, actionId), actionId).toEqual({ refused: true, operations: ['get'] });
+        expect((await attempt('owner', foreign, actionId)).refused, actionId).toBe(false);
+      }
+    }
+    // A Workflow the guest started reads its own Run, wherever that Run came from.
+    expect((await attempt('guest', undefined, 'workflow.run.get', { kind: 'workflowRun', runId,
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo' } })).refused).toBe(false);
   });
 
   it('opens only parked waits in the existing Session Run page', async () => {

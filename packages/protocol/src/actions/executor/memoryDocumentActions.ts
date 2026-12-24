@@ -222,7 +222,7 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
 }
 
 /**
- * Account memory enters every Session of its owner, so another person's work never changes it; Project and Bot memory
+ * Account memory enters every Session of its owner, so another person's work never changes or reads it; Project and Bot memory
  * stay open to it. Only such work pays the extra read, and a memory whose place can't be read is refused.
  */
 export async function readAccountMemoryRefusalV1(port: MemoryLibraryActionPortV1 | undefined, artifactId: string | null,

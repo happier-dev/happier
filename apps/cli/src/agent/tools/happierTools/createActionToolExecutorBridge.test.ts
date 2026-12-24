@@ -67,6 +67,21 @@ describe('createActionToolExecutorBridge', () => {
     expect(execute.mock.calls.map(call => call[1])).toEqual([input, input, { ...input, sessionId: 'other-child' }]);
   });
 
+  it('lets a guest\u2019s turn read this Session\u2019s Project, as its host knows it, and no other', async () => {
+    const executor = createActionExecutor(createUnavailableActionTransportDeps());
+    let projectKey: string | null = 'project';
+    const bridge = createActionToolExecutorBridge({ surface: 'agent', getDefaultSessionProjectKey: () => projectKey,
+      resolveActiveTurnPermissionWitness: () => ({ turnId: 'turn', agentStartCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+        actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId: 'session' }, origin: null } }),
+      executor: { execute: (id, input, context) => executor.execute(id, input, { ...context, serverId: 'home', runtimeAccountId: 'owner' }) } });
+    const read = async (key: string) => JSON.stringify(await bridge.executeActionByToolName('action_execute', {
+      actionId: 'projects.sessionDefaults.get', input: { projectRef: { serverId: 'home', projectKey: key } } }, 'session')).includes('Ask the Session owner to send this request');
+    expect([await read('project'), await read('other')]).toEqual([false, true]);
+    projectKey = null;
+    expect(await read('project')).toBe(true);
+  });
+
   it('advertises the Voice authoring schema through the shared MCP spawn tool', () => {
     const inventory = prepareHappierMcpToolInventory({ inventory: createHappierToolInventory({
       surface: 'voice', isActionEnabled: () => true,

@@ -1,4 +1,4 @@
-import { isAgentCurrentSessionPermissionActionIdV1, SESSION_OPEN_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isAgentCurrentSessionPermissionActionIdV1, SESSION_OPEN_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import type { ActionSpec } from '../specs/definition.js';
 import { isSessionStateFieldActionId } from '../sessionStateFieldActions.js';
 import { readAccountChangeRefusalV1 } from '../actionRequestAttributionV1.js';
@@ -99,6 +99,25 @@ function readNamedSessionIds(input: unknown, named = new Set<string>(), addresse
     sessionField.test(field) || (selector !== undefined && field === 'of'))) ? named : null;
 }
 
+const startsRun = (actionId: ActionId) => actionId === EXECUTION_RUN_START_ACTION_ID_V1 || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1;
+
+/** The same answer for a record whose own Session its owner has just read. One without a Session is the Account's. */
+export async function readOtherPersonRecordRefusal(
+  sessionId: string | null | undefined,
+  context: ActionExecutorContext,
+  deps: Parameters<typeof resolveOtherPersonSessionScopeFailure>[3],
+): Promise<ActionExecuteFailure | null> {
+  const refusal = readAccountChangeRefusalV1(context);
+  if (!refusal || !sessionId) return refusal;
+  return await resolveOtherPersonSessionScopeFailure('session.status.get', { sessionId }, context, deps);
+}
+
+/** The Session this work belongs to; a Workflow's is the one that started it. */
+export function readOwnSessionId(context: ActionExecutorContext): string {
+  const starter = context.actionCaller?.kind === 'workflowRun' ? context.actionCaller.authorization?.principal : undefined;
+  return (starter?.kind === 'session' ? starter.sessionId : context.defaultSessionId)?.trim() ?? '';
+}
+
 /** Work another person asked for stays in this Session and the ones it leads; the Account's other Sessions are its owner's. */
 export async function resolveOtherPersonSessionScopeFailure(
   actionId: ActionId,
@@ -111,9 +130,10 @@ export async function resolveOtherPersonSessionScopeFailure(
   const workflow = context.actionCaller?.kind === 'workflowRun' ? context.actionCaller : undefined;
   // The admitted Review corpus is this step's scope and is checked where its Sessions are resolved.
   if (workflow && isWorkflowReviewSessionScopeAction(actionId)) return null;
-  const starter = workflow?.authorization?.principal;
-  const ownSessionId = (starter?.kind === 'session' ? starter.sessionId : context.defaultSessionId)?.trim() ?? '';
+  const ownSessionId = readOwnSessionId(context);
   const fields = readRecord(input);
+  // A detached Run belongs to no Session. A Workflow reads the ones its own steps started.
+  if (!workflow && actionId.startsWith('execution.run.') && !startsRun(actionId) && (fields.sessionId === null || readRecord(fields.target).kind === 'detached')) return refusal;
   // A title can match any Session, and a wrapped Action's own operands are checked once they are resolved.
   if (actionId === SESSION_OPEN_ACTION_ID_V1 && typeof fields.sessionTitle === 'string') return refusal;
   const named = readNamedSessionIds(actionId === 'action.invoke' ? { ...fields, input: undefined }

@@ -2,6 +2,8 @@ import { isWorkspaceSyncRelationshipWriteActionId } from '../actionIds.js';
 import { ActionIdSchema } from '../actionIds.js';
 import { projectApprovalRequestForPublicRead } from '../actionApprovalPresentation.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
+import { readAccountChangeRefusalV1 } from '../actionRequestAttributionV1.js';
+import { readOwnSessionId } from './sessionListAccess.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { ApprovalRequestV2Schema, ApprovalRequestV2StatusSchema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import { ApprovalRequestPublicReadSchema, projectDeploymentApprovalReceiptV1 } from '../../approvals/approvalRequestPublicRead.js';
@@ -48,7 +50,11 @@ export async function executeApprovalObservationAction(params: Readonly<{
 }>): Promise<ActionExecuteResult> {
   const { actionId, input, context, deps } = params;
   const serverId = context.serverId?.trim() || null;
-  const sessionId = context.externalActionTarget?.kind === 'session' ? context.externalActionTarget.sessionId : null;
+  // Work another person asked for sees only what this Session's work requested.
+  const otherPersonRefusal = readAccountChangeRefusalV1(context);
+  const ownSessionId = otherPersonRefusal && readOwnSessionId(context);
+  if (otherPersonRefusal && !ownSessionId) return otherPersonRefusal;
+  const sessionId = ownSessionId || (context.externalActionTarget?.kind === 'session' ? context.externalActionTarget.sessionId : null);
   const grant = context.externalActionCredential?.grant;
   const resolveSessionMachine = deps.resolveApiTokenGrantSessionMachineId;
   const resolveSessionMachineId = resolveSessionMachine

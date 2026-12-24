@@ -932,7 +932,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(http.post.mock.lastCall?.[2].headers).toMatchObject({ Authorization: `Bearer ${token}`,
       [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
   });
-  it('refuses a change to a Team-shared E2EE Doc that another person asked for, before asking anyone', async () => {
+  it('refuses reading or changing a Team-shared E2EE Doc for another person before reading it or asking anyone', async () => {
     const keyPair = tweetnacl.sign.keyPair();
     const aliceToken = `header.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`;
     const aliceContentKey = new Uint8Array(32).fill(17);
@@ -1005,14 +1005,14 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const executor = createActionExecutor({ ...host, approvalsCreate: async () => { asks += 1; return { artifactId: 'doc-update-approval' }; } });
     const readContext = actionContext('artifact.get', { artifactId });
     const botRead = await executor.execute('artifact.get', { artifactId }, readContext);
-    expect(botRead, JSON.stringify(botRead)).toMatchObject({ ok: true, result: { artifact: { body: 'v1', access: 'edit' } } });
+    // Alice's documents are hers: bob opens what he may read with his own access.
+    expect(botRead, JSON.stringify(botRead)).toMatchObject({ ok: false, errorCode: 'permission_denied' });
     const updateContext = actionContext('artifact.update', updateInput);
     // The write is signed for the Account the Bot runs in, so bob's own access to the Doc would never decide it.
     await expect(executor.execute('artifact.update', updateInput, updateContext)).resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
     expect(asks).toBe(0);
     expect(http.post).not.toHaveBeenCalled();
-    expect(readAuthorizations.length).toBeGreaterThan(0);
-    expect(readAuthorizations.every(authorization => authorization === 'alice-bearer')).toBe(true);
+    expect(readAuthorizations).toEqual([]);
   });
   it('keeps source grants and their reads under the original signed second-opinion invocation', async () => {
     const keyPair = tweetnacl.sign.keyPair();

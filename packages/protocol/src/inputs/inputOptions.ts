@@ -3,6 +3,7 @@ import type { ActionHomeEquivalence } from '../actions/executor/coreInvocation.j
 import type { ActionExecutorDeps, ActionExecutorContext } from '../actions/executor/types.js';
 import { resolveReviewEngineInventoryTarget, reviewActionEngineInventoryInput } from '../actions/executor/reviewEngineInventoryTarget.js';
 import { projectActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
+import { readAccountChangeRefusalV1 } from '../actions/actionRequestAttributionV1.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { actionInputIssueFailure } from '../actions/executor/actionInputValidation.js';
 import { normalizeActionExecutorThrownError } from '../actions/executor/normalizeActionExecutorThrownError.js';
@@ -399,6 +400,13 @@ export async function resolveTypedInputFieldOptions(params: Omit<Parameters<type
     ...(field.options !== undefined || !field.optionsSourceId && !type.definition.options ? { optionsSourceId: null } : {}) };
 }
 
+/** Choices that name what Happier or this Session offers. Every other source names the Account's own things, such as its accounts, Machines, Sessions or people. */
+const anyonesOptionSources: ReadonlySet<string> = new Set([EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, 'agents.backends.enabled',
+  'agents.session_modes.available', 'agents.config_options.available', 'session.modes.available', 'review.engines.available',
+  SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, 'workflows.builtins.available',
+  'machines.setup.software.available', 'machines.setup.recipes.available', 'usage.query.period', 'usage.query.breakdown',
+  'browser.profiles.available', 'desktop.displays.list']);
+
 export async function resolveInputOptions(params: Readonly<{
   deps: ActionExecutorDeps;
   ctx: ActionExecutorContext;
@@ -428,6 +436,8 @@ export async function resolveInputOptions(params: Readonly<{
   executionRunDetails?: readonly ExecutionRunOptionDetailV1[];
 }>> {
   const { deps, ctx, actionId, optionsSourceId } = params;
+  const otherPersonRefusal = readAccountChangeRefusalV1(ctx);
+  if (otherPersonRefusal && !anyonesOptionSources.has(optionsSourceId)) return otherPersonRefusal;
   const sameHome = params.sameHome ?? areServerProfileIdentifiersEquivalent;
   const input = projectInputOptionsDependencies(params.input);
   const machineId = readDynamicOptionMachineId(input, actionId, ctx);

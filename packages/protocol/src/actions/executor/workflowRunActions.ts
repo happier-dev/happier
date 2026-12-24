@@ -92,7 +92,7 @@ import { WORKFLOW_OPERATION_PROBLEM_COPY_V1, WORKFLOW_RUN_MACHINE_START_CAPACITY
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 import { prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, resolveWorkflowRunStartInputsV1 as resolveInputs,
   supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../../workflows/workflowStartPreparationV1.js';
-import { resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
+import { readOtherPersonRecordRefusal, resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 import { FollowPolicyV1Schema, type FollowPolicyV1 } from '../../sessions/follow/sessionFollowPolicyV1.js';
@@ -3841,6 +3841,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   async function execute(args: Parameters<WorkflowRunActionOwner['execute']>[0],
     ingressContext?: WorkflowIngressContextV1, combined?: WorkflowCombinedRunStartV1,
     automaticCheck?: Parameters<ActionAutomationWaitV1>[0]['run']): Promise<Awaited<ReturnType<WorkflowRunActionOwner['execute']>> | ReturnType<typeof WorkflowRunWaitSnapshotV1Schema.parse> | ActionAutomationRunObservationV1> {
+    let preopenedSnapshot: ReturnType<typeof parseSnapshot> | undefined;
+    const caller = args.context.actionCaller;
+    if ('runId' in args.input && args.input.runId && args.actionId !== 'workflow.run.start' && args.actionId !== 'workflow.run.list' && !combined && !automaticCheck
+      && !(caller?.kind === 'workflowRun' && caller.runId === args.input.runId) && readAccountChangeRefusalV1(args.context)) {
+      // Only the Run's own record names the Session it was started in. Other work never pays this read.
+      preopenedSnapshot = await getSnapshot(args.input.runId, args.context.signal);
+      const refusal = await readOtherPersonRecordRefusal(preopenedSnapshot.run.origin.originSessionId, args.context, { sessionList: deps.sessionList, sessionRead: deps.sessionRead });
+      if (refusal) throw createActionExecuteFailureError({ ...refusal, effectAttempted: false });
+    }
     if (args.actionId === 'workflow.run.invocations.complete_review' || args.actionId === 'workflow.run.invocations.publish_draft') return await review(args, ingressContext);
     if (args.actionId === 'workflow.run.start') return await start(args, ingressContext);
     // The caller's resource restriction is not the transport relay. Check it
@@ -3850,7 +3859,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const combinedPlacement = combined && await resolveWorkflowCombinedRunPlacementV1(
       combined, restrictedRunId, deps.readCombinedRunHost, deps.normalizeAbsolutePath);
     let preopenedAccepted: Awaited<ReturnType<typeof openAccepted>> | undefined;
-    let preopenedSnapshot: ReturnType<typeof parseSnapshot> | undefined;
     if (combinedPlacement?.receiverRunId) {
       const { accepted, enc, snapshot } = await readAccepted(combinedPlacement.receiverRunId, args.context.signal);
       const { project } = combinedPlacement;

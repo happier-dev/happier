@@ -1067,6 +1067,7 @@ function createHappierMcpToolRuntime(
     defaultSessionRootPath: sessionLocation?.path ?? null,
     defaultSessionWorkspace: initialSessionWorkspace,
     getDefaultSessionWorkspace: readSessionWorkspace,
+    getDefaultSessionProjectKey: () => client.getProjectKey?.(),
   });
 
   const toolDeps = {
