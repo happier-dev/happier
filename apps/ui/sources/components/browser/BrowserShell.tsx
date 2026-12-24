@@ -63,6 +63,7 @@ import type {
 } from '@/sync/domains/plugins/browser/actions';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 import {
+    resolveBrowserServicePageTarget,
     resolveBrowserViewPageTarget,
     resolveExternalUrlTargetFromInput,
     selectActiveBrowserView,
@@ -598,8 +599,13 @@ export function BrowserShell(props: Readonly<{
 
     const [toolbarOverflowOpen, setToolbarOverflowOpen] = React.useState(false);
     const engineSwitch = React.useMemo(() => {
-        const target = resolveBrowserViewPageTarget(activeView);
-        if (!activeView || !target || !props.onNavigateInPlace) return null;
+        if (!activeView || !props.onNavigateInPlace) return null;
+        // A preview's page is its service, which only the Browser of the Machine running it can open.
+        const service = previewTarget && localServicePreviewState && previewTarget.machineId === props.machine?.machineId
+            ? selectLocalServicePreviewByBrowserTarget(localServicePreviewState, previewTarget)?.resource : null;
+        const target = previewTarget ? service ? resolveBrowserServicePageTarget(activeView, service) : null
+            : resolveBrowserViewPageTarget(activeView);
+        if (!target) return null;
         const destination = isDaemonAuthoritativeBrowserView(activeView) ? 'embedded' : 'managed';
         // Offered only where the engine owner would honour the switch for this page.
         const selection = selectBrowserTargetAdapter({ target, platform: props.platform, engineOverride: destination,
@@ -608,10 +614,8 @@ export function BrowserShell(props: Readonly<{
             targetPolicyDecision: evaluateBrowserTargetPolicy({ target, profile: props.browserProfile?.profile ?? null,
                 browserFeatureDecision: props.browserFeatureDecision, allowExternalUrlBrowsing: props.allowExternalUrlBrowsing ?? true }) });
         if (!selection.ok || selection.outcome !== (destination === 'managed' ? 'managedBrowser' : 'renderEngine')) return null;
-        return { destination, onPress: () => {
-            void props.onNavigateInPlace?.(target, { platform: props.platform, engineOverride: destination });
-        } } as const;
-    }, [activeView, props.platform, props.onNavigateInPlace, props.managedBrowserAvailable,
+        return { destination, onPress: () => props.onNavigateInPlace?.(target, { platform: props.platform, engineOverride: destination }) } as const;
+    }, [activeView, previewTarget, localServicePreviewState, props.machine?.machineId, props.platform, props.onNavigateInPlace, props.managedBrowserAvailable,
         props.desktopWebViewAvailability, props.browserProfile?.profile, props.browserFeatureDecision, props.allowExternalUrlBrowsing]);
     // Lab Q: idle Diagnostics live in ⋯ at every width; the drawer appears only once opened from there.
     const diagnosticsDrawerRef = React.useRef<BrowserDiagnosticsDrawerHandle>(null);
@@ -772,6 +776,7 @@ export function BrowserShell(props: Readonly<{
         onClose: closePage,
         canReload: toolbar.canReload,
         onCommand: dispatchViewCommand,
+        onOpenInManagedBrowser: previewTarget && engineSwitch?.destination === 'managed' ? engineSwitch.onPress : undefined,
     });
     // Recovery opens the last page through the current-tab owner, not the stopped daemon view.
     const recoveredPage = React.useMemo(() => resolveBrowserViewPageTarget(activeView), [activeView]);

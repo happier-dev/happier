@@ -48,7 +48,7 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
     onDiscardRecording?: () => void;
     /** Present when the active page has an address the user's own browser can open. */
     onOpenInYourBrowser?: (() => void) | null;
-    engineSwitch?: Readonly<{ destination: BrowserOpenEngineOverride; onPress: () => void }> | null;
+    engineSwitch?: Readonly<{ destination: BrowserOpenEngineOverride; onPress: () => unknown }> | null;
     openInYourBrowserDisabledReason?: string | null;
     /** Idle Diagnostics live here rather than as a bar under the page (lab Q). */
     onOpenDiagnostics?: (() => void) | null;
@@ -140,7 +140,7 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
                 label: engineSwitch.destination === 'managed'
                     ? t('browserShell.engineSwitch.managed') : t('browserShell.engineSwitch.embedded'),
                 subtitle: t('browserShell.engineSwitch.signInAgain'),
-                onPress: engineSwitch.onPress,
+                onPress: () => { void engineSwitch.onPress(); },
             });
         }
         if (onOpenInYourBrowser) {

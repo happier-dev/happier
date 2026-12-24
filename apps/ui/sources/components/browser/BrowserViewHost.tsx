@@ -361,6 +361,17 @@ function LocalPreviewView(props: Readonly<{
     React.useEffect(() => {
         if (reasonCode) onLifecycle?.({ kind: 'loadFailed', errorCode: reasonCode });
     }, [reasonCode, onLifecycle]);
+    // The Home has no route to this service, but the managed Browser on its Machine reaches it directly. Open
+    // it there once; if that fails, the card names the reason and keeps the way to try it again.
+    const noRouteHere = !ended && !access.acquiring && !access.url && (privateRouteUnavailable || access.reasonCode === 'destination_port_not_allowed');
+    const openInManagedBrowser = props.recovery?.onOpenInManagedBrowser;
+    const [managedOpen, setManagedOpen] = React.useState<'idle' | 'opening' | 'settled'>('idle');
+    React.useEffect(() => {
+        if (!noRouteHere || !openInManagedBrowser || managedOpen !== 'idle') return;
+        setManagedOpen('opening');
+        void Promise.resolve(openInManagedBrowser()).finally(() => setManagedOpen('settled'));
+    }, [managedOpen, noRouteHere, openInManagedBrowser]);
+    const openingManaged = noRouteHere && openInManagedBrowser !== undefined && managedOpen !== 'settled';
     const title = view.title ?? target.display?.title ?? preview?.resource.display?.title
         ?? target.display?.addressLabel ?? target.targetId;
     const frameOrigin = access.url ? new URL(access.url).origin : null;
@@ -376,7 +387,7 @@ function LocalPreviewView(props: Readonly<{
     return <View testID={testID} style={stylesheet.root}>
         {ended ? <BrowserFrameUnavailable testID={testID} reasonCode="preview_ended" recovery={props.recovery} />
             : transportUnavailable ? <BrowserFrameUnavailable testID={testID} reasonCode="preview_transport_unavailable" recovery={props.recovery} />
-            : access.acquiring ? <BrowserFrameLoading testID={testID} host={title} /> : access.url ? <LocalPreviewTarget
+            : access.acquiring || openingManaged ? <BrowserFrameLoading testID={testID} host={title} /> : access.url ? <LocalPreviewTarget
             title={title}
             url={access.url}
             view={view}
@@ -390,7 +401,7 @@ function LocalPreviewView(props: Readonly<{
             automation={automation}
             onLifecycle={props.onLifecycle}
             recovery={props.recovery}
-        /> : privateRouteUnavailable && !hasAccessRefusal ? <BrowserLocalPreviewElsewhere testID={testID} serviceTitle={title} machineId={target.machineId} serverId={props.serverId} />
+        /> : privateRouteUnavailable && !hasAccessRefusal ? <BrowserLocalPreviewElsewhere testID={testID} serviceTitle={title} machineId={target.machineId} serverId={props.serverId} onOpenInManagedBrowser={openInManagedBrowser} />
                 : <BrowserFrameUnavailable testID={testID} reasonCode={access.reasonCode ?? resolveBrowserViewUnavailableReasonCode(view)} port={access.port} recovery={props.recovery} />}
         <BrowserLocalPreviewPublicLinkControls target={sharingTarget} pageShown={pageShown} serviceTitle={title} serverId={props.serverId} testID={`${testID}-public-link`} />
     </View>;

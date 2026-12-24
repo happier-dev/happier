@@ -29,9 +29,10 @@ export function useBrowserPreviewRecovery(input: Readonly<{
     onClose: () => void;
     canReload: boolean;
     onCommand: (kind: 'reload') => void;
+    onOpenInManagedBrowser?: () => void | Promise<unknown>;
 }>): BrowserFrameRecovery {
     const { activeView, launchpadRows, localServiceTargets, platform, serverId, accountLifetime,
-        credentialKey, onOpenTarget, onClose, canReload, onCommand } = input;
+        credentialKey, onOpenTarget, onClose, canReload, onCommand, onOpenInManagedBrowser } = input;
     const machineId = activeView?.target.kind === 'localServicePreview' ? activeView.target.machineId : null;
     const machineIds = React.useMemo(() => machineId ? [machineId] : [], [machineId]);
     const machineNames = useMachineDisplayNamesById(machineIds);
@@ -145,9 +146,10 @@ export function useBrowserPreviewRecovery(input: Readonly<{
             }),
         } : undefined,
         onOpenServices: scopeHasServices ? openServices : undefined,
+        onOpenInManagedBrowser,
         onClose,
         onTryAgain: canReload ? () => onCommand('reload') : undefined,
     }), [accountLifetime, activeViewKey, canReload, credentialKey, endedLastPage, endedServiceFacts, endedServiceTarget,
-        endedView, machineName, onClose, onCommand, onOpenAgain, onOpenTarget, openServices, platform, reopenFailure, runReopen,
+        endedView, machineName, onClose, onCommand, onOpenAgain, onOpenInManagedBrowser, onOpenTarget, openServices, platform, reopenFailure, runReopen,
         scopeHasServices, serverId, serviceStartFailure]);
 }

@@ -27,6 +27,11 @@ type BrowserFrameUnavailableProps = Readonly<{
     recovery?: BrowserFrameRecovery;
 }>;
 
+/** The way on when this Home has no route to a service: the managed Browser on the service's own Machine. */
+export function presentOpenInManagedBrowser(testID: string, open: BrowserFrameRecovery['onOpenInManagedBrowser']): SurfaceStateAction | undefined {
+    return open ? { label: t('browserShell.engineSwitch.managed'), onPress: () => { void open(); }, testID: `${testID}-open-managed`, invitation: true } : undefined;
+}
+
 export function BrowserFrameUnavailable(props: BrowserFrameUnavailableProps): React.ReactElement {
     const startAgain = props.reasonCode === 'preview_ended' ? props.recovery?.startAgain : undefined;
     // Only a card that offers Start (a failed start, or a stopped Service beside Services) binds the
@@ -123,7 +128,8 @@ function BrowserFrameUnavailableCard(props: BrowserFrameUnavailableProps & Reado
         label: t('common.retry'),
         onPress: onTryAgain,
         testID: `${props.testID}-try-again`,
-    } : closeAction;
+    } : props.reasonCode === 'destination_port_not_allowed'
+        ? presentOpenInManagedBrowser(props.testID, props.recovery?.onOpenInManagedBrowser) : closeAction;
     return (
         <SurfaceStateCard
             testID={`${props.testID}-unavailable`}

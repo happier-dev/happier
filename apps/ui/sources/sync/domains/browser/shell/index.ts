@@ -1,6 +1,7 @@
 export {
     formatBrowserDisplayUrl,
     normalizeBrowserAddressInput,
+    resolveBrowserServicePageTarget,
     resolveBrowserViewPageTarget,
     resolveExternalUrlTargetFromInput,
     selectBrowserEndedPreviewLastPage,

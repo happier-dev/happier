@@ -157,7 +157,7 @@ const browserStreamBoundary = vi.hoisted(() => ({
 }));
 const browserPreviewBoundary = vi.hoisted(() => ({
     response: null as DaemonLocalServicePreviewOpenOrCreateResponseV1 | null,
-    accessRefusal: null as Readonly<{ status: number; error: string }> | null,
+    accessRefusal: null as Readonly<{ status: number; error: string; reasonCode?: string; port?: number }> | null,
     emptySnapshot: false,
     servicesRpc: null as ((input: Readonly<{ method: string; machineId: string; payload: unknown; signal?: AbortSignal }>) => Promise<unknown | null>) | null,
 }));
@@ -669,9 +669,8 @@ beforeEach(async () => {
         if (path === '/v1/features' && browserFeatures) return Response.json(browserFeatures);
         if (path === '/v1/local-services/preview/preview_1/access' && browserFeatures) {
             if (browserPreviewBoundary.accessRefusal) {
-                return Response.json({ error: browserPreviewBoundary.accessRefusal.error }, {
-                    status: browserPreviewBoundary.accessRefusal.status,
-                });
+                const { status, ...refusal } = browserPreviewBoundary.accessRefusal;
+                return Response.json(refusal, { status });
             }
             const { LocalServicePreviewServerAccessV1Schema } = await import('@happier-dev/protocol/local/services/preview/nativeDirect');
             return Response.json(LocalServicePreviewServerAccessV1Schema.parse({ v: 1, kind: 'server_preview',
@@ -829,6 +828,66 @@ describe('BrowserSurfaceHost', () => {
         } finally {
             alert.mockRestore();
         }
+    });
+
+    it.each([
+        { refusal: { status: 403, error: 'preview_access_denied', reasonCode: 'destination_port_not_allowed', port: 5173 }, opened: true },
+        { refusal: { status: 503, error: 'preview_transport_unavailable', reasonCode: 'preview_private_route_unavailable' }, opened: true },
+        { refusal: { status: 403, error: 'preview_access_denied', reasonCode: 'destination_port_not_allowed', port: 5173 }, opened: false },
+    ])('opens a service this Home will not relay in the managed Browser of its own Machine ($refusal.reasonCode, opened: $opened)', async ({ refusal, opened }) => {
+        const { BrowserShell } = await import('../BrowserShell');
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('Expected Browser Account');
+        await enableBrowserOnFixtureHome();
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applySessions([createSessionFixture({ id: 'session_1', metadata: {
+            path: '/work/docs', host: 'studio.local', homeDir: '/work', machineId: 'machine_1' } })]);
+        browserPreviewBoundary.accessRefusal = refusal;
+        const resource: LocalServicePreviewResourceV1 = { previewId: 'preview_1', sessionId: 'session_1', machineId: 'machine_1',
+            owner: { kind: 'session', id: 'session_1' }, target: { scheme: 'http', host: 'localhost', port: 5173 },
+            initialPath: { pathname: '/start', search: '?tab=1' }, display: target.display, originMode: 'host', browserTarget: target };
+        const serviceUrl = 'http://localhost:5173/start?tab=1';
+        const opens: unknown[] = [];
+        browserActionHttp = async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, 'account-1');
+            if (machineResponse) return machineResponse;
+            if (path !== '/v1/actions/browser.view.open') return null;
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
+            const command = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS['browser.view.open'].parse(envelope.input);
+            opens.push(command);
+            return Response.json({ v: 1, actionId: 'browser.view.open', requestId: envelope.requestId, execution: opened
+                ? { ok: true, result: { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar',
+                    events: [{ ...managedDiscoveryOpening({ browserSessionId: command.browserSessionId, viewId: command.viewId }, 'web'),
+                        target: command.target, currentUrl: serviceUrl }] } }
+                : { ok: false, errorCode: 'browser_view_unavailable', error: 'Managed Browser is unavailable.' } });
+        };
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const screen = await renderScreen(<BrowserSurfaceHost browserSessionId="browser_session_default" platform="web"
+            initialBrowserState={openBrowserTarget(createBrowserViewState(), target, { platform: 'web' })}
+            localServicePreviewState={applyLocalServicePreviewSnapshot(createLocalServicePreviewState(), {
+                generatedAt: 100, refreshState: 'idle', diagnostics: [], previews: [{ resource,
+                    previewId: resource.previewId, accessUrl: null, expiresAt: null, diagnostics: [] }],
+            })} localServicePreviewServerId={scope.serverId} keepAliveAboveRouter={false}
+            policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false }}
+            pluginBrowserActionContext={{ sessionId: 'session_1', machineId: 'machine_1', serverId: scope.serverId }}
+            testID="unrelayed" />);
+        try {
+            await vi.waitFor(() => expect(opens).toMatchObject([{ engineOverride: 'managed',
+                target: { kind: 'externalUrl', url: serviceUrl }, currentUrl: serviceUrl }]), { timeout: 2_000 });
+            if (opened) {
+                await vi.waitFor(() => expect(Object.values(screen.findByType(BrowserShell).props.state.viewsById))
+                    .toEqual([expect.objectContaining({ engineKind: 'streamedSurface', currentUrl: serviceUrl })]));
+                return;
+            }
+            // One attempt; then the reason, with the way to try again.
+            await vi.waitFor(() => expect(screen.findHostByTestId('unrelayed-view-open-managed')).not.toBeNull(), { timeout: 2_000 });
+            await flushHookEffects();
+            expect(opens).toHaveLength(1);
+            await screen.pressByTestIdAsync('unrelayed-view-open-managed');
+            await vi.waitFor(() => expect(opens).toHaveLength(2));
+        } finally { alert.mockRestore(); await screen.unmount(); }
     });
 
     it.each(['ios', 'web', 'fallback', 'sandbox refusal'] as const)('switches the shown embedded page through the real open Action on %s', async scenario => {

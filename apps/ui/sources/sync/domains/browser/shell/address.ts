@@ -3,6 +3,8 @@ import {
     type BrowserViewTargetV1,
 } from '@happier-dev/protocol/browser/target/v1';
 
+import type { LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
+
 import type { BrowserControlViewState } from '../control';
 import { withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
@@ -110,6 +112,21 @@ export function resolveBrowserViewPageTarget(view: Pick<BrowserControlViewState,
     if (!view || view.target.kind === 'simulatorPreview' || view.target.kind === 'hostedPluginWeb') return null;
     const url = view.currentUrl ?? view.pendingUrl ?? (view.target.kind === 'externalUrl' ? view.target.url : null);
     return url ? resolveExternalUrlTargetFromInput(url) : null;
+}
+
+/**
+ * The page a service preview shows, at the address it has on its own Machine. The preview's own URL is the
+ * Home's relay, which that Machine's browser neither needs nor may use.
+ */
+export function resolveBrowserServicePageTarget(
+    view: Pick<BrowserControlViewState, 'currentUrl' | 'pendingUrl'>,
+    resource: Pick<LocalServicePreviewResourceV1, 'target' | 'initialPath' | 'originMode'>,
+): BrowserViewTargetV1 | null {
+    const { scheme, host, port } = resource.target;
+    const shown = resource.originMode === 'host' ? parseHttpUrl(withoutPreviewAdmission(view.currentUrl ?? view.pendingUrl ?? '')) : null;
+    const page = shown ? new URL(shown) : null;
+    const path = page ? `${page.pathname}${page.search}${page.hash}` : `${resource.initialPath.pathname}${resource.initialPath.search}`;
+    return resolveExternalUrlTargetFromInput(`${scheme}://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}${path}`);
 }
 
 export function normalizeBrowserAddressInput(
