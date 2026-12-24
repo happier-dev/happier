@@ -10,6 +10,7 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { DaemonTerminalEnsureRequest } from '@happier-dev/protocol/daemon/terminal';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 
 // The daemon RPC is the physical-process boundary; policy, Artifact CAS, pane
@@ -36,6 +37,7 @@ const { buildProjectTerminalKey } = await import('@/components/projects/detail/p
 const { invokeSessionTerminalAction } = await import('@/components/sessions/terminal/sessionTerminalActions');
 const { readSessionTerminalWorkspaceForScope, registerSessionTerminalSplitMeasurements, initializeSessionTerminalWorkspaceForScope } = await import('@/components/sessions/terminal/sessionTerminalWorkspaceRuntime');
 const { EMPTY_TERMINAL_WORKSPACE } = await import('@/components/sessions/terminal/sessionTerminalWorkspace');
+const { resolveSessionTerminalRequest } = await import('@/components/sessions/terminal/sessionTerminalRequest');
 const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { inspectMachineTerminalMemberApproval } = await import('@/components/sessions/terminal/machineTerminalApproval');
@@ -294,6 +296,39 @@ describe('pending terminal creation follows its existing member, not its mounted
             expect(outcome.result).toMatchObject({ ok: true, terminalId: 'requester-pty', reused: true });
             expect(harness.artifacts(fixture.serverId).list()).toHaveLength(1);
         } finally { interest.abort(); await second; await remount.unmount(); await fixture.host.unmount(); }
+    });
+    it.each(['Project', 'Session'] as const)('shows the terminal that was approved and opened while its %s pane was closed', async pane => {
+        const fixture = await setup();
+        let { input, request }: { input: Parameters<typeof useMachineTerminalActionAdmission>[0]; request: DaemonTerminalEnsureRequest } = fixture;
+        if (pane === 'Session') {
+            const scopeId = createSessionPaneScopeId('session-b', fixture.serverId);
+            expect(initializeSessionTerminalWorkspaceForScope(scopeId, EMPTY_TERMINAL_WORKSPACE)).toBe(true);
+            await act(async () => { await invokeSessionTerminalAction({ actionId: 'session.terminals.open', input: {
+                scopeId, target: { kind: 'machine_shell', machineId: 'machine', cwd: '/repo' } } }); });
+            const member = readSessionTerminalWorkspaceForScope(scopeId)?.tabs.flatMap(tab => tab.terminals)[0];
+            const opened = member && await resolveSessionTerminalRequest(scopeId, member);
+            if (!opened) throw new Error('Expected the Session terminal');
+            input = { terminalKey: opened.terminalKey, serverId: opened.serverId, machineId: opened.machineId, scopeId, memberId: member.id };
+            request = { ...opened.request, cols: 80, rows: 24 };
+        }
+        const first = await renderHook(() => useMachineTerminalActionAdmission(input));
+        const interest = new AbortController();
+        const waiting = first.getCurrent().admit(request, false, interest.signal, agentCaller(fixture.serverId));
+        await waitForHomeGovernance(() => expect(first.getCurrent().approvalPending).toBe(true));
+        const artifactId = first.getCurrent().approvalId!;
+        interest.abort();
+        await waiting;
+        await first.unmount();
+        expect(await decideApprovalAsInbox(fixture.serverId, artifactId, 'approve')).toMatchObject({ ok: true });
+        rpc.mockImplementation(async ({ method }: { method: string }) => method === RPC_METHODS.DAEMON_TERMINAL_LIST
+            ? { ok: true, terminals: [{ terminalId: 'requester-pty', terminalKey: request.terminalKey,
+                cwd: request.cwd, ...(request.sessionId ? { sessionId: request.sessionId } : {}), ended: false, exit: null }] }
+            : { ok: true, terminalId: 'unexpected-second-pty', reused: false });
+        const returned = await renderHook(() => useMachineTerminalActionAdmission(input));
+        expect(await returned.getCurrent().admit({ ...request, cols: 120 }, false, new AbortController().signal))
+            .toMatchObject({ ok: true, terminalId: 'requester-pty', reused: true });
+        expect(harness.artifacts(fixture.serverId).list()).toHaveLength(1);
+        await returned.unmount(); await fixture.host.unmount();
     });
     it('preserves the actual pending Artifact across view hide and consumes its one receipt after remount', async () => {
         const fixture = await setup();

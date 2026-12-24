@@ -197,8 +197,8 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                     if (!original || !artifact) return fail('approval_binding_mismatch');
                     const continuation = createActionApprovalContinuation<unknown, typeof actionId>({ artifactId: retained.artifactId,
                         actionId: retained.actionId, scope: capturedAuthority.accountLifetime.scope, signal,
-                        expectedInput: original.actionArgs, expectedRequestId: original.executionOriginV1.requestId,
-                        expectedExecutionOrigin: original.executionOriginV1,
+                        // Settling drops the input; the member digest just checked is what binds this terminal.
+                        expectedRequestId: original.executionOriginV1.requestId, expectedExecutionOrigin: original.executionOriginV1,
                         onSucceeded: async value => {
                             settleAssociation(retained.artifactId);
                             // A settled retained Artifact proves the original effect,
