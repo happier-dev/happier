@@ -12,7 +12,9 @@ import { homeAdministrationComputeProviderPath } from '@/components/settings/hom
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { FactStrip } from '@/components/ui/lists/FactStrip';
 import { Item } from '@/components/ui/lists/Item';
+import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -115,6 +117,8 @@ function ComputeTabs(props: BodyProps) {
       <ItemGroup surface="none">
         <SegmentedTabBar
           testIDPrefix="home-compute-tab"
+          segmentSizing="content"
+          overflow="scroll"
           tabs={[
             { id: 'providers', label: t('homeGovernance.compute.providers') },
             { id: 'running', label: t('homeGovernance.compute.running'), ...(running > 0 ? { count: String(running) } : {}) },
@@ -221,33 +225,38 @@ const ProviderRow = React.memo(function ProviderRow(props: Readonly<{
   const running = t('homeGovernance.compute.runningCount', { count: row.running });
   const atOnce = entry.machinesAtOnce === undefined ? null : t('homeGovernance.compute.ofAtOnce', { count: entry.machinesAtOnce });
   const spend = homeComputeSpend(row);
-  const spent = spend === null ? t('homeGovernance.compute.notTracked') : formatHomeComputeUsd(spend);
+  const spent = spend === null ? '' : formatHomeComputeUsd(spend);
+  const price = entry.standardHourUsd === undefined ? t('homeGovernance.compute.noPrice')
+    : t('homeGovernance.compute.anHour', { amount: formatHomeComputeUsd(entry.standardHourUsd) });
   const ofMonth = spend === null ? null : entry.monthlySpendUsd === undefined ? t('homeGovernance.compute.thisMonth')
     : t('homeGovernance.compute.ofAmount', { amount: formatHomeComputeUsd(entry.monthlySpendUsd) });
-  const facts = phone ? [problem ? state : null, running, spend === null ? null : spent].filter(Boolean).join(' · ') : problem ? state : null;
+  const subtitle = [problem, state, price, ...(phone ? [running, spent] : [])].filter(Boolean).join(' · ');
   return (
     <EntityFlatReorderRow id={entry.id}>
       {({ renderHandle }) => (
         <View style={styles.row}>
           {props.reorderable ? <View style={styles.grip}>{renderHandle(`home-compute-provider:${entry.id}.grip`)}</View> : null}
           <View style={styles.item}>
-            <Item
-              testID={`home-compute-provider:${entry.id}`}
-              title={props.name}
-              leftElement={<ConnectedServiceMark legacyServiceId={null} service={row.service ?? entry.provider} size="row" />}
-              subtitle={phone && !problem ? `${state} · ${facts}` : problem ?? state}
-              subtitleLines={2}
-              {...(problem ? { subtitleLeading: <ProblemDot />, subtitleAccessory: <Text variant="meta" style={styles.quiet}>{facts}</Text> } : {})}
-              rightElement={phone ? undefined : (
-                <View style={styles.cells}>
-                  <Cell value={running} detail={atOnce} />
-                  <Cell value={spent} detail={ofMonth} />
-                </View>
-              )}
-              keepChevronWithRightElement
-              showDivider={props.showDivider}
-              onPress={() => router.push(homeAdministrationComputeProviderPath(props.serverId, entry.id))}
-            />
+            {/* The group sees the whole order as its one, last row. */}
+            <ItemGroupRowPositionBoundary>
+              <Item
+                testID={`home-compute-provider:${entry.id}`}
+                title={props.name}
+                leftElement={<ConnectedServiceMark legacyServiceId={null} service={row.service ?? entry.provider} size="row" />}
+                subtitle={subtitle}
+                subtitleLines={2}
+                {...(problem ? { subtitleLeading: <View style={collectionListStyles.troubleDot} /> } : {})}
+                rightElement={phone ? undefined : (
+                  <View style={styles.cells}>
+                    <Cell width={88} value={running} detail={atOnce} />
+                    <Cell width={144} value={spent} detail={ofMonth} />
+                  </View>
+                )}
+                keepChevronWithRightElement
+                showDivider={props.showDivider}
+                onPress={() => router.push(homeAdministrationComputeProviderPath(props.serverId, entry.id))}
+              />
+            </ItemGroupRowPositionBoundary>
           </View>
         </View>
       )}
@@ -255,13 +264,9 @@ const ProviderRow = React.memo(function ProviderRow(props: Readonly<{
   );
 });
 
-function ProblemDot() {
-  return <View style={styles.dot} />;
-}
-
-function Cell(props: Readonly<{ value: string; detail: string | null }>) {
+function Cell(props: Readonly<{ width: number; value: string; detail: string | null }>) {
   return (
-    <View style={styles.cell}>
+    <View style={[styles.cell, { minWidth: props.width }]}>
       <Text variant="body" style={styles.value} numberOfLines={1}>{props.value}</Text>
       {props.detail ? <Text variant="meta" style={styles.quiet} numberOfLines={1}>{props.detail}</Text> : null}
     </View>
@@ -273,8 +278,7 @@ const styles = StyleSheet.create((theme) => ({
   grip: { paddingLeft: theme.space.s8 },
   item: { flex: 1, minWidth: 0 },
   cells: { flexDirection: 'row', gap: theme.space.s24 },
-  cell: { minWidth: 112, alignItems: 'flex-end' },
+  cell: { alignItems: 'flex-end' },
   value: { color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
   quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
-  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: theme.colors.state.danger.foreground },
 }));

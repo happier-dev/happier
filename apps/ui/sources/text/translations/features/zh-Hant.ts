@@ -9768,6 +9768,8 @@ const zhHant: typeof en = {
         hoursDetail: '以 4 vCPU · 8 GB 換算',
         spend: '本月支出',
         notTracked: '未追蹤',
+        anHour: ({ amount }: { amount: string }) => `每小時 ${amount}`,
+        noPrice: '未設定價格',
         spendPartly: '僅含已設價格的供應商',
         startOrder: '啟動順序',
         startOrderBody: '電腦會在第一個處於啟用狀態、未達上限且提供該規格的供應商上啟動。如果啟動失敗，Happier 會嘗試下一個。',

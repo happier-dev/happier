@@ -9808,6 +9808,8 @@ const ja: typeof en = {
         hoursDetail: '4 vCPU · 8 GB で換算',
         spend: '今月の費用',
         notTracked: '記録なし',
+        anHour: ({ amount }: { amount: string }) => `1時間あたり${amount}`,
+        noPrice: '価格未設定',
         spendPartly: '価格を設定したプロバイダーのみ',
         startOrder: '起動の順番',
         startOrderBody: '有効で、上限に達しておらず、そのサイズを提供する最初のプロバイダーで起動します。起動に失敗すると、Happier は次を試します。',

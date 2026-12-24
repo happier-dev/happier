@@ -64,7 +64,7 @@ export const HomeComputeLimitRow = React.memo(function HomeComputeLimitRow(props
             placeholder={props.placeholder ?? t('homeGovernance.compute.noLimit')}
             keyboardType={props.kind === 'count' ? 'number-pad' : 'decimal-pad'}
             inputMode={props.kind === 'count' ? 'numeric' : 'decimal'}
-            leading={props.kind === 'usd' ? <Text variant="body">$</Text> : undefined}
+            leading={props.kind === 'usd' ? <Text variant="body">{draft ? '$' : ''}</Text> : undefined}
             editable={!props.disabled}
             error={error}
             style={SCHEMA_FIELD_INPUT_STYLE}

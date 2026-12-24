@@ -9748,6 +9748,8 @@ const zhHans: typeof en = {
         hoursDetail: '按 4 vCPU · 8 GB 折算',
         spend: '本月支出',
         notTracked: '未跟踪',
+        anHour: ({ amount }: { amount: string }) => `每小时 ${amount}`,
+        noPrice: '未设置价格',
         spendPartly: '仅含已设价格的提供商',
         startOrder: '启动顺序',
         startOrderBody: '电脑会在第一个处于启用状态、未达上限且提供该规格的提供商上启动。如果启动失败，Happier 会尝试下一个。',

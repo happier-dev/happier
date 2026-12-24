@@ -1083,6 +1083,8 @@ export const en = {
         hoursDetail: 'Counted as 4 vCPU · 8 GB',
         spend: 'Spend this month',
         notTracked: 'Not tracked',
+        anHour: ({ amount }: { amount: string }) => `${amount} an hour`,
+        noPrice: 'No price set',
         spendPartly: 'Only providers with a price',
         startOrder: 'Start order',
         startOrderBody: 'A computer starts on the first provider that is active, under its limits and offers the size. If that start fails, Happier tries the next one.',

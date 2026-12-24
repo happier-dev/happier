@@ -9884,6 +9884,8 @@ const fr: typeof en = {
         hoursDetail: 'Comptées en 4 vCPU · 8 Go',
         spend: 'Dépenses ce mois-ci',
         notTracked: 'Non suivi',
+        anHour: ({ amount }: { amount: string }) => `${amount} par heure`,
+        noPrice: 'Aucun prix défini',
         spendPartly: 'Seulement les fournisseurs avec un prix',
         startOrder: 'Ordre de démarrage',
         startOrderBody: 'Un ordinateur démarre chez le premier fournisseur actif, sous ses limites et qui propose la taille. Si ce démarrage échoue, Happier essaie le suivant.',

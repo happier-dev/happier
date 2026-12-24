@@ -135,6 +135,17 @@ describe('Cloud computers', () => {
         expect([...new Set(shown)]).toEqual(['home-compute-provider:second', 'home-compute-provider:first']);
     });
 
+    it('shows the state and price of each provider in its row, a failed start first', async () => {
+        const priced = provider('first', boat);
+        const home = await openHome({ read: { providers: [{ ...priced, entry: { ...priced.entry, standardHourUsd: 0.12 } },
+            provider('second', e2b, { lastStart: { result: 'failed', at: Date.now() } })] } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-provider:second');
+        const line = (id: string) => page.tree.findAll((node) => node.props?.testID === `home-compute-provider:${id}` && node.props?.subtitle)[0]!.props.subtitle;
+        expect(line('first')).toBe('homeGovernance.compute.stateActive · homeGovernance.compute.anHour(amount=$0.12)');
+        expect(line('second')).toBe('homeGovernance.compute.startFailed · homeGovernance.compute.stateActive · homeGovernance.compute.noPrice');
+    });
+
     it('drains a provider and saves its limits, a spending limit only with a price', async () => {
         const home = await openHome({ read: { providers: twoProviders() } });
         const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);

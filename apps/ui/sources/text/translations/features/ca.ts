@@ -9851,6 +9851,8 @@ const ca: typeof en = {
         hoursDetail: 'Comptades com a 4 vCPU · 8 GB',
         spend: 'Despesa aquest mes',
         notTracked: 'Sense seguiment',
+        anHour: ({ amount }: { amount: string }) => `${amount} per hora`,
+        noPrice: 'Sense preu',
         spendPartly: 'Només proveïdors amb preu',
         startOrder: 'Ordre d’inici',
         startOrderBody: 'Un ordinador s’inicia al primer proveïdor actiu, per sota dels seus límits i que ofereix la mida. Si l’inici falla, Happier prova el següent.',

@@ -9859,6 +9859,8 @@ const it: typeof en = {
         hoursDetail: 'Contate come 4 vCPU · 8 GB',
         spend: 'Spesa questo mese',
         notTracked: 'Non monitorata',
+        anHour: ({ amount }: { amount: string }) => `${amount} all’ora`,
+        noPrice: 'Nessun prezzo impostato',
         spendPartly: 'Solo i provider con un prezzo',
         startOrder: 'Ordine di avvio',
         startOrderBody: 'Un computer si avvia sul primo provider attivo, sotto i suoi limiti e che offre la dimensione. Se l’avvio non riesce, Happier prova il successivo.',

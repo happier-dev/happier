@@ -9860,6 +9860,8 @@ const de: typeof en = {
         hoursDetail: 'Gerechnet als 4 vCPU · 8 GB',
         spend: 'Kosten in diesem Monat',
         notTracked: 'Nicht erfasst',
+        anHour: ({ amount }: { amount: string }) => `${amount} pro Stunde`,
+        noPrice: 'Kein Preis festgelegt',
         spendPartly: 'Nur Anbieter mit einem Preis',
         startOrder: 'Startreihenfolge',
         startOrderBody: 'Ein Computer startet beim ersten Anbieter, der aktiv ist, unter seinen Limits liegt und die Größe anbietet. Schlägt der Start fehl, versucht Happier den nächsten.',
