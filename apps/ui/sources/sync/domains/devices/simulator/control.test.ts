@@ -4,10 +4,10 @@ describe('simulator preview input control builder', () => {
     it('builds lease-scoped tap controls from preview coordinates', async () => {
         const mod = await import('./control').catch((error: unknown) => ({ importError: error }));
 
-        expect(mod).toHaveProperty('buildSimulatorPreviewTapControl');
-        if (!('buildSimulatorPreviewTapControl' in mod)) return;
+        expect(mod).toHaveProperty('buildSimulatorPreviewControl');
+        if (!('buildSimulatorPreviewControl' in mod)) return;
 
-        expect(mod.buildSimulatorPreviewTapControl({
+        expect(mod.buildSimulatorPreviewControl({
             streamId: 'stream_1',
             sourceId: 'source_1',
             viewerId: 'viewer_1',
@@ -22,10 +22,8 @@ describe('simulator preview input control builder', () => {
                 acquiredAtMs: 1_000,
                 expiresAtMs: 2_000,
             },
-            point: { x: 0.5, y: 0.5 },
-            orientation: 'landscapeLeft',
-            viewport: { width: 400, height: 400 },
-            content: { x: 100, y: 0, width: 200, height: 400 },
+            action: { kind: 'tap', point: { x: 0.5, y: 0.5 }, orientation: 'landscapeLeft',
+                viewport: { width: 400, height: 400 }, content: { x: 100, y: 0, width: 200, height: 400 } },
         })).toEqual({
             ok: true,
             control: {
@@ -44,19 +42,17 @@ describe('simulator preview input control builder', () => {
     it('fails closed when the viewer does not hold an input lease', async () => {
         const mod = await import('./control').catch((error: unknown) => ({ importError: error }));
 
-        expect(mod).toHaveProperty('buildSimulatorPreviewTapControl');
-        if (!('buildSimulatorPreviewTapControl' in mod)) return;
+        expect(mod).toHaveProperty('buildSimulatorPreviewControl');
+        if (!('buildSimulatorPreviewControl' in mod)) return;
 
-        expect(mod.buildSimulatorPreviewTapControl({
+        expect(mod.buildSimulatorPreviewControl({
             streamId: 'stream_1',
             sourceId: 'source_1',
             viewerId: 'viewer_1',
             eventId: 'event_1',
             activeLease: null,
-            point: { x: 0.5, y: 0.5 },
-            orientation: 'portrait',
-            viewport: { width: 400, height: 400 },
-            content: { x: 0, y: 0, width: 400, height: 400 },
+            action: { kind: 'tap', point: { x: 0.5, y: 0.5 }, orientation: 'portrait',
+                viewport: { width: 400, height: 400 }, content: { x: 0, y: 0, width: 400, height: 400 } },
         })).toEqual({
             ok: false,
             reasonCode: 'input_lease_required',
@@ -66,10 +62,10 @@ describe('simulator preview input control builder', () => {
     it('fails closed when another viewer holds the active input lease', async () => {
         const mod = await import('./control').catch((error: unknown) => ({ importError: error }));
 
-        expect(mod).toHaveProperty('buildSimulatorPreviewTapControl');
-        if (!('buildSimulatorPreviewTapControl' in mod)) return;
+        expect(mod).toHaveProperty('buildSimulatorPreviewControl');
+        if (!('buildSimulatorPreviewControl' in mod)) return;
 
-        expect(mod.buildSimulatorPreviewTapControl({
+        expect(mod.buildSimulatorPreviewControl({
             streamId: 'stream_1',
             sourceId: 'source_1',
             viewerId: 'viewer_2',
@@ -84,10 +80,8 @@ describe('simulator preview input control builder', () => {
                 acquiredAtMs: 1_000,
                 expiresAtMs: 2_000,
             },
-            point: { x: 0.5, y: 0.5 },
-            orientation: 'portrait',
-            viewport: { width: 400, height: 400 },
-            content: { x: 0, y: 0, width: 400, height: 400 },
+            action: { kind: 'tap', point: { x: 0.5, y: 0.5 }, orientation: 'portrait',
+                viewport: { width: 400, height: 400 }, content: { x: 0, y: 0, width: 400, height: 400 } },
         })).toEqual({
             ok: false,
             reasonCode: 'input_lease_holder_mismatch',

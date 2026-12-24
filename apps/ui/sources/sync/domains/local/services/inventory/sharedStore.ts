@@ -298,11 +298,6 @@ export function subscribeLocalServiceInventoryStore(
     return store.subscribe(input, listener, options);
 }
 
-/** Renew only the mounted launcher demand; the Machine snapshot and value cursor still apply. */
-export function reconfigureLocalServiceInventoryLauncherScopes(input: LocalServiceInventoryStoreKeyInput): void {
-    store.reconfigure(input, { refresh: false });
-}
-
 /** An explicit refresh: the daemon rescans now. */
 export function invalidateLocalServiceInventoryStore(input: LocalServiceInventoryStoreKeyInput): void {
     rescanRequested.add(storeKey(normalizeInput(input)));

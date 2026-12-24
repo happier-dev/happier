@@ -381,7 +381,6 @@
     "src/daemon/peer/mediation/resolvePeerMediationTrustRoots.ts",
     "src/daemon/peer/mediation/rpc/registerRoutes.ts",
     "src/daemon/peer/mediation/rpc/validateRequest.ts",
-    "src/daemon/peer/mediation/stream/control.ts",
     "src/daemon/peer/mediation/stream/framePump.ts",
     "src/daemon/peer/mediation/stream/session.ts",
     "src/daemon/peer/mediation/tunnel/frames/index.ts",

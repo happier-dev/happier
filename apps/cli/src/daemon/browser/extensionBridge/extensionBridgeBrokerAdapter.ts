@@ -16,7 +16,6 @@ import {
 } from '@happier-dev/protocol/browser/policy/v1';
 import type { AdmittedSessionBrowserPolicyV1 } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
 
-import { readSnapshotMasking } from '../context/cdp/snapshotMasking';
 import {
   browserCommandDispatchFailure,
   type BrowserCommandAccessTarget,
@@ -783,41 +782,6 @@ function redactUnknownPayload(value: unknown, maskText: (text: string) => string
     return out;
   }
   return value;
-}
-
-/**
- * Captures and masks a user-browser extension page through Happier's canonical
- * `snapshotMasking.ts` (`readSnapshotMasking`) and `diagnostics/redaction.ts`
- * (`redactSidecarContextUrl` / `redactSidecarDiagnosticsHeaders`) owners.
- */
-export async function captureMaskedExtensionBridgePage(input: Readonly<{
-  bridge: ExtensionCdpControlTransport;
-  targetId: string;
-  sessionId?: string;
-  rawText: string;
-  url?: string;
-  headers?: SidecarDiagnosticsHeaders;
-  scope?: BrowserCommandScope;
-}>): Promise<Readonly<{
-  hasSensitiveFields: boolean;
-  text: string;
-  url?: string;
-  headers: Readonly<Record<string, string>>;
-}>> {
-  const snapshot = await input.bridge.dispatchPageCommand({
-    ...input.scope,
-    targetId: input.targetId,
-    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-    method: 'DOMSnapshot.captureSnapshot',
-    params: { computedStyles: ['-webkit-text-security'] },
-  });
-  const masking = readSnapshotMasking(snapshot);
-  return {
-    hasSensitiveFields: masking.hasSensitiveFields,
-    text: createBrowserTextMasker(masking.values, '[REDACTED]')(input.rawText),
-    ...(input.url ? { url: redactSidecarContextUrl(input.url) } : {}),
-    headers: redactSidecarDiagnosticsHeaders(input.headers),
-  };
 }
 
 /**

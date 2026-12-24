@@ -80,32 +80,6 @@ describe('daemon browser sidecar context capture mapping', () => {
         expect(JSON.stringify(item)).not.toContain('apiKey');
     });
 
-    it('marks attachments stale when navigation changes before send', async () => {
-        const mod = await import('./capture');
-
-        expect(mod).not.toBeNull();
-        if (!mod) return;
-
-        const attachment = mod.buildSidecarContextAttachment({
-            attachmentId: 'attachment_1',
-            contextId: 'ctx_page_1',
-            sourceViewId: 'view_1',
-            capturedNavigationGeneration: 5,
-            currentNavigationGeneration: 6,
-        });
-
-        expect(attachment).toMatchObject({
-            v: 1,
-            attachmentId: 'attachment_1',
-            contextId: 'ctx_page_1',
-            sourceViewId: 'view_1',
-            capturedNavigationGeneration: 5,
-            currentNavigationGeneration: 6,
-            state: 'navigationStale',
-            requiresReconfirmBeforeSend: true,
-        });
-    });
-
     it('builds explicit policy-denied context placeholders without captured content', async () => {
         const mod = await import('./capture');
 

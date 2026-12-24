@@ -8,48 +8,9 @@ import { createBrowserDaemonControlRoutes } from '../control/routes';
 import { createBrowserRawRequestAdmission } from '@/rpc/handlers/daemonBrowserRequestAdmission';
 import { createExtensionCdpControlTransport } from './extensionCdpControlTransport';
 import {
-  captureMaskedExtensionBridgePage,
   createExtensionBridgeControlAdapter,
   redactExtensionBridgeCapturePayload,
 } from './extensionBridgeBrokerAdapter';
-
-function buildPasswordAndOtpDomSnapshot(secretPassword: string, otpCode: string) {
-  const strings = [
-    '',
-    '#document',
-    'INPUT',
-    'type',
-    'password',
-    'value',
-    secretPassword,
-    'autocomplete',
-    'one-time-code',
-    otpCode,
-    'none',
-  ];
-  return {
-    strings,
-    documents: [
-      {
-        nodes: {
-          parentIndex: [-1, 0, 0],
-          backendNodeId: [1, 2, 3],
-          nodeName: [1, 2, 2],
-          nodeValue: [0, 0, 0],
-          attributes: [
-            [],
-            [3, 4, 5, 6],
-            [7, 8, 5, 9],
-          ],
-        },
-        layout: {
-          nodeIndex: [0, 1, 2],
-          styles: [[], [10], [10]],
-        },
-      },
-    ],
-  };
-}
 
 describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody', () => {
   it('registers userBrowserExtension in broker, opens/lists views, and refuses cross-person guest via daemonBrowserRequestAdmission', async () => {
@@ -129,47 +90,7 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     bridge.dispose();
   });
 
-  it('masks password and one-time-code fields via snapshotMasking.ts and strips auth headers/query secrets via redaction.ts', async () => {
-    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
-    const detach = bridge.attachBridgeWriter((frame) => {
-      if (frame.kind === 'cdp_command' && frame.method === 'DOMSnapshot.captureSnapshot') {
-        bridge.handleIncomingBridgeMessage({
-          kind: 'bridge_reply',
-          requestId: frame.requestId,
-          ok: true,
-          result: buildPasswordAndOtpDomSnapshot('SuperSecretPass!99', '482910'),
-        });
-      }
-    });
-
-    const masked = await captureMaskedExtensionBridgePage({
-      bridge,
-      targetId: 'tab-7',
-      sessionId: 'ext-tab-7',
-      rawText: 'Password is SuperSecretPass!99 and OTP is 482910 on this page.',
-      url: 'https://bank.example.com/login?token=secret-jwt&tab=security',
-      headers: {
-        authorization: 'Bearer ultra-secret-token',
-        cookie: 'sid=top-secret-cookie',
-        'sec-websocket-protocol': 'secret-proto',
-        'content-type': 'text/html',
-      },
-      scope: {
-        requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
-      },
-    });
-
-    expect(masked.hasSensitiveFields).toBe(true);
-    expect(masked.text).not.toContain('SuperSecretPass!99');
-    expect(masked.text).not.toContain('482910');
-    expect(masked.url).toBe('https://bank.example.com/login?tab');
-    expect(masked.url).not.toContain('secret-jwt');
-    expect(masked.url).not.toContain('token');
-    expect(masked.headers).not.toHaveProperty('authorization');
-    expect(masked.headers).not.toHaveProperty('cookie');
-    expect(masked.headers).not.toHaveProperty('sec-websocket-protocol');
-    expect(masked.headers['content-type']).toBe('text/html');
-
+  it('removes secrets from the address, headers and text of an extension capture', () => {
     const redactedCapture = redactExtensionBridgeCapturePayload({
       mode: 'console',
       destination: 'side_chat',
@@ -191,9 +112,6 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     expect(redactedCapture.redacted).toBe(true);
     expect(JSON.stringify(redactedCapture.payload)).not.toContain('leak-bearer');
     expect(JSON.stringify(redactedCapture.payload)).not.toContain('SuperSecretPass!99');
-
-    detach();
-    bridge.dispose();
   });
 
   it('binds attachTab and drag-in attached lifecycle events into broker views (BR-C2 / BR-R1)', async () => {

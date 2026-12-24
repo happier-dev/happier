@@ -6,7 +6,6 @@ import { logger } from '@/ui/logger';
 import {
     startHostedWebStaticAssetServer,
     type HostedWebStaticAssetServerHandle,
-    type HostedWebStaticAssetServerVerifyResult,
     type StartHostedWebStaticAssetServerInput,
 } from './server';
 
@@ -368,19 +367,5 @@ export function createHostedWebStaticAssetLifecycle(
             stopPromise ??= stopAll();
             await stopPromise;
         },
-    });
-}
-
-export function verifyHostedWebStaticAssetArtifactWithResult(input: Readonly<{
-    verifier: StartHostedWebStaticAssetServerInput['verifyArtifact'];
-    files: readonly Readonly<{
-        relativePath: string;
-        bytes: Uint8Array;
-    }>[];
-    digest: string;
-}>): HostedWebStaticAssetServerVerifyResult | Promise<HostedWebStaticAssetServerVerifyResult> {
-    return input.verifier({
-        files: input.files,
-        digest: input.digest,
     });
 }

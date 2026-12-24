@@ -7,7 +7,6 @@ import { readNativeComposeEngine } from './nativeComposeEngine';
 import { observeDockerEngine, openDockerEngineEvents } from './dockerEngineObservation';
 import {
     notifyInstalledInfrastructureDeclarationChanged,
-    observeInstalledInfrastructureDeclarationChanges,
 } from './installedInfrastructureObservation';
 
 const unknown: ManagedServiceNativeObservationV1 = { phase: 'unknown', readiness: 'not_reported', endpoint: null };
@@ -17,10 +16,6 @@ const running: ManagedServiceNativeObservationV1 = { phase: 'running', readiness
 /** Wakes on the recipe's settled native install/replace, after its effect. */
 export function notifyInstalledCaddyDeclarationChanged(machineId: string): void {
     notifyInstalledInfrastructureDeclarationChanged(machineId);
-}
-
-export function observeInstalledCaddyDeclarationChanges(listener: (machineId: string) => void): () => void {
-    return observeInstalledInfrastructureDeclarationChanges(listener);
 }
 
 /** Inventory and events use the installed daemon's exact Docker profile. This

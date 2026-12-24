@@ -4,6 +4,7 @@ import { BrowserAdapterCapabilitiesV1Schema, type BrowserAdapterCapabilitiesV1 }
 
 import { createBrowserDiagnosticsRoutes } from '../../diagnostics/routes';
 import { createBrowserDiagnosticsDaemonStore } from '../../diagnostics/store';
+import type { SidecarDiagnosticsEventSource, SidecarDiagnosticsEventSourceSubscriber } from './eventSource';
 
 function cdpSidecarCapabilities(overrides: Record<string, unknown> = {}): BrowserAdapterCapabilitiesV1 {
     return BrowserAdapterCapabilitiesV1Schema.parse({
@@ -22,13 +23,56 @@ function cdpSidecarCapabilities(overrides: Record<string, unknown> = {}): Browse
     });
 }
 
+function createInMemorySidecarDiagnosticsEventSource(input: Readonly<{
+    sourceId: string;
+}>): SidecarDiagnosticsEventSource & Readonly<{
+    emitCdpEvent(event: Parameters<SidecarDiagnosticsEventSourceSubscriber['onCdpEvent']>[0]): void;
+    emitUnavailable(event: Parameters<SidecarDiagnosticsEventSourceSubscriber['onUnavailable']>[0]): void;
+    startCount(): number;
+    activeSubscriberCount(): number;
+}> {
+    const subscribers = new Set<SidecarDiagnosticsEventSourceSubscriber>();
+    let starts = 0;
+
+    return {
+        sourceId: input.sourceId,
+        start(subscriber) {
+            starts += 1;
+            subscribers.add(subscriber);
+            let stopped = false;
+            return {
+                stop() {
+                    if (stopped) return;
+                    stopped = true;
+                    subscribers.delete(subscriber);
+                },
+            };
+        },
+        emitCdpEvent(event) {
+            for (const subscriber of [...subscribers]) {
+                subscriber.onCdpEvent(event);
+            }
+        },
+        emitUnavailable(event) {
+            for (const subscriber of [...subscribers]) {
+                subscriber.onUnavailable(event);
+            }
+        },
+        startCount() {
+            return starts;
+        },
+        activeSubscriberCount() {
+            return subscribers.size;
+        },
+    };
+}
+
 describe('daemon browser sidecar diagnostics event sources', () => {
     it('publishes sidecar CDP source events through the daemon diagnostics route with redacted CDP metadata', async () => {
         const mod = await import('./eventSource');
 
         expect(mod?.createBrowserSidecarDiagnosticsEventSourceBridge).toBeTypeOf('function');
-        expect(mod?.createInMemorySidecarDiagnosticsEventSource).toBeTypeOf('function');
-        if (!mod?.createBrowserSidecarDiagnosticsEventSourceBridge || !mod.createInMemorySidecarDiagnosticsEventSource) {
+        if (!mod?.createBrowserSidecarDiagnosticsEventSourceBridge) {
             return;
         }
 
@@ -38,7 +82,7 @@ describe('daemon browser sidecar diagnostics event sources', () => {
             maxEventsPerView: 2,
         });
         const routes = createBrowserDiagnosticsRoutes({ store });
-        const source = mod.createInMemorySidecarDiagnosticsEventSource({ sourceId: 'fixture_source_1' });
+        const source = createInMemorySidecarDiagnosticsEventSource({ sourceId: 'fixture_source_1' });
         const bridge = mod.createBrowserSidecarDiagnosticsEventSourceBridge({
             ownerAccountId: 'account_owner',
             store,
@@ -125,8 +169,7 @@ describe('daemon browser sidecar diagnostics event sources', () => {
         const mod = await import('./eventSource');
 
         expect(mod?.createBrowserSidecarDiagnosticsEventSourceBridge).toBeTypeOf('function');
-        expect(mod?.createInMemorySidecarDiagnosticsEventSource).toBeTypeOf('function');
-        if (!mod?.createBrowserSidecarDiagnosticsEventSourceBridge || !mod.createInMemorySidecarDiagnosticsEventSource) {
+        if (!mod?.createBrowserSidecarDiagnosticsEventSourceBridge) {
             return;
         }
 
@@ -135,7 +178,7 @@ describe('daemon browser sidecar diagnostics event sources', () => {
             now: () => 9_000,
             maxEventsPerView: 2,
         });
-        const source = mod.createInMemorySidecarDiagnosticsEventSource({ sourceId: 'fixture_source_2' });
+        const source = createInMemorySidecarDiagnosticsEventSource({ sourceId: 'fixture_source_2' });
         const bridge = mod.createBrowserSidecarDiagnosticsEventSourceBridge({
             ownerAccountId: 'account_owner',
             store,
@@ -172,8 +215,7 @@ describe('daemon browser sidecar diagnostics event sources', () => {
         const mod = await import('./eventSource');
 
         expect(mod?.createBrowserSidecarDiagnosticsEventSourceBridge).toBeTypeOf('function');
-        expect(mod?.createInMemorySidecarDiagnosticsEventSource).toBeTypeOf('function');
-        if (!mod?.createBrowserSidecarDiagnosticsEventSourceBridge || !mod.createInMemorySidecarDiagnosticsEventSource) {
+        if (!mod?.createBrowserSidecarDiagnosticsEventSourceBridge) {
             return;
         }
 
@@ -181,14 +223,14 @@ describe('daemon browser sidecar diagnostics event sources', () => {
             machineId: 'machine_1',
             now: () => 9_000,
         });
-        const sourceOne = mod.createInMemorySidecarDiagnosticsEventSource({ sourceId: 'fixture_source_view_1' });
-        const sourceTwo = mod.createInMemorySidecarDiagnosticsEventSource({ sourceId: 'fixture_source_view_2' });
+        const sourceOne = createInMemorySidecarDiagnosticsEventSource({ sourceId: 'fixture_source_view_1' });
+        const sourceTwo = createInMemorySidecarDiagnosticsEventSource({ sourceId: 'fixture_source_view_2' });
         const bridge = mod.createBrowserSidecarDiagnosticsEventSourceBridge({
             ownerAccountId: 'account_owner',
             store,
             nowMs: () => 9_000,
         });
-        const attach = (source: ReturnType<typeof mod.createInMemorySidecarDiagnosticsEventSource>, viewId: string) => bridge.attachView({
+        const attach = (source: ReturnType<typeof createInMemorySidecarDiagnosticsEventSource>, viewId: string) => bridge.attachView({
             requesterAccountId: 'account_owner',
             browserSessionId: 'browser_session_1',
             viewId,
@@ -221,8 +263,7 @@ describe('daemon browser sidecar diagnostics event sources', () => {
         const mod = await import('./eventSource');
 
         expect(mod?.createBrowserSidecarDiagnosticsEventSourceBridge).toBeTypeOf('function');
-        expect(mod?.createInMemorySidecarDiagnosticsEventSource).toBeTypeOf('function');
-        if (!mod?.createBrowserSidecarDiagnosticsEventSourceBridge || !mod.createInMemorySidecarDiagnosticsEventSource) {
+        if (!mod?.createBrowserSidecarDiagnosticsEventSourceBridge) {
             return;
         }
 
@@ -230,7 +271,7 @@ describe('daemon browser sidecar diagnostics event sources', () => {
             machineId: 'machine_1',
             now: () => 9_000,
         });
-        const source = mod.createInMemorySidecarDiagnosticsEventSource({ sourceId: 'fixture_source_unsupported' });
+        const source = createInMemorySidecarDiagnosticsEventSource({ sourceId: 'fixture_source_unsupported' });
         const bridge = mod.createBrowserSidecarDiagnosticsEventSourceBridge({
             ownerAccountId: 'account_owner',
             store,

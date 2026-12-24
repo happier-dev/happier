@@ -158,7 +158,6 @@
     "src/daemon/local/services/launch/nativeResticNetwork.testkit.ts",
     "src/daemon/local/services/launch/nativeResticRegistry.testkit.ts",
     "src/daemon/local/services/launch/serviceExec.testkit.ts",
-    "src/daemon/local/services/resolveLocalServicesInventoryDaemonEnabled.ts",
     "src/daemon/memory/processMemoryIndexer.testkit.ts",
     "src/daemon/memory/testkit/externalTranscriptSources.ts",
     "src/daemon/memory/testkit/inProcessMemoryIndexer.ts",

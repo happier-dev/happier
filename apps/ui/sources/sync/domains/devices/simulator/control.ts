@@ -1,12 +1,12 @@
 import { MachineLiveStreamControlSidebandV1Schema, type MachineLiveStreamControlLeaseV1, type MachineLiveStreamControlSidebandV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
-import { mapSimulatorPreviewPointToDeviceV1, type SimulatorOrientationV1, type SimulatorPreviewRectV1 } from '@happier-dev/protocol/devices/simulator/inputV1';
+import { mapSimulatorPreviewPointToDeviceV1, type SimulatorOrientationV1 } from '@happier-dev/protocol/devices/simulator/inputV1';
 
 import type {
     LiveStreamGestureGeometry,
     LiveStreamInputGesture,
 } from '@/sync/domains/machines/peer/mediation/stream/inputGesture';
 
-export type SimulatorPreviewTapControlBuildResult = Readonly<
+export type SimulatorPreviewControlBuildResult = Readonly<
     | { ok: true; control: MachineLiveStreamControlSidebandV1 }
     | {
         ok: false;
@@ -21,8 +21,6 @@ export type SimulatorPreviewTapControlBuildResult = Readonly<
             | 'invalid_control';
     }
 >;
-
-export type SimulatorPreviewControlBuildResult = SimulatorPreviewTapControlBuildResult;
 
 type SimulatorPreviewGeometryInput = LiveStreamGestureGeometry;
 
@@ -65,7 +63,7 @@ function validateLease(input: Readonly<{
     nowMs?: number;
 }>): Readonly<
     | { ok: true; lease: MachineLiveStreamControlLeaseV1 }
-    | { ok: false; reasonCode: Exclude<SimulatorPreviewTapControlBuildResult, { ok: true }>['reasonCode'] }
+    | { ok: false; reasonCode: Exclude<SimulatorPreviewControlBuildResult, { ok: true }>['reasonCode'] }
 > {
     const lease = input.activeLease;
     if (!lease) return { ok: false, reasonCode: 'input_lease_required' };
@@ -208,33 +206,4 @@ export function buildSimulatorPreviewControl(input: Readonly<{
                 ...(typeof input.action.maxHeight === 'number' ? { maxHeight: input.action.maxHeight } : {}),
             });
     }
-}
-
-export function buildSimulatorPreviewTapControl(input: Readonly<{
-    streamId: string;
-    sourceId: string;
-    viewerId: string;
-    eventId: string;
-    activeLease: MachineLiveStreamControlLeaseV1 | null;
-    point: Readonly<{ x: number; y: number }>;
-    orientation: SimulatorOrientationV1;
-    viewport: Readonly<{ width: number; height: number }>;
-    content: SimulatorPreviewRectV1;
-    nowMs?: number;
-}>): SimulatorPreviewTapControlBuildResult {
-    return buildSimulatorPreviewControl({
-        streamId: input.streamId,
-        sourceId: input.sourceId,
-        viewerId: input.viewerId,
-        eventId: input.eventId,
-        activeLease: input.activeLease,
-        nowMs: input.nowMs,
-        action: {
-            kind: 'tap',
-            point: input.point,
-            orientation: input.orientation,
-            viewport: input.viewport,
-            content: input.content,
-        },
-    });
 }

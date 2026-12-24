@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ActionListItem } from '@/components/ui/lists/ActionListSection';
 import {
-    addBrowserAnnotationElement,
     attachBrowserContextToComposer,
     captureBrowserPageReference,
     createBrowserContextState,
@@ -14,6 +13,7 @@ import {
     startBrowserAnnotationDraft,
     type BrowserContextState,
 } from '@/sync/domains/browser/context';
+import { addBrowserAnnotationElement } from '@/dev/testkit/fixtures/browserAnnotation';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');

@@ -304,9 +304,3 @@ export function createLocalServicePreviewTunnelOpener(
         return tunnelStream;
     };
 }
-
-export function createUnavailableLocalServicePreviewTunnelOpener(reasonCode: string): OpenLocalServicePreviewTunnel {
-    return async () => {
-        throw createTunnelUnavailableError(reasonCode);
-    };
-}

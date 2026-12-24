@@ -19,12 +19,6 @@ const operations = [
     ['launcher register', () => launcher.registerLocalServiceLauncherPreviewViaMachineRpc(target)],
     ['launcher history', () => launcher.clearLocalServiceLauncherHistoryViaMachineRpc(target)],
     ['preview snapshot', () => preview.fetchLocalServicePreviewSnapshotViaMachineRpc(target)],
-    ['preview open', () => preview.openOrCreateLocalServicePreviewViaMachineRpc({ request: {
-        machineId: target.machineId, inventoryEntryId: 'entry_1',
-    } })],
-    ['preview revoke', () => preview.revokeLocalServicePreviewViaMachineRpc({ request: {
-        machineId: target.machineId, previewId: 'preview_1',
-    } })],
     ['inventory snapshot', () => inventory.fetchLocalServiceInventorySnapshotViaMachineRpc(target)],
     ['inventory count', () => inventory.fetchLocalServiceInventorySummaryViaMachineRpc(target)],
     ['inventory refresh', () => inventory.fetchLocalServiceInventorySnapshotViaMachineRpc({ ...target, refresh: true })],
@@ -59,16 +53,4 @@ describe('Services transport failure projection', () => {
             failure: { errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, failureCause },
         });
     });
-    it.each(operations.filter(([name]) => name === 'preview open' || name === 'preview revoke'))(
-        'preserves the existing lifecycle refusal and authored cause in %s', async (_name, run) => {
-            const failureCause = { phase: 'localServices.preview.openOrCreate', errorClass: 'RpcError',
-                errorCode: 'preview_target_unresolved', httpStatus: null };
-            const errorCode = 'local_service_preview_lifecycle_refused';
-            const error = 'local_service_preview_lifecycle_refused:preview_target_unresolved';
-            rpc.mockResolvedValueOnce({ error, errorCode, failureCause });
-            await expect(run()).resolves.toMatchObject({ ok: false, reason: 'refused:preview_target_unresolved', failure: { errorCode, failureCause } });
-            rpc.mockRejectedValueOnce(new RpcError(error, errorCode, failureCause));
-            await expect(run()).resolves.toMatchObject({ ok: false, reason: 'refused:preview_target_unresolved', failure: { errorCode, failureCause } });
-        },
-    );
 });

@@ -16,7 +16,7 @@ import { resetAdmittedMachineRpcReadsForTests } from "@/sync/runtime/orchestrati
 import { fetchBrowserDiagnosticsSnapshotViaMachineRpc } from "@/sync/domains/browser/diagnostics/machineRpc";
 import { listBrowserDaemonViewsViaMachineRpc, watchBrowserDaemonViewsViaMachineRpc } from "@/sync/domains/browser/control/machineRpc";
 import { fetchSimulatorPreviewSnapshotViaMachineRpc } from "@/sync/domains/devices/simulator/machineRpc";
-import { fetchLocalServicePreviewSnapshotViaMachineRpc, revokeLocalServicePreviewViaMachineRpc } from "@/sync/domains/local/services/preview/machineRpc";
+import { fetchLocalServicePreviewSnapshotViaMachineRpc } from "@/sync/domains/local/services/preview/machineRpc";
 import { fetchLocalServicePublicPreviewStatusViaMachineRpc } from "@/sync/domains/local/services/publicPreview/machineRpc";
 
 const mockMachineRpcWithServerScope = vi.hoisted(() => vi.fn());
@@ -152,7 +152,7 @@ describe("W74-NETWORK-WIRE-STORAGE-P3: UI wire right-sizing, RPC coalescing & pe
         const simCalls = mockMachineRpcWithServerScope.mock.calls.filter((c) => String(c[0]?.method).includes("simulator"));
         expect(simCalls.length).toBe(1);
 
-        // Verify writes AND watches stay uncoalesced (2 concurrent revokes + 2 concurrent watches -> 4 physical RPCs)
+        // Verify watches stay uncoalesced (2 concurrent watches -> 2 physical RPCs)
         mockMachineRpcWithServerScope.mockReset();
         let releaseWrite!: () => void;
         const writeGate = new Promise<void>((r) => { releaseWrite = r; });
@@ -161,15 +161,13 @@ describe("W74-NETWORK-WIRE-STORAGE-P3: UI wire right-sizing, RPC coalescing & pe
             return { ok: true };
         });
         const uncoalesced = [
-            revokeLocalServicePreviewViaMachineRpc({ serverId: "s1", request: { machineId: "m1", previewId: "prev-1" } }),
-            revokeLocalServicePreviewViaMachineRpc({ serverId: "s1", request: { machineId: "m1", previewId: "prev-1" } }),
             watchBrowserDaemonViewsViaMachineRpc({ machineId: "m1", serverId: "s1", accountId: "a1", browserSessionId: "bs1", knownViewIds: [], signal: new AbortController().signal }),
             watchBrowserDaemonViewsViaMachineRpc({ machineId: "m1", serverId: "s1", accountId: "a1", browserSessionId: "bs1", knownViewIds: [], signal: new AbortController().signal }),
         ];
         await new Promise((r) => setTimeout(r, 5));
         releaseWrite();
         await Promise.all(uncoalesced);
-        expect(mockMachineRpcWithServerScope).toHaveBeenCalledTimes(4);
+        expect(mockMachineRpcWithServerScope).toHaveBeenCalledTimes(2);
     });
 
     it("skips redundant MMKV and sessionStorage writes/deletes in UI persistence writers", () => {

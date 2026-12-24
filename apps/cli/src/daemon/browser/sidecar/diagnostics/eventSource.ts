@@ -34,13 +34,6 @@ export type SidecarDiagnosticsEventSource = Readonly<{
     start(subscriber: SidecarDiagnosticsEventSourceSubscriber): SidecarDiagnosticsEventSourceSubscription;
 }>;
 
-export type InMemorySidecarDiagnosticsEventSource = SidecarDiagnosticsEventSource & Readonly<{
-    emitCdpEvent(event: SidecarDiagnosticsSourceCdpEvent): void;
-    emitUnavailable(event: SidecarDiagnosticsSourceUnavailableEvent): void;
-    startCount(): number;
-    activeSubscriberCount(): number;
-}>;
-
 type SidecarDiagnosticsAttachInput = Readonly<{
     requesterAccountId: string;
     browserSessionId: string;
@@ -136,45 +129,6 @@ function resolveAttachBlockedReason(input: SidecarDiagnosticsAttachInput): Brows
     return families.every((family) => adapterSupportsCdpFamily(input.adapterCapabilities, family))
         ? null
         : 'unsupported_fidelity';
-}
-
-export function createInMemorySidecarDiagnosticsEventSource(input: Readonly<{
-    sourceId: string;
-}>): InMemorySidecarDiagnosticsEventSource {
-    const subscribers = new Set<SidecarDiagnosticsEventSourceSubscriber>();
-    let starts = 0;
-
-    return {
-        sourceId: input.sourceId,
-        start(subscriber) {
-            starts += 1;
-            subscribers.add(subscriber);
-            let stopped = false;
-            return {
-                stop() {
-                    if (stopped) return;
-                    stopped = true;
-                    subscribers.delete(subscriber);
-                },
-            };
-        },
-        emitCdpEvent(event) {
-            for (const subscriber of [...subscribers]) {
-                subscriber.onCdpEvent(event);
-            }
-        },
-        emitUnavailable(event) {
-            for (const subscriber of [...subscribers]) {
-                subscriber.onUnavailable(event);
-            }
-        },
-        startCount() {
-            return starts;
-        },
-        activeSubscriberCount() {
-            return subscribers.size;
-        },
-    };
 }
 
 export function createBrowserSidecarDiagnosticsEventSourceBridge(input: Readonly<{

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyImageMarksOperations } from '@happier-dev/protocol';
+import { addBrowserAnnotationElement } from '@/dev/testkit/fixtures/browserAnnotation';
 import * as drafts from './annotationDraft';
 import { createBrowserContextState, markBrowserContextViewNavigation } from './state';
 
@@ -21,7 +22,7 @@ describe('frozen browser annotation draft', () => {
     it('keeps one image-space document and element facts through edit/undo, then commits one comment-free item', () => {
         let state = drafts.startBrowserAnnotationDraft(createBrowserContextState(), { ...view, source, capture,
             pageUrl: 'https://shop.example/checkout?cart=private', pageTitle: 'Checkout', nowMs: 1 });
-        state = drafts.addBrowserAnnotationElement(state, { viewId: view.viewId, markId: 'pay', color: 'blue', element: {
+        state = addBrowserAnnotationElement(state, { viewId: view.viewId, markId: 'pay', color: 'blue', element: {
             rect: { x: 40, y: 60, width: 200, height: 80 }, label: 'Pay', role: 'button', selectorPath: '#pay',
             componentName: 'PayButton', sourceLocation: { file: 'src/Pay.tsx', line: 8 },
         } });

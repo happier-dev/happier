@@ -1,4 +1,4 @@
-import { isLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@happier-dev/protocol/server/urls/loopbackHostname';
+import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 
 /**
  * The platform a local-service preview / browser surface is presented on.
@@ -10,15 +10,6 @@ import { isLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@happier-
  * (`resolveBrowserSurfacePlatform`, which excludes a leaked `web` override).
  */
 export type LocalServicePreviewPlatform = "web" | "desktop" | "ios" | "android";
-
-export type LocalServicePreviewLoadUrlResult =
-    | Readonly<{ ok: true; url: string }>
-    | Readonly<{ ok: false; reasonCode: "invalid_url" | "native_loopback_not_allowed" | "unsupported_scheme" }>;
-
-export type ResolveLocalServicePreviewLoadUrlInput = Readonly<{
-    platform: LocalServicePreviewPlatform;
-    url: string;
-}>;
 
 function parsePreviewUrl(rawUrl: string): URL | null {
     try {
@@ -43,32 +34,6 @@ export function resolveLocalServicePreviewExternalUrl(rawUrl: string, previewUrl
     if (!requested || isLoopbackHostname(requested.hostname) || isLocalServicePreviewAddress(rawUrl, addressLabel)) return null;
     const preview = previewUrl ? parsePreviewUrl(previewUrl) : null;
     return requested.origin === preview?.origin ? null : rawUrl;
-}
-
-function isNativePlatform(platform: LocalServicePreviewPlatform): boolean {
-    return platform === "ios" || platform === "android";
-}
-
-export function resolveLocalServicePreviewLoadUrl(
-    input: ResolveLocalServicePreviewLoadUrlInput,
-): LocalServicePreviewLoadUrlResult {
-    const parsed = parsePreviewUrl(input.url);
-    if (!parsed) {
-        return { ok: false, reasonCode: "invalid_url" };
-    }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        return { ok: false, reasonCode: "unsupported_scheme" };
-    }
-    if (
-        isNativePlatform(input.platform)
-        && (
-            isLoopbackHostname(parsed.hostname)
-            || normalizeHostnameForLoopbackCheck(parsed.hostname) === "0.0.0.0"
-        )
-    ) {
-        return { ok: false, reasonCode: "native_loopback_not_allowed" };
-    }
-    return { ok: true, url: parsed.toString() };
 }
 
 /**

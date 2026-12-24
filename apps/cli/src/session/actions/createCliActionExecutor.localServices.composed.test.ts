@@ -19,7 +19,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerDaemonLocalServicePreviewSnapshotHandler } from '@/rpc/handlers/daemonLocalServicePreviewSnapshot';
 import { createLocalServicePreviewRegistry, previewIdForInventoryEntry, registerLocalServicePreview } from '@/daemon/local/services/preview/registry';
 import { createLocalServicePreviewRoutes } from '@/daemon/local/services/preview/routes';
-import { DaemonLocalServicePreviewOpenOrCreateResponseV1Schema, DaemonLocalServicePreviewOpenOrCreateRequestV1Schema, DaemonLocalServicePreviewRevokeRequestV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
+import { DaemonLocalServicePreviewOpenOrCreateResponseV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
 import { DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewRevokeRequestV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -35,15 +35,12 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { registerAccountHomeHttp, registerMachineActionHomeHttp } from './widgetApproval.testkit';
 
-const { io, uiPreviewRpc, openOsBrowser } = vi.hoisted(() => ({ io: vi.fn(), uiPreviewRpc: vi.fn(), openOsBrowser: vi.fn() }));
+const { io, openOsBrowser } = vi.hoisted(() => ({ io: vi.fn(), openOsBrowser: vi.fn() }));
 // Opening the platform browser is an OS boundary; the headless/TTY owner stays real.
 vi.mock('open', () => ({ default: openOsBrowser }));
 // Socket.IO and HTTP are the only replaced boundaries; Action policy, credential
 // selection, targeted request framing and Machine content codecs remain real.
 vi.mock('socket.io-client', () => ({ io }));
-// The UI's Machine RPC port is the network boundary. Its response below is
-// produced by the real daemon handler/serializer, not a hand-written fixture.
-vi.mock('../../../../ui/sources/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: uiPreviewRpc }));
 
 function receivingMachineBoundary(response: unknown, actionId: ActionId = 'localServices.launcher.start', askFirst = false,
     surface: 'cli' | 'agent' | 'mcp' = 'cli', respond?: (payload: unknown) => Promise<unknown>) {
@@ -175,28 +172,7 @@ describe('credentialed CLI Local Services runtime dispatch', () => {
         });
         expect(await executor.execute(actionId, { machineId: 'machine-a', ...input }, context))
             .toMatchObject({ ok: false, errorCode });
-        uiPreviewRpc.mockResolvedValue(rawResponse);
-        const ui = await import('../../../../ui/sources/sync/domains/local/services/preview/machineRpc');
-        const readUiResult = async () => actionId === 'localServices.preview.openOrCreate'
-            ? await ui.openOrCreateLocalServicePreviewViaMachineRpc({
-                request: DaemonLocalServicePreviewOpenOrCreateRequestV1Schema.parse({ machineId: 'machine-a', ...input }) })
-            : await ui.revokeLocalServicePreviewViaMachineRpc({
-                request: DaemonLocalServicePreviewRevokeRequestV1Schema.parse({ machineId: 'machine-a', ...input }) });
-        const typedFailure = ActionExecuteFailureSchema.parse(rawResponse);
-        expect(await readUiResult()).toEqual({ ok: false, reason: `refused:${errorCode}`, reasonCode: errorCode,
-            failure: { ...typedFailure, error: errorCode } });
-        // Before this correction, the lifecycle handler threw an uncoded Error
-        // with this exact message. Keep the real RpcHandlerManager serializer as
-        // the producer of that legacy response, rather than constructing its DTO.
-        rpc.registerHandler('legacy.preview.refusal', async () => { throw new Error(typedFailure.error); });
-        const legacy = await rpc.handleRequest({ method: 'machine-a:legacy.preview.refusal', params: {} });
-        const failureCause = { phase: 'rpc.handler', errorClass: 'Error', errorCode: null, httpStatus: null };
-        expect(legacy).toEqual({ error: typedFailure.error, failureCause });
-        uiPreviewRpc.mockResolvedValue(legacy);
-        expect(await readUiResult()).toEqual({ ok: false, reason: `refused:${errorCode}`, reasonCode: 'action_failed',
-            failure: { ok: false, errorCode: 'action_failed', error: 'action_failed', failureCause } });
-        uiPreviewRpc.mockRejectedValue(new Error(typedFailure.error));
-        expect(await readUiResult()).toEqual({ ok: false, reason: `refused:${errorCode}` });
+        expect(ActionExecuteFailureSchema.parse(rawResponse)).toMatchObject({ ok: false });
         expect(registry.previewsById.get('registered-preview')?.resource).toEqual(registered.resource);
     });
 

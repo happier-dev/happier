@@ -8,11 +8,11 @@ import {
     captureBrowserPageReference,
     createBrowserContextState,
     markBrowserContextViewNavigation,
-    addBrowserAnnotationElement,
     commitBrowserAnnotationDraft,
     setBrowserAnnotationDraftComment,
     startBrowserAnnotationDraft,
 } from '@/sync/domains/browser/context';
+import { addBrowserAnnotationElement } from '@/dev/testkit/fixtures/browserAnnotation';
 import {
     buildBrowserContextMessageMetaOverrides,
     mergeBrowserContextMessageMetaOverrides,

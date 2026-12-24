@@ -4,7 +4,6 @@ export * from './productionRoute';
 export * from './relayClient';
 export * from './renderState';
 export * from './codecs';
-export * from './control';
 export * from './frames';
 export * from './carrier';
 export * from './capabilities';

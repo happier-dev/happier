@@ -11,9 +11,6 @@ export {
     snapshotFromLocalServiceLauncherState,
 } from './store';
 export {
-    useLocalServiceLauncher,
-} from './useLocalServiceLauncher';
-export {
     useLocalServiceLauncherState,
     useLocalServiceLauncherStateController,
 } from './useLocalServiceLauncherState';

@@ -207,13 +207,6 @@ export function selectLocalServicePublicPreviewRowsForBinding(
         : rows.filter((row) => row.previewId === binding.previewId);
 }
 
-export function selectLocalServicePublicPreviewExposure(
-    state: LocalServicePublicPreviewState,
-    exposureId: string,
-): LocalServicePublicExposureV1 | null {
-    return state.exposuresById.get(exposureId) ?? null;
-}
-
 export type LocalServicePublicExposureExpiry = Readonly<{
     /** Absolute wall-clock expiry, straight off the wire. */
     expiresAt: number;

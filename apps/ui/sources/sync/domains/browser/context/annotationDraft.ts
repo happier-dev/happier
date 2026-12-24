@@ -2,7 +2,7 @@ import { type BrowserScreenshotMediaReferenceV1 } from '@happier-dev/protocol/br
 import { stripBrowserDiagnosticUrlValues } from '@happier-dev/protocol/browser/diagnostics/egress/url';
 import type { BrowserDiagnosticFidelityV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 import type { BrowserSemanticAdapterKindV1 } from '@happier-dev/protocol/browser/adapters/kinds';
-import { applyImageMarksOperations, type ImageMarkColorV1, type ImageMarksDocumentV1, type ImageMarksOperationV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { applyImageMarksOperations, type ImageMarksDocumentV1, type ImageMarksOperationV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { BrowserContextAnnotationItemV2Schema } from '@happier-dev/protocol/browser/context/v1';
 import type { ImageAnnotationSource } from '@/components/ui/media/annotation/types';
 import type { BrowserAnnotationViewportCaptureResult } from './captureProvider';
@@ -62,18 +62,6 @@ export function applyBrowserAnnotationOperations(state: BrowserContextState, inp
     const draft = readFrozenBrowserAnnotationDraft(state, input.viewId);
     return draft ? updateBrowserAnnotationDocument(state, { viewId: input.viewId,
         document: applyImageMarksOperations(draft.document, input.operations) }) : state;
-}
-
-export function addBrowserAnnotationElement(state: BrowserContextState, input: Readonly<{
-    viewId: string; markId: string; element: BrowserAnnotationPickedElement; color: ImageMarkColorV1;
-}>): BrowserContextState {
-    const draft = readFrozenBrowserAnnotationDraft(state, input.viewId);
-    if (!draft) return state;
-    const { rect, label, role: _role, ...facts } = input.element;
-    const document = applyImageMarksOperations(draft.document, [{ kind: 'mark.add', mark: {
-        id: input.markId, kind: 'element', rect, label, color: input.color,
-    } }]);
-    return withDraft(state, { ...draft, document, elements: { ...draft.elements, [input.markId]: facts } });
 }
 
 /** The open canvas owns the mark; picker source facts join the same draft without another mark. */

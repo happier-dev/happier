@@ -1,6 +1,6 @@
-import { BrowserContextAttachmentV1Schema, BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
+import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import type { BrowserScreenshotDesignStylesV1 } from '@happier-dev/protocol/browser/context/v1';
-import type { BrowserContextAttachmentV1, BrowserContextItemV1, BrowserContextKindV1, BrowserContextLifecycleStateV1, BrowserScreenshotMediaReferenceV1, BrowserTargetDisplayV1, BrowserViewTargetKindV1 } from '@happier-dev/protocol';
+import type { BrowserContextItemV1, BrowserContextKindV1, BrowserContextLifecycleStateV1, BrowserScreenshotMediaReferenceV1, BrowserTargetDisplayV1, BrowserViewTargetKindV1 } from '@happier-dev/protocol';
 
 import {
     redactSidecarContextUrl,
@@ -128,26 +128,5 @@ export function buildSidecarContextUnavailableItem(input: SidecarUnavailableCont
         disabledReason: input.disabledReason,
         summary: '',
         truncated: false,
-    });
-}
-
-export function buildSidecarContextAttachment(input: Readonly<{
-    attachmentId: string;
-    contextId: string;
-    sourceViewId: string;
-    capturedNavigationGeneration: number;
-    currentNavigationGeneration: number;
-}>): BrowserContextAttachmentV1 {
-    const isStale = input.currentNavigationGeneration !== input.capturedNavigationGeneration;
-
-    return BrowserContextAttachmentV1Schema.parse({
-        v: 1,
-        attachmentId: input.attachmentId,
-        contextId: input.contextId,
-        sourceViewId: input.sourceViewId,
-        capturedNavigationGeneration: input.capturedNavigationGeneration,
-        currentNavigationGeneration: input.currentNavigationGeneration,
-        state: isStale ? 'navigationStale' : 'available',
-        requiresReconfirmBeforeSend: isStale,
     });
 }

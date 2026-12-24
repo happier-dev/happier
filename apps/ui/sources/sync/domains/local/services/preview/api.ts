@@ -1,39 +1,9 @@
 import {
     LocalServicePreviewSnapshotRowV1Schema,
-    type DaemonLocalServicePreviewOpenOrCreateRequestV1,
-    type DaemonLocalServicePreviewOpenOrCreateResponseV1,
-    type DaemonLocalServicePreviewRevokeRequestV1,
-    type DaemonLocalServicePreviewRevokeResponseV1,
 } from '@happier-dev/protocol/local/services/preview/v1';
 
 import type { LocalServiceRpcFailureMetadata } from '../rpcFailure';
 import type { LocalServicePreviewSnapshot, LocalServicePreviewSnapshotRow } from './store';
-
-export type LocalServicePreviewLifecycleFailureReason =
-    | 'unavailable'
-    | 'request_failed'
-    | 'invalid_response'
-    | `refused:${string}`;
-
-export type LocalServicePreviewOpenOrCreateClientInput = Readonly<{
-    request: DaemonLocalServicePreviewOpenOrCreateRequestV1;
-    serverId?: string | null;
-    signal?: AbortSignal;
-}>;
-
-export type LocalServicePreviewRevokeClientInput = Readonly<{
-    request: DaemonLocalServicePreviewRevokeRequestV1;
-    serverId?: string | null;
-    signal?: AbortSignal;
-}>;
-
-export type LocalServicePreviewOpenOrCreateClientResult =
-    | Readonly<{ ok: true; response: DaemonLocalServicePreviewOpenOrCreateResponseV1 }>
-    | LocalServiceRpcFailureMetadata & Readonly<{ ok: false; reason: LocalServicePreviewLifecycleFailureReason }>;
-
-export type LocalServicePreviewRevokeClientResult =
-    | Readonly<{ ok: true; response: DaemonLocalServicePreviewRevokeResponseV1 }>
-    | LocalServiceRpcFailureMetadata & Readonly<{ ok: false; reason: LocalServicePreviewLifecycleFailureReason }>;
 
 export type LocalServicePreviewSnapshotClientInput = Readonly<{
     machineId: string;
