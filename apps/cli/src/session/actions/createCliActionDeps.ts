@@ -1113,7 +1113,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   let spawnActionDeps: Promise<ReturnType<typeof createCliSpawnActionDeps>> | undefined;
   const loadSpawnActionDeps = () => spawnActionDeps ??= import('@/session/creation/cliActionDeps')
     .then(({ createCliSpawnActionDeps }) => createCliSpawnActionDeps(params, { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList: inventoryDeps.spawnConnectedServicesList, prepareSessionInitialAutomations,
-      readMachineAgentProjection: (target, context) => machineInventoryDeps.machinePluginProjectionRead({ ...target, selection: 'agents' }, context),
+      readMachineAgentProjection: machineInventoryDeps.readMachineAgentProjection,
     }));
   const artifactsDeps = createCliArtifactsActionDeps(params, { artifactCallerContext, callMachineAction, homeAccountId, roleSettingsCustody,
     createRoleSettingsCustody, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore,

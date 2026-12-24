@@ -1,3 +1,4 @@
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import axios from 'axios';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { Socket } from 'socket.io';
@@ -28,6 +29,9 @@ import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/insta
 import { writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { reloadConfiguration } from '@/configuration';
 import { logger } from '@/ui/logger';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { unwrapActionResultForRpc } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 
@@ -59,6 +63,8 @@ type Scenario = Readonly<{
   approvalRequired?: boolean;
   mintRefusal?: Readonly<{ status: number; data: unknown }>;
   rpcReply?: unknown;
+  /** What the target Machine answers when asked which Agents it has. */
+  agentsReply?: unknown;
   rpcReadError?: Error;
 }>;
 
@@ -76,6 +82,12 @@ function rootEnvironmentBinding(actionId: string, machineId: string,
         source: { id: 'source', revision: 1 }, contentArtifactId: 'candidate-content' } } : {}),
     ...(read ? { deploymentReadAdmission: read } : {}),
   };
+}
+
+function storedDocument(id: string, kind: string, content: unknown) {
+  return { id, ownerAccountId: 'requester', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent({ kind, title: kind }),
+    body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
 }
 
 async function runSessionDomainAdd(scenario: Scenario = {}) {
@@ -217,8 +229,9 @@ async function runSessionDomainAdd(scenario: Scenario = {}) {
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     if (new URL(String(args[0])).pathname === `/v1/machines/${controllerMachineId}`) {
       if (scenario.rpcReadError) throw scenario.rpcReadError;
-      return { status: 200, data: { machine: { id: controllerMachineId, kind: 'persistent',
+      return { status: 200, data: { machine: { id: controllerMachineId, kind: 'persistent', managedMachineRef: null, active: true,
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId: 'controller-installation',
+        revokedAt: null, replacedByMachineId: null,
         installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64'),
         access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage',
           resourceMode: 'plain', accessState: 'ready' } } } };
@@ -236,6 +249,15 @@ async function runSessionDomainAdd(scenario: Scenario = {}) {
           targetLinks: environment.targetLinks.map((item) => item.targetLink),
         },
       };
+    if (new URL(String(args[0])).pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(args[0]), []) };
+    if (new URL(String(args[0])).pathname === `/v1/artifacts/${environment.environment.contentArtifactId}`) return { status: 200,
+      data: storedDocument(environment.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environment.content) };
+    if (new URL(String(args[0])).pathname === `/v1/artifacts/${environment.targetLinks[0]!.targetLink.contentArtifactId}`) return { status: 200,
+      data: storedDocument(environment.targetLinks[0]!.targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, environment.targetLinks[0]!.content) };
+    // Maintenance opens the saved Domain it is about to replace.
+    if (new URL(String(args[0])).pathname === `/v1/artifacts/${domain.contentArtifactId}`) return { status: 200,
+      data: storedDocument(domain.contentArtifactId, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1,
+        { hostname: 'app.example.test', target: { service: 'web', containerPort: 8080 } }) };
     // No approval or operation Artifact has been retained for this invocation.
     if (maintenance && /^\/v1\/artifacts\/[0-9a-f-]{36}$/u.test(new URL(String(args[0])).pathname))
       return { status: 404, data: { error: 'Artifact not found' } };
@@ -312,6 +334,18 @@ async function runSessionDomainAdd(scenario: Scenario = {}) {
         packet: SocketRpcRequestPayload,
         acknowledge: (result: unknown) => void,
       ) => {
+        // The asking Session's own runner reports what its Agent runs with; that read is not a targeted start.
+        if (packet.method === `${h.sessionId}:${SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1}`) {
+          acknowledge({ ok: true, result: { sessionId: h.sessionId, turnId: 'domain-turn', selection: { status: 'unavailable' } } });
+          return;
+        }
+        // Admission asks the target Machine for its Agents before it asks that Machine to start one.
+        if (packet.method === `${controllerMachineId}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
+          acknowledge(scenario.agentsReply ?? { ok: true, result: { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {},
+            agentsById: { agent: { id: 'agent', title: 'Agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' },
+              capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } } });
+          return;
+        }
         published.push(packet);
         acknowledge(scenario.rpcReply ?? {
           ok: false,
@@ -391,6 +425,15 @@ it.each(['custodian_only', 'machine_unavailable'] as const)('retains the targete
   expect(JSON.stringify(run.outcome)).not.toContain('private inaccessible Machine description');
 }, 120_000);
 
+it('returns the target Machine\'s own refusal when it will not say which Agents it has', async () => {
+  const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'custodian_only', httpStatus: 403 };
+  const run = await runSessionDomainAdd({ actionId: 'session.spawn_new', input: spawnRpcInput,
+    agentsReply: { ok: false, errorCode: 'RPC_FORBIDDEN', error: 'private inaccessible Machine description', failureCause } });
+  expect(run.published).toEqual([]);
+  expect(run.outcome, run.diagnostic).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN', failureCause });
+  expect(JSON.stringify(run.outcome)).not.toContain('private inaccessible Machine description');
+}, 120_000);
+
 it('retains returned targeted Session Action refusal through a successful transport ACK', async () => {
   const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error' as const,
     errorCode: 'custodian_only', httpStatus: 403 };
@@ -439,6 +482,8 @@ it('delivers a Session-origin domain root to the Environment controller through 
     v: 1,
     token: minted.token,
     binding: minted.binding,
+    // Saved Settings and secrets of the asking person reach only the controller's installation.
+    requesterAccountContext: { kind: 'installation_sealed_v1', installationId: 'controller-installation', ciphertext: expect.any(String) },
   });
   expect(
     computeExternalActionRequestEnvelopeDigestV1(delivered.body.envelope),

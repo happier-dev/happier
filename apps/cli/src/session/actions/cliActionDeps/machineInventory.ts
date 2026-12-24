@@ -7,6 +7,9 @@ import { buildMachineAgentsDetectRequest, buildMachineAgentInventoryDescriptors,
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { isRpcError } from '@happier-dev/protocol/rpcErrors';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { AGENT_SIGN_IN_PREPARE_RPC_METHOD } from '@happier-dev/protocol/daemon/agentSignIn';
 import { ConnectedAccountAttemptResponseSchema, CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { DaemonTerminalEnsureResponseSchema, DaemonTerminalListResponseV1Schema, DaemonTerminalCloseResponseSchema } from '@happier-dev/protocol/daemon/terminal';
@@ -35,7 +38,10 @@ export function createCliMachineInventoryActionDeps(
     includeLatestVersion?: boolean;
   }>,
 ): Pick<ActionExecutorDeps, 'machineAgentSignInStart' | 'machineAgentSignInStatus' | 'machineAgentSignInCancel' | 'machineAgentSignInRestart' | 'workflowEventsList'> & {
-  machinePluginProjectionRead(args: Parameters<NonNullable<ActionExecutorDeps['machinePluginProjectionRead']>>[0] & { selection?: 'agents' },
+  machinePluginProjectionRead(args: Parameters<NonNullable<ActionExecutorDeps['machinePluginProjectionRead']>>[0],
+    context: ActionExecutorContext): ReturnType<NonNullable<ActionExecutorDeps['machinePluginProjectionRead']>>;
+  /** Session admission reads the receiving Machine's Agents; that Machine's own refusal reaches the caller. */
+  readMachineAgentProjection(target: Readonly<{ machineId: string; serverId?: string }>,
     context: ActionExecutorContext): ReturnType<NonNullable<ActionExecutorDeps['machinePluginProjectionRead']>>;
   machinesAgentsList(args: Parameters<MachinesAgentsList>[0], context: ActionExecutorContext,
     catalog?: AcpCatalogSnapshotV1, providerIsolation?: MachineInventoryProviderIsolationObserver): ReturnType<MachinesAgentsList>;
@@ -79,6 +85,16 @@ export function createCliMachineInventoryActionDeps(
       } catch {
         signal?.throwIfAborted();
         return null;
+      }
+    },
+    readMachineAgentProjection: async (target, context) => {
+      try {
+        return await readProjection({ ...target, selection: 'agents' }, { context, signal: context.signal });
+      } catch (error) {
+        context.signal?.throwIfAborted();
+        if (!isRpcError(error)) throw error;
+        const failure = normalizeActionExecutorThrownError(error);
+        throw createActionExecuteFailureError({ ok: false, ...failure, error: failure.errorCode, effectAttempted: false });
       }
     },
     machinesAgentsList: async (args, context, catalog, providerIsolation) => {
