@@ -5871,8 +5871,34 @@ describe('runHostSessionRuntime', () => {
     await expect(prepareNativeGoal(new AbortController().signal)).resolves.toBeUndefined();
   });
 
+  it('gives the Session\u2019s own Account a turn without a known cause until a goal is active or was set here', async () => {
+    const harness = createHarness();
+    delete harness.deps.createPermissionModeQueueStateFn;
+    Object.assign(harness.session, { ownAccountId: 'owner', createdHere: true });
+    harness.runtime.setGoal = vi.fn(async () => ({ status: 'applied' }));
+    let whose!: (turnId: string) => Promise<unknown>;
+    harness.runtime.setSelfStartedTurnLimit = (_limit: unknown, _typed: unknown, withoutCause: typeof whose) => { whose = withoutCause; };
+    harness.deps.runSessionLoopLifecycleFn = async () => {
+      const controls: SessionRuntimeControls = harness.session.setSessionRuntimeControls.mock.calls[0][0];
+      const owners = { person: { requester: { accountId: 'owner' } } };
+      expect(await whose('leftover')).toMatchObject(owners);
+      const goal = (status: 'active' | 'complete') => harness.session.updateMetadata((metadata: Metadata) => ({ ...metadata, sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1,
+        items: [{ id: 'goal', kind: 'goal', origin: 'vendor', status, title: 'Finish the review', updatedAt: 1 }] } }));
+      // A goal from before this process: nobody knows here who set it.
+      await goal('active');
+      expect(await whose('works-on-the-goal')).toBeNull();
+      await goal('complete');
+      expect(await whose('leftover-again')).toMatchObject(owners);
+      await controls.setGoal!('Finish the review');
+      expect(await whose('after-the-press')).toBeNull();
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    expect(harness.runtime.setGoal).toHaveBeenCalledWith('Finish the review');
+  });
+
   it('applies a resumed initial goal after runtime open and before prompt admission', async () => {
     const harness = createHarness();
+    delete harness.deps.createPermissionModeQueueStateFn;
     const order: string[] = [];
     const setGoal = vi.fn(async () => {
       order.push('goal:applied');

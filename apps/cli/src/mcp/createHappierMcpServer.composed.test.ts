@@ -647,7 +647,7 @@ describe('createHappierMcpServer real host admission', () => {
       },
     };
     const agent = mode === 'terminal' ? terminal : stream;
-    const turnRequester = createTurnRequester({ sessionId, ownAccountId: 'account-1', createdHere: true, readLastTypedSender: async () => null, getServerIdentityId: () => serverId });
+    const turnRequester = createTurnRequester({ sessionId, ownAccountId: 'account-1', createdHere: true, readLastTypedSender: async () => null, didOthersWrite: async () => false, getServerIdentityId: () => serverId });
     native.setSelfStartedTurnLimit!(turnRequester.limit, turnId => ({ ...turnRequester.typedInTerminal(turnId),
       agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }));
     const ask = (name: string, person: 'owner' | 'guest', seq: number) => {

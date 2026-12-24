@@ -56,7 +56,7 @@ import {
 } from './nativeSessionInput.js';
 import { projectNativeSkillCatalog } from './nativeSkillCatalog.js';
 import { projectNativeVendorPluginCatalog } from './nativeVendorPluginCatalog.js';
-import type { NativeSessionOperations, PluginRuntimePromptDeliveryOutcome, SelfStartedTurnLimit, TurnTypedInTerminal } from './nativeSessionOperationTypes.js';
+import type { NativeSessionOperations, PluginRuntimePromptDeliveryOutcome, SelfStartedTurnLimit, TurnTypedInTerminal, TurnWithoutCause } from './nativeSessionOperationTypes.js';
 import type { RuntimeExactProviderInputOutcome } from './providerInputOutcome.js';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
 import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentOwner, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeSteerCandidate, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
@@ -368,19 +368,37 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     let continuationTurnAuthority: NativeTurnAuthority | null = null;
     let limitSelfStartedTurn: SelfStartedTurnLimit | null = null;
     let typedInTerminal: TurnTypedInTerminal | undefined;
-    let selfStartedTurn: Readonly<{ turnId: string; limit: ReturnType<SelfStartedTurnLimit>; typed?: true }> | null = null;
+    let turnWithoutCause: TurnWithoutCause | undefined;
+    let selfStartedTurn: Readonly<{ turnId: string; limit: ReturnType<SelfStartedTurnLimit>; own?: true }> | null = null;
     /** The daemon holds one admission. This one is of a turn that began by itself, or of a message that waited for its end. */
     let laterAdmission: Readonly<{ turnId: string; abort: AbortController }> | null = null;
-    /** A turn typed in the terminal takes the Session's own Git name, and a message that waited for its end brings its name again. */
+    /** A turn typed in the terminal, or without a known cause, takes the Session's own Git name, and a message that waited for its end brings its name again. */
     const admitLater = (admitted: NativeAgentNewTurnAdmissionWitness | undefined): void => {
         laterAdmission?.abort.abort();
         if (!authorizeNewTurn || !admitted || disposeStarted) return;
         laterAdmission = { turnId: admitted.turnId, abort: new AbortController() };
         const { signal } = laterAdmission.abort;
-        void authorizeNewTurn(admitted, Object.freeze({ signal, ...(selfStartedTurn?.typed ? {} : { keepsGitName: true as const }) })).catch((error: unknown) => {
+        void authorizeNewTurn(admitted, Object.freeze({ signal, ...(selfStartedTurn?.own ? {} : { keepsGitName: true as const }) })).catch((error: unknown) => {
             if (!signal.aborted) host.logger.warn('[NativeAgentSession] A turn without a new message was not admitted',
                 { code: readActionErrorCodeV1(error) ?? 'action_failed' });
         });
+    };
+    /** Only a turn that no message, Voice conversation or known work started. */
+    const isUnclaimedTurn = (turnId: string): boolean => turnId === invariant.read().activeTurnId
+        && selfStartedTurn?.turnId !== turnId && activeTurnAuthority?.admitted.turnId !== turnId
+        && rollbackTurns.some(turn => turn.turnId === turnId && turn.localId === undefined);
+    const claimOwnTurn = (turnId: string, { person, ...startsWith }: ReturnType<TurnTypedInTerminal>): void => {
+        selfStartedTurn = { turnId, limit: { person }, own: true };
+        continuationTurnAuthority = { admitted: Object.freeze({
+            inputId: `own-turn:${turnId}`,
+            sourceInputId: null,
+            turnId,
+            userMessageSeq: null,
+            userMessageSeqs: Object.freeze([]),
+            ...(person ? { actionRequestAttributionV1: person } : {}),
+            ...startsWith,
+        }) };
+        admitLater(continuationTurnAuthority.admitted);
     };
     let nativeRealtimeInput: Readonly<{
         admission: NonNullable<NativeAgentNewTurnAdmissionWitness['nativeRealtimeAdmission']>;
@@ -916,24 +934,14 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     ...(limit.person ? { actionRequestAttributionV1: limit.person } : {}),
                 }), admittedAuthorityInputId: authorityInputId };
                 admitLater(continuationTurnAuthority?.admitted);
+            } else if (turnWithoutCause && isUnclaimedTurn(event.turnId)) {
+                void turnWithoutCause(event.turnId).then(own => {
+                    if (own && isUnclaimedTurn(event.turnId)) claimOwnTurn(event.turnId, own);
+                });
             }
         }
-        if (event.kind === 'turn-progress' && event.typedInTerminal && typedInTerminal && event.turnId === invariant.read().activeTurnId
-            // Only a turn that no message, Voice conversation or known work started.
-            && selfStartedTurn?.turnId !== event.turnId && activeTurnAuthority?.admitted.turnId !== event.turnId
-            && rollbackTurns.some(turn => turn.turnId === event.turnId && turn.localId === undefined)) {
-            const { person, ...startsWith } = typedInTerminal(event.turnId);
-            selfStartedTurn = { turnId: event.turnId, limit: { person }, typed: true };
-            continuationTurnAuthority = { admitted: Object.freeze({
-                inputId: `terminal:${event.turnId}`,
-                sourceInputId: null,
-                turnId: event.turnId,
-                userMessageSeq: null,
-                userMessageSeqs: Object.freeze([]),
-                ...(person ? { actionRequestAttributionV1: person } : {}),
-                ...startsWith,
-            }) };
-            admitLater(continuationTurnAuthority.admitted);
+        if (event.kind === 'turn-progress' && event.typedInTerminal && typedInTerminal && isUnclaimedTurn(event.turnId)) {
+            claimOwnTurn(event.turnId, typedInTerminal(event.turnId));
         }
         if (event.kind === 'provider-session-id') {
             lastProviderSessionEvent = event;
@@ -2366,9 +2374,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         setOnPromptDeliveryOutcome(handler) {
             deliveryOutcomeHandler = handler;
         },
-        setSelfStartedTurnLimit(limit, readTypedInTerminal) {
+        setSelfStartedTurnLimit(limit, readTypedInTerminal, readTurnWithoutCause) {
             limitSelfStartedTurn = limit;
             typedInTerminal = readTypedInTerminal;
+            turnWithoutCause = readTurnWithoutCause;
         },
         async updateSessionRuntimeConfig(update) {
             const reportOutcome = (

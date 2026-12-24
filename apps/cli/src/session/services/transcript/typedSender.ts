@@ -1,6 +1,6 @@
 import { deriveSessionInputActionRequestAttributionV1, isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { FILE_REVIEW_NOTE_KIND } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
-import { readSessionInputAuthority, readSessionMessageProvenance, SESSION_MESSAGE_PROVENANCE_META_KEY,
+import { readSessionInputAuthority, readSessionMessageProvenance, readSessionPermissionSourceAuthorityV1, SESSION_MESSAGE_PROVENANCE_META_KEY,
   SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -64,6 +64,14 @@ export function readRelayedSender({ actionRequestAttributionV1: attribution }: S
   return isFromAnotherPersonV1(attribution, ownAccountId) ? attribution : undefined;
 }
 
+/**
+ * Whether somebody other than the Session's own Account is behind a message. Also true for a Channel's sender, whom nobody
+ * can name: their work has the limit the owner chose for that Channel.
+ */
+export function isWrittenByAnother(input: StoredInput, ownAccountId: string | null): boolean {
+  return readRelayedSender(input, ownAccountId) !== undefined || readSessionPermissionSourceAuthorityV1(input.meta, 'stored') !== null;
+}
+
 /** A typed message, or the continuation of a stopped turn: whose turn it starts is already settled. */
 export function keepsItsSender(input: StoredInput, ownAccountId: string | null): boolean {
   return isContinuationLocalId(input.localId) || readTypedSender(input, ownAccountId) !== null;
@@ -71,7 +79,7 @@ export function keepsItsSender(input: StoredInput, ownAccountId: string | null):
 
 type StoredMessagesParams = SessionStoredContentCryptoContext & Readonly<{
   token: string; sessionId: string; ownAccountId: string | null; signal?: AbortSignal;
-  /** Asked only for a message another person sent. Null for a Home without an identity. */
+  /** Asked only for a message another person sent or caused. Null for a Home without an identity. */
   readServerIdentityId: () => string | null | Promise<string | null>;
 }>;
 
@@ -83,12 +91,14 @@ async function* readStoredInputs(params: StoredMessagesParams): AsyncGenerator<S
     const page = await fetchEncryptedTranscriptMessagesPage({ token, sessionId, scope: 'main', role: 'user', limit: STORED_PAGE_SIZE,
       ...(beforeSeq === undefined ? {} : { beforeSeq }), ...(signal ? { signal } : {}) });
     for (const row of page.messages.map(message => SessionMessageV1Schema.parse(message)).sort((left, right) => right.seq - left.seq)) {
-      // Home lists rows from before roles were stored beside the user's.
-      if (row.sidechainId || row.messageRole !== 'user') continue;
+      // Home lists rows without a role beside the user's. Another person's receipt makes such a row their message.
+      const sentByAnother = isSentByAnotherPerson(row.inputAdmissionReceipt, ownAccountId);
+      if (row.sidechainId || row.messageRole !== 'user' && !sentByAnother) continue;
       let meta: unknown;
       try { meta = readRecordProperty(openSessionMessageContent({ ...params, content: row.content }), 'meta'); }
       catch { meta = undefined; }
-      const serverId = isSentByAnotherPerson(row.inputAdmissionReceipt, ownAccountId) ? await params.readServerIdentityId() : null;
+      const caused = SessionInputAdmissionReceiptV1Schema.safeParse(row.inputAdmissionReceipt).data?.followSetByAnotherPerson;
+      const serverId = sentByAnother || caused ? await params.readServerIdentityId() : null;
       const persona = serverId ? { serverId, sessionId } : null;
       yield { localId: row.localId, meta, inputAdmissionReceipt: row.inputAdmissionReceipt,
         actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: row.localId ?? null, persona,
@@ -118,4 +128,11 @@ export async function readLastStoredOtherSender(params: StoredMessagesParams): P
     if (other) return other;
   }
   return undefined;
+}
+
+
+/** Whether anybody but the Session's own Account ever wrote in the Session. */
+export async function readWhetherOthersWrote(params: StoredMessagesParams): Promise<boolean> {
+  for await (const input of readStoredInputs(params)) if (isWrittenByAnother(input, params.ownAccountId)) return true;
+  return false;
 }

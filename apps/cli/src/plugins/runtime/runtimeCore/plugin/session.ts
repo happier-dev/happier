@@ -79,6 +79,7 @@ import type {
     PluginRuntimePromptDeliveryOutcome,
     SelfStartedTurnLimit,
     TurnTypedInTerminal,
+    TurnWithoutCause,
 } from './sessionRuntimeHooks';
 import {
     buildPluginHostSessionRuntimeOptions,
@@ -207,6 +208,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     let beforeToolExecutionHandler: ((toolName: string) => Promise<void>) | null = null;
     let selfStartedTurnLimit: SelfStartedTurnLimit | null = null;
     let turnTypedInTerminal: TurnTypedInTerminal | undefined;
+    let turnWithoutCause: TurnWithoutCause | undefined;
     // Both native catalogs follow the existing runtime replacement lifetime.
     // Keep their sources stable for host publishers and fence retired callbacks.
     const bindCatalog = <Snapshot,>(readSource: () => Readonly<{
@@ -288,7 +290,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     const bindProviderInputHandlersToCurrentRuntime = (): void => {
         const bindingEpoch = runtimeBindingEpoch;
         currentOperations.setBeforeToolExecution?.(beforeToolExecutionHandler);
-        currentOperations.setSelfStartedTurnLimit?.(selfStartedTurnLimit, turnTypedInTerminal);
+        currentOperations.setSelfStartedTurnLimit?.(selfStartedTurnLimit, turnTypedInTerminal, turnWithoutCause);
         currentOperations.setOnRollbackBoundary?.(rollbackBoundaryHandler
             ? (input) => {
                 if (runtimeClosed || bindingEpoch !== runtimeBindingEpoch) return;
@@ -477,9 +479,10 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
             promptDeliveryOutcomeHandler = handler;
             bindProviderInputHandlersToCurrentRuntime();
         },
-        setSelfStartedTurnLimit(limit: SelfStartedTurnLimit | null, typedInTerminal?: TurnTypedInTerminal) {
+        setSelfStartedTurnLimit(limit: SelfStartedTurnLimit | null, typedInTerminal?: TurnTypedInTerminal, withoutCause?: TurnWithoutCause) {
             selfStartedTurnLimit = limit;
             turnTypedInTerminal = typedInTerminal;
+            turnWithoutCause = withoutCause;
             bindProviderInputHandlersToCurrentRuntime();
         },
         setOnRollbackBoundary(handler: ((input: RuntimeRollbackBoundaryObservation) => void) | null) {

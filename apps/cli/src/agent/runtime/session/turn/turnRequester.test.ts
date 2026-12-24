@@ -13,11 +13,12 @@ const askedBy = (accountId: string, requestRef: string): ActionRequestAttributio
   requester: { serverId: 'srv_turn_requester', accountId }, persona: { serverId: 'srv_turn_requester', sessionId: 'session-1' }, origin: null });
 
 /** The real intake and queue of a Session of `owner`; only its connection to the Home is replaced. */
-function openSession(readLastTypedSender: () => Promise<StoredSender | null> = async () => null, createdHere = false) {
+function openSession(readLastTypedSender: () => Promise<StoredSender | null> = async () => null, createdHere = false,
+  didOthersWrite: () => Promise<boolean> = async () => false) {
   let receive: ((message: UserMessage) => unknown) | undefined;
   const stored = vi.fn(readLastTypedSender);
   const session = createMutableApiSessionClientFixture({ sessionId: 'session-1', metadata: createTestMetadata({}),
-    overrides: { onUserMessage: handler => { receive = handler; }, readLastTypedSender: stored, createdHere, ownAccountId: 'owner', getServerIdentityId: () => 'home' } });
+    overrides: { onUserMessage: handler => { receive = handler; }, readLastTypedSender: stored, didOthersWrite, createdHere, ownAccountId: 'owner', getServerIdentityId: () => 'home' } });
   const state = createPermissionModeQueueState({ session, agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: 'default' });
   const send = (localId: string, message: Partial<UserMessage>) => receive!({ role: 'user', localId, content: { type: 'text', text: localId }, ...message } as UserMessage);
   return { stored,
@@ -32,6 +33,8 @@ function openSession(readLastTypedSender: () => Promise<StoredSender | null> = a
     },
     goesOnFor: state.turnRequester.limit,
     typedInTerminal: state.turnRequester.typedInTerminal,
+    withoutCause: state.turnRequester.withoutCause,
+    goalSet: state.turnRequester.goalSet,
     resolve: state.turnRequester.resolve,
     async turnOf(prompt: PermissionModeQueuedPrompt): Promise<string> {
       return (await state.turnRequester.resolve(prompt))?.requester?.accountId ?? 'the Session\u2019s own Account';
@@ -116,6 +119,51 @@ it('counts text typed in the terminal as typed by the Session\u2019s own Account
   expect(session.typedInTerminal('typed-turn')).toEqual({ person: { requestRef: 'typed-turn', requester: { serverId: 'home', accountId: 'owner' },
     persona: { serverId: 'home', sessionId: 'session-1' }, origin: null } });
   expect(await session.turnOf(wake)).toMatch(/own Account/u);
+});
+
+it('gives a turn without a known cause to the Session\u2019s own Account only where nobody else ever wrote', async () => {
+  let stored: () => Promise<boolean> = async () => { throw new Error('offline'); };
+  const read = vi.fn(() => stored());
+  const session = openSession(undefined, false, read);
+  expect(await session.withoutCause('unanswered')).toBeNull();
+  stored = async () => false;
+  expect(await session.withoutCause('own')).toMatchObject({ person: { requestRef: 'own', requester: { accountId: 'owner' } } });
+  expect(await session.withoutCause('own-again')).not.toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+  session.typed('owner', 'owner-message');
+  expect(await session.withoutCause('own-after-a-message')).not.toBeNull();
+  session.typed('guest', 'guest-message');
+  session.typed('owner', 'owner-after-the-guest');
+  expect(await session.withoutCause('anybodys')).toBeNull();
+  expect(await openSession(undefined, false, async () => true).withoutCause('anybodys')).toBeNull();
+});
+
+it.each(['guest', 'visitor', 'Channel\u2019s sender'])('leaves a turn without a known cause to nobody once a %s wrote in a Session this process created', async who => {
+  const read = vi.fn(async () => false);
+  const session = openSession(undefined, true, read);
+  expect(await session.withoutCause('before')).not.toBeNull();
+  if (who === 'guest') session.typed('guest', 'their-message');
+  // A Channel names no person, only the limit its owner chose for whoever writes there.
+  else if (who !== 'visitor') session.send('their-message', { inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+    meta: withSessionInputAuthorityV1({}, settleSessionInputRequestV1({ currentSessionPermissionCeiling: 'default',
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' }, request: { v: 1, producer: 'pluginSession',
+        caller: { kind: 'plugin', pluginId: 'example.channels', contributionLocalId: 'inbound' },
+        sourceAuthority: { mediatorPluginId: 'example.channels', sourceRef: 'channel', sourceRevisionOrEpoch: '1', remoteApprovalMaxScope: 'off' },
+        permission: { requestedPermissionCeiling: 'read-only' } } })) as never });
+  // Home's receipt names the Account an Embed's visitor sends through.
+  else session.send('their-message', { actionRequestAttributionV1: { ...askedBy('owner', 'their-message'), requester: null, fromAnotherPerson: true }, meta: {},
+    inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner', sentByEmbedVisitor: true } });
+  expect(await session.withoutCause('at-once')).toBeNull();
+  session.typed('owner', 'owner-afterwards');
+  expect(await session.withoutCause('later')).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('leaves a turn without a known cause to nobody once a goal was set, which anybody with access may do without a message', async () => {
+  const session = openSession(undefined, true);
+  expect(await session.withoutCause('before')).not.toBeNull();
+  session.goalSet();
+  expect(await session.withoutCause('after')).toBeNull();
 });
 
 it('asks the stored messages once after a restart, and holds the input while the Home can\u2019t answer', async () => {

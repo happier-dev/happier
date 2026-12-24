@@ -982,6 +982,15 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       if (admission?.turnId === message.turnId) readTurnTranscriptState(message.turnId).actionRequestAttributionV1 = admission.actionRequestAttributionV1;
     }
     if (tookOverTurn) takenOverHomeId ??= params.session.getServerIdentityId();
+    const state = activeRuntimeTranscriptTurnId ? runtimeTranscriptStateByTurnId.get(activeRuntimeTranscriptTurnId) : undefined;
+    if (state && !state.hasAcceptedInput && !state.actionRequestAttributionV1) {
+      const admission = hookRuntimeForCallbacks.readActiveTurnAdmissionWitness?.();
+      // Whose turn it is without a known cause is only decided after it began.
+      if (admission?.turnId === activeRuntimeTranscriptTurnId) {
+        delete state.requesterLost;
+        state.actionRequestAttributionV1 = admission.actionRequestAttributionV1;
+      }
+    }
     if (message.kind === 'input-accepted') {
       const event = message;
       const state = readTurnTranscriptState(event.delivery.turnId);

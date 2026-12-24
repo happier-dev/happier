@@ -254,6 +254,7 @@ export function createMutableApiSessionClientFixture<TMetadata extends Record<st
         createdHere: false,
         // Offline Session boundary: this Home stores no messages.
         readLastTypedSender: async () => null,
+        didOthersWrite: async () => false,
         hasOwnerMetadataAuthority: () => true,
         canWriteOwnerMetadata: () => true,
         async updateMetadataAsCurrentPublisher(updater: (current: TMetadata | null) => TMetadata | null) {

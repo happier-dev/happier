@@ -4,9 +4,9 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { UserMessage } from '@/api/types';
 import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import { isContinuationLocalId } from '@/daemon/connectedServices/continuation/continuationLocalId';
-import { keepsItsSender, readRelayedSender, readTypedSender, type TypedSender } from '@/session/services/transcript/typedSender';
+import { isWrittenByAnother, keepsItsSender, readRelayedSender, readTypedSender, type TypedSender } from '@/session/services/transcript/typedSender';
 
-type RequesterSession = Pick<ApiSessionClient, 'sessionId' | 'ownAccountId' | 'createdHere' | 'readLastTypedSender'>
+type RequesterSession = Pick<ApiSessionClient, 'sessionId' | 'ownAccountId' | 'createdHere' | 'readLastTypedSender' | 'didOthersWrite'>
   & Partial<Pick<ApiSessionClient, 'getServerIdentityId'>>;
 
 /**
@@ -32,6 +32,13 @@ export type TurnRequester = Readonly<{
    * named, which also is the Session's own Account.
    */
   typedInTerminal: (turnId: string) => Readonly<{ person?: ActionRequestAttributionV1 }>;
+  /**
+   * A turn the Agent began without saying why is the Session's own Account's where nobody else ever wrote. Null where
+   * another person did, or while the Home can't answer. Asks the stored messages at most once.
+   */
+  withoutCause: (turnId: string) => Promise<Readonly<{ person?: ActionRequestAttributionV1 }> | null>;
+  /** Anybody with access can set a goal without a message, and who did isn't known here. It counts as somebody else's. */
+  goalSet: () => void;
 }>;
 
 /** An Embed's visitor has no Account to name, but is known to be another person. */
@@ -46,6 +53,14 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
   let lastTyped: TypedSender | null | undefined = whenOpened();
   /** The last other person whose Agent sent something since somebody typed; undefined until that is known. */
   let relayed: ActionRequestAttributionV1 | null | undefined = whenOpened();
+  /** Whether another person ever wrote here; undefined until that is known. */
+  let othersWrote: boolean | undefined = session.createdHere ? false : undefined;
+  const ownAccount = (turnId: string): Readonly<{ person?: ActionRequestAttributionV1 }> => {
+    const { sessionId, ownAccountId: accountId } = session;
+    const serverId = session.getServerIdentityId?.();
+    return serverId && accountId
+      ? { person: { requestRef: turnId, requester: { serverId, accountId }, persona: { serverId, sessionId }, origin: null } } : {};
+  };
   const limit: TurnRequester['limit'] = (startedBy) => {
     if (namesPerson(startedBy)) return { person: startedBy };
     return lastTyped === undefined ? null : { person: lastTyped?.person ?? startedBy };
@@ -55,9 +70,10 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
     bindSession: (next) => {
       const same = next.sessionId === session.sessionId;
       session = next;
-      if (!same) [lastTyped, relayed] = [whenOpened(), whenOpened()];
+      if (!same) [lastTyped, relayed, othersWrote] = [whenOpened(), whenOpened(), session.createdHere ? false : undefined];
     },
     observe: (message) => {
+      if (isWrittenByAnother(message, session.ownAccountId)) othersWrote = true;
       const sender = readTypedSender(message, session.ownAccountId);
       if (sender) [lastTyped, relayed] = [sender, null];
       else if (lastTyped === undefined && isContinuationLocalId(message.localId)) {
@@ -94,10 +110,17 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
     },
     typedInTerminal: (turnId) => {
       [lastTyped, relayed] = [{ person: null }, null];
-      const { sessionId, ownAccountId: accountId } = session;
-      const serverId = session.getServerIdentityId?.();
-      return serverId && accountId
-        ? { person: { requestRef: turnId, requester: { serverId, accountId }, persona: { serverId, sessionId }, origin: null } } : {};
+      return ownAccount(turnId);
     },
+    withoutCause: async (turnId) => {
+      if (othersWrote === undefined) {
+        const asked = session.sessionId;
+        const stored = await session.didOthersWrite().catch(() => undefined);
+        // Another person may have written meanwhile.
+        if (asked === session.sessionId) othersWrote ??= stored;
+      }
+      return othersWrote === false ? ownAccount(turnId) : null;
+    },
+    goalSet: () => { othersWrote = true; },
   };
 }

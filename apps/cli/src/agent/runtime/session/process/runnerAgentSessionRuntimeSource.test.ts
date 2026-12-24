@@ -1029,7 +1029,7 @@ describe('runner Agent session runtime source', () => {
         } as never);
         const { operations, nativeRuntime } = created;
         if (!nativeRuntime?.setSelfStartedTurnLimit) throw new Error('The native Session cannot limit turns it starts itself');
-        const requester = createTurnRequester({ sessionId: 'session-1', ownAccountId: 'owner', createdHere: true, readLastTypedSender: async () => null });
+        const requester = createTurnRequester({ sessionId: 'session-1', ownAccountId: 'owner', createdHere: true, readLastTypedSender: async () => null, didOthersWrite: async () => false });
         nativeRuntime.setSelfStartedTurnLimit(requester.limit);
         const events: string[] = [];
         const unsubscribe = operations.subscribeRuntimeEvents(event => { events.push(`${event.kind}:${'turnId' in event ? event.turnId : ''}`); });

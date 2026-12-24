@@ -35,7 +35,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { deriveSessionGitIdentityKeyV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { createSessionRpcAuthorization } from './client/sessionRpcAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readLastStoredOtherSender, readLastStoredTypedSender, readRelayedSender, readTypedSender } from '@/session/services/transcript/typedSender';
+import { readLastStoredOtherSender, readLastStoredTypedSender, readRelayedSender, readTypedSender, readWhetherOthersWrote } from '@/session/services/transcript/typedSender';
 import { readActiveForegroundAgentRequests, readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
 import type { SessionPersonalFollowCommit, SessionProviderInputConsumer } from './sessionClientPort';
@@ -3789,7 +3789,12 @@ export class ApiSessionClient extends EventEmitter {
         return await this.runSessionRequest(async () => await readLastStoredTypedSender(this.storedSenderQuery(signal)));
     }
 
-    private async readLastOtherSender(signal: AbortSignal) {
+    /** Whether anybody but the Session's own Account ever wrote in this Session, from its stored messages. */
+    async didOthersWrite(signal?: AbortSignal) {
+        return await this.runSessionRequest(async () => await readWhetherOthersWrote(this.storedSenderQuery(signal)));
+    }
+
+    private async readLastOtherSender(signal?: AbortSignal) {
         return await this.runSessionRequest(async () => await readLastStoredOtherSender(this.storedSenderQuery(signal)));
     }
 

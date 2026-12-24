@@ -99,7 +99,11 @@ it.each(['throughout', 'only when the row is written', 'only before the turn fai
 it.each([
   'the Agent started itself for the owner\u2019s work',
   'the owner typed in the terminal',
-] as const)('names the owner on the row that closes a turn %s after a guest typed', async begins => {
+  'the Agent started without saying why',
+  'taken over from a crashed process',
+] as const)('names the owner on the row that closes a turn %s', async begins => {
+  // Without a known cause it is the owner's only where nobody else ever wrote.
+  const alone = begins === 'the Agent started without saying why' || begins === 'taken over from a crashed process';
   const base = createLifecycleParams({ policyAgentId: 'codex' });
   Object.assign(base.session, { requiresDurableTurnCompletionMarker: true, getServerIdentityId: () => 'srv_turn_requester' });
   let listener: (event: AgentSessionRuntimeEvent) => void = () => {};
@@ -122,14 +126,15 @@ it.each([
     cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
   });
   const turnRequester = createTurnRequester({ sessionId: 'session-1', ownAccountId: 'owner', createdHere: true, readLastTypedSender: async () => null,
-    getServerIdentityId: () => 'srv_turn_requester' });
-  native.setSelfStartedTurnLimit!(turnRequester.limit, turnRequester.typedInTerminal);
+    didOthersWrite: async () => false, getServerIdentityId: () => 'srv_turn_requester' });
+  native.setSelfStartedTurnLimit!(turnRequester.limit, turnRequester.typedInTerminal, turnRequester.withoutCause);
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`;
   const runtime = { ...base.runtime, sendTurnPrompt: native.sendTurnPrompt, subscribeRuntimeEvents: native.subscribeRuntimeEvents,
     readActiveTurnAdmissionWitness: native.readActiveTurnAdmissionWitness } as unknown as SessionLoopLifecycleParams['runtime'] & SessionLoopLifecycleParams['hookRuntime'];
   await runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials: { ...base.opts.credentials!, token } }, runtime, hookRuntime: runtime, deps: { ...base.deps,
     runPermissionModePromptLoopFn: vi.fn(async ({ runtime: turns }) => {
       for (const [turnId, person] of [['owner-turn', owner], ['guest-turn', guest]] as const) {
+        if (alone && person === guest) continue;
         const accountId = person.requester!.accountId;
         turnRequester.observe({ role: 'user', localId: turnId, content: { type: 'text', text: turnId }, meta: {}, actionRequestAttributionV1: person,
           inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: person === owner ? 'owner' : 'sharedEditor' } });
@@ -140,7 +145,15 @@ it.each([
         }
         emit({ kind: 'turn-complete', turnId });
       }
-      if (begins !== 'the owner typed in the terminal') emit({ kind: 'turn-start', turnId: 'own-turn', startedBy: 'provider', causedByTurnId: 'owner-turn', continuationId: 'task' });
+      if (alone) {
+        if (begins === 'taken over from a crashed process') {
+          vi.stubEnv('HAPPIER_SESSION_HOLDER_ADOPTED_TURN_V1', 'own-turn');
+          createSessionHolderAdoptedTurnReader()();
+        }
+        emit({ kind: 'turn-start', turnId: 'own-turn', startedBy: 'provider' });
+        await vi.waitFor(() => expect(native.readActiveTurnAdmissionWitness?.()?.actionRequestAttributionV1).toMatchObject({ requester: { accountId: 'owner' } }));
+        emit({ kind: 'message-delta', turnId: 'own-turn', channel: 'assistant', text: 'It goes on.' });
+      } else if (begins !== 'the owner typed in the terminal') emit({ kind: 'turn-start', turnId: 'own-turn', startedBy: 'provider', causedByTurnId: 'owner-turn', continuationId: 'task' });
       else {
         emit({ kind: 'turn-start', turnId: 'own-turn', startedBy: 'provider' });
         emit({ kind: 'turn-progress', turnId: 'own-turn', typedInTerminal: true });

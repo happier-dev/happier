@@ -214,7 +214,7 @@ it.each((['kimi', 'antigravity'] as const).flatMap(agent => [
       cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
     });
     const unsubscribe = native.subscribeRuntimeEvents(event => { events.push(event as AgentSessionRuntimeEvent); });
-    const turnRequester = createTurnRequester({ sessionId: 'public', ownAccountId: 'owner', createdHere: true, readLastTypedSender: async () => null });
+    const turnRequester = createTurnRequester({ sessionId: 'public', ownAccountId: 'owner', createdHere: true, readLastTypedSender: async () => null, didOthersWrite: async () => false });
     native.setSelfStartedTurnLimit!(turnRequester.limit);
     const ask = async (turnId: string, accountId: 'owner' | 'guest', seq: number) => {
       const actionRequestAttributionV1 = { requestRef: turnId, requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId: 'public' }, origin: null };

@@ -451,7 +451,7 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
     return { status: 'admitted' };
   });
   fixture.cleanups.push(async () => { lifetime.abort(); await native.resetOrDisposeRuntime(); });
-  const turnRequester = createTurnRequester({ sessionId, ownAccountId: accountId, createdHere: true, readLastTypedSender: async () => null,
+  const turnRequester = createTurnRequester({ sessionId, ownAccountId: accountId, createdHere: true, readLastTypedSender: async () => null, didOthersWrite: async () => false,
     getServerIdentityId: () => home.serverId });
   native.setSelfStartedTurnLimit!(turnRequester.limit, turnId => ({ ...turnRequester.typedInTerminal(turnId),
     causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },

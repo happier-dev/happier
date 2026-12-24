@@ -7,6 +7,7 @@ export type {
     PluginRuntimePromptDeliveryOutcome,
     SelfStartedTurnLimit,
     TurnTypedInTerminal,
+    TurnWithoutCause,
     PluginRuntimeClearTerminalComposer,
     PluginRuntimeInterruptPendingInputAndRun,
     PluginRuntimeInFlightConfigApplyOutcome,

@@ -191,6 +191,9 @@ in a guest's own Session that is the guest, not the computer's owner. The runtim
 that this text started (`typedInTerminal` on `turn-progress`), and the host only believes it of a turn that no
 message or known background work began. Today only Claude reports it. Whoever can use the Agent's shell can also
 type into that terminal, for example with `tmux send-keys`, and already works there as the same computer user.
+A turn the Agent begins without a cause the host knows, or one taken over from a crashed process, is the Session's own
+Account's where nobody else ever wrote in the Session (`withoutCause`, one read of the stored messages). Where another
+person did, it stays nobody's: its Actions are refused and ask for a message.
 "Continue where you left off" after a limit stays with the person the stopped turn worked for
 (`sendSessionContinuationMessage.ts`).
 

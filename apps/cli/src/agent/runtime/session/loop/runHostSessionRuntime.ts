@@ -331,6 +331,7 @@ import { measureSessionFollowUtf8Bytes, resolveSessionFollowContextUtf8Allowance
 import { createLiveWorkPrompt } from '@/agent/prompting/coding/liveWorkPrompt';
 import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { readCurrentSessionGoalItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 
 type TransformSessionInputBeforeCommit = NonNullable<
   ApiSessionClientOptions['transformSessionInputBeforeCommit']
@@ -3728,14 +3729,22 @@ async function runHostedSessionRuntime(
       'An admitted host Session runtime must provide the canonical provider delivery outcome port',
     );
   }
-  hookRuntime.setSelfStartedTurnLimit?.(permissionModeState.turnRequester.limit, turnId => {
+  const { turnRequester } = permissionModeState;
+  const startOwnTurn = (whose: ReturnType<typeof turnRequester.typedInTerminal>) => {
     const { sessionId } = currentLifecycleSession;
     const starterDepth = currentLifecycleSession.getWorkDepth?.();
     const permissionMode = permissionModeState.getCurrentPermissionMode() ?? initialPermissionMode;
-    return { ...permissionModeState.turnRequester.typedInTerminal(turnId),
+    return { ...whose,
       // As a message from the App: what this turn sends on has at most the Session's current mode.
       causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: parseAgentPermissionIntentV1Alias(permissionMode) ?? 'default' },
       ...(starterDepth === undefined ? {} : { agentStartCaller: { kind: 'session' as const, sessionId, starterDepth, turnDepth: 0 } }) };
+  };
+  hookRuntime.setSelfStartedTurnLimit?.(turnRequester.limit, turnId => startOwnTurn(turnRequester.typedInTerminal(turnId)), async turnId => {
+    // The Agent goes on with a goal by itself, and who set the goal isn't known here.
+    const workState = readSessionWorkStateV1FromMetadata(currentLifecycleSession.getMetadataSnapshot());
+    if (readCurrentSessionGoalItemV1(workState?.items ?? [])) return null;
+    const whose = await turnRequester.withoutCause(turnId);
+    return whose && startOwnTurn(whose);
   });
   connectedServiceApplicationSettledHandler =
     typeof hookRuntime.connectedServiceApplicationSettled === 'function'
@@ -4232,6 +4241,7 @@ async function runHostedSessionRuntime(
           : {}),
         ...('tokenBudget' in initialGoal ? { tokenBudget: initialGoal.tokenBudget } : {}),
       };
+      turnRequester.goalSet();
       const result = await nativeRuntime.setGoal(
         initialGoal.objective,
         Object.keys(goalOptions).length > 0 ? goalOptions : undefined,
@@ -4507,7 +4517,10 @@ async function runHostedSessionRuntime(
         ? { manageSessionHooks: nativeRuntime.manageSessionHooks.bind(nativeRuntime) } : {}),
       ...(typeof nativeRuntime.refreshGoal === 'function' ? { refreshGoal: nativeRuntime.refreshGoal.bind(nativeRuntime) } : {}),
       ...(nativeRuntime.observeCloudTranscript ? { observeCloudTranscript: nativeRuntime.observeCloudTranscript } : {}),
-      ...(typeof nativeRuntime.setGoal === 'function' ? { setGoal: nativeRuntime.setGoal.bind(nativeRuntime) } : {}),
+      ...(typeof nativeRuntime.setGoal === 'function' ? { setGoal: async (...goal: Parameters<NonNullable<typeof nativeRuntime.setGoal>>) => {
+        turnRequester.goalSet();
+        return await nativeRuntime.setGoal!(...goal);
+      } } : {}),
       ...(typeof nativeRuntime.clearGoal === 'function' ? { clearGoal: nativeRuntime.clearGoal.bind(nativeRuntime) } : {}),
       ...(typeof nativeRuntime.listVendorPlugins === 'function' ? { listVendorPlugins: nativeRuntime.listVendorPlugins.bind(nativeRuntime) } : {}),
       ...(typeof nativeRuntime.listSkills === 'function' ? { listSkills: nativeRuntime.listSkills.bind(nativeRuntime) } : {}),
