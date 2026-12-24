@@ -1692,7 +1692,9 @@ async function runSdkStreamUntilEof() {
     }
 
     if (scenario === 'echo-user-text') {
-      emitSdk(createAssistantMessage([{ type: 'text', text: fakeClaudeEchoResponseText(promptText) }]));
+      // An Agent that says what it was started with, for tests that this never reaches a transcript.
+      const said = /say environment (\w+)/u.exec(promptText);
+      emitSdk(createAssistantMessage([{ type: 'text', text: said ? `said ${process.env[said[1]]}` : fakeClaudeEchoResponseText(promptText) }]));
       emitSdk(createResultSuccess());
       continue;
     }
