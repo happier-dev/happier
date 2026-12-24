@@ -460,7 +460,7 @@ describe('Channels core manifest', () => {
       'plugins.channels.surface.saved': 'Saved to your Account. The selected machine will reconcile this policy when it is available.',
       'plugins.channels.surface.deleteRecoveryRequired': 'Delete again to finish cleanup',
       'plugins.channels.surface.providerFallback': 'Integration provider',
-      'plugins.channels.surface.transportCheckpointedPull': 'Checkpointed pull',
+      'plugins.channels.surface.transportCheckpointedPull': 'Happier checks for new ones',
       'plugins.channels.surface.selectedMachineSummary': 'Runs on your selected machine',
       'plugins.channels.surface.currentPolicy': 'Current connection policy',
       'plugins.channels.surface.technicalDetails': 'Technical details',

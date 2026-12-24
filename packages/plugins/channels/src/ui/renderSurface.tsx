@@ -1134,12 +1134,12 @@ function useAccountLocalDeliveryResolution(input: Readonly<{
 
 function transportLabel(transport: ConnectionTransport, t: Translate): string {
   if (transport === 'checkpointedPull') {
-    return t('plugins.channels.surface.transportCheckpointedPull', 'Checkpointed pull');
+    return t('plugins.channels.surface.transportCheckpointedPull', 'Happier checks for new ones');
   }
   if (transport === 'socket') {
-    return t('plugins.channels.surface.transportSocket', 'Live socket');
+    return t('plugins.channels.surface.transportSocket', 'Live connection');
   }
-  return t('plugins.channels.surface.transportDurablePush', 'Durable push');
+  return t('plugins.channels.surface.transportDurablePush', 'The app sends them to Happier');
 }
 
 function transportOutcomeLabel(transport: ConnectionTransport, t: Translate): string {
@@ -1267,26 +1267,26 @@ function parseResourceErrorMessage(
   }
   if (subject === 'binding') {
     if (reason === 'contentType') {
-      return t('plugins.channels.surface.bindingsResourceContentTypeInvalid', 'The binding Resource did not return JSON.');
+      return t('plugins.channels.surface.bindingsResourceContentTypeInvalid', 'Happier couldn’t read your linked conversations.');
     }
     if (reason === 'invalidJson') {
-      return t('plugins.channels.surface.bindingsResourceInvalidJson', 'The binding Resource could not be read.');
+      return t('plugins.channels.surface.bindingsResourceInvalidJson', 'Happier couldn’t read your linked conversations.');
     }
     if (reason === 'shape') {
-      return t('plugins.channels.surface.bindingsResourceShapeInvalid', 'The binding Resource has an unexpected shape.');
+      return t('plugins.channels.surface.bindingsResourceShapeInvalid', 'Happier couldn’t read your linked conversations.');
     }
-    return t('plugins.channels.surface.bindingsResourceBindingInvalid', 'The binding Resource contains an invalid binding.');
+    return t('plugins.channels.surface.bindingsResourceBindingInvalid', 'Happier couldn’t read your linked conversations.');
   }
   if (reason === 'contentType') {
-    return t('plugins.channels.surface.resourceContentTypeInvalid', 'The connection Resource did not return JSON.');
+    return t('plugins.channels.surface.resourceContentTypeInvalid', 'Happier couldn’t read your connections.');
   }
   if (reason === 'invalidJson') {
-    return t('plugins.channels.surface.resourceInvalidJson', 'The connection Resource could not be read.');
+    return t('plugins.channels.surface.resourceInvalidJson', 'Happier couldn’t read your connections.');
   }
   if (reason === 'shape') {
-    return t('plugins.channels.surface.resourceShapeInvalid', 'The connection Resource has an unexpected shape.');
+    return t('plugins.channels.surface.resourceShapeInvalid', 'Happier couldn’t read your connections.');
   }
-  return t('plugins.channels.surface.resourceConnectionInvalid', 'The connection Resource contains an invalid connection.');
+  return t('plugins.channels.surface.resourceConnectionInvalid', 'Happier couldn’t read your connections.');
 }
 
 
@@ -1838,14 +1838,14 @@ function ResourceFreshnessNotice(props: Readonly<{
   const refreshing = props.resource.pending === 'refresh';
   const reason = refreshing
     ? bindingSubject
-      ? props.t('plugins.channels.surface.bindingsRefreshing', 'Refreshing binding details')
+      ? props.t('plugins.channels.surface.bindingsRefreshing', 'Reloading conversations')
       : props.t('plugins.channels.surface.refreshing', 'Refreshing connection details')
     : stale
       ? bindingSubject
-        ? props.t('plugins.channels.surface.bindingsStaleTitle', 'Showing last known binding details')
+        ? props.t('plugins.channels.surface.bindingsStaleTitle', 'Showing the conversations as last known')
         : props.t('plugins.channels.surface.staleTitle', 'Showing last known connection details')
       : bindingSubject
-        ? props.t('plugins.channels.surface.bindingsLiveUpdatesEndedTitle', 'Live binding updates are unavailable')
+        ? props.t('plugins.channels.surface.bindingsLiveUpdatesEndedTitle', 'The conversations don’t update by themselves right now')
         : props.t('plugins.channels.surface.liveUpdatesEndedTitle', 'Live updates are unavailable');
   return <FreshnessLine
     testID={`${testIDPrefix}-${refreshing ? 'refreshing' : stale ? 'stale' : 'live-updates-ended'}`}
@@ -1900,16 +1900,16 @@ function BindingEnablementFailureNotice(props: Readonly<{
       tone="danger"
       title={props.t(
         'plugins.channels.surface.bindingEnableFailedTitle',
-        'Could not update binding enablement',
+        'Couldn’t turn this conversation on or off',
       )}
       description={quotaIncompatible
         ? props.t(
           'plugins.channels.surface.bindingEnableQuotaIncompatibleDescription',
-          'This binding could not be enabled because the Account collection quota is incompatible. Ask an administrator to make the Account collection quota compatible, then refresh and try again.',
+          'This Home’s storage limit for your Account is too small for this. Ask its administrator to raise it, then try again.',
         )
         : props.t(
           'plugins.channels.surface.bindingEnableFailedDescription',
-          'Refresh binding details before trying again.',
+          'Reload the conversations, then try again.',
         )}
     />
   );
@@ -2960,11 +2960,11 @@ function ConversationDetail(props: Readonly<{
   const approvalSummary = bindingApprovalSummary(binding, t);
   const unknownEnablementDescription = t(
     'plugins.channels.surface.bindingSaveUnknownDescription',
-    'The change may already be saved. Refresh binding details before changing it again.',
+    'It may have worked. Reload and look before you try again.',
   );
   const unknownDeleteDescription = t(
     'plugins.channels.surface.bindingDeleteUnknownDescription',
-    'The deletion request may already be saved. Refresh binding details before deciding what to do next.',
+    'It may have worked. Reload and look before you try again.',
   );
   const editing = props.editContent !== undefined;
   const isRouter = binding.target.kind === 'threadRouter';
@@ -3142,7 +3142,7 @@ function ConversationDetail(props: Readonly<{
             testID={`channels-binding-edit-${binding.bindingId}`}
             variant="plain"
             title={t('plugins.channels.page.edit', 'Edit')}
-            accessibilityLabel={t('plugins.channels.surface.bindingEdit', 'Edit binding')}
+            accessibilityLabel={t('plugins.channels.surface.bindingEdit', 'Edit conversation')}
             focusTarget={editFocusTarget}
             disabled={mutationLocked}
             onPress={() => props.onEdit?.(binding, editFocusTarget)}
@@ -3220,7 +3220,7 @@ function ConversationDetail(props: Readonly<{
         <Banner
           testID={`channels-binding-outcome-unknown-${binding.bindingId}`}
           tone="warning"
-          title={t('plugins.channels.surface.bindingSaveUnknownTitle', 'Could not confirm the binding change')}
+          title={t('plugins.channels.surface.bindingSaveUnknownTitle', 'Happier couldn’t confirm the change')}
           description={unknownEnablementDescription}
           action={(
             <Action.Refresh
@@ -3235,7 +3235,7 @@ function ConversationDetail(props: Readonly<{
         <Banner
           testID={`channels-binding-delete-outcome-unknown-${binding.bindingId}`}
           tone="warning"
-          title={t('plugins.channels.surface.bindingDeleteUnknownTitle', 'Could not confirm binding deletion')}
+          title={t('plugins.channels.surface.bindingDeleteUnknownTitle', 'Happier couldn’t confirm the removal')}
           description={unknownDeleteDescription}
           action={(
             <Action.Refresh
@@ -3260,7 +3260,7 @@ function ConversationDetail(props: Readonly<{
           title={t('plugins.channels.page.unlinkFailedTitle', 'Could not unlink this conversation')}
           description={t(
             'plugins.channels.surface.bindingDeleteFailedDescription',
-            'Refresh binding details before trying again.',
+            'Reload the conversations, then try again.',
           )}
           action={(
             <Action.Refresh
@@ -3808,7 +3808,7 @@ function bindingSaveLayoutRefusalDescription(refusal: BindingSaveLayoutRefusal, 
   return refusal === 'quotaIncompatible'
     ? t(
       'plugins.channels.surface.bindingEditQuotaIncompatibleDescription',
-      'The Account collection quota is incompatible. Ask an administrator to make the Account collection quota compatible, then reload this binding and try again.',
+      'This Home’s storage limit for your Account is too small for this. Ask its administrator to raise it, then try again.',
     )
     : t(
       'plugins.channels.surface.bindingEditLayoutTimeoutDescription',
@@ -3924,7 +3924,7 @@ function BindingEditConfirmationSummary(props: Readonly<{
   return (
     <Stack gap="medium">
       <Metadata
-        title={t('plugins.channels.surface.bindingEditSummary', 'Binding change summary')}
+        title={t('plugins.channels.surface.bindingEditSummary', 'Your changes')}
         entries={[
           { label: t('plugins.channels.surface.bindingCreateConversation', 'Conversation'), value: draft.endpointLabel },
           { label: t('plugins.channels.surface.bindingCreateAllowedSender', 'Allowed senders'), value: draft.allowedPrincipalIds.join(', ') },
@@ -3975,7 +3975,7 @@ function BindingEditConfirmationSummary(props: Readonly<{
             label: t('plugins.channels.surface.bindingCreateSenderFeedback', 'When a message isn’t passed on'),
             value: bindingCreateSenderFeedbackLabel(draft.senderFeedback, t),
           },
-          { label: t('plugins.channels.surface.bindingEditEnabled', 'Enable this binding'), value: bindingEnabledLabel(draft.enabled, t) },
+          { label: t('plugins.channels.surface.bindingEditEnabled', 'Turn this conversation on'), value: bindingEnabledLabel(draft.enabled, t) },
         ]}
       />
       <Metadata
@@ -4211,11 +4211,11 @@ function BindingSessionTargetPolicyRows(props: Readonly<{
               options={[
                 {
                   value: 'all',
-                  label: props.t('plugins.channels.surface.bindingCreateApprovalsAudienceAll', 'All admitted principals'),
+                  label: props.t('plugins.channels.surface.bindingCreateApprovalsAudienceAll', 'Everyone who can write here'),
                 },
                 {
                   value: 'selected',
-                  label: props.t('plugins.channels.surface.bindingCreateApprovalsAudienceSelected', 'Selected admitted principals'),
+                  label: props.t('plugins.channels.surface.bindingCreateApprovalsAudienceSelected', 'Selected people'),
                 },
               ]}
               value={props.target.policy.approvals.principalIds === undefined ? 'all' : 'selected'}
@@ -4871,11 +4871,11 @@ function bindingApprovalAudienceLabel(target: BindingEditorTarget, t: Translate)
     return t('plugins.channels.surface.bindingCreateApprovalsOff', 'Off');
   }
   if (target.policy.approvals.principalIds === undefined) {
-    return t('plugins.channels.surface.bindingCreateApprovalsAudienceAll', 'All admitted principals');
+    return t('plugins.channels.surface.bindingCreateApprovalsAudienceAll', 'Everyone who can write here');
   }
   return t(
     'plugins.channels.surface.bindingCreateApprovalsAudienceSelectedSummary',
-    'Selected admitted principals: {principals}',
+    'Selected people: {principals}',
     { principals: target.policy.approvals.principalIds.join(', ') },
   );
 }
@@ -5507,7 +5507,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
         ? props.t('plugins.channels.surface.bindingCreatePairingCompletedEnabled', 'Conversation paired and enabled.')
         : props.t(
           'plugins.channels.surface.bindingCreatePairingCompletedPaused',
-          'Conversation paired. The binding is saved paused until you review and enable it.',
+          'Conversation paired. It stays paused until you review it and turn it on.',
         )}
     />
   ) : (
@@ -5530,7 +5530,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
       description={feedback === 'targetResultDeliveryUnavailable'
         ? props.t(
           'plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription',
-          'Choose "Do not reply" to save this binding. The Workflow still runs; only the reply back to the conversation is unavailable.',
+          'Choose “Do not reply” to save. The Workflow still runs, but it can’t answer in the conversation.',
         )
         : feedback === 'targetNotVerified'
         ? props.t('plugins.channels.surface.bindingCreateTargetNotVerifiedDescription', 'Choose a current target before trying again.')
@@ -6631,10 +6631,10 @@ function BindingCreateJourney(props: Readonly<{
         <Banner
           testID="channels-binding-create-outcome-unknown"
           tone="warning"
-          title={props.t('plugins.channels.surface.bindingCreateUnknownTitle', 'Could not confirm binding creation')}
+          title={props.t('plugins.channels.surface.bindingCreateUnknownTitle', 'Happier couldn’t confirm that the conversation is linked')}
           description={props.t(
             'plugins.channels.surface.bindingCreateUnknownDescription',
-            'The binding may already exist. Refresh its authoritative list before deciding what to do next.',
+            'It may have worked. Reload and look before you try again.',
           )}
           action={(
             <Action.Refresh
@@ -6650,7 +6650,7 @@ function BindingCreateJourney(props: Readonly<{
       const openCreated = props.onOpenCreated;
       return (
         <Stack gap="small">
-          <Status tone="secondary" label={props.t('plugins.channels.surface.bindingCreateCreated', 'Binding created')} />
+          <Status tone="secondary" label={props.t('plugins.channels.surface.bindingCreateCreated', 'Conversation linked.')} />
           {openCreated === undefined || createdBindingId === undefined ? null : (
             <Button
               testID="channels-binding-create-open-in-channels"
@@ -6674,11 +6674,11 @@ function BindingCreateJourney(props: Readonly<{
         props.t('plugins.channels.surface.bindingCreateUnavailableDescription', 'Check the bot in its settings, then try again.'),
       ],
       resolverStale: [
-        props.t('plugins.channels.surface.bindingCreateStaleTitle', 'The selected connection changed'),
+        props.t('plugins.channels.surface.bindingCreateStaleTitle', 'Something changed in the meantime'),
         props.t('plugins.channels.surface.bindingCreateStaleDescription', 'Refresh binding details and make a new selection.'),
       ],
       resolverNotReady: [
-        props.t('plugins.channels.surface.bindingCreateNotReadyTitle', 'Binding setup is not ready'),
+        props.t('plugins.channels.surface.bindingCreateNotReadyTitle', 'The provider isn’t ready yet'),
         props.t('plugins.channels.surface.bindingCreateNotReadyDescription', 'Wait for the provider to become ready, then search again.'),
       ],
       sessionUnavailable: [
@@ -6691,7 +6691,7 @@ function BindingCreateJourney(props: Readonly<{
       ],
       newSessionUnavailable: [
         props.t('plugins.channels.surface.bindingCreateNewSessionUnavailable', 'A new Session could not be configured'),
-        props.t('plugins.channels.surface.bindingCreateNewSessionUnavailableDescription', 'The binding will continue to use the selected existing Session.'),
+        props.t('plugins.channels.surface.bindingCreateNewSessionUnavailableDescription', 'The conversation keeps using the Session you chose.'),
       ],
       targetNotVerified: [
         props.t('plugins.channels.surface.bindingCreateTargetNotVerifiedTitle', 'The selected target is no longer available'),
@@ -6704,7 +6704,7 @@ function BindingCreateJourney(props: Readonly<{
         ),
         props.t(
           'plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription',
-          'Choose "Do not reply" to save this binding. The Workflow still runs; only the reply back to the conversation is unavailable.',
+          'Choose “Do not reply” to save. The Workflow still runs, but it can’t answer in the conversation.',
         ),
       ],
       createUnavailable: [
@@ -6792,7 +6792,7 @@ function BindingCreateJourney(props: Readonly<{
           tone="secondary"
           value={props.t(
             'plugins.channels.surface.bindingCreateNoConnection',
-            'Create an active conversation connection before adding a binding.',
+            'Connect an app first, then link a conversation.',
           )}
         />
       )}
@@ -6967,7 +6967,7 @@ function BindingCreateJourney(props: Readonly<{
                 <Stack grow>
                   <Form.TextField
                     testID="channels-binding-create-principal-query"
-                    label={props.t('plugins.channels.surface.bindingCreatePrincipalQuery', 'People search')}
+                    label={props.t('plugins.channels.surface.bindingCreatePrincipalQuery', 'Person')}
                     value={principalQuery}
                     onChange={setPrincipalQuery}
                     disabled={actionLocked}
@@ -7031,7 +7031,7 @@ function BindingCreateJourney(props: Readonly<{
                   title={props.t('plugins.channels.surface.bindingCreatePairingTitle', 'Pairing is required')}
                   description={props.t(
                     'plugins.channels.surface.bindingCreatePairingDescription',
-                    'This provider cannot resolve individual senders. Create a pairing challenge for the selected target instead.',
+                    'With this provider, people pair first. Then you can choose them here.',
                   )}
                 />
               ) : null}
@@ -7142,7 +7142,7 @@ function BindingCreateJourney(props: Readonly<{
             <Stack gap="small">
               <Heading
                 level={2}
-                value={props.t('plugins.channels.surface.bindingCreatePolicies', 'Policies')}
+                value={props.t('plugins.channels.surface.bindingCreatePolicies', 'How this conversation works')}
                 focusTarget={stageFocusTarget}
               />
               <BindingInputModeCapabilityNotice
@@ -7249,7 +7249,7 @@ function BindingCreateJourney(props: Readonly<{
                 onCancel={cancelJourney}
                 primary={(
                   <Button
-                    title={props.t('plugins.channels.surface.bindingCreateReview', 'Review binding')}
+                    title={props.t('plugins.channels.surface.bindingCreateReview', 'Review conversation')}
                     disabled={actionLocked || !createApprovalAudienceValid}
                     onPress={() => setStage('review')}
                   />
@@ -7302,7 +7302,7 @@ function BindingCreateJourney(props: Readonly<{
             <Stack gap="small">
               <Heading
                 level={2}
-                value={props.t('plugins.channels.surface.bindingCreateReview', 'Review binding')}
+                value={props.t('plugins.channels.surface.bindingCreateReview', 'Review conversation')}
                 focusTarget={stageFocusTarget}
               />
               {/*
@@ -7449,14 +7449,14 @@ function BindingCreateJourney(props: Readonly<{
               />
               <Stack gap="medium" testID="channels-binding-create-summary">
                 <Metadata
-                  title={props.t('plugins.channels.surface.bindingCreateSummary', 'Binding summary')}
+                  title={props.t('plugins.channels.surface.bindingCreateSummary', 'Summary')}
                   entries={[
                     {
                       label: props.t('plugins.channels.surface.provider', 'Provider'),
                       value: providerDisplayName,
                     },
                     ...(currentConnection === undefined ? [] : [{
-                      label: props.t('plugins.channels.surface.transport', 'Transport'),
+                      label: props.t('plugins.channels.surface.transport', 'How messages arrive'),
                       value: transportLabel(currentConnection.selectedTransport, props.t),
                     }]),
                     {
@@ -7486,7 +7486,7 @@ function BindingCreateJourney(props: Readonly<{
                   ]}
                 />
                 <Metadata
-                  title={props.t('plugins.channels.surface.bindingCreatePolicySummary', 'Binding policy')}
+                  title={props.t('plugins.channels.surface.bindingCreatePolicySummary', 'How this conversation works')}
                   entries={[
                     {
                       label: props.t('plugins.channels.surface.bindingCreateInputMode', 'Incoming messages'),
@@ -7553,10 +7553,10 @@ function BindingCreateJourney(props: Readonly<{
                           ),
                       },
                       {
-                        label: props.t('plugins.channels.surface.bindingCreateAutomationAuthority', 'Delegated authority'),
+                        label: props.t('plugins.channels.surface.bindingCreateAutomationAuthority', 'What the Workflow may do'),
                         value: props.t(
                           'plugins.channels.surface.bindingCreateAutomationAuthorityValue',
-                          'The Workflow runs unattended with the permissions, tools, and outward effects its own definition grants. This binding does not narrow them.',
+                          'It runs by itself with everything its own settings allow. Linking this conversation doesn’t limit it.',
                         ),
                       },
                     ]),
@@ -7765,7 +7765,7 @@ function BindingPolicyControls(props: Readonly<{
   t: Translate;
 }>): React.ReactElement {
   const { fields, onChange } = props;
-  const enabledLabel = props.t('plugins.channels.surface.bindingEditEnabled', 'Enable this binding');
+  const enabledLabel = props.t('plugins.channels.surface.bindingEditEnabled', 'Turn this conversation on');
   const allowBotsLabel = props.t('plugins.channels.surface.bindingCreateAllowBots', 'Allow bot senders');
   const linkPreviewLabel = props.t('plugins.channels.surface.bindingCreateLinkPreview', 'Link previews');
   const senderFeedbackLabel = props.t('plugins.channels.surface.bindingCreateSenderFeedback', 'When a message isn’t passed on');
@@ -8404,10 +8404,10 @@ function BindingEditJourney(props: Readonly<{
       return (
         <Banner
           tone="warning"
-          title={props.t('plugins.channels.surface.bindingEditUnknownTitle', 'Could not confirm the binding update')}
+          title={props.t('plugins.channels.surface.bindingEditUnknownTitle', 'Happier couldn’t confirm the change')}
           description={props.t(
             'plugins.channels.surface.bindingEditUnknownDescription',
-            'The update may already be saved. Reload the current binding summary and its exact detail before changing it again.',
+            'It may have worked. Reload and look before you try again.',
           )}
           action={<Action.Refresh title={props.t('plugins.channels.surface.reload', 'Reload')} onRefresh={requestReload} />}
         />
@@ -8415,13 +8415,13 @@ function BindingEditJourney(props: Readonly<{
     }
     if (feedback === undefined) return null;
     if (feedback === 'updated') {
-      return <Status tone="secondary" label={props.t('plugins.channels.surface.bindingUpdated', 'Binding updated')} focusTarget={feedbackFocusTarget} />;
+      return <Status tone="secondary" label={props.t('plugins.channels.surface.bindingUpdated', 'Conversation saved')} focusTarget={feedbackFocusTarget} />;
     }
     if (feedback === 'quotaIncompatible' || feedback === 'layoutUpdateTimedOut') {
       return (
         <Banner
           tone="danger"
-          title={props.t('plugins.channels.surface.bindingEditQuotaIncompatibleTitle', 'Could not save this binding')}
+          title={props.t('plugins.channels.surface.bindingEditQuotaIncompatibleTitle', 'Couldn’t save this conversation')}
           description={bindingSaveLayoutRefusalDescription(feedback, props.t)}
           action={feedback === 'quotaIncompatible'
             ? <Action.Refresh title={props.t('plugins.channels.surface.reload', 'Reload')} onRefresh={requestReload} />
@@ -8436,7 +8436,7 @@ function BindingEditJourney(props: Readonly<{
           title={props.t('plugins.channels.surface.bindingEditResolverStaleTitle', 'The provider connection changed')}
           description={props.t(
             'plugins.channels.surface.bindingEditResolverStaleDescription',
-            'Keep this draft, reload the connection, and re-resolve the conversation and senders before saving.',
+            'Your changes are kept. Reload the connection, then choose the conversation and people again.',
           )}
           action={<Action.Refresh title={props.t('plugins.channels.surface.reload', 'Reload')} onRefresh={requestReload} />}
         />
@@ -8449,12 +8449,12 @@ function BindingEditJourney(props: Readonly<{
     }
     const copy: Readonly<Record<Exclude<BindingEditorFeedback, BindingSaveLayoutRefusal | 'updated' | 'resolverStale' | 'resolverRefused'>, readonly [string, string]>> = {
       readUnavailable: [
-        props.t('plugins.channels.surface.bindingEditReadUnavailableTitle', 'Binding detail is unavailable'),
-        props.t('plugins.channels.surface.bindingEditReadUnavailableDescription', 'Reload to read the current private binding policy before editing it.'),
+        props.t('plugins.channels.surface.bindingEditReadUnavailableTitle', 'Couldn’t load this conversation'),
+        props.t('plugins.channels.surface.bindingEditReadUnavailableDescription', 'Reload it before you change something.'),
       ],
       notFound: [
-        props.t('plugins.channels.surface.bindingEditNotFoundTitle', 'This binding no longer exists'),
-        props.t('plugins.channels.surface.bindingEditNotFoundDescription', 'Reload the bindings list before deciding what to do next.'),
+        props.t('plugins.channels.surface.bindingEditNotFoundTitle', 'This conversation is no longer linked'),
+        props.t('plugins.channels.surface.bindingEditNotFoundDescription', 'Reload the list to see what is linked now.'),
       ],
       resolverUnavailable: [
         props.t('plugins.channels.surface.bindingEditResolverUnavailableTitle', 'Provider resolution is unavailable'),
@@ -8462,7 +8462,7 @@ function BindingEditJourney(props: Readonly<{
       ],
       resolverNotReady: [
         props.t('plugins.channels.surface.bindingEditResolverNotReadyTitle', 'Provider resolution is not ready'),
-        props.t('plugins.channels.surface.bindingEditResolverNotReadyDescription', 'Wait for the provider to become ready, then re-resolve the conversation and senders.'),
+        props.t('plugins.channels.surface.bindingEditResolverNotReadyDescription', 'Wait until the provider is ready, then choose the conversation and people again.'),
       ],
       sessionUnavailable: [
         props.t('plugins.channels.surface.bindingEditSessionUnavailableTitle', 'Sessions are unavailable'),
@@ -8491,7 +8491,7 @@ function BindingEditJourney(props: Readonly<{
         ),
       ],
       updateUnavailable: [
-        props.t('plugins.channels.surface.bindingEditUnavailableTitle', 'Could not save the binding'),
+        props.t('plugins.channels.surface.bindingEditUnavailableTitle', 'Couldn’t save this conversation'),
         props.t('plugins.channels.surface.bindingEditUnavailableDescription', 'Your draft is still here. Reload current details before trying again.'),
       ],
     };
@@ -8501,10 +8501,10 @@ function BindingEditJourney(props: Readonly<{
 
   const currentSummaryNotice = summaryChanged ? (
     <SourceChangedWhileEditingNotice
-      title={props.t('plugins.channels.surface.bindingEditSummaryChangedTitle', 'This binding changed while you were editing')}
+      title={props.t('plugins.channels.surface.bindingEditSummaryChangedTitle', 'This conversation changed while you were editing')}
       description={props.t(
         'plugins.channels.surface.bindingEditSummaryChangedDescription',
-        'Your draft is retained, but saving is locked until you reload the current binding summary and exact detail.',
+        'Your changes are kept. Reload the conversation before you save.',
       )}
       onReload={requestReload}
       t={props.t}
@@ -8515,7 +8515,7 @@ function BindingEditJourney(props: Readonly<{
       title={props.t('plugins.channels.surface.bindingEditConnectionChangedTitle', 'Current provider connection details are unavailable')}
       description={props.t(
         'plugins.channels.surface.bindingEditConnectionChangedDescription',
-        'Your draft is retained. Reload the current connection and re-resolve provider-dependent choices before saving.',
+        'Your changes are kept. Reload the connection, then choose the conversation and people again.',
       )}
       onReload={requestReload}
       t={props.t}
@@ -8528,8 +8528,8 @@ function BindingEditJourney(props: Readonly<{
         <ConversationEditPageHeader focusTarget={stageFocusTarget} t={props.t} />
         {detailPending ? (
           <LoadingState
-            title={props.t('plugins.channels.surface.bindingEditLoadingTitle', 'Loading binding detail')}
-            description={props.t('plugins.channels.surface.bindingEditLoadingDescription', 'Reading the exact current binding policy.')}
+            title={props.t('plugins.channels.surface.bindingEditLoadingTitle', 'Loading conversation')}
+            description={props.t('plugins.channels.surface.bindingEditLoadingDescription', 'Getting its current settings.')}
           />
         ) : feedbackContent}
         <Stack gap="small">
@@ -8592,7 +8592,7 @@ function BindingEditJourney(props: Readonly<{
       />
       <Button
         testID="channels-binding-edit-save"
-        title={props.t('plugins.channels.surface.bindingEditSave', 'Save binding')}
+        title={props.t('plugins.channels.surface.bindingEditSave', 'Save conversation')}
         variant="primary"
         busy={updateAction.execution.status === 'pending' || detailPending}
         disabled={saveLocked || feedback === 'updated'}
@@ -8616,7 +8616,7 @@ function BindingEditJourney(props: Readonly<{
           title={props.t('plugins.channels.surface.deleteFinalizing', 'Deletion cleanup in progress')}
           description={props.t(
             'plugins.channels.surface.bindingEditFinalizingDescription',
-            'This retained binding is read-only while deletion cleanup completes.',
+            'This conversation is being removed, so you can’t change it.',
           )}
         />
       ) : null}
@@ -8633,7 +8633,7 @@ function BindingEditJourney(props: Readonly<{
               <Button
                 variant="plain"
                 title={props.t('plugins.channels.surface.bindingEditAudienceChange', 'Change')}
-                accessibilityLabel={props.t('plugins.channels.surface.bindingEditAudience', 'Re-resolve conversation and allowed senders')}
+                accessibilityLabel={props.t('plugins.channels.surface.bindingEditAudience', 'Choose the conversation and people again')}
                 disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
                 onPress={openEndpointReselection}
               />
@@ -8788,7 +8788,7 @@ function BindingEditJourney(props: Readonly<{
         <Stack gap="small">
           <Heading level={2} value={props.t('plugins.channels.surface.bindingCreatePrincipal', 'Choose allowed senders')} focusTarget={stageFocusTarget} />
           <Form.TextField
-            label={props.t('plugins.channels.surface.bindingCreatePrincipalQuery', 'People search')}
+            label={props.t('plugins.channels.surface.bindingCreatePrincipalQuery', 'Person')}
             value={principalQuery}
             disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
             onChange={setPrincipalQuery}
@@ -9229,11 +9229,11 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
               tone="warning"
               title={props.t(
                 'plugins.channels.surface.bindingSaveUnknownTitle',
-                'Could not confirm the binding change',
+                'Happier couldn’t confirm the change',
               )}
               description={props.t(
                 'plugins.channels.surface.bindingSaveUnknownDescription',
-                'The change may already be saved. Refresh binding details before changing another binding.',
+                'It may have worked. Reload and look before you try again.',
               )}
               action={(
                 <Action.Refresh
@@ -9715,10 +9715,10 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
         <Banner
           testID="channels-account-local-binding-outcome-unknown"
           tone="warning"
-          title={props.t('plugins.channels.surface.bindingEditUnknownTitle', 'Could not confirm the binding update')}
+          title={props.t('plugins.channels.surface.bindingEditUnknownTitle', 'Happier couldn’t confirm the change')}
           description={props.t(
             'plugins.channels.surface.bindingSaveUnknownDescription',
-            'The change may already be saved. Refresh binding details before changing it again.',
+            'It may have worked. Reload and look before you try again.',
           )}
           action={<Action.Refresh title={props.t('plugins.channels.surface.reload', 'Reload')} onRefresh={reload} />}
         />
@@ -9730,31 +9730,31 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
         <Status
           testID="channels-account-local-binding-updated"
           tone="secondary"
-          label={props.t('plugins.channels.surface.bindingUpdated', 'Binding updated')}
+          label={props.t('plugins.channels.surface.bindingUpdated', 'Conversation saved')}
           focusTarget={feedbackFocusTarget}
         />
       );
     }
     const copy: Readonly<Record<Exclude<AccountLocalBindingEditorFeedback, BindingSaveLayoutRefusal | 'updated'>, readonly [string, string]>> = {
       readUnavailable: [
-        props.t('plugins.channels.surface.bindingEditReadUnavailableTitle', 'Binding detail is unavailable'),
-        props.t('plugins.channels.surface.bindingEditReadUnavailableDescription', 'Reload to read the current private binding policy before editing it.'),
+        props.t('plugins.channels.surface.bindingEditReadUnavailableTitle', 'Couldn’t load this conversation'),
+        props.t('plugins.channels.surface.bindingEditReadUnavailableDescription', 'Reload it before you change something.'),
       ],
       notFound: [
-        props.t('plugins.channels.surface.bindingEditNotFoundTitle', 'This binding no longer exists'),
-        props.t('plugins.channels.surface.bindingEditNotFoundDescription', 'Reload the bindings list before deciding what to do next.'),
+        props.t('plugins.channels.surface.bindingEditNotFoundTitle', 'This conversation is no longer linked'),
+        props.t('plugins.channels.surface.bindingEditNotFoundDescription', 'Reload the list to see what is linked now.'),
       ],
       newSessionUnavailable: [
         props.t('plugins.channels.surface.bindingEditNewSessionUnavailableTitle', 'Could not choose a new Session'),
         props.t('plugins.channels.surface.bindingEditNewSessionUnavailableDescription', 'The new-Session recipe picker is unavailable here. The rest of this binding policy can still be saved.'),
       ],
       saveUnavailable: [
-        props.t('plugins.channels.surface.bindingEditUnavailableTitle', 'Could not save the binding'),
+        props.t('plugins.channels.surface.bindingEditUnavailableTitle', 'Couldn’t save this conversation'),
         props.t('plugins.channels.surface.bindingEditUnavailableDescription', 'Your draft is still here. Reload current details before trying again.'),
       ],
     };
     const [title, description] = feedback === 'quotaIncompatible' || feedback === 'layoutUpdateTimedOut'
-      ? [props.t('plugins.channels.surface.bindingEditUnavailableTitle', 'Could not save the binding'),
+      ? [props.t('plugins.channels.surface.bindingEditUnavailableTitle', 'Couldn’t save this conversation'),
         bindingSaveLayoutRefusalDescription(feedback, props.t)]
       : copy[feedback];
     return (
@@ -9773,8 +9773,8 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
         <ConversationEditPageHeader focusTarget={stageFocusTarget} t={props.t} />
         {detailPending ? (
           <LoadingState
-            title={props.t('plugins.channels.surface.bindingEditLoadingTitle', 'Loading binding detail')}
-            description={props.t('plugins.channels.surface.bindingEditLoadingDescription', 'Reading the exact current binding policy.')}
+            title={props.t('plugins.channels.surface.bindingEditLoadingTitle', 'Loading conversation')}
+            description={props.t('plugins.channels.surface.bindingEditLoadingDescription', 'Getting its current settings.')}
           />
         ) : feedbackContent}
         <Stack gap="small">
@@ -9809,7 +9809,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
             />
             <Button
               testID="channels-account-local-binding-save"
-              title={props.t('plugins.channels.surface.bindingEditSave', 'Save binding')}
+              title={props.t('plugins.channels.surface.bindingEditSave', 'Save conversation')}
               variant="primary"
               busy={saving}
               disabled={saveLocked}
@@ -9825,17 +9825,17 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
           title={props.t('plugins.channels.surface.deleteFinalizing', 'Deletion cleanup in progress')}
           description={props.t(
             'plugins.channels.surface.bindingEditFinalizingDescription',
-            'This retained binding is read-only while deletion cleanup completes.',
+            'This conversation is being removed, so you can’t change it.',
           )}
         />
       ) : null}
       {summaryChanged ? (
         <Banner
           tone="warning"
-          title={props.t('plugins.channels.surface.bindingEditSummaryChangedTitle', 'This binding changed while you were editing')}
+          title={props.t('plugins.channels.surface.bindingEditSummaryChangedTitle', 'This conversation changed while you were editing')}
           description={props.t(
             'plugins.channels.surface.bindingEditSummaryChangedDescription',
-            'Your draft is retained, but saving is locked until you reload the current binding summary and exact detail.',
+            'Your changes are kept. Reload the conversation before you save.',
           )}
           action={<Action.Refresh title={props.t('plugins.channels.surface.reload', 'Reload')} onRefresh={reload} />}
         />
@@ -9849,7 +9849,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
         )}
         description={props.t(
           'plugins.channels.surface.providerActionsUnavailableDescription',
-          'This Account policy can be saved now. Provider recovery and delivery resolution remain unavailable until the selected machine can run the provider.',
+          'You can save these settings now. The other actions work again when the connection’s computer can be reached.',
         )}
       />
       <Metadata
@@ -9960,7 +9960,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
           )}
           description={props.t(
             'plugins.channels.surface.bindingEditAutomationTargetOfflineDescription',
-            'Only the Workflow owner can confirm current target eligibility, so this target stays read-only until the selected machine is reachable.',
+            'You can choose another Workflow when the computer it runs on can be reached again.',
           )}
         />
       )}
@@ -10937,7 +10937,7 @@ function ConnectionPolicyEditor(props: Readonly<{
           )}
           description={props.t(
             'plugins.channels.surface.providerActionsUnavailableDescription',
-            'This Account policy can be saved now. Provider recovery and delivery resolution remain unavailable until the selected machine can run the provider.',
+            'You can save these settings now. The other actions work again when the connection’s computer can be reached.',
           )}
         />
       ) : null}
@@ -11029,7 +11029,7 @@ function ConnectionPolicyEditor(props: Readonly<{
             value: props.provider,
           },
           {
-            label: props.t('plugins.channels.surface.transport', 'Transport'),
+            label: props.t('plugins.channels.surface.transport', 'How messages arrive'),
             value: transportLabel(props.connection.selectedTransport, props.t),
           },
         ]}
@@ -11808,7 +11808,7 @@ function ConnectionTransferControls(props: Readonly<{
           <Text
             value={props.t(
               'plugins.channels.surface.connectionTransferDescription',
-              'Choose the provider setup and transport that will replace this connection. Happier keeps the current connection identity and existing stop custody.',
+              'Choose the setup that replaces this connection. Its conversations stay linked.',
             )}
           />
           <Button
@@ -11854,7 +11854,7 @@ function ConnectionTransferControls(props: Readonly<{
               />
               <Form.Select
                 testID="channels-connection-transfer-transport"
-                label={props.t('plugins.channels.surface.transport', 'Transport')}
+                label={props.t('plugins.channels.surface.transport', 'How messages arrive')}
                 options={transferTransports.map((transport) => ({
                   value: transport,
                   label: transportOutcomeLabel(transport, props.t),
@@ -12263,7 +12263,7 @@ function providerFailureReasonDescription(reason: string, t: Translate): string 
     case 'unsupported':
       return t(
         'plugins.channels.surface.providerFailureUnsupported',
-        'The provider no longer supports the transport this connection saved.',
+        'The provider no longer supports the way this connection receives messages.',
       );
     case 'invalidConfiguration':
       return t(
@@ -12380,7 +12380,7 @@ function IngressAttentionControls(props: Readonly<{
         title={props.t('plugins.channels.surface.ingressAttentionTitle', 'Incoming messages need attention')}
         description={props.t(
           'plugins.channels.surface.ingressAttentionDescription',
-          'Review saved incoming-message outcomes. Retry is available only for inputs that stopped before Happier could finish admitting them.',
+          'These messages arrived but weren’t passed on. You can try again with those that stopped on the way.',
         )}
       >
         {initialLoading ? (
@@ -14196,7 +14196,7 @@ function ProviderSetupPicker(props: Readonly<{
           tone="secondary"
           label={props.t(
             'plugins.channels.surface.providerSetupReady',
-            'Provider setup is ready. Choose a supported transport and create the connection.',
+            'The setup is ready. Choose how messages arrive, then create the connection.',
           )}
         />
       ) : null}
@@ -14221,7 +14221,7 @@ function ProviderSetupPicker(props: Readonly<{
           <ItemGroup testID="channels-provider-setup-choices">
             {preparedConnection.supportedTransports.length > 1 ? (
               <Item
-                title={props.t('plugins.channels.surface.transport', 'Transport')}
+                title={props.t('plugins.channels.surface.transport', 'How messages arrive')}
                 subtitle={props.t(
                   'plugins.channels.surface.providerSetupTransportDescription',
                   'Choose how Happier will receive conversation updates from this provider.',
@@ -14232,7 +14232,7 @@ function ProviderSetupPicker(props: Readonly<{
                   <Form.Select
                     testID="channels-provider-setup-transport"
                     presentation="field"
-                    label={props.t('plugins.channels.surface.transport', 'Transport')}
+                    label={props.t('plugins.channels.surface.transport', 'How messages arrive')}
                     options={preparedConnection.supportedTransports.map((transport) => ({
                       value: transport,
                       label: transportOutcomeLabel(transport, props.t),
@@ -14249,7 +14249,7 @@ function ProviderSetupPicker(props: Readonly<{
             ) : (
               <Item
                 testID="channels-provider-setup-transport"
-                title={props.t('plugins.channels.surface.transport', 'Transport')}
+                title={props.t('plugins.channels.surface.transport', 'How messages arrive')}
                 detail={transportOutcomeLabel(preparedConnection.selectedTransport, props.t)}
               />
             )}
@@ -14288,7 +14288,7 @@ function ProviderSetupPicker(props: Readonly<{
         <Banner
           testID="channels-provider-setup-creation-unavailable"
           tone="warning"
-          title={props.t('plugins.channels.surface.providerCreationUnavailableTitle', 'No supported connection transport is available')}
+          title={props.t('plugins.channels.surface.providerCreationUnavailableTitle', 'This connection can’t be created here')}
           description={props.t(
             'plugins.channels.surface.providerCreationUnavailableDescription',
             'This provider setup cannot create a connection on this server. Refresh the page before trying again.',

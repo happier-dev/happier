@@ -703,12 +703,12 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingList]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingList,
-        title: { key: 'plugins.channels.actions.binding.list-v1', fallback: 'List conversation bindings' }, description: 'Reads a page of bindings, including router children and current revisions.',
+        title: { key: 'plugins.channels.actions.binding.list-v1', fallback: 'List linked conversations' }, description: 'Reads a page of bindings, including router children and current revisions.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: listConversationBindingsForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressAttention]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.ingressAttention,
-        title: { key: 'plugins.channels.actions.ingress.attention-v1', fallback: 'Read conversation ingress attention' }, description: 'Reads content-free ingress attention and retry revision witnesses.',
+        title: { key: 'plugins.channels.actions.ingress.attention-v1', fallback: 'Show messages that weren’t passed on' }, description: 'Reads content-free ingress attention and retry revision witnesses.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: readConversationIngressAttentionForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryAttention]: {
@@ -847,7 +847,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['plugin'],
       },
       [SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1]: {
-        title: { key: 'plugins.channels.actions.session-pull-request-binding-v1', fallback: 'Manage session pull request binding' },
+        title: { key: 'plugins.channels.actions.session-pull-request-binding-v1', fallback: 'Manage a Session’s linked pull request' },
         description: 'Attaches native SCM PR links and scoped triggers through conversation bindings.',
         inputSchema: SessionPullRequestBindingInputV1Schema,
         resultSchema: SessionPullRequestBindingResultV1Schema,
@@ -880,7 +880,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         },
         sessionTarget: { field: 'sessionId', cardinality: 'one' },
         confirmation: {
-          title: { key: 'plugins.channels.prBinding.approval.title', fallback: 'Change this session’s pull request binding?' },
+          title: { key: 'plugins.channels.prBinding.approval.title', fallback: 'Change this Session’s linked pull request?' },
           body: {
             key: 'plugins.channels.prBinding.approval.body',
             fallback: 'This can change which pull requests are linked to this session or which pull request events start a Workflow. Events that start a Workflow also let the computer of the connection take in messages.',
@@ -1027,7 +1027,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         dangerLevel: 'destructive',
         confirmation: {
           title: { key: 'plugins.channels.text.deleteConversationConnectionQuestion', fallback: 'Delete conversation connection?' },
-          body: { key: 'plugins.channels.text.thisDisablesTheConnectionAndRemovesIts', fallback: 'This disables the connection and removes its retained conversations after cleanup.' },
+          body: { key: 'plugins.channels.text.thisDisablesTheConnectionAndRemovesIts', fallback: 'This turns the connection off and removes its linked conversations.' },
           confirmLabel: { key: 'plugins.channels.text.deleteConnection', fallback: 'Delete connection' },
         },
         hostAccess: ['account-storage'],
@@ -1043,7 +1043,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         dangerLevel: 'writesLocal',
         confirmation: {
           title: { key: 'plugins.channels.text.dismissTheConversationHistoryNoticeQuestion', fallback: 'Dismiss the conversation history notice?' },
-          body: { key: 'plugins.channels.text.thisDismissesTheNoticeNewMessagesAlready', fallback: 'This dismisses the notice. New messages already continue, and the saved cursor and retained input stay unchanged.' },
+          body: { key: 'plugins.channels.text.thisDismissesTheNoticeNewMessagesAlready', fallback: 'This only removes the notice. New messages already arrive as usual.' },
           confirmLabel: { key: 'plugins.channels.text.dismissNotice', fallback: 'Dismiss notice' },
         },
         confirmationWhen: { presentUserUi: false },
@@ -1069,7 +1069,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingRead,
-        title: { key: 'plugins.channels.text.readConversationBinding', fallback: 'Read conversation binding' },
+        title: { key: 'plugins.channels.text.readConversationBinding', fallback: 'Show a linked conversation' },
         description: 'Reads the saved conversation binding policy and details.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['secondary'],
@@ -1077,7 +1077,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         run: readConversationBindingForInvocation,
       },
       [CONVERSATION_BINDING_BATCH_READ_ACTION_ID]: {
-        title: { key: 'plugins.channels.text.readConversationBindingsBatch', fallback: 'Read conversation bindings batch' },
+        title: { key: 'plugins.channels.text.readConversationBindingsBatch', fallback: 'Show several linked conversations' },
         description: 'Reads multiple saved conversation bindings in one request.',
         dangerLevel: 'safe',
         inputSchema: CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA,
@@ -1089,7 +1089,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingResolve,
         readsAccountContent: true,
-        title: { key: 'plugins.channels.text.resolveConversationBindingCandidates', fallback: 'Resolve conversation binding candidates' },
+        title: { key: 'plugins.channels.text.resolveConversationBindingCandidates', fallback: 'Find conversations to link' },
         description: 'Resolves candidate conversations and principals for a binding.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['secondary'],
@@ -1099,7 +1099,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingAutomationTargetsList,
         readsAccountContent: true,
-        title: { key: 'plugins.channels.text.listWorkflowBindingTargets', fallback: 'List Workflow binding targets' },
+        title: { key: 'plugins.channels.text.listWorkflowBindingTargets', fallback: 'List Workflows a conversation can start' },
         description: 'Lists Account Workflows and their execution consequences for conversation binding selection.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['secondary'],
@@ -1108,7 +1108,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingCreate,
         changesAccount: true,
-        title: { key: 'plugins.channels.text.createConversationBinding', fallback: 'Create conversation binding' },
+        title: { key: 'plugins.channels.text.createConversationBinding', fallback: 'Link conversation' },
         description: 'Saves an external conversation binding and its target policy to the Account.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
@@ -1117,9 +1117,9 @@ function createChannelsPlugin(): ChannelsPlugin {
         // (OWNER-RULINGS 2026-10-30, one confirmation in place); every other caller still gets the declared default.
         confirmationWhen: { presentUserUi: false },
         confirmation: {
-          title: { key: 'plugins.channels.text.createConversationBindingQuestion', fallback: 'Create conversation binding?' },
-          body: { key: 'plugins.channels.text.thisSavesTheExternalConversationBindingAnd', fallback: 'This saves the external conversation binding and its target policy to this Happier Account.' },
-          confirmLabel: { key: 'plugins.channels.text.createBinding', fallback: 'Create binding' },
+          title: { key: 'plugins.channels.text.createConversationBindingQuestion', fallback: 'Link this conversation?' },
+          body: { key: 'plugins.channels.text.thisSavesTheExternalConversationBindingAnd', fallback: 'Messages from the people you allow will then reach what you linked it to.' },
+          confirmLabel: { key: 'plugins.channels.text.createBinding', fallback: 'Link conversation' },
         },
         hostAccess: ['account-storage'],
         run: createConversationBindingForInvocation,
@@ -1127,16 +1127,16 @@ function createChannelsPlugin(): ChannelsPlugin {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingUpdate,
         changesAccount: true,
-        title: { key: 'plugins.channels.text.updateConversationBinding', fallback: 'Update conversation binding' },
+        title: { key: 'plugins.channels.text.updateConversationBinding', fallback: 'Change linked conversation' },
         description: 'Saves an edited external conversation binding policy to the Account.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
         confirmationWhen: { presentUserUi: CHANNELS_BINDING_POLICY_WIDENS_INPUT },
         confirmation: {
-          title: { key: 'plugins.channels.text.updateConversationBindingQuestion', fallback: 'Update conversation binding?' },
-          body: { key: 'plugins.channels.text.thisSavesTheEditedExternalConversationBinding', fallback: 'This saves the edited external conversation binding policy to this Happier Account.' },
-          confirmLabel: { key: 'plugins.channels.text.updateBinding', fallback: 'Update binding' },
+          title: { key: 'plugins.channels.text.updateConversationBindingQuestion', fallback: 'Change this linked conversation?' },
+          body: { key: 'plugins.channels.text.thisSavesTheEditedExternalConversationBinding', fallback: 'This saves the conversation’s new settings.' },
+          confirmLabel: { key: 'plugins.channels.text.updateBinding', fallback: 'Save' },
         },
         hostAccess: ['account-storage'],
         run: updateConversationBindingForInvocation,
@@ -1144,16 +1144,16 @@ function createChannelsPlugin(): ChannelsPlugin {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingSetEnabled,
         changesAccount: true,
-        title: { key: 'plugins.channels.text.setConversationBindingEnabledState', fallback: 'Set conversation binding enabled state' },
+        title: { key: 'plugins.channels.text.setConversationBindingEnabledState', fallback: 'Turn a linked conversation on or off' },
         description: 'Changes whether a conversation binding may route eligible messages.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
         confirmationWhen: { presentUserUi: CHANNELS_ENABLES_INPUT },
         confirmation: {
-          title: { key: 'plugins.channels.text.changeConversationBindingEnabledStateQuestion', fallback: 'Change conversation binding enabled state?' },
-          body: { key: 'plugins.channels.text.thisChangesWhetherTheBindingMayRoute', fallback: 'This changes whether the binding may route eligible external messages to its saved target.' },
-          confirmLabel: { key: 'plugins.channels.text.saveBindingState', fallback: 'Save binding state' },
+          title: { key: 'plugins.channels.text.changeConversationBindingEnabledStateQuestion', fallback: 'Turn this conversation on or off?' },
+          body: { key: 'plugins.channels.text.thisChangesWhetherTheBindingMayRoute', fallback: 'While it’s on, messages from the people you allowed are passed on.' },
+          confirmLabel: { key: 'plugins.channels.text.saveBindingState', fallback: 'Save' },
         },
         hostAccess: ['account-storage'],
         run: setConversationBindingEnabledForInvocation,
@@ -1161,15 +1161,15 @@ function createChannelsPlugin(): ChannelsPlugin {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingDelete,
         changesAccount: true,
-        title: { key: 'plugins.channels.text.deleteConversationBinding', fallback: 'Delete conversation binding' },
+        title: { key: 'plugins.channels.text.deleteConversationBinding', fallback: 'Remove linked conversation' },
         description: 'Disables a conversation binding while retained delivery custody finishes safely.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'destructive',
         confirmation: {
-          title: { key: 'plugins.channels.text.deleteConversationBindingQuestion', fallback: 'Delete conversation binding?' },
-          body: { key: 'plugins.channels.text.thisImmediatelyDisablesNewBindingEffectsWhile', fallback: 'This immediately disables new binding effects while retained ingress and delivery custody finish safely.' },
-          confirmLabel: { key: 'plugins.channels.text.deleteBinding', fallback: 'Delete binding' },
+          title: { key: 'plugins.channels.text.deleteConversationBindingQuestion', fallback: 'Remove this linked conversation?' },
+          body: { key: 'plugins.channels.text.thisImmediatelyDisablesNewBindingEffectsWhile', fallback: 'New messages are no longer passed on. What is already on its way still finishes.' },
+          confirmLabel: { key: 'plugins.channels.text.deleteBinding', fallback: 'Remove' },
         },
         hostAccess: ['account-storage'],
         run: deleteConversationBindingForInvocation,
@@ -1184,7 +1184,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         dangerLevel: 'writesLocal',
         confirmation: {
           title: { key: 'plugins.channels.text.dismissTheTranscriptHistoryNoticeQuestion', fallback: 'Dismiss the transcript history notice?' },
-          body: { key: 'plugins.channels.text.newMessagesAlreadyContinueThisDismissesThe', fallback: 'New messages already continue. This dismisses the notice without changing the current cursor or delivery progress.' },
+          body: { key: 'plugins.channels.text.newMessagesAlreadyContinueThisDismissesThe', fallback: 'This only removes the notice. New messages already arrive as usual.' },
           confirmLabel: { key: 'plugins.channels.text.dismissNotice', fallback: 'Dismiss notice' },
         },
         confirmationWhen: { presentUserUi: false },
@@ -1194,7 +1194,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressRetry]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.ingressRetry,
         changesAccount: true,
-        title: { key: 'plugins.channels.text.retryBlockedConversationIngress', fallback: 'Retry blocked conversation ingress' },
+        title: { key: 'plugins.channels.text.retryBlockedConversationIngress', fallback: 'Try a stopped message again' },
         description: 'Re-enables a blocked conversation input for bounded retry.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
@@ -1202,7 +1202,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.channels.text.retryThisBlockedConversationInputQuestion', fallback: 'Retry this blocked conversation input?' },
-          body: { key: 'plugins.channels.text.thisReEnablesTheSameFrozenAdmission', fallback: 'This re-enables the same frozen admission request for bounded retry.' },
+          body: { key: 'plugins.channels.text.thisReEnablesTheSameFrozenAdmission', fallback: 'Happier tries to pass on the same message again.' },
           confirmLabel: { key: 'plugins.channels.text.retryInput', fallback: 'Retry input' },
         },
         hostAccess: ['account-storage'],
@@ -1286,7 +1286,7 @@ function createChannelsPlugin(): ChannelsPlugin {
     // Machine roles (OWNER-RULINGS 2026-11-12): conversation intake runs as part of
     // the built-in Work intake role, on by default like today.
     machineRoles: {
-      intake: { title: { key: 'plugins.channels.text.channels', fallback: 'Channels' }, description: { key: 'plugins.channels.text.conversationIngressAndOutwardDeliveryOnThis', fallback: 'Conversation ingress and outward delivery on this Machine.' }, partOf: 'intake',
+      intake: { title: { key: 'plugins.channels.text.channels', fallback: 'Channels' }, description: { key: 'plugins.channels.text.conversationIngressAndOutwardDeliveryOnThis', fallback: 'Takes in messages and sends replies on this computer.' }, partOf: 'intake',
         backgroundServices: ['ingress-supervisor', 'outward-delivery-supervisor'] },
     },
     // Socket services remain provider-owned. The core owns the two persisted
