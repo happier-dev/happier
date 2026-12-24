@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fastify from 'fastify';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -17,6 +19,7 @@ import { createAccountEncryptionCurrentnessFixture, createCompactSessionListQuer
   createPlainSessionFixture, createSessionNotificationContextFixture, createSessionReadBatchResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { bindProcessLogger, Logger } from '@/ui/logger';
+import { createManagedServiceDurabilityOwner, observeManagedServiceProcessStartIdentity } from '@/plugins/runtime/invocation/services/managedServiceDurability';
 import { startAutomationWorker } from '../automation/automationWorker';
 import { acquireSessionRunnerLock } from '../sessionRunnerLock';
 import { updateSessionMarkerActiveTurn, writeSessionMarker } from '../sessionRegistry';
@@ -431,18 +434,33 @@ describe('Pending recovery after Machine endpoint publication', () => {
 
   it.each([
     { ownership: 'untracked', expectedEnds: ['turn-1'] },
+    // The marker stays when its servers can't be ended, so the next connection tries again.
+    { ownership: 'untracked, ending fails once', expectedEnds: ['turn-1'] },
     // Its exit is still being settled by this daemon, which then hands the held Agent to the respawn.
     { ownership: 'exit-settling', expectedEnds: [] },
     { ownership: 'respawn-pending', expectedEnds: [] },
-  ] as const)('ends a dead runner turn on reconnect only when nobody owns it ($ownership)', async ({ ownership, expectedEnds }) => {
+  ] as const)('ends a dead runner turn and the servers it left on reconnect only when nobody owns it ($ownership)', async ({ ownership, expectedEnds }) => {
     await withConfiguredDaemonTestHome({ prefix: 'orphan-turn-owner-' }, async ({ homeDir }) => {
       const sessionId = 'c222222222222222222222222';
       const deadPid = 99_999_999;
       const trackingKey = legacyPidSessionTrackingKey(deadPid);
       await writeSessionMarker({ trackingKey, pid: deadPid, happySessionId: sessionId, startedBy: 'daemon',
         processStartTimeMs: 1, activeTurnId: 'turn-1' });
+      const servers = createManagedServiceDurabilityOwner({ rootDir: join(homeDir, 'managed-servers'),
+        observeProcessStartIdentity: observeManagedServiceProcessStartIdentity });
+      const server = spawn(process.execPath, ['-e', "process.send('ready'); setInterval(() => {}, 1000)"],
+        { detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+      const serverExited = once(server, 'exit');
+      await once(server, 'message');
+      await servers.publishEndpointProjection({ sessionId, pluginId: 'opencode', contributionId: 'opencode/agent', serverId: 'opencode-server',
+        instanceId: 'left-server', custodyOwner: 'sessionRunner', mode: 'managedSpawn', createdAtMs: Date.now(),
+        sourceCustody: { kind: 'managed', immutableGenerationId: 'generation', installSource: 'npm' },
+        endpoint: { baseUrl: 'http://127.0.0.1:4312', host: '127.0.0.1', port: 4312 },
+        process: { pid: server.pid!, startIdentity: (await observeManagedServiceProcessStartIdentity(server.pid!))! } });
+      const serverAlive = () => { try { process.kill(server.pid!, 0); return true; } catch { return false; } };
       const endedTurns: string[] = [];
       let respawned = false;
+      let endingFails = ownership === 'untracked, ending fails once';
       let onConnect: (() => void | Promise<void>) | undefined;
       type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
       const transport = { ...createApiMachineTransportFixture(),
@@ -473,6 +491,10 @@ describe('Pending recovery after Machine endpoint publication', () => {
           spawnSession: async () => { throw new Error('Reconciliation must not start a Session'); },
           stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => respawned,
           isSessionRespawnPending: () => ownership === 'respawn-pending' && !respawned,
+          retireSessionRunnerOwnedManagedServices: async ended => {
+            if (endingFails) { endingFails = false; throw new Error('Fixture servers cannot be ended'); }
+            await servers.retireSessionRunnerOwnedProjections({ sessionId: ended });
+          },
           readStartingTrackedSessions: () => ownership === 'exit-settling' && !respawned
             ? [{ trackingKey, pid: deadPid, happySessionId: sessionId, startedBy: 'daemon' } as TrackedSession] : [],
           loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
@@ -483,13 +505,23 @@ describe('Pending recovery after Machine endpoint publication', () => {
         if (!onConnect) throw new Error('Missing daemon connected startup edge');
         await onConnect();
         expect(endedTurns).toEqual(expectedEnds);
-        if (ownership === 'untracked') return;
+        if (ownership === 'untracked, ending fails once') {
+          expect(serverAlive()).toBe(true);
+          await onConnect();
+        }
+        if (ownership.startsWith('untracked')) {
+          await vi.waitFor(() => expect(serverAlive()).toBe(false), { timeout: 10_000 });
+          return;
+        }
         // The respawned runner answers the same turn; the dead runner's record no longer names it.
         await updateSessionMarkerActiveTurn({ trackingKey, sessionId, activeTurnId: null });
         respawned = true;
         await onConnect();
         expect(endedTurns).toEqual([]);
+        expect(serverAlive()).toBe(true);
       } finally {
+        if (server.exitCode === null && server.signalCode === null) server.kill('SIGKILL');
+        await serverExited;
         if (runtime) await retireMachineSyncRuntimeAttempt(runtime);
         restoreHttp();
         await app.close();

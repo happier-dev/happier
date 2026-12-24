@@ -1569,6 +1569,7 @@ export async function startDaemonSessionControlRuntime(
     readManagedServiceCurrentLogPaths: () => Promise<readonly string[]>;
     /** Serializes Run expiry with the startup and exit retirement passes. */
     retireEndedRunnerOwnedState: RetireRunnerOwnedState;
+    retireSessionRunnerOwnedManagedServices: (sessionId: string) => Promise<void>;
     /** An owner ended: the next heartbeat's managed-service recovery re-reads native ownership. */
     requestManagedServiceRecovery: () => void;
     managedMachinePolicyAdapter: ReturnType<
@@ -17850,6 +17851,7 @@ export async function startDaemonSessionControlRuntime(
     processActionOwnerAdapters,
     readManagedServiceCurrentLogPaths: () => managedServiceDurabilityOwner!.getCurrentLogPaths(),
     retireEndedRunnerOwnedState: reason => retireEndedRunnerOwnedState(reason),
+    retireSessionRunnerOwnedManagedServices,
     requestManagedServiceRecovery: () => managedServiceDurabilityOwner?.requestRecovery(),
     guardSources: {
       readIdleSessionHost: sessionHostPlacement.readIdleHost,

@@ -285,6 +285,7 @@ export function createDaemonMachineBootstrapRuntime(
     onMachineConnectionOnline: NonNullable<BootstrapRuntime['onMachineConnectionOnline']>;
     cleanupArchivedManagedCheckout?: BootstrapRuntime['cleanupArchivedManagedCheckout'];
     orphanedDeadDaemonSessions?: BootstrapRuntime['orphanedDeadDaemonSessions'];
+    retireSessionRunnerOwnedManagedServices?: BootstrapRuntime['retireSessionRunnerOwnedManagedServices'];
     reconcileConnectedServicesProjection: Parameters<ApiMachineClient['onConnectedServicesProjection']>[0];
     subscribeConnectedAccountInvalidations?: BootstrapRuntime['subscribeConnectedAccountInvalidations'];
     isShuttingDown: BootstrapRuntime['isShuttingDown'];
@@ -551,6 +552,7 @@ export function createDaemonMachineBootstrapRuntime(
     onMachineConnectionOnline: params.onMachineConnectionOnline,
     ...(params.cleanupArchivedManagedCheckout ? { cleanupArchivedManagedCheckout: params.cleanupArchivedManagedCheckout } : {}),
     orphanedDeadDaemonSessions: params.orphanedDeadDaemonSessions,
+    ...(params.retireSessionRunnerOwnedManagedServices ? { retireSessionRunnerOwnedManagedServices: params.retireSessionRunnerOwnedManagedServices } : {}),
     isPublicationQuiescing: params.isPublicationQuiescing,
     reconcileConnectedServicesProjection: params.reconcileConnectedServicesProjection,
     recoverWorkflowRuns: async (trigger) => {

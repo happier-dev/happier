@@ -631,6 +631,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   dispatchSessionFollowOccurrence?: (request: import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowOccurrenceDispatch) => Promise<import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowReceiverRangeResult | import('@/daemon/sessions/sessionActivityChangedContract').SessionActivityChangedResult | void>;
   daemonSessionMutationCustody?: DaemonSessionMutationCustody;
   orphanedDeadDaemonSessions?: ReadonlyArray<OrphanedDeadDaemonSession>;
+  retireSessionRunnerOwnedManagedServices?: (sessionId: string) => Promise<void>;
   isPublicationQuiescing?: () => boolean;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
   waitForExternalSessionIdentityBackfill?: MachineRpcHandlerDeps['waitForExternalSessionIdentityBackfill'];
@@ -2711,6 +2712,8 @@ export async function bootstrapMachineSyncRuntime(
             ...(params.isSessionRespawnPending ? { isSessionRespawnPending: params.isSessionRespawnPending } : {}),
             isShuttingDown: params.isPublicationQuiescing ?? params.isShuttingDown,
             ...(params.credentials ? { retireTerminalControlServiceability: async (marker: OrphanedDeadDaemonSession) => {
+              // No exit callback is left for this runner, so the servers it started end with its Session here.
+              await params.retireSessionRunnerOwnedManagedServices?.(marker.sessionId);
               await retireOrphanedTerminalControlServiceability({ marker, credentials: params.credentials!,
                 resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
                 releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext });

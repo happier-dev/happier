@@ -2929,6 +2929,7 @@ export async function startDaemon(
       managedMachinePolicyAdapter,
       readManagedServiceCurrentLogPaths,
       retireEndedRunnerOwnedState,
+      retireSessionRunnerOwnedManagedServices,
       requestManagedServiceRecovery: requestManagedServiceRecoveryFromSessionControl,
       refreshBrowserRouteOwners: refreshBrowserRouteOwnersFromSessionControl,
       purgeBrowserStorageForSessionDeleted,
@@ -4953,6 +4954,7 @@ export async function startDaemon(
         peerMediationObservabilityEmitter: peerMediationObservabilityRuntime.emitter,
         setDaemonServerWorkOnline: runtimeBootstrap.setDaemonServerWorkOnline,
         orphanedDeadDaemonSessions,
+        retireSessionRunnerOwnedManagedServices,
         onMachineConnectionOnline: async () => {
           void pluginRuntimeOwner.recoverAccountCensusAfterConnect();
           recoverPluginDatabaseAllocations();

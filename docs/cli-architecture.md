@@ -10958,8 +10958,8 @@ tracking while its Home is unreachable only when its exact persisted Session mar
 remains as recovery evidence. Explicit Stop keeps that marker until the existing
 startup/reconnect orphan-settlement owner confirms Home finality. That owner admits
 only markers attributed to the connected Home before terminal capture, finalization
-or permanent-refusal cleanup; another Home may reuse the same Session id. It then retires
-the matching runner's terminal-control projection. If requester context is unavailable
+or permanent-refusal cleanup; another Home may reuse the same Session id. It then ends
+the managed servers that runner left behind and retires its terminal-control projection. If requester context is unavailable
 after that ACK, it reports the typed unavailable outcome once and releases the
 acknowledged marker, without a custodian metadata write or requester credential
 custody deletion. Home unavailability or a marker attributed to another Home still
