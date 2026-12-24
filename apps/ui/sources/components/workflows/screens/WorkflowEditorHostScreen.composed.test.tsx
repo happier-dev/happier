@@ -1130,6 +1130,7 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
     let updateReceipt: ReturnType<typeof createDeferred<void>> | null = null;
     let updateCommitted: ReturnType<typeof createDeferred<void>> | null = null;
     let artifactReadUnavailable = false;
+    let automationUpdatesUnavailable = false;
     const boundary = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workflow-mcp.test',
         accountId: 'account-a', currentAccount: true, settings, accountMode, encryptionCurrentness: () => currentness,
         ...(encryptedCredentials ? { credentials: encryptedCredentials } : {}),
@@ -1227,6 +1228,9 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
                     launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud computer', choices: {} } } },
                 recipients: [] } });
         }
+        if (automationUpdatesUnavailable && automationCreates.length > 0 && isAutomationSetWrite(request)) {
+            return Response.json({ error: 'target_unavailable' }, { status: 503 });
+        }
         const automationResponse = await automationBoundary.handle(request.url, { method: request.method,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
         if (automationResponse) return automationResponse;
@@ -1309,7 +1313,8 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         creates.splice(0);
     }
     return { ...boundary, scope, artifact, updates, creates, automationCreates, automations: automationBoundary.rows, artifactCreated: artifactCreated.promise,
-        setReadUnavailable: (unavailable: boolean) => { artifactReadUnavailable = unavailable; }, holdNextUpdate: () => {
+        setReadUnavailable: (unavailable: boolean) => { artifactReadUnavailable = unavailable; },
+        setAutomationUpdatesUnavailable: (unavailable: boolean) => { automationUpdatesUnavailable = unavailable; }, holdNextUpdate: () => {
         updateGate = createDeferred<void>();
         updateIssued = createDeferred<void>();
         return { ...updateGate, issued: updateIssued.promise };
@@ -5005,6 +5010,39 @@ describe('WorkflowEditorHostScreen composition', () => {
         await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().name).toBe('Recovered rename'));
         expect(readBodyProps()?.saveConflict).toBeNull();
         await afterSave.unmount();
+    });
+    it('continues a Save that stopped after its first trigger, without calling that Save someone else\'s', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        setEditorMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
+        const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+        await act(async () => readBodyProps()!.onChangeProjectTarget!({ machineId: 'machine-a', directory: '/owned/halfway' }));
+        const daily = (hour: number) => ({ kind: 'schedule' as const, enabled: false,
+            schedule: { kind: 'cron' as const, scheduleExpr: `0 ${hour} * * *`, everyMs: null, timezone: 'UTC' } });
+        for (const hour of [8, 9]) {
+            const section = readBodyProps()?.triggersSection;
+            if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Expected Workflow trigger editing');
+            await act(async () => section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
+                kind: 'add', clientId: `halfway-${hour}`, trigger: daily(hour) })));
+        }
+        boundary.setAutomationUpdatesUnavailable(true);
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('failed'));
+        expect(boundary.automationCreates).toHaveLength(1);
+        await screen.unmount();
+
+        boundary.setAutomationUpdatesUnavailable(false);
+        const reopened = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('unsaved'));
+        expect(readBodyProps()!.saveConflict).toBeNull();
+        expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.settings.triggers.rows).toMatchObject([
+            { identity: { triggerId: expect.any(String) }, trigger: daily(8) }, { trigger: daily(9) }]);
+        await reopened.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+        expect(boundary.automationCreates).toHaveLength(1);
+        expect([...boundary.automations.values()][0]!.triggers).toHaveLength(2);
+        await reopened.unmount();
     });
     it('keeps unsaved Workflow and trigger edits while the same Account is applied again, then saves each once', async () => {
         const { publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');

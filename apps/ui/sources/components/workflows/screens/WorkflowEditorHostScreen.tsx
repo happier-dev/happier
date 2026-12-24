@@ -1038,7 +1038,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     ]);
 
     const persistSnapshot = useEventCallback((snapshot: WorkflowEditorSnapshot, triggersChanged = false,
-        acceptedRevision?: NonNullable<WorkflowDeviceDraft['baseRevision']>) => {
+        acceptedRevision?: NonNullable<WorkflowDeviceDraft['baseRevision']>, acceptedTriggerRevision?: number | null) => {
         // Callers update the trigger draft first; onUseExample must preserve this ordering.
         const current = deviceDraftBasisRef.current;
         const basis = current?.key === deviceDraft.key ? current.draft : undefined;
@@ -1055,8 +1055,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             void clearDeviceDraft();
             return;
         }
-        const triggerBaseRevision = basis?.triggerBaseRevision === undefined && triggerDirty
-            ? triggers.set?.revision ?? null : basis?.triggerBaseRevision;
+        const triggerBaseRevision = acceptedTriggerRevision !== undefined ? acceptedTriggerRevision
+            : basis?.triggerBaseRevision === undefined && triggerDirty
+                ? triggers.set?.revision ?? null : basis?.triggerBaseRevision;
         const next = {
             baseRevision: acceptedRevision ?? (basis === undefined ? saved?.revision ?? null : basis.baseRevision),
             ...(triggerBaseRevision === undefined ? {} : { triggerBaseRevision }),
@@ -1065,6 +1066,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         deviceDraftBasisRef.current = { key: deviceDraft.key, draft: next };
         persistDeviceDraft(next);
     });
+    // Each trigger a Save writes is this editor's own: a later one that fails leaves only the rest unsaved.
+    React.useLayoutEffect(() => {
+        if (triggers.acceptedRevision === undefined || snapshotRef.current === null) return;
+        persistSnapshot(snapshotRef.current, false, undefined, triggers.acceptedRevision);
+    }, [persistSnapshot, triggers.acceptedRevision]);
     // Import opens a fresh review document with a new draft id; it is an
     // initialization boundary, not a change to the prior document's history.
     const history = useWorkflowEditorHistory<WorkflowEditorSnapshot>(`${sourceGenerationRef.current}\u0000${draftId ?? ''}`, (snapshot) => {

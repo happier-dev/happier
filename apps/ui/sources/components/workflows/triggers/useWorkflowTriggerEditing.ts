@@ -58,6 +58,8 @@ export type WorkflowTriggerEditing = Readonly<{
     /** UI-only explicit Cron choices, shared by every mounted trigger presentation. */
     scheduleModes: WorkflowTriggerScheduleModes;
     set: WorkflowTriggerSetV1 | null;
+    /** The set revision this editor's own last trigger write produced; `undefined` before it wrote one. */
+    acceptedRevision: number | null | undefined;
     /** The authored set lifetime, also carried when a sentence opens the full editor. */
     lifetimeSession: Readonly<{ sessionId: string }> | undefined;
     draft: WorkflowTriggerDraft;
@@ -124,8 +126,9 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     const identityRef = React.useRef(identity);
     identityRef.current = identity;
     // The first trigger write can finish before the newly created definition id reaches these props.
-    const acknowledgedSetRef = React.useRef<Readonly<{ identity: object; set: WorkflowTriggerSetV1 | null }>>({ identity, set: null });
-    const acceptedSet = acknowledgedSetRef.current.identity === identity ? acknowledgedSetRef.current.set : null;
+    const acknowledgedSetRef = React.useRef<Readonly<{ identity: object; set: WorkflowTriggerSetV1 | null }> | null>(null);
+    const accepted = acknowledgedSetRef.current?.identity === identity ? acknowledgedSetRef.current : null;
+    const acceptedSet = accepted?.set ?? null;
     const lifetimeSessionId = acceptedSet ? acceptedSet.scopeSessionId ?? undefined : params.lifetimeSession?.sessionId;
     const request = React.useMemo(() => params.definitionId === null ? null : lifetimeSessionId === undefined
         ? { workflow: params.definitionId } : { lifetimeSession: { sessionId: lifetimeSessionId } },
@@ -138,7 +141,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         ? accountWorkflowTriggerSets(sets)[0] ?? null
         : sets.find(candidate => candidate.scopeSessionId === lifetimeSessionId
             && matchesWorkflowTriggerQuery(workflowQueryKey, candidate) === true) ?? null;
-    const set = params.definitionId === null && acknowledgedSetRef.current.identity === identity ? acknowledgedSetRef.current.set : listedSet;
+    const set = params.definitionId === null && accepted ? accepted.set : listedSet;
     const pendingSave = React.useRef<Readonly<{ identity: object; draft: WorkflowTriggerDraft }> | null>(null);
     const [state, setState] = React.useState(() => ({ identity, draft: EMPTY_WORKFLOW_TRIGGER_DRAFT, scheduleModes: EMPTY_SCHEDULE_MODE_CHOICES }));
     const draft = state.identity === identity ? state.draft : EMPTY_WORKFLOW_TRIGGER_DRAFT;
@@ -334,7 +337,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     const valuesNeedSetup = [...incomplete.pending.map((row) => row.when), ...Object.values(incomplete.edits)]
         .some((when) => when.kind === 'pluginEvent' || when.kind === 'action');
     const complete = incomplete.pending.length === 0 && Object.keys(incomplete.edits).length === 0;
-    return { set, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents: eventProjection?.triggerEvents, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, captureSnapshot, restoreSnapshot, followWhere, status, retry,
+    return { set, acceptedRevision: accepted ? accepted.set?.revision ?? null : undefined, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents: eventProjection?.triggerEvents, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, captureSnapshot, restoreSnapshot, followWhere, status, retry,
         dirty: !complete || isWorkflowTriggerDraftDirty(draft), incomplete, complete,
         updateIncomplete, summary, hasTriggerRow, save };
 }
