@@ -1410,8 +1410,9 @@ describe('Environment → Database → Workbench', () => {
   it.each([
     { origin: 'created' as const, starts: 'remove', detached: false },
     { origin: undefined, starts: 'detach', detached: false },
+    { origin: undefined, starts: 'detach', detached: false, named: false },
     { origin: 'created' as const, starts: 'remove', detached: true },
-  ])('reviews removal for a managed database project (origin $origin, detached $detached)', async ({ origin, starts, detached }) => {
+  ])('reviews removal for a managed database project (origin $origin, detached $detached, named $named)', async ({ origin, starts, detached, named = true }) => {
     const { definePlugin, deploymentTargetRoleWithNativeSelectorV1, DeploymentTargetRoleInputProtocolSchemasV1, DeploymentTargetRoleResultV1ProtocolSchema } = await import('@happier-dev/plugin-sdk');
     const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
     const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
@@ -1438,10 +1439,11 @@ describe('Environment → Database → Workbench', () => {
     const principal = { kind: 'account' as const, accountId: 'owner',
       purpose: { consumer: { pluginId, localId: 'link' }, purpose: 'deploy-manage' },
       target: { kind: 'account' as const, account: { service: { pluginId, localId: 'database' }, accountId: 'token' } } };
-    const resourceName = 'shop-orders';
+    // A database linked without its project's name is called by its engine, never by the provider it runs on.
+    const resourceName = named ? 'shop-orders' : 'PostgreSQL 17';
     const detail = createDeploymentEnvironmentDetailV1({ environment: (({ runtimeTargetLinkId: _runtime, ...header }) => header)(createDeploymentEnvironmentHeaderV1({ serverId })),
       targetLinks: [{ targetLink, content: { ...(origin ? { providerResourceOrigin: origin } : {}), credentialPrincipal: principal,
-        preparedNative: { projectName: resourceName },
+        ...(named ? { preparedNative: { projectName: resourceName } } : { data: { engine: 'postgres', version: '17' } }),
         providerIdentity: { providerAccountId: 'organization', providerResourceId: 'project-123', providerEnvironment: 'main' },
         providerEnvironment: { kind: 'native', selection: { branchId: 'main' } } } }] });
     homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: { ok: true,
@@ -1495,6 +1497,8 @@ describe('Environment → Database → Workbench', () => {
         // A project Happier only linked is never Happier's to delete, so there is nothing to choose.
         expect(screen.findByTestId('project-deployments.disposition.choice:remove')).toBeNull();
         expect(screen.findByTestId('project-deployments.disposition.choice:detach')).toBeNull();
+        const { keepNamesWhole } = await import('@/utils/text/keepNamesWhole');
+        expect(screen.getTextContent()).toContain(t('projects.deployments.platformLink.detachLead', { name: keepNamesWhole(resourceName), platform: 'Managed Postgres' }));
         expect(screen.findByTestId('project-deployments.disposition.resourceConfirmation')).toBeNull();
         expect(removals).toEqual([]);
         // Unlinked, the database is no longer this Environment's: its page leaves.

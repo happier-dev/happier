@@ -341,7 +341,7 @@ export function DeploymentDatabasePage(
       subject: { kind: 'target', targetLinkId: link.targetLink.id },
       name: detail.content?.name ?? title, machine: null, provider: managedTarget.title, running: false,
       hasRetainedAssociations: true, canRemove: removal.choices.includes('delete'),
-      providerResource: { name: readPlatformResourceName(link.content, managedPlatform) ?? title,
+      providerResource: { name: managedResource ?? title,
         consequence: managedTarget.teardownConsequence ?? null, defaultChoice: removal.defaultChoice, role: 'data' },
       // A project's removal is one teardown of its data link; the Environment stays.
       run: choice => disposition.stopAndRemove(link.targetLink.id, undefined, undefined,
