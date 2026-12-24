@@ -3071,6 +3071,7 @@ export const ca: TranslationStructure = {
     connection: "Connexió",
     httpStatus: "Estat HTTP",
     effectAttempted: "Efecte intentat",
+    field: "Camp",
     requiredFact: "Dada necessària",
     currentEnvironmentRevision: "Revisió actual de l’entorn",
     remedy: "Recuperació",

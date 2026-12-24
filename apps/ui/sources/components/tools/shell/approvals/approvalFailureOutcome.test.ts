@@ -242,6 +242,14 @@ describe('approval failure outcome', () => {
         expect(JSON.stringify(outcome.technicalDetails)).toContain('rpc.admission.machine');
     });
 
+    it('names the field a refused deployment input was rejected for, never its value', () => {
+        const outcome = presentActionFailureOutcome({ errorCode: 'invalid_parameters', error: 'invalid_parameters', effectAttempted: false,
+            details: { issues: [{ path: ['patch', 'definition'], code: 'invalid_union', message: 'private-value' }] } }, 'deployment');
+        expect(outcome.technicalDetails).toContainEqual({ key: 'failure-field-0', label: t('approvals.failureTechnicalLabels.field'),
+            value: 'patch.definition (invalid_union)' });
+        expect(JSON.stringify(outcome.technicalDetails)).not.toContain('private-value');
+    });
+
     it('presents a retained Store Domain cause like the direct Add Domain failure', () => {
         const domain = DeploymentDomainFailureDetailsV1Schema.parse({ environmentId: 'environment-private', domainId: 'domain-private',
             step: 'native_execution', requiredFact: 'caddyAdminConfig',

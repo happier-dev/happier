@@ -3269,6 +3269,7 @@ export const pt: TranslationStructure = {
     connection: "Conexão",
     httpStatus: "Estado HTTP",
     effectAttempted: "Efeito tentado",
+    field: "Campo",
     requiredFact: "Informação necessária",
     currentEnvironmentRevision: "Revisão atual do ambiente",
     remedy: "Recuperação",

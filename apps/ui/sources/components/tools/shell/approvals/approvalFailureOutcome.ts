@@ -23,6 +23,7 @@ import { FiniteCommandFailureDetailsV1Schema, MachineSetupFailureDetailsV1Schema
 import { OpenProjectRefusalV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { describeMachineSetupStoppedCommand } from '@/components/machines/setup/machineSetupReasonText';
 import { t } from '@/text';
+import { readRejectedInputFields } from '@/utils/errors/alertActionFailure';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -213,6 +214,10 @@ function buildActionFailureTechnicalDetails(
     add('failure-native-stderr-truncated', t('browserDiagnostics.host.fields.truncated'), nativeFailure?.stderrTruncated);
     add('failure-http-status', t('approvals.failureTechnicalLabels.httpStatus'), cause?.httpStatus ?? receiptFailure?.validation?.httpStatus);
     add('failure-effect-attempted', t('approvals.failureTechnicalLabels.effectAttempted'), failure.effectAttempted ?? receiptFailure?.effectAttempted);
+    // Refused input names the field its validator rejected, never the value.
+    for (const { index, path, code } of readRejectedInputFields(failure.details)) {
+        add(`failure-field-${index}`, t('approvals.failureTechnicalLabels.field'), `${path.join('.')} (${code})`);
+    }
     add('failure-required-fact', t('approvals.failureTechnicalLabels.requiredFact'), recovery?.requiredFact);
     add('failure-domain', t('projects.deployments.domainFieldHost'),
         domain?.success && domain.data.step === 'removeDomain' ? domain.data.domainHostname ?? domain.data.domainId : undefined);

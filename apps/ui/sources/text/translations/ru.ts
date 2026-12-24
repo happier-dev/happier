@@ -3069,6 +3069,7 @@ export const ru: TranslationStructure = {
     connection: "Соединение",
     httpStatus: "Статус HTTP",
     effectAttempted: "Попытка выполнения",
+    field: "Поле",
     requiredFact: "Необходимые сведения",
     currentEnvironmentRevision: "Текущая ревизия окружения",
     remedy: "Восстановление",

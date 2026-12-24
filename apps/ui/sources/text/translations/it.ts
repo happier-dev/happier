@@ -3050,6 +3050,7 @@ export const it: TranslationStructure = {
     connection: "Connessione",
     httpStatus: "Stato HTTP",
     effectAttempted: "Effetto tentato",
+    field: "Campo",
     requiredFact: "Dato richiesto",
     currentEnvironmentRevision: "Revisione attuale dell’ambiente",
     remedy: "Ripristino",

@@ -2403,6 +2403,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       connection: '連線',
       httpStatus: 'HTTP 狀態',
       effectAttempted: '已嘗試執行',
+      field: '欄位',
       requiredFact: '所需資訊',
       currentEnvironmentRevision: '目前環境修訂版本',
       remedy: '復原方式',

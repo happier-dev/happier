@@ -3048,6 +3048,7 @@ export const zhHans: TranslationStructure = {
     connection: "连接",
     httpStatus: "HTTP 状态",
     effectAttempted: "已尝试执行",
+    field: "字段",
     requiredFact: "所需信息",
     currentEnvironmentRevision: "当前环境修订版本",
     remedy: "恢复方法",

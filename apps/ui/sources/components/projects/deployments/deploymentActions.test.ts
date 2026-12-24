@@ -998,7 +998,7 @@ describe('deployment UI Action callbacks', () => {
         expect(homes.artifacts(serverId).list()).toHaveLength(0);
     });
 
-    it.each(['saved Ask', 'unavailable controller watcher'] as const)('sends Preview settings through the Home-signed receiving executor (%s)', async reviewOrigin => {
+    it.each(['saved Ask', 'unavailable controller watcher', 'confirmed Setup'] as const)('sends an Environment change through the Home-signed receiving executor (%s)', async reviewOrigin => {
         const homeId = `srv_${'7'.repeat(32)}`;
         const serverId = await homes.addHome({ name: 'Preview Save replay', serverUrl: 'https://preview-save-replay.test',
             serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
@@ -1073,8 +1073,17 @@ describe('deployment UI Action callbacks', () => {
             },
         });
         try {
+            const setup = reviewOrigin === 'confirmed Setup';
+            // Setup after a failed first deploy: Automatic picked, its start command and port left empty.
             const update = createDeploymentActions(account.accountLifetime, header.projectSourceId)
-                .updateEnvironment(header, { previewTemplate });
+                .updateEnvironment(header, setup ? { definition: { from: 'repository', ref: 'main', railpack: {} }, buildMachineId: 'machine-a' }
+                    : { previewTemplate }, setup ? { confirmed: true } : undefined);
+            if (setup) {
+                await expect(update).resolves.toMatchObject({ ok: true, revision: 8 });
+                expect(effects).toBe(1);
+                expect(nativeReview.shown).toHaveLength(0);
+                return;
+            }
             if (reviewOrigin === 'unavailable controller watcher') {
                 await expect(update).rejects.toMatchObject({ code: 'source_unavailable' });
                 expect(admissions).toHaveLength(1);

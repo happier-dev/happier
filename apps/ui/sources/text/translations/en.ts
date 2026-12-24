@@ -1925,6 +1925,7 @@ const enApprovals = {
     connection: "Connection",
     httpStatus: "HTTP status",
     effectAttempted: "Effect attempted",
+    field: "Field",
     requiredFact: "Required fact",
     currentEnvironmentRevision: "Current environment revision",
     remedy: "Recovery",

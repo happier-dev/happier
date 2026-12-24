@@ -3214,6 +3214,7 @@ export const ja: TranslationStructure = {
     connection: "接続",
     httpStatus: "HTTP ステータス",
     effectAttempted: "処理の実行を試行",
+    field: "項目",
     requiredFact: "必要な情報",
     currentEnvironmentRevision: "現在の環境リビジョン",
     remedy: "復旧方法",
