@@ -216,7 +216,7 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     return { kind: 'unknown', code: 'e2b_power_unconfirmed' };
   }
   /** Asked for only while the Home or a device wants this computer on. */
-  async function renew(resource: E2bResource, deadlineAt?: number): Promise<MachineProvisionerRenewResultV1> {
+  async function renew(resource: E2bResource, deadlineAt?: number, fromGuest?: true): Promise<MachineProvisionerRenewResultV1> {
     const timeout = deadlineAt === undefined ? RUN_SECONDS
       : Math.max(1, Math.min(RUN_SECONDS, Math.ceil((deadlineAt - observedAt) / 1000)));
     async function turn(intent: 'suspend' | 'resume') {
@@ -236,14 +236,16 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     // Paused by E2B at its end, or by a renewal whose connect failed.
     if (current.state === 'paused') await turn('resume');
     let end = await moveEnd();
-    if (end.planEndsIt && end.nativeExpiry - PLAN_END_ROOM_MS <= observedAt) {
+    if (!fromGuest && end.planEndsIt && end.nativeExpiry - PLAN_END_ROOM_MS <= observedAt) {
       // A plan's longest run counts from the last start: processes and memory outlive this short break, and the time starts again.
       await turn('suspend');
       await turn('resume');
       end = await moveEnd();
     }
     const { nativeExpiry, planEndsIt } = end;
-    const renewAt = nativeExpiry - (planEndsIt ? PLAN_END_ROOM_MS : RUN_SECONDS * 1000 / 2);
+    // Paused by itself it could never connect again, so it works until E2B pauses it, and asks again once somebody woke it.
+    const renewAt = planEndsIt && fromGuest ? nativeExpiry + PLAN_END_ROOM_MS
+      : nativeExpiry - (planEndsIt ? PLAN_END_ROOM_MS : RUN_SECONDS * 1000 / 2);
     return { kind: 'renewed', nativeExpiry, ...(renewAt > observedAt && (deadlineAt === undefined || nativeExpiry < deadlineAt) ? { renewAt } : {}) };
   }
   async function destroy(input: ReturnType<typeof RECONCILIATION.destroyInput.parse>): Promise<Destruction> {

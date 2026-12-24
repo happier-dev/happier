@@ -70,6 +70,8 @@ import { createAgentInstallJobOwner } from '@/capabilities/installJobs/agentInst
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PLUGIN as HETZNER_PLUGIN } from '../../../../../packages/plugins/machine-hetzner/src/manifest';
 import { MODAL_PLUGIN } from '../../../../../packages/plugins/machine-modal/src/manifest';
+import { PLUGIN as E2B_PLUGIN } from '../../../../../packages/plugins/machine-e2b/src/manifest';
+import { ACCOUNT_ID as E2B_ACCOUNT_ID, ACCOUNT_PURPOSE as E2B_ACCOUNT_PURPOSE } from '../../../../../packages/plugins/machine-e2b/src/account';
 import { PLUGIN as BOAT_PLUGIN } from '../../../../../packages/plugins/machine-boat/src/manifest';
 import { createBoatNativeClient } from '../../../../../packages/plugins/machine-boat/src/machine/nativeClient';
 import { createModalProvisionerRoles, MODAL_CONTRIBUTION_REF } from '../../../../../packages/plugins/machine-modal/src/machine/roles';
@@ -698,6 +700,82 @@ describe('Delete with a retained native resource after canceled bootstrap', () =
         } finally {
             await plugin.dispose();
             rmSync(directory, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('a provider whose plan limits one run', () => {
+    it.each(['this computer itself', 'another computer'] as const)('is kept on by %s', async keeper => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        const start = 1_790_000_000_000, minute = 60_000;
+        vi.setSystemTime(start);
+        const resource = { sandboxId: 'sandbox-one', managedId: 'managed' };
+        let startedAt = start, endAt = start + 60 * minute, state: 'running' | 'paused' = 'running';
+        const power: string[] = [];
+        const setEnd = (body: unknown) => { endAt = Math.min(Date.now() + (body as { timeout: number }).timeout * 1000, startedAt + 60 * minute); };
+        const http = createPluginHttpFixture({ request: request => {
+            const path = new URL(request.url).pathname;
+            const body = request.body ? JSON.parse(new TextDecoder().decode(request.body)) : undefined;
+            const answer = (status: number, value?: unknown) => ({ status, headers: {}, body: new TextEncoder().encode(value === undefined ? '' : JSON.stringify(value)) });
+            if (path.endsWith('/pause')) { power.push('pause'); state = 'paused'; return answer(204); }
+            if (path.endsWith('/connect')) { power.push('connect'); state = 'running'; startedAt = Date.now(); setEnd(body); }
+            if (path.endsWith('/timeout')) { setEnd(body); return answer(204); }
+            return answer(200, { sandboxID: resource.sandboxId, templateID: 'base', state, endAt: new Date(endAt).toISOString(),
+                metadata: { 'happier-managed-id': resource.managedId } });
+        } });
+        const plugin = await createPluginTestkit({ manifest: E2B_PLUGIN.manifest, module: E2B_PLUGIN });
+        const actionHandlers = new Map(E2B_PLUGIN.manifest.contributes.actions!.map(action => {
+            const handler = plugin.registration('actions', action.id);
+            if (!handler) throw new Error(`Missing E2B Action ${action.id}`);
+            return [action.id, handler] as const;
+        }));
+        const service = { pluginId: E2B_PLUGIN.manifest.id, localId: E2B_ACCOUNT_ID };
+        const credentialOwner = createConnectedAccountPurposeBindingOwner({ credentialOwnerAccountId: 'owner',
+            store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
+            selectTarget: unavailable, resolveTarget: async target => target.kind === 'account' ? { account: target.account, displayName: 'Captured' } : null,
+            materializeAccount: async () => ({ kind: 'httpHeaders', headers: { 'X-API-Key': 'fixture' } }),
+            resolveCredentialConfigurationRevision: async () => 'fixture-configuration',
+            projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable });
+        const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} }, connectedAccounts: credentialOwner,
+            http: createStablePluginHttpHost({ adapter: { openWebSocket: unavailable, request: http.request },
+                purposeHost: createConnectedAccountPluginHttpPurposeHost(credentialOwner, { registerRawForRedaction() {} }) }) });
+        const purpose = E2B_ACCOUNT_PURPOSE;
+        const test = setup(undefined, undefined, 'suspend', undefined, undefined, undefined, false, undefined, {
+            fixtureManifest: normalizePluginManifestV2(E2B_PLUGIN.manifest), actionHandlers, credentialOwner,
+            executionRealm: 'account', credentialPurposes: [{ purpose, service }],
+            createServices: owners.createServices, resolveHostBinding: owners.resolveHostBinding,
+        });
+        const provider = { pluginId: E2B_PLUGIN.manifest.id, localId: E2B_PLUGIN.manifest.contributes.machineProvisioners![0]!.id };
+        test.setMachine({ desired: 'start', retention: { kind: 'until-delete' },
+            ...(keeper === 'another computer' ? {} : { controller: undefined, enrolledMachineId: test.driverInput.controller.machineId }),
+            observation: { observedAt: start, availability: 'present', power: 'running', storage: 'retained', nativeExpiry: endAt },
+            launch: { ...test.readMachine().launch, provider, choices: { templateId: 'base' }, credentials: [{
+                purpose: { consumer: provider, purpose }, configurationRevision: 'fixture-configuration',
+                account: { service, accountId: 'captured-account' } }] },
+            resource: { contributionRef: provider, schemaVersion: 1, value: resource } });
+        test.setMachine(ManagedMachineV1Schema.parse(test.readMachine()));
+        const lifetime = new AbortController();
+        let ended: unknown;
+        const execution = test.driver.executePolicy(test.readMachine(), { kind: 'retention' }, { ...test.options, signal: lifetime.signal })
+            .catch(error => { ended = error; });
+        const flush = async () => {
+            do { await new Promise<void>(resolve => setImmediate(resolve)); } while (ended === undefined && vi.getTimerCount() === 0);
+        };
+        try {
+            await flush();
+            await vi.advanceTimersByTimeAsync(56 * minute);
+            await flush();
+            if (ended) throw ended;
+            expect(power).toEqual(keeper === 'another computer' ? ['pause', 'connect'] : []);
+            if (keeper === 'another computer') return;
+            // The provider pauses it at the plan's end; whoever wakes it starts a new run, which it then keeps on again.
+            state = 'running'; startedAt = Date.now() + 4 * minute; endAt = startedAt + 30 * minute;
+            await vi.advanceTimersByTimeAsync(10 * minute);
+            await flush();
+            expect(endAt).toBe(startedAt + 60 * minute);
+            expect(power).toEqual([]);
+        } finally {
+            lifetime.abort(); await execution; await plugin.dispose(); test.retireNative();
         }
     });
 });

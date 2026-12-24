@@ -1241,7 +1241,8 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 ? await prepareManagedRetentionPolicy({ input, options, machine, structuralMachine, purpose,
                     ...(nativeLifetime ? { renew: async (deadlineAt?: number) => MachineProvisionerRenewResultV1Schema.parse(
                         await nativeLifetime.invoke('renew', { resource: machine.resource!.value,
-                            ...(deadlineAt === undefined ? {} : { deadlineAt }) })) } : {}) })
+                            ...(deadlineAt === undefined ? {} : { deadlineAt }),
+                            ...(machine.enrolledMachineId === input.controller.machineId ? { fromGuest: true } : {}) })) } : {}) })
                 : { purpose, bridge: undefined, nativeExpiry: undefined, onActivityChange: undefined };
             let ownerStarted = false;
             let failureClient: ManagedMachineControllerClient | undefined;

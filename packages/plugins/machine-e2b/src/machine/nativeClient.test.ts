@@ -239,6 +239,13 @@ describe('E2B native REST leaf', () => {
       expect(await h.client.renew(resource)).toEqual({ kind: 'renewed', nativeExpiry: 115 * minute, renewAt: 85 * minute });
       expect(h.power).toEqual(['pause', 'connect']);
     });
+    it('never pauses the computer that asks for itself: it could not connect again', async () => {
+      const atPlanEnd = running({ nowMinute: 55, planMinutes: 60 });
+      expect(await atPlanEnd.client.renew(resource, undefined, true)).toEqual({ kind: 'renewed', nativeExpiry: 60 * minute, renewAt: 65 * minute });
+      expect(atPlanEnd.power).toEqual([]);
+      const earlier = running({ nowMinute: 40, planMinutes: 60 });
+      expect(await earlier.client.renew(resource, undefined, true)).toEqual({ kind: 'renewed', nativeExpiry: 60 * minute, renewAt: 65 * minute });
+    });
     it('connects at the next try when connecting failed after the pause', async () => {
       const h = running({ nowMinute: 55, planMinutes: 60, refuses: 'connect' });
       await expect(h.client.renew(resource)).rejects.toMatchObject({ code: 'e2b_http_500' });

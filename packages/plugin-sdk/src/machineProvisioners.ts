@@ -227,7 +227,8 @@ export const defineMachineProvisionerSchemas: <LI, LO, RI, RO, C extends true | 
   snapshotInput: ProtocolComposableSchema<Readonly<{ resource: RI; expectedMachineRevision: number; label: string; reason: string }>, Readonly<{ resource: RO; expectedMachineRevision: number; label: string; reason: string }>>;
   bootstrapInput: ProtocolComposableSchema<Readonly<{ resource: RI; credentialRef?: Readonly<{ kind: 'shared_resource'; resourceId: string }>; bootstrapPublicKey?: string; guestHostPublicKey?: string }>, Readonly<{ resource: RO; credentialRef?: Readonly<{ kind: 'shared_resource'; resourceId: string }>; bootstrapPublicKey?: string; guestHostPublicKey?: string }>>;
   resourceInput: ProtocolComposableSchema<Readonly<{ resource: RI }>, Readonly<{ resource: RO }>>;
-  renewInput: ProtocolComposableSchema<Readonly<{ resource: RI; deadlineAt?: number }>, Readonly<{ resource: RO; deadlineAt?: number }>>;
+  /** `fromGuest`: the computer asks for itself. Never stop it then, not even briefly: it could not start again. */
+  renewInput: ProtocolComposableSchema<Readonly<{ resource: RI; deadlineAt?: number; fromGuest?: true }>, Readonly<{ resource: RO; deadlineAt?: number; fromGuest?: true }>>;
   powerInput: ProtocolComposableSchema<Readonly<{ resource: RI; intent: MachineProvisionerNativeIntentV1 }>, Readonly<{ resource: RO; intent: MachineProvisionerNativeIntentV1 }>>;
   execInput: ProtocolComposableSchema<Readonly<{ resource: RI; argv: readonly string[]; allowWake?: false; inputBase64?: string; timeoutMs?: number | null; processConfig?: MachineProvisionerProcessConfigV1 }>, Readonly<{ resource: RO; argv: readonly string[]; allowWake?: false; inputBase64?: string; timeoutMs?: number | null; processConfig?: MachineProvisionerProcessConfigV1 }>>;
   /** One bounded fragment at a host-selected private path. Host assembly owns
