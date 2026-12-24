@@ -636,6 +636,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/specs/reviewComments': () => import('../../actions/specs/reviewComments.js'),
     '@happier-dev/protocol/actions/specs/reviews': () => import('../../actions/specs/reviews.js'),
     '@happier-dev/protocol/actions/specs/roles': () => import('../../actions/specs/roles.js'),
+    '@happier-dev/protocol/actions/specs/scmApproval': () => import('../../actions/specs/scmApproval.js'),
     '@happier-dev/protocol/actions/specs/scmApprovalPresentation': () => import('../../actions/specs/scmApprovalPresentation.js'),
     '@happier-dev/protocol/actions/specs/scope': () => import('../../actions/specs/scope.js'),
     '@happier-dev/protocol/actions/specs/screenCapture': () => import('../../actions/specs/screenCapture.js'),

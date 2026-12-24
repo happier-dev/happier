@@ -3055,6 +3055,11 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
+    "modePermissionModes": {
+      "auto-high": "yolo",
+      "auto-low": "safe-yolo",
+      "auto-medium": "yolo"
+    },
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"

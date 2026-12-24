@@ -634,6 +634,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/specs/reviewComments',
     '@happier-dev/protocol/actions/specs/reviews',
     '@happier-dev/protocol/actions/specs/roles',
+    '@happier-dev/protocol/actions/specs/scmApproval',
     '@happier-dev/protocol/actions/specs/scmApprovalPresentation',
     '@happier-dev/protocol/actions/specs/scope',
     '@happier-dev/protocol/actions/specs/screenCapture',

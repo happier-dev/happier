@@ -2048,7 +2048,6 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
               {
                 "customIdAllowed": true,
                 "kind": "model",
-                "movingAliasRequiresOptIn": true,
                 "options": [
                   {
                     "id": "gpt-realtime-2.1",
@@ -3142,7 +3141,6 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
             "fields": [
               {
                 "kind": "model",
-                "movingAliasRequiresOptIn": true,
                 "options": [
                   {
                     "id": "grok-voice-think-fast-2.0",
@@ -3289,9 +3287,6 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
                     "titleKey": "settingsVoice.realtimeProviders.fields.turnDetection.prefixPaddingMs.title"
                   },
                   {
-                    "confirmActionKey": "settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.confirmAction",
-                    "confirmBodyKey": "settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.confirmBody",
-                    "confirmTitleKey": "settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.confirmTitle",
                     "integer": true,
                     "max": 600000,
                     "min": 1,
@@ -3303,7 +3298,6 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
                     "path": "turnDetection.idleTimeoutMs",
                     "promptBodyKey": "settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.promptBody",
                     "promptTitleKey": "settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.promptTitle",
-                    "requiresOptIn": true,
                     "subtitleKey": "settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.subtitle",
                     "suffix": "idleTimeoutMs",
                     "titleKey": "settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.title"

@@ -668,6 +668,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.azureDevops.auth.token.description'
     | 'plugins.azureDevops.auth.token.title'
     | 'plugins.azureDevops.settings.group'
+    | 'plugins.azureDevops.settings.involvement'
     | 'plugins.azureDevops.settings.sources'
     | 'plugins.azureDevops.settings.sources.subtitle'
     | 'plugins.azureDevops.ui.activityLabel'
@@ -831,6 +832,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.azureDevops.ui.value.required'
     | 'plugins.azureDevops.ui.value.unknown'
     | 'plugins.bitbucket.settings.group'
+    | 'plugins.bitbucket.settings.involvement'
     | 'plugins.bitbucket.settings.sources'
     | 'plugins.bitbucket.settings.sources.subtitle'
     | 'plugins.bitbucket.ui.activity.approval'
@@ -5835,6 +5837,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.settings.alerts.description'
     | 'plugins.github.settings.alerts.title'
     | 'plugins.github.settings.group'
+    | 'plugins.github.settings.involvement'
     | 'plugins.github.settings.nativeLogin'
     | 'plugins.github.settings.nativeLoginUnavailable'
     | 'plugins.github.settings.repositoryAccess'
@@ -6465,6 +6468,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.kind.mergeRequests'
     | 'plugins.gitlab.kind.projects'
     | 'plugins.gitlab.settings.group'
+    | 'plugins.gitlab.settings.involvement'
     | 'plugins.gitlab.settings.sources'
     | 'plugins.gitlab.settings.sources.subtitle'
     | 'plugins.gitlab.ui.activity'
@@ -12347,6 +12351,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.azureDevops.auth.token.description",
   "plugins.azureDevops.auth.token.title",
   "plugins.azureDevops.settings.group",
+  "plugins.azureDevops.settings.involvement",
   "plugins.azureDevops.settings.sources",
   "plugins.azureDevops.settings.sources.subtitle",
   "plugins.azureDevops.ui.activityLabel",
@@ -12510,6 +12515,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.azureDevops.ui.value.required",
   "plugins.azureDevops.ui.value.unknown",
   "plugins.bitbucket.settings.group",
+  "plugins.bitbucket.settings.involvement",
   "plugins.bitbucket.settings.sources",
   "plugins.bitbucket.settings.sources.subtitle",
   "plugins.bitbucket.ui.activity.approval",
@@ -17514,6 +17520,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.settings.alerts.description",
   "plugins.github.settings.alerts.title",
   "plugins.github.settings.group",
+  "plugins.github.settings.involvement",
   "plugins.github.settings.nativeLogin",
   "plugins.github.settings.nativeLoginUnavailable",
   "plugins.github.settings.repositoryAccess",
@@ -18144,6 +18151,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.kind.mergeRequests",
   "plugins.gitlab.kind.projects",
   "plugins.gitlab.settings.group",
+  "plugins.gitlab.settings.involvement",
   "plugins.gitlab.settings.sources",
   "plugins.gitlab.settings.sources.subtitle",
   "plugins.gitlab.ui.activity",
