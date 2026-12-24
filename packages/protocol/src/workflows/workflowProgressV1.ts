@@ -1,4 +1,7 @@
 import { DiscussionWorkflowProducerV1Schema } from '../discussions/content.js';
+import { FILESYSTEM_WRITE_GUARD_ERROR_CODES } from '../actions/filesystemActionFamily.js';
+import { FilesystemEffectFailureDetailsV1Schema } from '../machines/filesystemFailure.js';
+import { WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -1407,6 +1410,8 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     details: z.optional(z.strictObject({
       yamlLocation: WorkflowDocumentParseFailureV1Schema.shape.yamlLocation,
       yaml: z.optional(z.string()),
+      workflow: z.optional(WorkflowRepositoryRefV1Schema), path: z.optional(WorkflowRepositoryPathV1Schema),
+      digest: z.optional(WorkflowRepositoryDigestV1Schema),
       code: z.optional(z.union([WorkflowDocumentParseFailureV1Schema.shape.code, z.enum(['invalid_input', 'invalid_trigger_target',
         'session_trigger_scope_required', 'session_trigger_kind_unsupported', 'session_trigger_source_mismatch', 'session_trigger_project_mismatch', 'session_trigger_current_turn_requires_session',
         'trigger_definition_envelope_not_allowed', 'legacy_conversion_review_invalid',
@@ -1426,6 +1431,8 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     errorCode: z.literal('currentness_conflict'),
     details: z.optional(z.union([
       z.strictObject({ revision: z.number().check(z.int(), z.nonnegative(), z.int()) }),
+      z.strictObject({ errorCode: z.enum(FILESYSTEM_WRITE_GUARD_ERROR_CODES),
+        filesystem: z.optional(FilesystemEffectFailureDetailsV1Schema) }),
       z.strictObject({ reason: z.literal('event_contribution_not_current') }),
     ])),
   }),

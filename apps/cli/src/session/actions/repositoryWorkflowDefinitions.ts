@@ -85,7 +85,8 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
   const get = async (workflow: string): Promise<WorkflowRepositoryDefinitionGetResultV1> => {
     const file = await read(workflow);
     if ('failure' in file) return refuse('invalid_input', {
-      ...workflowDocumentRefusalDetails(file.failure), ...('yaml' in file ? { yaml: file.yaml } : {}),
+      ...workflowDocumentRefusalDetails(file.failure), workflow: file.workflow, path: file.path, digest: file.digest,
+      ...('yaml' in file ? { yaml: file.yaml } : {}),
     });
     const trust = await readTrust();
     return { ...file, consent: readConsent(trust.digestsByPath, file.path, file.digest) };

@@ -43,7 +43,7 @@ const runStart = vi.fn<(request: ReturnType<typeof WorkflowRunStartRequestV1Sche
 let runFailure: Readonly<{ errorCode: string; error: string }> | null = null;
 const runBoundaries = new Map<string, Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>>();
 const viewport = vi.hoisted(() => ({ width: 1280 }));
-const yamlWebView = vi.hoisted(() => ({ draft: '' }));
+const yamlWebView = vi.hoisted(() => ({ draft: '', messages: [] as Array<{ type: string; payload?: { reveal?: { line: number }; line?: number; requestId?: string } }> }));
 const appliedHome = vi.hoisted(() => ({ serverId: 'server-a', serverUrl: 'https://server-a.example', generation: 0 }));
 const routeBoundary = vi.hoisted(() => ({ pathname: '/workflows/new', params: {} as Record<string, string>, platform: 'ios', credentials: null as { token: string } | null }));
 vi.mock('react-native', async () => {
@@ -73,6 +73,7 @@ vi.mock('react-native-webview', () => ({
         React.useImperativeHandle(ref, () => ({
             postMessage: data => {
                 const message = JSON.parse(data) as { type: string; payload?: { requestId?: string } };
+                yamlWebView.messages.push(message);
                 if (message.type !== 'requestDoc' || !message.payload?.requestId) return;
                 onMessage({ nativeEvent: { data: JSON.stringify({ v: 1, type: 'docSnapshot',
                     payload: { requestId: message.payload.requestId, doc: yamlWebView.draft } }) } });
@@ -84,7 +85,8 @@ vi.mock('react-native-webview', () => ({
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key: string, params) => key === 'errors.errorWithCode'
-        ? `${key}:${params?.code}` : key });
+        ? `${key}:${params?.code}` : key === 'workflows.interchange.importFailedInvalidYamlAt'
+            ? `${key}:${params?.line}:${params?.column}` : key });
 });
 
 const home = createHomeGovernanceHarness();
@@ -931,6 +933,187 @@ describe('editor workflow composer', () => {
             expect(body().props.saveStatus).toMatchObject({ kind: 'unsaved' });
         } finally {
             await screen.unmount();
+        }
+    });
+
+    it.each(['reveals its typed source location', 'keeps unchanged invalid Steps local', 'enables Run after direct Save', 'refuses a real disk change before Save', 'preserves metadata through Steps and YAML'] as const)('repairs the initial malformed repository source: %s', async scenario => {
+        const { mkdtemp, mkdir, writeFile, readFile, rm } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { join } = await import('node:path');
+        const { createHash } = await import('node:crypto');
+        const { default: axios } = await import('axios');
+        const { createRepositoryWorkflowDefinitions } = await import('../../../../../cli/src/session/actions/repositoryWorkflowDefinitions');
+        const { executeConfiguredFilesystemEffect } = await import('../../../../../cli/src/rpc/handlers/fileSystem/filesystemEffectOperation');
+        const { createProjectSetupTrustClient } = await import('../../../../../cli/src/workspaces/projectSetup/projectSetupTrust');
+        const { createWorkflowActionExecutor } = await import('@happier-dev/protocol/actions/executor/workflowAccountActions');
+        const { createWorkflowDefinitionActions } = await import('@happier-dev/protocol/actions/executor/workflowDefinitions');
+        const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+        const { WorkflowActionInputSchemasV1 } = await import('@happier-dev/protocol/workflows/actionsV1');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { serializeWorkflowDocumentYamlV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { CodeEditor } = await import('@/components/ui/code/editor/CodeEditor');
+        const { WebView } = await import('react-native-webview');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const { Modal } = await import('@/modal');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        yamlWebView.draft = '';
+        yamlWebView.messages = [];
+        const rootPath = await mkdtemp(join(tmpdir(), 'workflow-initial-repair-'));
+        const path = '.happier/workflows/repair.yaml';
+        const workflow = `repo:${path}`;
+        const controlPath = '.happier/workflows/control.yaml';
+        const controlWorkflow = `repo:${controlPath}`;
+        const project = { machineId: 'repository-machine', directory: rootPath };
+        const broken = 'kind: happier.workflow\nversion: 1\ntitle: Old broken title\ndescription: Old broken description\nversion: 1\n';
+        const originalDigest = createHash('sha256').update(broken).digest('hex');
+        const document = { kind: 'happier.workflow', version: 1, title: 'Repaired title',
+            description: 'Repaired first line\nRepaired second line', definition: savedAgentDefinition() } as const;
+        const repaired = await serializeWorkflowDocumentYamlV1(document);
+        await mkdir(join(rootPath, '.happier/workflows'), { recursive: true });
+        await writeFile(join(rootPath, path), broken);
+        await writeFile(join(rootPath, controlPath), await serializeWorkflowDocumentYamlV1({ ...document,
+            title: 'Known good control', description: 'Control description' }));
+        const rows = new Map<string, unknown>();
+        // HTTP is the trust store boundary; parsing, trust policy, filesystem effects and CAS stay real.
+        const trustGet = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
+            mode: 'plain', updatedAt: 1, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+        } });
+        const trustPost = vi.spyOn(axios, 'post').mockImplementation(async (url, body: { content?: unknown }, options) => {
+            const bearer = String(options?.headers?.Authorization);
+            if (String(url).endsWith('/read')) return { status: 200, data: rows.has(bearer)
+                ? { status: 'present', revision: 1, content: rows.get(bearer) } : { status: 'absent' } };
+            rows.set(bearer, body.content);
+            return { status: 200, data: { status: 'updated', revision: 1, cursor: 1 } };
+        });
+        const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+        const unexpected = (): never => { throw new Error('Unexpected artifact or Run operation'); };
+        const definitions = createWorkflowDefinitionActions({ artifactStore: {
+            read: unexpected, list: unexpected, create: unexpected, update: unexpected, delete: unexpected,
+        }, encodeListCursor: unexpected, assertDefinitionWriteAllowed: unexpected });
+        const repository = createRepositoryWorkflowDefinitions({ context, rootPath,
+                project: { serverId: lifetime.scope.serverId, projectId: 'repair-project' },
+                trust: createProjectSetupTrustClient({ credentials: { token: 'author', encryption: null }, serverHttpBaseUrl: 'https://repair-trust.example' }),
+                executeFilesystem: ({ actionId, input, context: filesystemContext }) => executeConfiguredFilesystemEffect({
+                    workingDirectory: rootPath, accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] },
+                }, { actionId, input }, filesystemContext.signal),
+            });
+        const execute = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions,
+            repositoryDefinitions: { ...repository, get: workflow => repository.getEditable(workflow) },
+            runs: { execute: unexpected } });
+        const reads: unknown[] = [];
+        const writes: unknown[] = [];
+        const writeFailures: unknown[] = [];
+        const boundaries = await Promise.all((['workflow.definition.get', 'workflow.definition.update'] as const).map(async actionId =>
+            answerExternalActionAccountForHome(home, appliedHome.serverId, {
+                machineId: project.machineId, tokenEpoch: 0, actionId,
+                execute: input => {
+                    (actionId === 'workflow.definition.get' ? reads : writes).push(input);
+                    return actionId === 'workflow.definition.get'
+                        ? execute({ actionId, input: WorkflowActionInputSchemasV1[actionId].parse(input), context })
+                        : execute({ actionId, input: WorkflowActionInputSchemasV1[actionId].parse(input), context });
+                },
+                failure: result => {
+                    const failure = ActionExecuteFailureSchema.safeParse(result);
+                    if (actionId === 'workflow.definition.update' && failure.success) writeFailures.push(failure.data);
+                    return failure.success ? failure.data : null;
+                },
+            })));
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, { ...boundaries[0]!,
+            async handle(url, init) {
+                for (const boundary of boundaries) {
+                    const response = await boundary.handle(url, init);
+                    if (response) return response;
+                }
+                return null;
+            } });
+        const render = (reference = workflow) => <AppPaneProvider>
+            <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow: reference, project }, lifetime)} lifetime={lifetime} />
+        </AppPaneProvider>;
+        const screen = await renderScreen(render(controlWorkflow));
+        try {
+            const editor = () => screen.root.findByType(CodeEditor);
+            const body = () => screen.root.findByType(WorkflowEditorBody);
+            await waitForHomeGovernance(() => expect(body().props.draftStore.get().name).toBe('Known good control'));
+            await screen.update(<></>);
+            await screen.update(render());
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(CodeEditor).map(node => node.props.value)).toEqual([broken]));
+            expect(screen.root.findAllByType(SurfaceStateCard).some(card => card.props.kind === 'error'
+                && card.props.reason === 'workflows.interchange.importFailedInvalidYamlAt:5:1')).toBe(true);
+            expect(writes).toHaveLength(0);
+            expect(rows.size).toBe(0);
+            expect(await readFile(join(rootPath, path), 'utf8')).toBe(broken);
+            const emit = (type: string, payload: Record<string, unknown>) => screen.root.findByType(WebView).props.onMessage({
+                nativeEvent: { data: JSON.stringify({ v: 1, type, payload }) },
+            });
+            await act(async () => { yamlWebView.draft = broken; emit('ready', {}); });
+            if (scenario === 'reveals its typed source location') {
+                expect(yamlWebView.messages.some(message => message.type === 'reveal' && message.payload?.line === 5
+                    || message.type === 'init' && message.payload?.reveal?.line === 5)).toBe(true);
+                return;
+            }
+            if (scenario === 'keeps unchanged invalid Steps local') {
+                await screen.pressByTestIdAsync('workflow-repository-editor:steps');
+                await waitForHomeGovernance(() => expect(screen.root.findAllByType(CodeEditor).map(node => node.props.value)).toEqual([broken]));
+                expect(reads).toEqual([{ workflow: controlWorkflow }, { workflow }]);
+                expect(writes).toHaveLength(0);
+                expect(rows.size).toBe(0);
+                expect(await readFile(join(rootPath, path), 'utf8')).toBe(broken);
+                return;
+            }
+            await act(async () => { yamlWebView.draft = repaired; emit('docChanged', { doc: repaired }); });
+            if (scenario !== 'enables Run after direct Save') {
+                await screen.pressByTestIdAsync('workflow-repository-editor:steps');
+                await waitForHomeGovernance(() => expect(body().props.draftStore.get().name).toBe(document.title));
+                expect(body().props.description).toBe(document.description);
+                await act(async () => body().props.menuActions.find((action: { id: string }) => action.id === 'yaml').onSelect());
+                await waitForHomeGovernance(() => expect(editor().props.value).toBe(repaired));
+                // A remounted physical editor needs its own ready handshake.
+                await act(async () => emit('ready', {}));
+            }
+            expect(reads).toEqual([{ workflow: controlWorkflow }, { workflow }]);
+            expect(writes).toHaveLength(0);
+            expect(rows.size).toBe(0);
+            expect(await readFile(join(rootPath, path), 'utf8')).toBe(broken);
+            if (scenario === 'refuses a real disk change before Save') {
+                const external = await serializeWorkflowDocumentYamlV1({ ...document,
+                    title: 'Externally changed title', description: 'External disk description' });
+                await writeFile(join(rootPath, path), external);
+                const modal = vi.spyOn(Modal, 'show');
+                try {
+                    await screen.pressByTestIdAsync('workflow-repository-editor:save');
+                    await waitForHomeGovernance(() => expect(modal).toHaveBeenCalledWith(expect.objectContaining({
+                        props: expect.objectContaining({ oldText: external, newText: repaired }),
+                    })));
+                    expect(writes).toEqual([{ workflow, expectedHash: originalDigest, yaml: repaired }]);
+                    expect(writeFailures).toMatchObject([{ errorCode: 'currentness_conflict', details: { errorCode: 'hash_mismatch' } }]);
+                    expect(editor().props.value).toBe(repaired);
+                    expect(screen.root.findAllByType(SurfaceStateCard).some(card => card.props.kind === 'error')).toBe(true);
+                    expect(await readFile(join(rootPath, path), 'utf8')).toBe(external);
+                    expect(rows.size).toBe(0);
+                    expect(reads).toEqual([{ workflow: controlWorkflow }, { workflow }, { workflow }]);
+                } finally { modal.mockRestore(); }
+                return;
+            }
+            await screen.pressByTestIdAsync('workflow-repository-editor:save');
+            await waitForHomeGovernance(() => expect(writes).toEqual([{ workflow, expectedHash: originalDigest, yaml: repaired }]));
+            await waitForHomeGovernance(async () => expect(await readFile(join(rootPath, path), 'utf8')).toBe(repaired));
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(SurfaceStateCard)
+                .some(card => card.props.accessibilitySemantics === 'status')).toBe(true));
+            expect(screen.root.findByProps({ testID: 'workflow-repository-editor:run' }).props.disabled).toBe(false);
+            expect(reads).toEqual([{ workflow: controlWorkflow }, { workflow }]);
+            await screen.update(<></>);
+            await screen.update(render());
+            await waitForHomeGovernance(() => expect(body().props.draftStore.get().name).toBe(document.title));
+            expect(body().props.description).toBe(document.description);
+        } finally {
+            await screen.unmount();
+            trustGet.mockRestore();
+            trustPost.mockRestore();
+            await rm(rootPath, { recursive: true, force: true });
         }
     });
 

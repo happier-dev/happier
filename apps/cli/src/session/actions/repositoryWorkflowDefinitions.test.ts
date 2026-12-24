@@ -81,6 +81,28 @@ describe('repository Workflow save', () => {
     expect(await readFile(join(rootPath, path), 'utf8')).toBe(yaml);
   });
 
+  it('retains the first malformed repository source for explicit repair with its original digest', async () => {
+    const { action, open, rootPath, rows } = await fixture();
+    const execute = action('author', person);
+    const yaml = 'kind: happier.workflow\nversion: 1\ntitle: Old broken title\ndescription: Old broken description\nversion: 1\n';
+    await writeFile(join(rootPath, path), yaml);
+    await expect(open('author', person).getEditable(workflow))
+      .rejects.toMatchObject({ code: 'invalid_input', details: {
+        code: 'workflow_document_invalid_yaml', workflow, path, digest: digest(yaml), yaml,
+        yamlLocation: { line: 5, column: 1 },
+      } });
+    expect(await readFile(join(rootPath, path), 'utf8')).toBe(yaml);
+    expect(rows.size).toBe(0);
+    const repaired = document('Repaired step').replace('version: 1\ndefinition:',
+      'version: 1\ntitle: Repaired title\ndescription: |\n  Repaired first line\n  Repaired second line\ndefinition:');
+    await expect(execute({ actionId: 'workflow.definition.update', input: {
+      workflow, expectedHash: digest(yaml), yaml: repaired,
+    }, context: person })).resolves.toMatchObject({ workflow, digest: digest(repaired) });
+    expect(await readFile(join(rootPath, path), 'utf8')).toBe(repaired);
+    expect(await execute({ actionId: 'workflow.definition.get', input: { workflow }, context: person }))
+      .toMatchObject({ document: { title: 'Repaired title', description: 'Repaired first line\nRepaired second line\n' } });
+  });
+
   it('keeps authored details when repairing a semantically invalid repository definition', async () => {
     const { action, rootPath } = await fixture();
     const execute = action('author', person);

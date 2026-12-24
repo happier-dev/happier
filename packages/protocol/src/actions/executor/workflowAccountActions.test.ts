@@ -45,6 +45,24 @@ function executor(invalidStoredHeader = false, readFailure?: unknown,
 
 describe('workflow Action refusal classification', () => {
   it.each([
+    { name: 'initial malformed repository source', code: 'invalid_input', phase: 'workflow.definition.get', details: {
+      code: 'workflow_document_invalid_yaml', issues: [], yamlLocation: { line: 5, column: 1 },
+      workflow: 'repo:.happier/workflows/repair.yaml', path: '.happier/workflows/repair.yaml',
+      digest: 'a'.repeat(64), yaml: 'kind: happier.workflow\nversion: 1\nversion: 1\n',
+    } },
+    { name: 'repository filesystem CAS refusal', code: 'currentness_conflict', phase: 'workflow.definition.update',
+      details: { errorCode: 'hash_mismatch' } },
+  ])('retains $name through the real Workflow failure normalizer', ({ code, phase, details }) => {
+    const result = normalizeWorkflowActionThrownError(Object.assign(new Error(code), { code, details }), undefined, true, phase);
+    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ ok: false, errorCode: code, details });
+    // These are closed identity/mutation details: arbitrary fields never survive the boundary.
+    const malformed = normalizeWorkflowActionThrownError(Object.assign(new Error(code), {
+      code, details: { ...details, unrecognizedAuthority: 'must-not-survive' },
+    }), undefined, true, phase);
+    expect(malformed).toMatchObject({ ok: false, errorCode: 'storage_unavailable' });
+    expect(malformed).not.toHaveProperty('details');
+  });
+  it.each([
     [z.string(), 42, ''],
     [z.object({ inputs: z.array(z.object({ 'a~/b': z.string() })) }), { inputs: [{ 'a~/b': 42 }] }, '/inputs/0/a~0~1b'],
   ])('returns schema-readable repair issues for Run start admission validation (%#)', (schema, input, path) => {
