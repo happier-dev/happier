@@ -199,6 +199,8 @@ const recoveries = {
     action_not_allowed: recovery('Your approval settings do not allow this deployment action. Review the permissions with the owner before continuing.', 'permissions', 'Review action permissions'),
     credential_scope_denied: recovery('The connected account is not allowed to perform this change. Choose an account with the required access.', 'connectedAccounts', 'Choose connected account'),
     connected_account_required: recovery('This target needs a connected account. Connect the service account used for this deployment.', 'connectedAccounts', 'Connect service account'),
+    // A Git platform integration reads the repository at its host, with this person's account there.
+    plugin_connected_account_native_unavailable: recovery('Happier needs your account where this app’s code is hosted, such as GitHub. Connect it, then try again.', 'connectedAccounts', 'Connect account'),
     unsupported_credential_role: recovery('The selected account cannot fill this deployment role. Choose an account that supports the target.', 'connectedAccounts', 'Review service account'),
     credential_unavailable: recovery('The selected connected account is unavailable or lacks the required access. Reconnect it or update its permissions before trying again.', 'connectedAccounts', 'Reconnect service account'),
     admin_access_unavailable: recovery('The machine needs administrator access for this change. Review its administrator connection before retrying.', 'machines', 'Review administrator access'),
