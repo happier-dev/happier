@@ -3457,3 +3457,31 @@ it.each([
   expect(screen.getTextContent()).not.toContain(t('usage.board.plans.capacitySignInTitle'));
   expect(screen.root.findAll(node => typeof node.props?.testID === 'string' && node.props.testID.endsWith('.loading')).length > 0).toBe(quota.status === 'pending');
 });
+
+it('never leaves a plan card as a title over nothing while its connected plans have nothing to show', async () => {
+  const { UsageCapacityWidget } = await import('../UsageCapacityWidget');
+  const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
+  const { UsageResetPlannerWidget } = await import('../UsageResetPlannerWidget');
+  const { UsagePlanFitWidget } = await import('../UsagePlanFitWidget');
+  const { UsageWidgetPageHeaderContext } = await import('../usageWidgetPageContext');
+  const { WidgetPresentationProvider } = await import('@happier-dev/plugin-ui');
+  const { getWidgetSizeFootprintV1 } = await import('@happier-dev/protocol/widgets');
+  const now = Date.now();
+  const cards = [['usage_capacity', UsageCapacityWidget], ['usage_projections', UsageProjectionsWidget],
+    ['usage_resets', UsageResetPlannerWidget], ['usage_plan_fit', UsagePlanFitWidget]] as const;
+  const empty: string[] = [];
+  for (const state of ['not_loaded', 'loaded_empty', 'loaded_data'] as const) {
+    const body = bodyProps([quotaRead('work', state === 'not_loaded' ? 0 : now, [], {}, { state }),
+      quotaRead('home', state === 'not_loaded' ? 0 : now, [], {}, { state })]);
+    for (const [id, Card] of cards) for (const onPage of [true, false])
+      for (const size of [undefined, 'small', 'medium', 'wide', 'tall', 'large', 'full'] as const) {
+        const card = <Card {...body} id={id} testID="card" />;
+        const screen = await renderScreen(wrap(<UsageWidgetPageHeaderContext.Provider value={onPage}>
+          {size ? <WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)!, geometry: { width: 380, height: 300 } }}>{card}</WidgetPresentationProvider> : card}
+        </UsageWidgetPageHeaderContext.Provider>));
+        if (!screen.getTextContent().trim()) empty.push(`${state} ${id} ${onPage ? 'page' : 'home'} ${size ?? 'unsized'}`);
+        await screen.unmount();
+      }
+  }
+  expect(empty).toEqual([]);
+});

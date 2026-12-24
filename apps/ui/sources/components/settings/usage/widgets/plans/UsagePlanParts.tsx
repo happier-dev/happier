@@ -222,13 +222,14 @@ export function UsagePlanAccountStates(props: Readonly<{
     // draws no such line when settled, so it holds none (else the body would shrink by the line at settle).
     return pageHasDetail ? null : <View style={{ minHeight: HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx }} />;
   }
+  // An empty body says what it will show whether its plans were never read or answered with nothing to draw.
+  const promise = replacesContent && props.promise
+    ? <UsagePlanPromiseLine testID={`${props.testID}.promise`} promise={props.promise} /> : null;
   if (!statement) {
-    return <UsageCoverageLine slice={props.slice} sources={['quota']} onRetry={props.onRetry} testID={`${props.testID}.coverage`} />;
+    return <>{promise}<UsageCoverageLine slice={props.slice} sources={['quota']} onRetry={props.onRetry} testID={`${props.testID}.coverage`} /></>;
   }
   if (mode === 'reading') return <UsageBodyReading testID={`${props.testID}.loading`} />;
-  if (mode === 'hidden') return replacesContent && props.promise
-    && (heldAccounts.length > visibleHeld.length || (!props.leadsAccountStates && statement.unreadCount === props.accounts.length))
-    ? <UsagePlanPromiseLine testID={`${props.testID}.promise`} promise={props.promise} /> : null;
+  if (mode === 'hidden') return heldAccounts.length > visibleHeld.length || !props.leadsAccountStates ? promise : null;
   // A body with no locally presented cause says what it will show.
   if (!showsLine)
     return props.promise ? <UsagePlanPromiseLine testID={`${props.testID}.promise`} promise={props.promise} /> : null;
