@@ -707,7 +707,8 @@ describe("session publisher presence on SQLite", () => {
             latestTurnId: turnId,
             latestTurnStatus: "cancelled",
         });
-        expect(closed.badgeAttentionChanged).toBe(false);
+        // Its waiting permission and question end with the publisher, so they leave the badge.
+        expect(closed.badgeAttentionChanged).toBe(true);
         // Only fanout is replaced; the real publisher close transaction feeds the real publisher.
         const updates = vi.spyOn(eventRouter, "emitUpdate").mockImplementation(() => {});
         try {
