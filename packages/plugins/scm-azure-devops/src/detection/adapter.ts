@@ -54,6 +54,14 @@ function isAzureServicesHost(host: string): boolean {
     || AZURE_DEVOPS_REMOTE_HOST_MATCHERS.suffixHosts.some((suffix) => host.endsWith(suffix));
 }
 
+/** Azure drops the project from the address of a repository that carries its project's name. */
+function withProjectSegment(host: string, segments: readonly string[]): readonly string[] {
+  const at = host === 'dev.azure.com' ? 1 : readVisualStudioOrganization(host) ? 0 : -1;
+  const repository = segments[at + 1];
+  return at < 0 || segments[at] !== '_git' || segments.length !== at + 2 || !repository
+    ? segments : [...segments.slice(0, at), repository, ...segments.slice(at)];
+}
+
 function readCurrentHttpsProject(host: string, segments: readonly string[]): AzureRemoteProject | null {
   if (host !== 'dev.azure.com' || segments.length !== 4 || segments[2] !== '_git') return null;
   const [organization, project, , repository] = segments;
@@ -143,8 +151,9 @@ function readAzureRemoteProject(
     return readServerHttpsProject(`https://${host}:${port}`, segments);
   }
   if (scheme === 'https:') {
-    return readCurrentHttpsProject(host, segments)
-      ?? readLegacyHttpsProject(host, segments)
+    const named = withProjectSegment(host, segments);
+    return readCurrentHttpsProject(host, named)
+      ?? readLegacyHttpsProject(host, named)
       ?? readServerHttpsProject(`https://${host}`, segments);
   }
   if (scheme === 'ssh:' || scheme === 'scp:') {

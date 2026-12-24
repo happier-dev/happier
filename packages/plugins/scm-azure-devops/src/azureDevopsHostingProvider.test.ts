@@ -199,6 +199,17 @@ describe('bundled Azure DevOps SCM hosting provider plugin', () => {
     });
   });
 
+  it.each([
+    ['https://dev.azure.com/happier-dev/_git/happier', 'https://dev.azure.com/happier-dev'],
+    ['https://happier-dev@dev.azure.com/happier-dev/_git/happier', 'https://dev.azure.com/happier-dev'],
+    ['https://happier-dev.visualstudio.com/_git/happier', 'https://happier-dev.visualstudio.com'],
+  ])('reads the short address of a repository named like its project: %s', async (remoteUrl, baseUrl) => {
+    const { azureDevopsHostingProviderAdapter } = await import('./detection/adapter.js');
+    expect(azureDevopsHostingProviderAdapter.detectRemote({ remoteName: 'origin', remoteUrl })).toMatchObject({
+      baseUrl, nameWithOwner: 'happier-dev/happier/happier', repositoryWebUrl: `${baseUrl}/happier/_git/happier`,
+    });
+  });
+
   it('builds encoded compare URLs and treats malformed Azure-like remotes as unknown', async () => {
     const mod = await import('./detection/adapter.js').catch(() => null);
     expect(mod).not.toBeNull();
@@ -249,10 +260,6 @@ describe('bundled Azure DevOps SCM hosting provider plugin', () => {
       },
       base: 'release/2026',
       head: 'feature/pr support',
-    })).toBeNull();
-    expect(adapter.detectRemote({
-      remoteName: 'origin',
-      remoteUrl: 'https://dev.azure.com/happier-dev/_git/happier.git',
     })).toBeNull();
     expect(adapter.detectRemote({
       remoteName: 'origin',
