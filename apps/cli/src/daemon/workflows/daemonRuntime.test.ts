@@ -479,7 +479,8 @@ it.each(['manual', 'scheduled', 'guest', 'missing-app', 'policy-disabled', 'clie
             const store = createCliApprovalsArtifactStore({ credentials });
             const approval = await store.targetActionApprovalsGet({ artifactId });
             expect({ reclaimed, lifecycle: readLeaf()?.index.lifecycle, approval: approval?.status, writes }).toEqual({
-              reclaimed: { state: 'interrupted', reason: 'continuation_unavailable' },
+              // The ended call closed its own question, so the reclaimed step reports that ending.
+              reclaimed: { state: 'interrupted', reason: 'approval_canceled' },
               lifecycle: 'failed', approval: 'canceled', writes: [],
             });
             await expect(decide('approve')).resolves.toMatchObject({ ok: false, errorCode: 'approval_not_open' });
@@ -2027,6 +2028,7 @@ describe('production daemon detached Workflow admission', () => {
         return {
           async send(input) {
             const turnId = input.delivery.turnId;
+            listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
             listener?.({ kind: 'turn-start', turnId, startedBy: 'host' });
             finishNative = () => {
               finishNative = undefined;
