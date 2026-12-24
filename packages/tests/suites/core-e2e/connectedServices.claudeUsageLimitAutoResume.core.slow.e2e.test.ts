@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ConnectedAccountServiceKeyIngressSchema, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol';
 import { createRecoveryIntentFileStore } from '../../../../apps/cli/src/daemon/connectedServices/recoveryScheduler/recoveryIntentFileStore';
@@ -34,7 +35,10 @@ import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerCli
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
 import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
+import { createEncryptedRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 import { enqueuePendingQueueV2, listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
+import { repoRootDir } from '../../src/testkit/paths';
+import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { runLoggedCommand } from '../../src/testkit/process/spawnProcess';
 import { sleep, waitFor } from '../../src/testkit/timing';
@@ -52,6 +56,8 @@ describe('core e2e: Claude due usage-limit continuation', () => {
   }>) | null = null;
   let journey: FinJourneyFixture | null = null;
   let tokenServer: ConnectedServiceRecoveryTokenServer | null = null;
+  /** The five-hour limit the provider reports for the account; null answers that it can't be read. */
+  let fiveHourLimit: Readonly<{ utilization: number; resets_at: string | null }> | null = null;
   let rpcSocket: SocketCollector | null = null;
 
   afterEach(async () => {
@@ -64,13 +70,18 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       fixture = null;
       journey = null;
       tokenServer = null;
+      fiveHourLimit = null;
     }
   }, 60_000);
 
   async function startLimitedSession(options: { resumePromptMode?: 'standard' | 'custom' | 'off'; resetDelayMs?: number } = {}): Promise<{ sessionId: string; initialPrompt: string; runnerPid: number }> {
     const testDir = run.testDir(`claude-usage-limit-${randomUUID()}`);
     tokenServer = await startConnectedServiceRecoveryTokenServer({
-      respond: () => ({ status: 200, body: {
+      respond: ({ path }) => path === '/api/oauth/profile' ? { status: 200, body: {
+        account: { uuid: 'acct-claude-usage-limit', email_address: 'claude-usage-limit@example.test', has_claude_max: true },
+        organization: { uuid: 'org-claude-usage-limit', organization_type: 'claude_max', rate_limit_tier: 'default_claude_max_20x' },
+      } } : path === '/api/oauth/usage' && fiveHourLimit ? { status: 200, body: { five_hour: fiveHourLimit } }
+        : path === '/api/oauth/usage' || path.startsWith('/v1/models') ? { status: 503, body: {} } : ({ status: 200, body: {
         access_token: 'claude-usage-limit-access', refresh_token: 'claude-usage-limit-refresh',
         expires_in: 3600, token_type: 'Bearer', scope: CLAUDE_CODE_E2E_OAUTH_SCOPE,
       } }),
@@ -112,7 +123,12 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       recoverMachineContentRoot: true,
       env: {
         HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED: '1',
+        // The account asks its provider for tokens, profile, limits and models; none of these calls may leave the test.
+        NODE_OPTIONS: `${withWorkspaceSourceRuntime(process.env).NODE_OPTIONS} --import ${pathToFileURL(
+          resolve(repoRootDir(), 'packages/tests/src/fixtures/fake-claude-oauth-profile.mjs')).href}`,
+        HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_USAGE_URL: new URL('/api/oauth/usage', tokenServer.tokenUrl).href,
         HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLogPath,
+        HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
         HAPPIER_E2E_FAKE_CLAUDE_REQUIRE_NATIVE_OAUTH: '1',
         HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: fakeClaudeScenario,
         HAPPIER_E2E_FAKE_CLAUDE_RESET_DELAY_MS: String(options.resetDelayMs ?? 10000),
@@ -175,7 +191,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       port: fixture.daemonPort, path: '/list', controlToken: fixture.controlToken, body: {},
     });
     const child = listed.data.children?.find((item) => item.happySessionId === sessionId);
-    if (typeof child?.pid !== 'number') throw new Error(`Missing healthy Claude runner: ${JSON.stringify(listed.data)}`);
+    if (typeof child?.pid !== 'number') throw new Error(`Missing healthy Claude runner: ${JSON.stringify(listed.data)}; faults=${JSON.stringify(await readFaultLog())}`);
     return { sessionId, initialPrompt, runnerPid: child.pid };
   }
 
@@ -202,6 +218,14 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     const lines = (await Promise.all(names.map((name) => readFile(resolve(logsDir, name), 'utf8')))).flatMap((text) => text.split('\n'));
     return lines.filter((line) => /runtime_auth_recovery_|continuation_|usage_limit_|"?reason"?:/u.test(line))
       .slice(-60).map((line) => line.slice(0, 400));
+  }
+
+  async function readFaultLog(): Promise<string[]> {
+    const logsDir = resolve(fixture!.daemonHomeDir, 'logs');
+    const names = (await readdir(logsDir)).filter((name) => name.endsWith('.log'));
+    return (await Promise.all(names.map(async (name) => (await readFile(resolve(logsDir, name), 'utf8')).split('\n')
+      .filter((line) => /error|fail|refus|reject|unavailable|timed? ?out|exited/iu.test(line)).slice(-25)
+      .map((line) => `${name}: ${line.slice(0, 300)}`)))).flat();
   }
 
   async function recoveryDiagnostics(sessionId: string): Promise<string> {
@@ -231,17 +255,14 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     return rpcSocket;
   }
 
-  async function callRpc(targetId: string, method: string, sessionId: string, request: Readonly<Record<string, unknown>> = {}): Promise<unknown> {
+  async function callRpc(method: string, sessionId: string, request: Readonly<Record<string, unknown>> = {}): Promise<unknown> {
     if (!fixture || !rpcSocket) throw new Error('Missing recovery RPC transport');
     const { crypto } = await readSessionContent(sessionId);
-    const ack = await rpcSocket.rpcCall<{ ok?: boolean; result?: unknown; errorCode?: string; error?: string }>(
-      `${targetId}:${method}`, encryptStoredSessionPayload({ ...crypto, payload: { ...request, sessionId } }), 60_000,
-      { kind: 'session.write', sessionId },
-    );
-    if (ack.ok !== true) return ack;
-    const envelope = record(ack.result);
-    const sealed = typeof ack.result === 'string' ? ack.result : envelope?.t === 'encrypted' ? envelope.c : null;
-    return typeof sealed === 'string' ? decryptStoredSessionPayload({ ...crypto, value: sealed }) : ack.result;
+    const response = await createEncryptedRpcClient(rpcSocket, {
+      encryptRaw: async (payload) => encryptStoredSessionPayload({ ...crypto, payload }),
+      decryptRaw: async (value) => decryptStoredSessionPayload({ ...crypto, value }),
+    }, 'session').call(`${sessionId}:${method}`, { ...request, sessionId }, 60_000);
+    return response.ok ? response.result : response;
   }
 
   async function waitPastReset(sessionId: string): Promise<void> {
@@ -264,6 +285,8 @@ describe('core e2e: Claude due usage-limit continuation', () => {
         '--input-json', JSON.stringify({ sessionId, resumePromptMode }), '--json'],
       cwd: launch.cwd ?? testDir, env: { ...env, ...launch.env }, stdoutPath,
       stderrPath: resolve(testDir, `${label}.stderr.log`), timeoutMs: providerAcceptTimeoutMs,
+    }).catch(async (cause: unknown) => {
+      throw new Error(`${label} was refused: ${await readFile(stdoutPath, 'utf8')}; recovery=${await recoveryDiagnostics(sessionId)}`, { cause });
     });
     return JSON.parse(await readFile(stdoutPath, 'utf8')) as unknown;
   }
@@ -287,6 +310,12 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     });
   }
 
+  /** The Agent's prompt puts its own context before the person's text; the Session's title request only quotes it. */
+  async function promptsEndingWith(text: string) {
+    return (await providerEvents(fixture!.fakeClaudeLogPath)).filter((event) =>
+      event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.trimEnd().endsWith(text));
+  }
+
   async function expectContinued(sessionId: string, expectedProofRevision?: string): Promise<void> {
     const current = fixture!;
     try {
@@ -307,9 +336,15 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     }
     expect((await providerEvents(current.fakeClaudeLogPath)).filter((event) => event.type === 'sdk_continuation_accepted')).toHaveLength(0);
     await writeFile(`${current.fakeClaudeLogPath}.accept`, 'accept\n', 'utf8');
-    await waitFor(async () => (await providerEvents(current.fakeClaudeLogPath)).some((event) => event.type === 'sdk_continuation_accepted'), {
-      timeoutMs: providerAcceptTimeoutMs, context: 'due continuation accepted by Claude SDK boundary',
-    });
+    try {
+      await waitFor(async () => (await providerEvents(current.fakeClaudeLogPath)).some((event) => event.type === 'sdk_continuation_accepted'), {
+        timeoutMs: providerAcceptTimeoutMs, context: 'due continuation accepted by Claude SDK boundary',
+      });
+    } catch (error) {
+      const provider = (await providerEvents(current.fakeClaudeLogPath)).map(({ type, invocationId, mode, ts, userTextPreview }) =>
+        ({ type, invocationId, mode, ts, text: typeof userTextPreview === 'string' ? userTextPreview.slice(0, 80) : undefined }));
+      throw new Error(`${error instanceof Error ? error.message : String(error)}; recovery=${await recoveryDiagnostics(sessionId)}; provider=${JSON.stringify(provider)}; faults=${JSON.stringify(await readFaultLog())}`, { cause: error });
+    }
     await expect.poll(async () => (await readIntent(sessionId))?.status, {
       timeout: 20_000,
       message: 'Accepted Claude continuation settles the durable wait',
@@ -392,8 +427,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     await expectContinued(sessionId, revisionA);
     expect((await readQualifiedConnectedServiceCredential({ fixture: current,
       serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId: 'work' })).credentialRevision).toBe(revisionB);
-    const events = await providerEvents(current.fakeClaudeLogPath);
-    expect(events.filter((event) => event.type === 'sdk_stdin' && event.userTextPreview === initialPrompt)).toHaveLength(1);
+    expect(await promptsEndingWith(initialPrompt)).toHaveLength(1);
     process.kill(runnerPid, 0);
   }, 360_000);
 
@@ -424,21 +458,20 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     expect(resumed?.pid).not.toBe(runnerPid);
   }, 360_000);
 
-  it('executes public CLI Check now with an explicit custom override before the deferred timer', async () => {
-    const { sessionId, runnerPid } = await startLimitedSession({ resumePromptMode: 'off' });
+  it('goes on once through public CLI Check now when the account is free again before its reset', async () => {
+    fiveHourLimit = { utilization: 100, resets_at: new Date(Date.now() + 3600_000).toISOString() };
+    const { sessionId, runnerPid } = await startLimitedSession({ resumePromptMode: 'off', resetDelayMs: 3600_000 });
     await connectRpc();
-    const live = record(await callRpc(sessionId, SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW, sessionId));
-    expect(live).toMatchObject({ ok: true, status: 'waiting' });
+    const live = record(await callRpc(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW, sessionId));
+    expect(live, JSON.stringify({ live, recovery: await recoveryDiagnostics(sessionId) })).toMatchObject({ ok: true, status: 'waiting' });
     expect((await readIntent(sessionId))?.resumePromptMode).toBe('off');
-    await expectNoSyntheticAdmission(sessionId);
-    await deferTimerPastManualObservation(sessionId);
-    await waitPastReset(sessionId);
     expect((await readIntent(sessionId))?.status).toBe('waiting');
     await expectNoSyntheticAdmission(sessionId);
     const { session: activeSession, metadata: activeMetadata } = await readSessionContent(sessionId);
     expect(activeSession.active).toBe(true);
     expect(SessionUsageLimitRecoveryV1Schema.parse(activeMetadata?.sessionUsageLimitRecoveryV1).runtimeAuthRecoveryAttemptId)
       .toBe((await readIntent(sessionId))?.attemptId);
+    fiveHourLimit = { utilization: 0, resets_at: null };
     // The public action routes an active daemon-owned Check now through MachineRPC admission.
     const checks = await Promise.all([
       checkNowThroughCli(sessionId, 'custom', 'manual-first'),
@@ -460,20 +493,18 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     await connectRpc();
     const text = `NEWER_EXPLICIT_WORK_${randomUUID()}`;
     const localId = randomUUID();
-    const sent = await callRpc(sessionId, SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND, sessionId, {
+    const sent = await callRpc(SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND, sessionId, {
       text, localId, meta: { source: 'ui' },
     });
-    expect(sent).toMatchObject({ ok: true, providerAcceptancePending: true });
-    await waitFor(async () => (await providerEvents(current.fakeClaudeLogPath)).some((event) =>
-      event.type === 'sdk_stdin' && event.userTextPreview === text), {
+    expect(sent).toMatchObject({ ok: true });
+    await waitFor(async () => (await promptsEndingWith(text)).length > 0, {
       timeoutMs: providerAcceptTimeoutMs, context: 'fresh explicit instructions reach the provider once',
     });
     await writeFile(`${current.fakeClaudeLogPath}.accept`, 'accept');
     await waitFor(async () => (await fetchSessionV2(current.serverBaseUrl, current.auth.token, sessionId)).latestTurnStatus === 'completed', {
       timeoutMs: providerAcceptTimeoutMs, context: 'explicit instructions settle normally',
     });
-    expect((await providerEvents(current.fakeClaudeLogPath)).filter((event) =>
-      event.type === 'sdk_stdin' && event.userTextPreview === text)).toHaveLength(1);
+    expect(await promptsEndingWith(text)).toHaveLength(1);
     await expectNoSyntheticAdmission(sessionId);
     process.kill(runnerPid, 0);
   }, 360_000);

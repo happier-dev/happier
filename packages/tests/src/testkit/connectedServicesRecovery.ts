@@ -418,6 +418,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
         ...(params.tokenType ? { tokenType: params.tokenType } : {}),
         providerAccountId,
         providerEmail: params.providerEmail,
+        ...(params.providerOrganizationId ? { organizationUuid: params.providerOrganizationId } : {}),
         expiresAtMs: String(expiresAt),
       },
     });
