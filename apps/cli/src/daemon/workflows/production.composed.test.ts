@@ -459,7 +459,8 @@ it.each([
     ? await import('../../../../../packages/plugins/database-clickhouse/src/index')
     : await import('../../../../../packages/plugins/database-bigquery/src/index');
   const { plugin } = await import('../../../../../packages/plugins/database-workbench/src/manifest');
-  const { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseStatementReadSavedQueryInputV1Schema } = await import('@happier-dev/database-protocol/v1');
+  const { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseStatementReadSavedQueryInputV1Schema, SAVED_DATABASE_QUERY_READ_ACTION_V1 } =
+    await import('@happier-dev/database-protocol/v1');
   const { databaseActionLocalIdV1 } = await import('@happier-dev/plugin-sdk/actions');
   const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
   const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability/v1');
@@ -615,6 +616,11 @@ it.each([
                   input: import('@happier-dev/plugin-sdk').JsonValue, options?: { signal?: AbortSignal }) => {
                   if (ref === 'artifact.get') return { artifact: { ...viewArtifact, ...viewRef,
                     ownerAccountId: ownerId, access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+                  if (typeof ref === 'object' && ref.localId === SAVED_DATABASE_QUERY_READ_ACTION_V1.localId) {
+                    expect(ref).toEqual(SAVED_DATABASE_QUERY_READ_ACTION_V1);
+                    expect(input).toEqual(query.ref);
+                    return await query.readDefinition();
+                  }
                   expect(ref).toEqual({ pluginId: manifest.id, localId });
                   const operand = DatabaseStatementReadSavedQueryInputV1Schema.parse(input);
                   expect(operand.savedQuery).toEqual(query.ref);

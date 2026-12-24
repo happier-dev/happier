@@ -28,6 +28,7 @@ type StatementResult = ReturnType<typeof DatabaseOperationResultV1Schema.parse>;
 type StatementOptions = Partial<Pick<DatabaseStatementReadSavedQueryInputV1, 'parameters' | 'demand' | 'pricing' | 'range'>>;
 type ReopenedQuery = Readonly<{
     ref: DatabaseStatementReadSavedQueryInputV1['savedQuery'];
+    readDefinition(): Promise<ReturnType<typeof SavedDatabaseQueryReadResultV1Schema.parse>>;
     invokeStatement(input?: StatementOptions, requesterId?: string,
         invocation?: Pick<PluginTestkitInvokeActionOptions, 'signal' | 'caller' | 'retainResultAfterCallerCancellation'>): Promise<StatementResult>;
 }>;
@@ -125,6 +126,10 @@ export async function withReopenedWorkbenchEngineQuery(
                     .resolves.toMatchObject({ sql: fixture.sql, connectionRef: saved.connectionRef, ...fixture.definition });
                 await use({
                     ref: saved.ref,
+                    async readDefinition() {
+                        return SavedDatabaseQueryReadResultV1Schema.parse(
+                            await reopened.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, saved.ref, invocation));
+                    },
                     async invokeStatement(input = {}, requesterId = invocation.requesterAccount.accountId, options) {
                         const value = await reopened.invokeAction(statement, { operation: 'statement.run', mode: 'read',
                             savedQuery: saved.ref, parameters: [], ...input }, { ...invocation,
