@@ -4,6 +4,7 @@ import { deepEqual } from '@/utils/deterministicJson';
 import { observedPermissionResultMatches } from './nativePermissionChoice';
 import { logger } from '@/ui/logger';
 import { isAgentStructuredQuestionRequest, isDurableAgentStructuredQuestionRequest } from './requestKind';
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { SessionQuestionContextV1, SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
@@ -42,6 +43,7 @@ export type PermissionRequestCoordinatorRequest = Readonly<{
     createdAt?: number;
     mcpTool?: ResolvedMcpToolIdentityV1;
     requesterAccountId?: string;
+    actionRequestAttributionV1?: ActionRequestAttributionV1;
     /** Host-stamped exact turn identity when this request has mediated source authority. */
     turnId?: string;
     lifetime?: 'turn' | 'occurrence';
@@ -111,6 +113,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
         createdAt: number;
         mcpTool?: ResolvedMcpToolIdentityV1;
         requesterAccountId?: string;
+        actionRequestAttributionV1?: ActionRequestAttributionV1;
         turnId?: string;
         lifetime?: 'turn' | 'occurrence';
         kind?: string;
@@ -237,6 +240,7 @@ type PendingPermissionRequest<TResult> = {
     lifetime: 'turn' | 'occurrence';
     mcpTool?: ResolvedMcpToolIdentityV1;
     requesterAccountId?: string;
+    actionRequestAttributionV1?: ActionRequestAttributionV1;
     kind?: string;
     source?: string;
     sourceLocalId: string | null;
@@ -373,6 +377,7 @@ export class PermissionRequestCoordinator<TResult> {
             ...(request.currentHandler ? { currentHandler: request.currentHandler } : {}),
             ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}),
             ...(request.requesterAccountId ? { requesterAccountId: request.requesterAccountId } : {}),
+            ...(request.actionRequestAttributionV1 ? { actionRequestAttributionV1: request.actionRequestAttributionV1 } : {}),
             lifetime: request.lifetime ?? 'turn',
             ...(typeof request.turnId === 'string' ? { turnId: request.turnId } : {}),
             ...(typeof request.kind === 'string' ? { kind: request.kind } : {}),
@@ -406,6 +411,7 @@ export class PermissionRequestCoordinator<TResult> {
                 ...(entry.currentHandler ? { currentHandler: entry.currentHandler } : {}),
                 ...(entry.mcpTool ? { mcpTool: entry.mcpTool } : {}),
                 ...(entry.requesterAccountId ? { requesterAccountId: entry.requesterAccountId } : {}),
+                ...(entry.actionRequestAttributionV1 ? { actionRequestAttributionV1: entry.actionRequestAttributionV1 } : {}),
                 ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
                 ...(entry.lifetime === 'occurrence' ? { lifetime: entry.lifetime } : {}),
                 ...(typeof entry.kind === 'string' ? { kind: entry.kind } : {}),

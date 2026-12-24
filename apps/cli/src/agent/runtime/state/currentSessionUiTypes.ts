@@ -59,6 +59,7 @@ export type HostSessionInteractionOptions = Readonly<{
         /** Immutable authority carried from the exact admitted input, if any. */
         causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1 | null;
         callerPermissionMode?: string | null;
+        actionRequestAttributionV1?: AcpPermissionCallContext['actionRequestAttributionV1'];
         requireExplicitApproval?: AcpPermissionCallContext['requireExplicitApproval'];
         followsSessionPolicy?: AcpPermissionCallContext['followsSessionPolicy'];
     }>;

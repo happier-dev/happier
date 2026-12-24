@@ -124,6 +124,7 @@ export function readActiveTurnPermissionContext(
             turnId: witness?.turnId ?? null,
             causalPermissionAuthority: witness?.causalPermissionAuthority ?? null,
             ...(witness?.callerPermissionMode !== undefined ? { callerPermissionMode: witness.callerPermissionMode } : {}),
+            ...(witness?.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}),
         });
     } catch {
         // A broken host reader is an active-turn authority failure, never legacy.
@@ -171,6 +172,8 @@ export function createPluginInteractionsService(params: InvocationInteractionPar
                         causalPermissionAuthority: activeTurnPermissionContext.causalPermissionAuthority,
                         ...('callerPermissionMode' in activeTurnPermissionContext
                           ? { callerPermissionMode: activeTurnPermissionContext.callerPermissionMode } : {}),
+                        ...('actionRequestAttributionV1' in activeTurnPermissionContext
+                          ? { actionRequestAttributionV1: activeTurnPermissionContext.actionRequestAttributionV1 } : {}),
                     }
                     : {}),
             })

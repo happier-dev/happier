@@ -59,7 +59,7 @@ export function readTypedSender(input: StoredInput, ownAccountId: string | null)
   return cameFrom === 'happierApp' || cameFrom === 'cli' || cameFrom === 'voice' || cameFrom === 'voiceInput' ? { person: other } : null;
 }
 
-/** Another person for whom an Agent sent a message nobody typed. The owner's Agents don't take a guest's work over; only typing does. */
+/** Another person who sent the message, or for whom an Agent did. The owner's Agents don't take a guest's work over; only typing does. */
 export function readRelayedSender({ actionRequestAttributionV1: attribution }: StoredInput, ownAccountId: string | null): ActionRequestAttributionV1 | undefined {
   return isFromAnotherPersonV1(attribution, ownAccountId) ? attribution : undefined;
 }
@@ -78,14 +78,15 @@ export function keepsItsSender(input: StoredInput, ownAccountId: string | null):
   return isContinuationLocalId(input.localId) || readTypedSender(input, ownAccountId) !== null;
 }
 
-/** The last person who typed, from the Session's stored messages. Null when nobody typed yet and no other person's Agent sent anything. */
-export async function readLastStoredTypedSender(params: SessionStoredContentCryptoContext & Readonly<{
+type StoredMessagesParams = SessionStoredContentCryptoContext & Readonly<{
   token: string; sessionId: string; ownAccountId: string | null; signal?: AbortSignal;
   /** Asked only for a message another person sent. Null for a Home without an identity. */
   readServerIdentityId: () => string | null | Promise<string | null>;
-}>): Promise<StoredSender | null> {
+}>;
+
+/** Every message to the Session's Agent, newest first. */
+async function* readStoredInputs(params: StoredMessagesParams): AsyncGenerator<StoredInput> {
   const { token, sessionId, ownAccountId, signal } = params;
-  let relayed: ActionRequestAttributionV1 | undefined;
   let beforeSeq: number | undefined;
   for (;;) {
     const page = await fetchEncryptedTranscriptMessagesPage({ token, sessionId, scope: 'main', role: 'user', limit: STORED_PAGE_SIZE,
@@ -98,15 +99,32 @@ export async function readLastStoredTypedSender(params: SessionStoredContentCryp
       catch { meta = undefined; }
       const serverId = isSentByAnotherPerson(row.inputAdmissionReceipt, ownAccountId) ? await params.readServerIdentityId() : null;
       const persona = serverId ? { serverId, sessionId } : null;
-      const input = { localId: row.localId, meta, inputAdmissionReceipt: row.inputAdmissionReceipt,
+      yield { localId: row.localId, meta, inputAdmissionReceipt: row.inputAdmissionReceipt,
         actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: row.localId ?? null, persona,
           messageRole: row.messageRole, inputAdmissionReceipt: row.inputAdmissionReceipt, inputAuthority: readSessionInputAuthority(meta, 'stored'),
           origin: persona ? { kind: 'session', session: persona, messageId: row.id } : null }) };
-      const sender = readTypedSender(input, ownAccountId);
-      if (sender) return relayed ? { ...sender, relayed } : sender;
-      relayed ??= readRelayedSender(input, ownAccountId);
     }
-    if (!page.hasMore || page.nextBeforeSeq === null) return relayed ? { relayed } : null;
+    if (!page.hasMore || page.nextBeforeSeq === null) return;
     beforeSeq = page.nextBeforeSeq;
   }
+}
+
+/** The last person who typed, from the Session's stored messages. Null when nobody typed yet and no other person's Agent sent anything. */
+export async function readLastStoredTypedSender(params: StoredMessagesParams): Promise<StoredSender | null> {
+  let relayed: ActionRequestAttributionV1 | undefined;
+  for await (const input of readStoredInputs(params)) {
+    const sender = readTypedSender(input, params.ownAccountId);
+    if (sender) return relayed ? { ...sender, relayed } : sender;
+    relayed ??= readRelayedSender(input, params.ownAccountId);
+  }
+  return relayed ? { relayed } : null;
+}
+
+/** The last other person who wrote in the Session, however long ago. For work whose own person isn't stored. */
+export async function readLastStoredOtherSender(params: StoredMessagesParams): Promise<ActionRequestAttributionV1 | undefined> {
+  for await (const input of readStoredInputs(params)) {
+    const other = readRelayedSender(input, params.ownAccountId);
+    if (other) return other;
+  }
+  return undefined;
 }

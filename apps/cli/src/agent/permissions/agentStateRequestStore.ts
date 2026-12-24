@@ -296,6 +296,7 @@ type AgentStateRequestPublication = Readonly<{
     createdAt: number;
     mcpTool?: import('@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1').ResolvedMcpToolIdentityV1;
     requesterAccountId?: string;
+    actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     turnId?: string;
     lifetime?: 'turn' | 'occurrence';
     kind?: string;
@@ -1055,6 +1056,7 @@ export class AgentStateRequestStore {
         entryTemplate.createdAt = params.createdAt;
         if (typeof params.source === 'string') entryTemplate.source = params.source;
         if (params.requesterAccountId) entryTemplate.requesterAccountId = params.requesterAccountId;
+        if (params.actionRequestAttributionV1) entryTemplate.actionRequestAttributionV1 = params.actionRequestAttributionV1;
         applyAgentStateRequestMetadata(entryTemplate, params);
         redactAgentStateRequestContent(entryTemplate);
         const followEvent = readRequestFollowEvent(entryTemplate);

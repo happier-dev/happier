@@ -4079,6 +4079,8 @@ export abstract class BasePermissionHandler {
         );
         const orphanedQuestionAnswer = effectiveResponse.approved && isAgentStructuredQuestionRequest(context)
             && context.status !== 'live' && !context.responseTarget;
+        const askedFor = orphanedQuestionAnswer
+            ? this.session.getAgentStateSnapshot?.()?.requests?.[context.requestId]?.actionRequestAttributionV1 : undefined;
         const completedRequest = {
             ...responseCompletion,
             ...(result.answers ? { structuredAnswersV1: result.answers } : {}),
@@ -4088,7 +4090,8 @@ export abstract class BasePermissionHandler {
                 ...responseCompletion.extraCompletedFields,
                 questionV1: context.questionV1 ?? { mode: 'wait', lasting: false, type: 'decision' },
                 responseTarget: { kind: 'session_question_answer', sessionId: this.session.sessionId,
-                    ...(context.turnId ? { sourceTurnId: context.turnId } : {}) },
+                    ...(context.turnId ? { sourceTurnId: context.turnId } : {}),
+                    ...(askedFor ? { actionRequestAttributionV1: askedFor } : {}) },
             } } : {}),
             ...(isCurrent ? { isCurrent } : {}),
             ...(expectedQuestionOccurrence ? { expectedQuestionOccurrence } : {}),
@@ -4456,7 +4459,9 @@ export abstract class BasePermissionHandler {
                 ...(options?.causalPermissionContext?.lifetime ? { lifetime: options.causalPermissionContext.lifetime } : {}),
                 ...(source ? { source } : {}),
                 ...(options?.nativeChoices ? { kind: 'permission' as const } : {}),
-                ...(questionV1 ? { questionV1, currentHandler, kind: 'user_action' } : {}),
+                ...(questionV1 ? { questionV1, currentHandler, kind: 'user_action',
+                    ...(options?.causalPermissionContext?.actionRequestAttributionV1
+                        ? { actionRequestAttributionV1: options.causalPermissionContext.actionRequestAttributionV1 } : {}) } : {}),
                 ...(owner ? { owner } : {}),
             }, { signal: options?.signal });
 

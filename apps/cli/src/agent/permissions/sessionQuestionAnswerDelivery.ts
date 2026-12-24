@@ -39,7 +39,7 @@ export function registerSessionQuestionAnswerDelivery(input: Readonly<{
     sessionId: string;
     serverUrl: string;
     readCredentials: () => Promise<StoredCredentials | null>;
-    /** Resolve only this question's admitted turn, including after host recovery. */
+    /** Resolve only this question's admitted turn, including after host recovery; without one, the last other person who wrote. */
     readAdmittedCause: (source: Readonly<{ sourceTurnId?: string; sourceInputId?: string }>) => Promise<ActionRequestAttributionV1 | undefined>;
     machineAdmissionTransport?: Parameters<typeof deliverSessionMessageReply>[0]['machineAdmissionTransport'];
     signal: AbortSignal;
@@ -66,7 +66,7 @@ export function registerSessionQuestionAnswerDelivery(input: Readonly<{
         const run = readRunScopedExecutionPermissionRequestIdentity(dispatch.requestId);
         const result = await runWithServerHttpBaseUrl(input.serverUrl, async () => {
             const actionRequestAttributionV1 = target.data.actionRequestAttributionV1
-                ?? (target.data.sourceTurnId || target.data.sourceInputId ? await input.readAdmittedCause(target.data) : undefined);
+                ?? await input.readAdmittedCause(target.data);
             if (input.signal.aborted) return { ok: false } as const;
             return deliverSessionMessageReply({
                 credentials, sessionId: input.sessionId, requestSessionId: input.sessionId,

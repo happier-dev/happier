@@ -891,6 +891,8 @@ export type AgentState = {
           mcpTool?: import('@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1').ResolvedMcpToolIdentityV1
           /** Home-admitted person who requested the MCP App tool occurrence. */
           requesterAccountId?: string
+          /** Whose turn asked, for an answer that arrives after that turn's host is gone. */
+          actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1
           /** Exact host-stamped parent turn that owns this request. */
           turnId?: string
           /** Occurrence requests outlive incidental retirement of their producing turn. */

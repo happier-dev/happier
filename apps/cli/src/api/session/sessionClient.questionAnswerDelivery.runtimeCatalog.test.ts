@@ -5,6 +5,8 @@ import { FeaturesResponseSchema, type SessionPendingEnqueueByMachineRequestV1, t
 import type { AgentState } from '@/api/types';
 import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { createNativeAgentCurrentSessionUiServices, createNativeAgentSessionServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createMockSession, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -169,6 +171,91 @@ describe('Session-owned question answer return', () => {
     });
 
     it.each([
+        { name: 'keeps the guest whose finished work asked, although the owner typed last', stored: true, wrote: ['bob', 'owner'], person: 'bob' },
+        { name: 'keeps the owner whose finished work asked, although a guest wrote', stored: true, asker: 'owner', wrote: ['owner', 'bob'], person: 'owner' },
+        { name: 'limits a question from before to the guest who once wrote', stored: false, wrote: ['bob', 'owner', 'owner'], person: 'bob' },
+        { name: 'leaves a question from before to the owner when nobody else ever wrote', stored: false, wrote: ['owner', 'owner'], person: undefined },
+        { name: 'limits a question from before, asked in a turn of a message nobody typed, to the guest who wrote before it', stored: false,
+            wrote: ['bob', 'another Session', 'owner'], startedBySeq: 2, person: 'bob' },
+        { name: 'leaves a question from before to the owner whose message began its turn, although a guest wrote', stored: false,
+            wrote: ['bob', 'owner'], startedBySeq: 2, person: 'owner' },
+    ] as const)('answers the Agent\u2019s own question after its host was lost: $name', async row => {
+        const sessionId = `c${'e'.repeat(24)}`;
+        const cause = { requestRef: 'work', requester: { serverId: questionHomeIdentity, accountId: 'asker' in row ? row.asker : 'bob' },
+            persona: { serverId: questionHomeIdentity, sessionId }, origin: null };
+        const messages = row.wrote.map((accountId, index) => ({ id: `message-${index}`, localId: `input-${index}`, seq: index + 1, sidechainId: null,
+            createdAt: 1, updatedAt: 1, messageRole: 'user', inputAdmissionReceipt: accountId === 'another Session' ? { v: 1, issuer: 'authenticatedMachine' }
+                : { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: accountId === 'owner' ? 'owner' : 'sharedEditor' },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work on it.' }, ...(accountId === 'another Session'
+                ? { meta: { happierProvenanceV1: { v: 1, kind: 'happierSession', sourceSessionId: `c${'f'.repeat(24)}`, via: 'action' } } } : {}) } } }));
+        let state: AgentState = { requests: {}, completedRequests: {} };
+        vi.mocked(axios.get).mockImplementation(async url => {
+            const { pathname: path, searchParams } = new URL(String(url));
+            // The turn that asked had no message, unless the row names one.
+            if (path.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, latestTurnId: 'by-itself', updatedAt: 4, turns: [
+                { turnId: 'by-itself', status: 'completed', startedAt: 3, updatedAt: 4,
+                    ...('startedBySeq' in row ? { transcriptAnchors: { startUserMessageSeq: row.startedBySeq, userMessageSeqs: [row.startedBySeq] } } : {}) }] } };
+            const afterSeq = searchParams.get('afterSeq');
+            if (path.endsWith('/messages')) return { status: 200, data: { messages: afterSeq === null ? [...messages].reverse()
+                : messages.filter(message => message.seq > Number(afterSeq)).slice(0, 1), hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
+            if (path.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+            if (path.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId,
+                encryptionMode: 'plain', active: true, metadata: JSON.stringify({ machineId: 'worker-machine', path: '/repo' }),
+                agentState: JSON.stringify(state), agentStateVersion: 1 }) } };
+            return { status: 404, data: {} };
+        });
+        const pending: Array<SessionPendingEnqueueByMachineRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2> = [];
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`;
+        // Each host has its own client and permission owner; only the stored request state outlives it.
+        const startHost = () => {
+            const socket = createApiSessionSocketStub();
+            const client = new ApiSessionClient(token, createMockSession({ id: sessionId, encryptionMode: 'plain' }), {
+                metadataAuthority: { kind: 'owner', credentials: { token, encryption: null } }, durableMutationDeliveryInitiallyActive: false,
+                getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
+                    capabilities: { serverIdentity: { serverIdentityId: questionHomeIdentity } } }) }),
+                machineAdmissionTransport: async request => { pending.push(request); return { status: 'accepted', localId: request.localId }; },
+                transport: { serverId: 'question-home', serverUrl: 'https://question-return-home.test', createSessionSocketTransport: () => ({
+                    socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
+            });
+            clients.push(client);
+            const permissionHandler = new ProviderEnforcedPermissionHandler({ sessionId, rpcHandlerManager: client.rpcHandlerManager,
+                getAgentStateSnapshot: () => state, getMetadataSnapshot: () => null,
+                updateAgentState: (update: (current: AgentState) => AgentState) => { state = update(state); },
+                updateAgentStateRequestSettlement: async (update: (current: AgentState) => AgentState) => { state = update(state); },
+                getAgentStateResponseTargetDispatcher: () => client.getAgentStateResponseTargetDispatcher(),
+                bindAgentStateRequestStore: (bound: AgentStateRequestStore) => client.bindAgentStateRequestStore(bound) } as never,
+            { logPrefix: '[Lost host question]' });
+            return { client, permissionHandler };
+        };
+        const asking = startHost();
+        const params = { permissionHandler: asking.permissionHandler, pluginId: 'acme.plugin', contributionId: 'acme-agent', runtimeId: 'acme.agent/runtime',
+            sessionId, occurrenceId: 'occurrence-1', immutableGenerationId: 'generation-1',
+            sourceCustody: { kind: 'managed' as const, immutableGenerationId: 'generation-1', installSource: 'npm' as const },
+            isCurrent: () => true, signal: new AbortController().signal,
+            readActiveTurnAdmissionWitness: () => ({ turnId: 'by-itself', inputId: 'continuation:by-itself', sourceInputId: null, userMessageSeq: null,
+                userMessageSeqs: [], actionRequestAttributionV1: cause }) };
+        void createNativeAgentSessionServices({ ...params, currentSessionUi: createNativeAgentCurrentSessionUiServices(params) }).interactions
+            .askQuestions({ kind: 'questions', title: 'Release', questions: [{ id: 'revision', prompt: 'Which revision?', type: 'text', required: true }] })
+            .catch(() => undefined);
+        await vi.waitFor(() => expect(Object.keys(state.requests ?? {})).toHaveLength(1));
+        const lost = structuredClone(state);
+        const [id, question] = Object.entries(lost.requests!)[0]!;
+        if (!row.stored) delete question.actionRequestAttributionV1;
+        await asking.client.close();
+        state = lost;
+
+        const recovered = startHost();
+        await recovered.client.rpcHandlerManager.invokeLocal('session.user_action.answer', { id, approved: true, turnId: 'by-itself',
+            answers: { revision: ['Revision 3'] } }, { rpcContext: { signal: new AbortController().signal, authorization: {
+            kind: 'session.permission.respond', sessionId, actor: { kind: 'accountUser', accountId: 'owner', relationship: 'owner' } } } });
+        await vi.waitFor(() => expect(pending).toHaveLength(1));
+        const content = pending[0]!.content;
+        if (content.t !== 'plain') throw new Error('Expected the plain Account answer envelope');
+        expect((content.v as { meta: { happierInputRequestV1: { actionRequestAttributionV1?: { requester: { accountId: string } } } } })
+            .meta.happierInputRequestV1.actionRequestAttributionV1?.requester.accountId).toBe(row.person);
+    });
+
+    it.each([
         { requester: 'bob', failure: 'receipt' }, { requester: null, failure: 'receipt' },
         { requester: 'bob', failure: 'original-read' },
     ] as const)('rejoins a complete person answer after host loss ($requester, $failure) with the same original cause', async ({ requester, failure }) => {
@@ -202,7 +289,8 @@ describe('Session-owned question answer return', () => {
                 turns: [{ turnId: 'old-native-turn', status: 'waiting', startedAt: 1, updatedAt: 2,
                     transcriptAnchors: { userMessageSeqs: [4] } }] } };
             if (path.pathname.endsWith('/messages')) {
-                expect(path.searchParams.get('afterSeq')).toBe('3');
+                // Nobody typed the original, so the last other person who wrote is asked for too.
+                if (path.searchParams.get('role') !== 'user') expect(path.searchParams.get('afterSeq')).toBe('3');
                 expect(path.searchParams.has('beforeSeq')).toBe(false);
                 return { status: 200, data: { messages: [{ id: 'original-message', localId: 'worker-input', seq: 4,
                     sidechainId: null, createdAt: 1, updatedAt: 1, messageRole: 'user', inputAdmissionReceipt: receipt,

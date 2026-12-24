@@ -33,7 +33,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { deriveSessionGitIdentityKeyV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { createSessionRpcAuthorization } from './client/sessionRpcAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readLastStoredTypedSender } from '@/session/services/transcript/typedSender';
+import { readLastStoredOtherSender, readLastStoredTypedSender, readRelayedSender, readTypedSender } from '@/session/services/transcript/typedSender';
 import { readActiveForegroundAgentRequests, readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
 import type { SessionPersonalFollowCommit, SessionProviderInputConsumer } from './sessionClientPort';
@@ -907,7 +907,10 @@ export class ApiSessionClient extends EventEmitter {
                 readAdmittedCause: async source => {
                     // Durable question custody names its own turn, not the currently
                     // active turn or the manager that eventually supplied the answer.
+                    // A question whose own person isn't known never gets the owner's rights once somebody else wrote here.
+                    const unknown = () => this.readLastOtherSender(this.terminalPendingSettlementOperationAbortController.signal);
                     let original: SessionMessageV1;
+                    if (!source.sourceInputId && !source.sourceTurnId) return await unknown();
                     if (source.sourceInputId) {
                         const lookup = await this.readCommittedTranscriptMessageByLocalId(source.sourceInputId,
                             { signal: this.terminalPendingSettlementOperationAbortController.signal });
@@ -920,9 +923,9 @@ export class ApiSessionClient extends EventEmitter {
                         // Older/native questions retain only a turn. Do not guess
                         // among multiple inputs (for example after in-flight steering).
                         const seqs = turn.transcriptAnchors?.userMessageSeqs;
-                        if (seqs && seqs.length > 1) return undefined;
+                        if (seqs && seqs.length > 1) return await unknown();
                         const seq = turn.transcriptAnchors?.startUserMessageSeq ?? seqs?.[0];
-                        if (seq === undefined) return undefined;
+                        if (seq === undefined) return await unknown();
                         const page = await fetchEncryptedTranscriptMessagesPage({ token: this.token, sessionId: this.sessionId,
                             scope: 'all', afterSeq: seq - 1, limit: 1,
                             signal: this.terminalPendingSettlementOperationAbortController.signal });
@@ -935,10 +938,15 @@ export class ApiSessionClient extends EventEmitter {
                     const serverIdentityId = this.getServerIdentityId();
                     if (serverIdentityId === undefined) throw new Error('Question original Home identity unavailable');
                     const persona = serverIdentityId ? { serverId: serverIdentityId, sessionId: this.sessionId } : null;
-                    return deriveSessionInputActionRequestAttributionV1({ requestRef: original.localId ?? null, persona,
+                    const meta = readRecordProperty(body, 'meta');
+                    const actionRequestAttributionV1 = deriveSessionInputActionRequestAttributionV1({ requestRef: original.localId ?? null, persona,
                         messageRole: original.messageRole, inputAdmissionReceipt: original.inputAdmissionReceipt,
-                        inputAuthority: readSessionInputAuthority(readRecordProperty(body, 'meta'), 'stored'),
+                        inputAuthority: readSessionInputAuthority(meta, 'stored'),
                         origin: persona ? { kind: 'session', session: persona, messageId: original.id } : null });
+                    const input = { localId: original.localId, meta, inputAdmissionReceipt: original.inputAdmissionReceipt, actionRequestAttributionV1 };
+                    if (readRelayedSender(input, this.ownAccountId) || readTypedSender(input, this.ownAccountId)) return actionRequestAttributionV1;
+                    // Nobody typed this message, so it doesn't prove the owner's rights; the last other person who wrote counts.
+                    return await unknown() ?? actionRequestAttributionV1;
                 },
                 ...(this.machineAdmissionTransport ? { machineAdmissionTransport: this.machineAdmissionTransport } : {}),
                 signal: this.terminalPendingSettlementOperationAbortController.signal });
@@ -3769,13 +3777,21 @@ export class ApiSessionClient extends EventEmitter {
 
     /** The last person who typed in this Session, from its stored messages. */
     async readLastTypedSender(signal?: AbortSignal) {
-        return await this.runSessionRequest(async () => await readLastStoredTypedSender({ ...this.getStoredContentEncryptionContext(),
+        return await this.runSessionRequest(async () => await readLastStoredTypedSender(this.storedSenderQuery(signal)));
+    }
+
+    private async readLastOtherSender(signal: AbortSignal) {
+        return await this.runSessionRequest(async () => await readLastStoredOtherSender(this.storedSenderQuery(signal)));
+    }
+
+    private storedSenderQuery(signal?: AbortSignal): Parameters<typeof readLastStoredTypedSender>[0] {
+        return { ...this.getStoredContentEncryptionContext(),
             token: this.token, sessionId: this.sessionId, ownAccountId: this.ownAccountId, ...(signal ? { signal } : {}),
             readServerIdentityId: () => {
                 const serverIdentityId = this.getServerIdentityId();
                 if (serverIdentityId === undefined) throw new Error('Session Home identity unavailable');
                 return serverIdentityId;
-            } }));
+            } };
     }
 
     async fetchCommittedTranscriptLocalIdBaseline(opts?: {

@@ -43,6 +43,8 @@ export type AcpPermissionCallContext = Readonly<{
   lifetime?: 'turn' | 'occurrence';
   /** Authenticated Home requester for a person-initiated MCP App tool call. */
   requesterAccountId?: string;
+  /** Host-only: whose turn asks. A stored question keeps it for an answer that arrives after a restart. */
+  actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
   /**
    * Exact host turn that admitted this permission request. ACP transports this
    * host-stamped identity; providers and plugins never create or infer it.

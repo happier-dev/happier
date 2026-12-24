@@ -249,6 +249,8 @@ async function presentBoundPermissionRequest(
                 ...(permissionContext?.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
                 ...(permissionContext?.callerPermissionMode !== undefined
                     ? { callerPermissionMode: permissionContext.callerPermissionMode } : {}),
+                ...(permissionContext?.actionRequestAttributionV1
+                    ? { actionRequestAttributionV1: permissionContext.actionRequestAttributionV1 } : {}),
                 owner: permissionContext?.owner ?? {
                     kind: 'plugin',
                     pluginId: request.requester.pluginId,
