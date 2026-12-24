@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 // Says soon after landing whether generated files, types or tests broke, and which commit did it.
-//   node scripts/landed/check.mjs --follow DIR       here: repeat rounds on the worker, land generated files, write DIR/LANDED.md
-//   node scripts/landed/check.mjs --step NAME        on the worker, in its own clone: generated | types | tests, result as JSON
-// The worker's clone keeps its Git data beside it (`git clone --separate-git-dir`): one generator refuses uncommitted
-// inputs in a checkout that has a .git folder. The worker's address is `git config happier.landedWorker` (ssh arguments), its folder `happier.landedWorkerDir`.
+//   node scripts/landed/check.mjs --follow DIR       repeat rounds on the worker, write DIR/LANDED.md and its lists
+//   node scripts/landed/check.mjs --step NAME        on the worker, in its own clone: types | generated | tests, results as JSON lines
+// Settings (git config, in the checkout that follows):
+//   happier.landedWorker      ssh arguments, or `here`      happier.landedWorkerDir   its folder, with the clone in `repo`
+//   happier.landedMemory      memory limit, 16G             happier.landedDisk        GB of disk that must stay free, 9
+//   happier.landedSteps       which steps, all of them
+// The clone keeps its Git data beside it (`git clone --separate-git-dir`): one generator refuses uncommitted inputs in a
+// checkout that has a .git folder.
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,11 +25,11 @@ const lines = text => text.split('\n').filter(Boolean);
 const MINUTE = 60_000;
 // The worker carries other people's work. A step and all it starts share one unit: whatever outgrows this memory is
 // killed there, and nothing outlives the unit. Nothing starts when the disk has less than FREE_DISK left.
-const LIMIT = ['MemoryMax=16G', 'MemorySwapMax=0', 'OOMPolicy=continue', 'OOMScoreAdjust=800', 'Nice=10', 'RuntimeMaxSec=4h'].flatMap(one => ['-p', one]);
-const FREE_DISK = 9 * 2 ** 30;
+const LIMIT = [`MemoryMax=${process.env.LANDED_MEMORY || '16G'}`, 'MemorySwapMax=0', 'OOMPolicy=continue', 'OOMScoreAdjust=800', 'Nice=10', 'RuntimeMaxSec=12h'].flatMap(one => ['-p', one]);
+const FREE_DISK = (process.env.LANDED_DISK || 9) * 2 ** 30;
 const NOT_MEASURED = ['apps/ui']; // types left out until their memory use is known
 const LAND_GENERATED = false; // until then the patch is only written beside LANDED.md
-const TYPE_MINUTES = 20; // per round; the packages left over are first in the next one
+const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
 const TESTS_PER_ROUND = 300; // so that a round stays near ten minutes; the others wait for the next rounds
 
 /** Runs a shell command and returns its output, also when it fails. */
@@ -70,7 +74,7 @@ export function importsOf(file, text) {
 }
 const meets = (path, start) => path === start || path.startsWith(`${start}.`) || path.startsWith(`${start}/index.`);
 
-export function likelyCommit(file, commits, read = path => readFileSync(join(root, path), 'utf8')) {
+export function likelyCommit(file, commits, read = path => readFileSync(join(root, path), 'utf8'), otherwise) {
   const say = (commit, why) => ({ sha: commit.sha.slice(0, 11), subject: commit.subject, lane: commit.lane, why });
   const own = commits.find(commit => commit.files.includes(file));
   if (own) return say(own, 'changed this file');
@@ -78,6 +82,7 @@ export function likelyCommit(file, commits, read = path => readFileSync(join(roo
   try { imports = importsOf(file, read(file)); } catch { /* the file is gone or not in the repository */ }
   const near = commits.find(commit => commit.files.some(path => imports.some(start => meets(path, start))));
   if (near) return say(near, 'changed a file it imports');
+  if (otherwise) return otherwise(file); // for a first look, anything farther away is a guess
   const packages = new Set(imports.map(start => /^packages\/(?:plugins\/)?[^/]+\//u.exec(start)?.[0]).filter(Boolean));
   const dependency = commits.find(commit => commit.files.some(path => [...packages].some(start => path.startsWith(start))));
   if (dependency) return say(dependency, 'changed a package it imports');
@@ -167,18 +172,20 @@ async function types({ entry, sha, tell }) {
   // The packages' own scripts want these few to be current. They take seconds; the generated step does the rest.
   const { writeGenerated } = await import('./generated.mjs');
   if (existsSync(join(root, 'packages/protocol/scripts'))) await writeGenerated({ groups: 2 });
-  const begun = Date.now();
   for (const folder of due) {
-    if (Date.now() - begun > TYPE_MINUTES * MINUTE) return;
+    needRoom();
     tell({ now: folder });
     const started = Date.now();
     const run = await sh('pnpm --silent run typecheck', { cwd: join(root, folder), minutes: 90 });
     const found = diagnostics(run.output, folder);
     // The compiler runner says itself when a project did not get to its end. A failure without any message never got to the compiler.
-    const broken = /^\[typecheck-failure\] (?!.*reason=compiler-exit).*$/mu.exec(run.output)?.[0];
+    const unbuilt = /^\[typecheck-declaration-failure\].*$/mu.exec(run.output)?.[0];
+    const broken = unbuilt ?? /^\[typecheck-failure\] (?!.*reason=compiler-exit).*$/mu.exec(run.output)?.[0];
     const complete = run.code === 0 || (found.size > 0 && !broken && ![75, 124, 137].includes(run.code));
     const from = entry.packages[folder].sha ?? null;
     for (const failure of found.values()) Object.assign(failure, { folder, from });
+    // Without the packages it reads, a check reports the gap a thousand times. That is no result.
+    if (unbuilt) found.clear();
     const events = compare(entry, { failures: found, keep: failure => !complete || failure.folder !== folder }, sha, 'types');
     entry.packages[folder] = { tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, errors: [...found.values()].reduce((sum, { times }) => sum + times, 0), seconds: Math.round((Date.now() - started) / 1000),
       projects: [...run.output.matchAll(/^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"elapsedMs":(\d+)/gmu)]
@@ -267,6 +274,15 @@ async function tests({ entry, sha, tell }) {
 
 // ---------------------------------------------------------------- one step on the worker
 
+/** Where to look for the cause of a failure that no earlier run could have seen. */
+function firstLook(sha) {
+  return spawnSync('git', ['merge-base', '--is-ancestor', FIRST_LOOK, sha], { cwd: root }).status === 0 ? FIRST_LOOK : lines(git('rev-list', '--max-count=300', sha)).at(-1);
+}
+function lastChange(file) {
+  const [sha, subject, lane] = file ? git('log', '-1', '--no-merges', '--format=%h%x02%s%x02%(trailers:key=Lane,valueonly,separator=%x2C)', '--', file).trim().split('\x02') : [];
+  return sha ? { sha, subject, lane, why: `last changed this file, before ${FIRST_LOOK}`, before: true } : undefined;
+}
+
 /** Replaces the failures of an entry by those of a new run and returns what changed. `keep` names those the run could not see. */
 export function compare(entry, { failures, keep }, sha, name) {
   const before = entry.failures;
@@ -275,16 +291,14 @@ export function compare(entry, { failures, keep }, sha, name) {
   entry.failures = Object.fromEntries(Object.entries(before).filter(([, failure]) => keep?.(failure)));
   for (const [key, { file, text, folder, from = entry.sha ?? null }] of failures) {
     if (before[key]) { entry.failures[key] = { ...before[key], text }; continue; }
-    if (!ranges.has(from)) ranges.set(from, commitsSince(from ?? lines(git('rev-list', '--max-count=300', sha)).at(-1), sha));
-    const commit = likelyCommit(file ?? '', ranges.get(from));
-    // An error that was perhaps always there needs a closer link before it names a commit.
-    entry.failures[key] = { file, text, folder, since: sha, known: Boolean(from), by: from || / file/u.test(commit?.why) ? commit : undefined };
+    if (!ranges.has(from)) ranges.set(from, commitsSince(from ?? firstLook(sha), sha));
+    entry.failures[key] = { file, text, folder, since: sha, known: Boolean(from), by: likelyCommit(file ?? '', ranges.get(from), undefined, from ? undefined : lastChange) };
     if (from) events.push(`NEW ${name} ${text} <- ${by(entry.failures[key].by)}`);
   }
   for (const [key, { text }] of Object.entries(before)) if (!entry.failures[key]) events.push(`GONE ${name} ${text}`);
   return events;
 }
-const by = commit => !commit ? 'none lately' : commit.sha ? `${commit.sha} ${commit.subject}${commit.lane ? ` (Lane: ${commit.lane})` : ''}, ${commit.why}` : commit.why;
+const by = commit => !commit ? 'unknown' : commit.sha ? `${commit.sha} ${commit.subject}${commit.lane ? ` (Lane: ${commit.lane})` : ''}, ${commit.why}` : commit.why;
 
 async function step(name) {
   const stateFile = join(root, '../state.json');
@@ -314,12 +328,15 @@ function limited(name, newest) {
   const unit = `landed-check-${basename(dirname(root))}`;
   spawnSync('systemctl', ['--user', 'stop', unit], { stdio: 'ignore' });
   needRoom();
-  if (newest) {
+  // A pass over the types ends at the revision it began with. Otherwise the last packages would never have their turn.
+  const { types: pass } = existsSync(join(root, '../state.json')) ? JSON.parse(readFileSync(join(root, '../state.json'), 'utf8')) : {};
+  const unfinished = Object.values(pass?.packages ?? {}).some(one => one.sha !== pass.sha && one.tried !== pass.sha);
+  if (newest && !unfinished) {
     git('fetch', '-q', '--no-tags', 'origin', '+refs/heads/v0.3:refs/remotes/origin/v0.3');
     if (git('rev-parse', 'HEAD') !== git('rev-parse', 'origin/v0.3')) { git('checkout', '-qf', '--detach', 'origin/v0.3'); git('clean', '-fdq'); }
   }
   const temporary = mkdtempSync(join(tmpdir(), 'landed-'));
-  const env = { LANDED_CHECK_LIMITED: '1', HSTACK_RUNNING: 'worker', CI: 'true', HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS: '1', PATH: process.env.PATH, TMPDIR: temporary };
+  const env = { LANDED_CHECK_LIMITED: '1', LANDED_DISK: String(FREE_DISK / 2 ** 30), HSTACK_RUNNING: 'worker', CI: 'true', HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS: '1', PATH: process.env.PATH, TMPDIR: temporary };
   const run = spawnSync('systemd-run', ['--user', '--quiet', '--collect', '--wait', '--pipe', '--slice=happier-jobs.slice', `--unit=${unit}`, ...LIMIT,
     '-p', `WorkingDirectory=${root}`, ...Object.entries(env).flatMap(([key, value]) => ['-E', `${key}=${value}`]), process.execPath, fileURLToPath(import.meta.url), '--step', name], { stdio: 'inherit' });
   rmSync(temporary, { recursive: true, force: true });
@@ -329,7 +346,9 @@ function limited(name, newest) {
 // ---------------------------------------------------------------- the loop on this host
 
 const STEPS = ['types', 'generated', 'tests'];
-const row = ({ text, by: commit, known }) => `- ${text}\n  ${known ? 'likely' : 'not known whether it was there before; nearest change:'} ${by(commit)}`;
+const MARK = '\t';
+/** One line of a complete list: the failure, how sure the commit is, the commit, its Lane. */
+const row = ({ text, by: commit, known, times = 1 }) => [`${text}${times > 1 ? ` (${times} times)` : ''}`, known ? 'new' : 'first look', commit?.sha ? `${commit.sha.slice(0, 11)} ${commit.subject} [${commit.why}]` : commit?.why ?? 'no commit found', commit?.lane || 'no Lane'].join(MARK);
 const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
@@ -349,24 +368,40 @@ export function render(state, { running, landing, restart }) {
     const count = Object.keys(entry.failures).length;
     const partial = entry.stopped || gaps.some(gap => gap.startsWith(name));
     out.push(`- **${name}**: ${partial ? `NOT COMPLETE, ${count} failures known` : count ? `${count} failures` : 'green'} at ${entry.sha.slice(0, 11)}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
-    const read = packages.filter(([, one]) => one.tried);
-    for (const [folder, one] of read.filter(([folder, one]) => one.errors || FIRST.includes(folder))) out.push(`  - ${folder}: ${one.errors} errors, ${one.seconds} s (${one.projects.join(', ')})`);
-    const clean = read.filter(([folder, one]) => !one.errors && !FIRST.includes(folder));
-    if (clean.length) out.push(`  - ${clean.length} more packages without an error`);
+    const shown = packages.filter(([folder, one]) => FIRST.includes(folder) || one.errors || one.reason || running?.now === folder);
+    if (shown.length) out.push('', '| package | errors | seconds | memory and time of its compiler runs | read at |', '|---|---|---|---|---|');
+    const order = ([folder]) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
+    for (const [folder, one] of shown.sort((a, b) => order(a) - order(b) || (b[1].errors ?? 0) - (a[1].errors ?? 0))) {
+      const now = running?.now === folder ? `running since ${clock(running.since)}` : one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha ? one.sha.slice(0, 11) : 'not run yet';
+      out.push(`| ${folder} | ${one.errors ?? ''} | ${one.seconds ?? ''} | ${one.projects?.join(', ') ?? ''} | ${now} |`);
+    }
+    const clean = packages.filter(([folder, one]) => one.sha && !shown.some(([other]) => other === folder)).length;
+    if (packages.length) out.push('', `${clean} more packages have no error. ${packages.filter(([, one]) => !one.sha && !one.tried).length} packages were never read yet.`, '');
   }
   if (landing) out.push(`- ${landing}`);
   const all = STEPS.flatMap(name => Object.values(state[name]?.failures ?? {}).map(failure => ({ ...failure, fresh: failure.known && failure.since === state[name].sha })));
-  const fresh = all.filter(failure => failure.fresh);
-  if (fresh.length) out.push('', `## New at this revision (${fresh.length})`, ...fresh.map(row));
+  const byLane = (title, list) => {
+    if (!list.length) return;
+    out.push('', `## ${title} (${list.length})`);
+    for (const [lane, own] of [...Map.groupBy(list, ({ by: commit }) => commit?.lane || 'no Lane')].sort(([a], [b]) => a.localeCompare(b))) {
+      out.push('', `### ${lane} (${own.length})`, ...own.map(({ text, by: commit }) => `- ${text.slice(0, 220)} <- ${commit?.sha ? `${commit.sha.slice(0, 11)} ${commit.why}` : by(commit)}`));
+    }
+  };
+  byLane('New at this revision', all.filter(failure => failure.fresh));
   if (gaps.length) out.push('', '## Not run', ...gaps.map(gap => `- not run: ${gap}`));
-  const older = Map.groupBy(all.filter(failure => !failure.fresh), ({ file }) => file ? posix.dirname(file).split('/').slice(0, 5).join('/') : 'no file');
-  if (older.size) out.push('', '## Older, or seen for the first time: number per folder, each one is in LANDED-all.md', ...[...older].sort((a, b) => b[1].length - a[1].length).map(([folder, list]) => `- ${list.length} ${folder}`));
+  const older = all.filter(failure => !failure.fresh);
+  byLane(`Open, and the file or one it imports changed since ${FIRST_LOOK}. Nobody read the types in between, so the commit is the nearest change, not proof`, older.filter(({ by: commit }) => commit && !commit.before));
+  const rest = Map.groupBy(older.filter(({ by: commit }) => !commit || commit.before), ({ file }) => file ? posix.dirname(file).split('/').slice(0, 5).join('/') : 'no file');
+  if (rest.size) out.push('', `## Open, with no change near them since ${FIRST_LOOK}: number per folder`, ...[...rest].sort((a, b) => b[1].length - a[1].length).map(([folder, list]) => `- ${list.length} ${folder}`));
+  if (all.length) out.push('', 'Complete lists beside this file: LANDED-types.txt, LANDED-generated.txt, LANDED-tests.txt (failure, commit, Lane; separated by tabs).');
   return `${[...out, '', restart].join('\n')}\n`;
 }
 
 async function follow(folder) {
-  const option = name => git('config', '--get', name).trim();
-  const [worker, home] = [option('happier.landedWorker'), option('happier.landedWorkerDir')];
+  const option = (name, usual) => git('config', '--default', usual ?? '', '--get', `happier.landed${name}`).trim();
+  const [worker, home] = [option('Worker'), option('WorkerDir')];
+  const settings = `LANDED_MEMORY=${option('Memory', '16G')} LANDED_DISK=${option('Disk', '9')}`;
+  const steps = option('Steps', STEPS.join(' ')).split(' ');
   const restart = 'Restart: `systemctl --user restart landed-check` on the development host; its output: `journalctl --user -u landed-check`.';
   mkdirSync(folder, { recursive: true });
   const write = (name, text) => { writeFileSync(join(folder, `${name}.new`), text); renameSync(join(folder, `${name}.new`), join(folder, name)); };
@@ -376,17 +411,17 @@ async function follow(folder) {
   let running;
   const publish = () => {
     write('landed-state.json', JSON.stringify(state));
-    write('LANDED-all.md', `${STEPS.flatMap(name => Object.values(state[name]?.failures ?? {}).map(row)).join('\n')}\n`);
+    for (const name of steps) write(`LANDED-${name}.txt`, Object.values(state[name]?.failures ?? {}).map(failure => `${row(failure)}\n`).join(''));
     write('LANDED.md', render(state, { running, landing, restart }));
   };
   for (;;) {
     const started = Date.now();
-    for (const name of STEPS) {
+    for (const name of steps) {
       running = { name, since: Date.now() };
       publish();
       const errors = join(folder, `landed-${name}.err`);
-      const inner = `cd ${home}/repo && export PATH=${home}/bin:$PATH TMPDIR=${home}/tmp && exec node scripts/landed/check.mjs --step ${name} ${name === STEPS[0] ? 'newest' : ''}`;
-      const run = await sh(`ssh -o BatchMode=yes -o ServerAliveInterval=30 ${worker} ${quote(inner)} 2>${quote(errors)}`, { minutes: 250, onLine: line => {
+      const inner = `cd ${home}/repo && export PATH=${home}/bin:$PATH TMPDIR=${home}/tmp ${settings} && exec node scripts/landed/check.mjs --step ${name} ${name === steps[0] ? 'newest' : ''}`;
+      const run = await sh(`${worker === 'here' ? 'sh -c' : `ssh -o BatchMode=yes -o ServerAliveInterval=30 ${worker}`} ${quote(inner)} 2>${quote(errors)}`, { minutes: 750, onLine: line => {
         const message = JSON.parse(line);
         if (message.now) running = { name, since: Date.now(), now: message.now };
         if (message.state) state = message.state;

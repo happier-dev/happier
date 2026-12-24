@@ -96,7 +96,7 @@ test('reads messages with and without a file, takes the nearest tests first, sho
   assert.deepEqual(nearestTests(['apps/ui/sources/a.ts'], Object.keys(text), path => text[path]), ['apps/ui/sources/a.test.ts', 'apps/ui/sources/b.test.ts']);
   assert.match(render({ types: { failures: {}, stopped: 'only 7 GB disk free' } }, { restart: 'R' }), /types\*\*: not run yet[\s\S]*only 7 GB/u);
   assert.match(render({ tests: { sha: 'new', failures: { x: { text: 'x fails', known: true, since: 'new' }, y: { file: 'apps/a/b/c/d/e/f.ts', text: 'y fails', since: 'new' } } } }, { restart: 'R' }),
-    /New at this revision \(1\)\n- x fails[\s\S]*\n- 1 apps\/a\/b\/c\/d\n/u);
+    /New at this revision \(1\)\n\n### no Lane \(1\)\n- x fails[\s\S]*\n- 1 apps\/a\/b\/c\/d\n/u);
   assert.match(render({ types: { sha: 'new', failures: {}, packages: { 'packages/a': { sha: 'old' } } } }, { running: { name: 'types', now: 'packages/a', since: 0 }, restart: 'R' }),
     /Running now: types of packages\/a, since 1970-01-01 00:00 UTC[\s\S]*types\*\*: NOT COMPLETE[\s\S]*1 packages at this revision/u);
 });
