@@ -1,12 +1,14 @@
 import type { TeamErrorCodeV1 } from '@happier-dev/protocol/teams';
 import { TeamUsageSharingLevelV1Schema, type TeamSharedUsageInputV1, type TeamSharedUsageResponseV1, type TeamSharedUsageV1,
     type TeamUsageSharingSetInputV1, type TeamUsageSharingV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
+import { createEmptyUsageCost, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { UsageAnalyticsQueryRequestSchema, type UsageObservationCost } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { serializeUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
 
 import { queryUsageAnalyticsBatch } from '@/app/usage/query/queryUsageAnalyticsBatch';
-import { AccountStatus, TeamMembershipStatus } from '@/storage/enums.generated';
+import { AccountStatus } from '@/storage/enums.generated';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { warn } from '@/utils/logging/log';
 
 import { acquireTeamMutationLockInTx, qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx,
     type TeamOperationAuthenticationContext } from './actorContext';
@@ -35,7 +37,8 @@ function projectSharing(row: Readonly<{ usageSharingLevel: string; usageSharingI
 
 /**
  * The acting person's own membership, as for leaving: also when it is suspended
- * or the Team is archived, because taking consent back must stay possible.
+ * or the Team is archived. The choice opens nothing then: only effective
+ * members of a Team that isn't archived are read.
  */
 async function readOwnMembershipInTx(tx: Tx, input: Actor) {
     const context = await resolveTeamActorContextInTx(tx, input);
@@ -44,8 +47,7 @@ async function readOwnMembershipInTx(tx: Tx, input: Actor) {
     const qualified = await qualifyTeamOperationAuthenticationInTx(tx, { context, ...input.authentication });
     if (!qualified.ok) return qualified;
     const row = await tx.teamMembership.findUniqueOrThrow({ where: { id: context.membership.id }, select: { id: true, ...SHARING_SELECT } });
-    return { ok: true as const, id: row.id, sharing: projectSharing(row),
-        isEffective: context.membership.status === TeamMembershipStatus.active && context.team.archivedAt === null };
+    return { ok: true as const, id: row.id, sharing: projectSharing(row) };
 }
 
 export async function readOwnTeamUsageSharingInTx(tx: Tx, input: Actor): Promise<Readonly<{ ok: true; sharing: TeamUsageSharingV1 }> | Denied> {
@@ -64,8 +66,6 @@ export async function setOwnTeamUsageSharingInTx(
     const own = await readOwnMembershipInTx(tx, input);
     if (!own.ok) return own;
     const { level, includeOutside } = input;
-    // A suspended member, or a member of an archived Team, can stop sharing but not start.
-    if (level !== 'none' && !own.isEffective) return { ok: false, error: 'team_forbidden' };
     if (own.sharing.level !== level || own.sharing.includeOutside !== includeOutside) {
         await tx.teamMembership.update({ where: { id: own.id },
             data: { usageSharingLevel: level, usageSharingIncludesOutside: includeOutside }, select: { id: true } });
@@ -94,7 +94,11 @@ export async function readSharedTeamUsage(
     for (const membership of access.memberships) {
         const sharing = projectSharing(membership);
         members.push({ accountId: membership.accountId, sharing,
-            usage: sharing.level === 'none' ? null : await foldSharedUsage(membership.accountId, sharing, input) });
+            usage: sharing.level === 'none' ? null : await foldSharedUsage(membership.accountId, sharing, input).catch(error => {
+                if (input.isReaderClosed()) throw error;
+                warn({ module: 'teams', error }, 'A Team member\'s shared usage could not be read');
+                return UNREAD_USAGE;
+            }) });
     }
     return { ok: true, usage: { members } };
 }
@@ -121,6 +125,12 @@ async function foldSharedUsage(accountId: string, sharing: TeamUsageSharingV1,
         coverage: { status: coverage.status, reasons: coverage.reasons, range: coverage.range },
     };
 }
+
+/** One member's failed read leaves the others visible. Unknown coverage keeps it from reading as zero. */
+const UNREAD_USAGE: TeamSharedUsageV1 = {
+    totals: cutToTotals({ eventCount: 0, tokens: createEmptyUsageTokens(), cost: createEmptyUsageCost() }),
+    days: [], agents: [], coverage: { status: 'unknown', reasons: [], range: { complete: false } },
+};
 
 /** Removes what names a record or shows one Session's context; the serializer refuses a missed field. */
 function cutToTotals<T extends { cost: UsageObservationCost; context?: unknown }>(value: T) {

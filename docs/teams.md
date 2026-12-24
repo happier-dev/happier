@@ -764,8 +764,8 @@ of the same canonical measurement rule.
 In 0.3 development source, each member chooses what one Team sees of their own
 usage: nothing (the default) or totals, and separately whether use outside
 Happier counts. The choice is two columns of `TeamMembership`, so it differs per
-Team and ends with the membership. Only that member changes it. While suspended
-or after the Team was archived they can still stop sharing, but not start.
+Team and ends with the membership. Only that member changes it, also while
+suspended or after the Team was archived; neither is read then.
 Only actors with `manageMembers` read the result; a Home administrator outside
 the Team cannot. `readSharedTeamUsage` takes the current choices on every read
 and folds each sharing member with `queryUsageAnalyticsBatch`, the owner behind
@@ -776,7 +776,9 @@ the same reason only days that are over count: whatever period is asked for, the
 Home cuts it at the start of today (UTC) by its own clock, so today appears
 tomorrow. A period without a finished day answers zero totals and no days or
 agents. The answer leaves out every Session, Machine, project and record. A member who shares nothing
-answers `usage: null`, never zero. Records without proof of running in Happier
+answers `usage: null`, never zero. If one sharing member's usage can't be read, the
+others still show: that member answers no events with `unknown` coverage, so their
+amount is unknown and the Team's total says "at least". Records without proof of running in Happier
 need the choice to include outside use. This is separate from `teams.usage.get`,
 which reports the Team's billed quota.
 

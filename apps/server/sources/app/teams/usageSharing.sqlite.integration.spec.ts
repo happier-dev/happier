@@ -217,7 +217,7 @@ describe('Team usage sharing', () => {
         expect(await read(owner.id)).toEqual([403, 'team_forbidden']);
     });
 
-    it('is chosen by the member alone, for one Team, and can only be withdrawn once they are suspended or the Team is archived', async () => {
+    it('is chosen by the member alone, for one Team, also while they are suspended or the Team is archived', async () => {
         const [owner, member, outsider] = [await account(), await account(), await account()];
         const { id: teamId } = await team({ [owner.id]: 'owner', [member.id]: 'member' });
         const { id: otherTeamId } = await team({ [owner.id]: 'owner', [member.id]: 'member' });
@@ -240,17 +240,33 @@ describe('Team usage sharing', () => {
 
         await db.teamMembership.update({ where: { teamId_accountId: { teamId, accountId: member.id } }, data: { status: 'suspended' } });
         expect((await readShared(owner.id, teamId)).members.has(member.id)).toBe(false);
-        // Consent can be taken back while suspended or after archiving, but not given.
-        const refuseMore = async (id: string) => {
-            for (const includeOutside of [false, true]) {
-                const more = await share(member.id, id, 'totals', includeOutside);
-                expect([more.statusCode, more.json().error]).toEqual([403, 'team_forbidden']);
+        // The choice stays the member's; what a Team may read of them doesn't change with it.
+        const choose = async (id: string) => {
+            for (const [level, includeOutside] of [['none', false], ['totals', true]] as const) {
+                expect((await share(member.id, id, level, includeOutside)).json()).toEqual({ level, includeOutside });
             }
-            expect((await share(member.id, id, 'none')).json()).toEqual({ level: 'none', includeOutside: false });
         };
-        await refuseMore(teamId);
-        await share(member.id, otherTeamId);
+        await choose(teamId);
+        expect((await readShared(owner.id, teamId)).members.has(member.id)).toBe(false);
         await db.team.update({ where: { id: otherTeamId }, data: { archivedAt: new Date() } });
-        await refuseMore(otherTeamId);
+        await choose(otherTeamId);
+        expect((await post('/v1/teams/usage/shared', owner.id, { v: 1, teamId: otherTeamId, ...days })).json()).toEqual({ error: 'team_forbidden' });
+    });
+
+    it('shows the others when one member\'s usage can\'t be read, and says that something is missing', async () => {
+        const [owner, readable, broken] = [await account(), await account(), await account()];
+        const { id: teamId } = await team({ [owner.id]: 'owner', [readable.id]: 'member', [broken.id]: 'member' });
+        for (const member of [readable, broken]) {
+            await recordUsage(member.id);
+            await share(member.id, teamId);
+        }
+        // A damaged row: the database refuses this member's read.
+        await db.$executeRaw`UPDATE "UsageEvent" SET "inputTokens" = 'private-damage' WHERE "accountId" = ${broken.id}`;
+
+        const { text, members } = await readShared(owner.id, teamId);
+        expect(members.get(readable.id)?.usage?.totals.tokens.total).toBe(3300);
+        expect(members.get(broken.id)).toMatchObject({ sharing: { level: 'totals' },
+            usage: { totals: { eventCount: 0, tokens: { total: null } }, days: [], agents: [], coverage: { status: 'unknown' } } });
+        expect(text).not.toContain('private-damage');
     });
 });

@@ -1115,7 +1115,8 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     expect(await call("teams_usage_shared_get", { teamId: team.id, firstDay: "2026-11-02", lastDay: "2026-11-02" })).toMatchObject({ members: expect.arrayContaining([
                         { accountId: member.id, sharing: { level: "none", includeOutside: false }, usage: null },
                     ]) });
-                    expect(listed.map((entry: { name: string }) => entry.name)).not.toContain("teams_usage_sharing_set");
+                    expect(listed.find((entry: { name: string }) => entry.name === "teams_usage_sharing_set"))
+                        .toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: false } });
                     expect(await call("teams_billing_cancel", { teamId: team.id })).toMatchObject({ errorCode: "approval_required" });
                     expect(await call("teams_seat_requests_decide", {
                         teamId: team.id, requestId: "seat-request", decision: "approve",
@@ -1128,6 +1129,13 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     expect(await call("teams_usage_get", { teamId: team.id })).toMatchObject({ errorCode: "team_forbidden" });
                     expect(await call("teams_usage_shared_get", { teamId: team.id, firstDay: "2026-11-02", lastDay: "2026-11-02" })).toMatchObject({ errorCode: "team_forbidden" });
                     expect(await call("teams_usage_sharing_get", { teamId: team.id })).toMatchObject({ level: "none", includeOutside: false });
+                    // A connected assistant sets its own person's choice; the owner's stays theirs.
+                    expect(await call("teams_usage_sharing_set", { teamId: team.id, level: "totals", includeOutside: false }))
+                        .toMatchObject({ level: "totals", includeOutside: false });
+                    expect(await db.teamMembership.findMany({ where: { teamId: team.id }, orderBy: { role: "desc" },
+                        select: { accountId: true, usageSharingLevel: true } })).toEqual(expect.arrayContaining([
+                        { accountId: owner.id, usageSharingLevel: "none" }, { accountId: member.id, usageSharingLevel: "totals" },
+                    ]));
                 }
             }
             expect(fetchPolar).toHaveBeenCalledTimes(1);

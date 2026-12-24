@@ -1380,7 +1380,6 @@ describe('isApprovalRequiredByActionsSettings', () => {
     'teams.members.suspend',
     'teams.members.reactivate',
     'teams.members.management.set',
-    'teams.usage.sharing.set',
     'teams.groups.archive',
     'teams.invitations.create',
     'teams.invitations.reissue',

@@ -146,6 +146,7 @@ export function registerTeamRoutes(
 
     teamsApp.post(homeDomainActionPathForMethod(TEAM_USAGE_SHARING_SET_ACTION_ID_V1, 'POST'), {
         preHandler: app.authenticate, attachValidation: true,
+        config: { allowAdmittedRemoteMcpAction: TEAM_USAGE_SHARING_SET_ACTION_ID_V1 },
         schema: { body: TeamUsageSharingSetInputV1Schema, response: { 200: TeamUsageSharingV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, 'invalid_team_input');

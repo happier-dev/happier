@@ -62,7 +62,10 @@ export type TeamSharedUsageV1 = z.infer<typeof TeamSharedUsageV1Schema>;
 export const TeamSharedUsageMemberV1Schema = lazyZodSchema(() => z.object({
   accountId: z.string().check(z.minLength(1)),
   sharing: TeamUsageSharingV1Schema,
-  /** Null exactly when `sharing.level` is `none`: say "not shared", never 0. */
+  /**
+   * Null exactly when `sharing.level` is `none`: say "not shared", never 0. When the Home could not read a sharing
+   * member, no event and coverage `unknown` say so: the amount is not known and the Team's total is "at least".
+   */
   usage: z.nullable(TeamSharedUsageV1Schema),
 }));
 export type TeamSharedUsageMemberV1 = z.infer<typeof TeamSharedUsageMemberV1Schema>;
