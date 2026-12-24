@@ -1028,6 +1028,14 @@ it('draws Resets at Wide as the week strip, one mark per service a day with its 
     .map(node => String(node.props.testID)).filter(id => !id.endsWith('.count')));
   expect(marks.size).toBe(2);
   expect(screen.getTextContent()).toContain('×3');
+  // The host wraps each reading in its own hover target, so the plot places the target; a mark placed inside it stood over the figure.
+  const placedAt = screen.findByTestId('reset.week.plot')!.findAllByType(ChartDatum).map(node => {
+    let at = node.parent;
+    while (at && typeof at.type !== 'string') at = at.parent;
+    return flattenTestStyle(at?.props.style);
+  });
+  expect(placedAt).toHaveLength(2);
+  for (const place of placedAt) expect(place).toMatchObject({ position: 'absolute', bottom: expect.any(Number), left: expect.any(Number) });
   // What falls after the week is one line: how many, and the first of them.
   const later = collectNodeText(screen.findByTestId('reset.week.later')!).join('');
   expect(later).toContain(formatWithCachedDateTimeFormatter(now + 20 * DAY, getPreferredLanguage(), { day: 'numeric', month: 'short' }));

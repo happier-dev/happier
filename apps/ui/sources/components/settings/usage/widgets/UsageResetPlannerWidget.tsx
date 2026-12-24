@@ -586,15 +586,17 @@ function ResetWeekStrip(
             }).join('; ');
             const markTestID = `${props.testID}.mark.${mark.key}`;
             return (
-              <ChartDatum key={mark.key} datum={{ keyboard: false, label: names, value: when }}>
-                <View testID={markTestID} accessible accessibilityLabel={`${names}, ${when}`}
-                  style={[styles.weekMark, { left, bottom: theme.space.s8 + line * lineHeight, height: markSize }]}>
-                  <ConnectedServiceMark service={mark.name?.service} legacyServiceId={mark.name?.legacyServiceId ?? null} size="inline" />
-                  {mark.events.length > 1 ? (
-                    <Text testID={`${markTestID}.count`} style={[styles.listEvent, text.detail]}>{`×${mark.events.length}`}</Text>
-                  ) : null}
-                </View>
-              </ChartDatum>
+              // The plot places the reading's hover target, never the mark inside it: the target is a box of its own.
+              <View key={mark.key} style={[styles.weekMark, { left, bottom: theme.space.s8 + line * lineHeight, height: markSize }]}>
+                <ChartDatum datum={{ keyboard: false, label: names, value: when }}>
+                  <View testID={markTestID} accessible accessibilityLabel={`${names}, ${when}`} style={styles.weekMarkRow}>
+                    <ConnectedServiceMark service={mark.name?.service} legacyServiceId={mark.name?.legacyServiceId ?? null} size="inline" />
+                    {mark.events.length > 1 ? (
+                      <Text testID={`${markTestID}.count`} style={[styles.listEvent, text.detail]}>{`×${mark.events.length}`}</Text>
+                    ) : null}
+                  </View>
+                </ChartDatum>
+              </View>
             );
           })}
           {[...hiddenByDay].map(([day, count]) => (
@@ -796,7 +798,8 @@ const styles = StyleSheet.create((theme) => ({
   weekHorizon: { position: 'absolute', bottom: 0, height: StyleSheet.hairlineWidth },
   weekTick: { position: 'absolute', bottom: -3, width: StyleSheet.hairlineWidth, height: 6 },
   weekDawn: { position: 'absolute', bottom: 0 },
-  weekMark: { position: 'absolute', flexDirection: 'row', alignItems: 'center', gap: 2 },
+  weekMark: { position: 'absolute', justifyContent: 'center' },
+  weekMarkRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   weekHidden: { position: 'absolute', top: 0 },
   weekDays: { position: 'relative' },
   weekDay: { position: 'absolute', top: 0, textAlign: 'center' },
