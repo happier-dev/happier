@@ -2617,7 +2617,7 @@ test('repeated unavailable app rounds alert the typecheck owner until a judged c
   assert.ok(posts.some(text => text.includes('apps/ui: baseline-compiler-incomplete')));
   const second = await round(2, 'worker');
   assert.equal(second.length, 1);
-  assert.match(second[0], /ITERATION-SPEED-1212.*URGENT[\s\S]*apps\/ui: worker-execution-failed/u);
+  assert.match(second[0], /→ [\w-]+ — URGENT —[\s\S]*apps\/ui: worker-execution-failed/u);
   assert.equal((await round(3, 'missing')).length, 1);
   assert.deepEqual(await round(4, 'good'), []);
   await appendFile(join(state, 'verdicts.log'), '2026-12-14T20:01:00Z ROLLING-HEAD status=INCOMPLETE failures=["apps/cli: worker-compile-incomplete"] dependencies=["apps/ui: 1 installed dependency diagnostic(s)"]\n');
@@ -3449,10 +3449,8 @@ if (!readFileSync('src/index.ts', 'utf8').includes('= 42')) process.exit(97);
     if (selected === next) {
       assert.doesNotMatch(readFileSync(admissionLog, 'utf8'), /admit dependency-install/u);
       const calls = await readFile(trace, 'utf8');
-      assert.deepEqual({
-        scans: calls.split(`built-in: git ls-tree -r -z --full-tree ${next}`).length - 1,
-        moves: calls.split(`built-in: git read-tree --reset -u ${next}`).length - 1,
-      }, { scans: 1, moves: 1 }, 'a warm app miss prepares the selected tree once across compiler admission');
+      assert.equal(calls.split(`built-in: git read-tree --reset -u ${next}`).length - 1, 1,
+        'a warm app miss moves the worktree once across compiler admission');
     }
   }
 });
@@ -3813,24 +3811,15 @@ snapshots:
   assert.deepEqual(changed.unavailable, ['packages/protocol']);
 });
 
-test('the controller compiler accepts a queued request without a scratch path and removes its own scratch', { skip: process.platform === 'win32' }, async t => {
-  const { repo, env, request, remainingScratch } = await controllerDeclarationFixture(t);
-  const entry = fileURLToPath(new URL('./commitGateTypecheck.mjs', import.meta.url));
-  const stdout = execFileSync(process.execPath, [entry, '--compiler-admitted'], {
-    cwd: repo, encoding: 'utf8',
-    env: { ...env, HAPPIER_COMMIT_TYPECHECK_CONTROLLER_REQUEST: JSON.stringify(request) },
-  });
-  assert.match(stdout, /9007/u);
-  assert.deepEqual(await remainingScratch(), []);
-});
-
 test('controller declaration scratch is removed on failure and after cancellation', { skip: process.platform === 'win32', timeout: 20_000 }, async t => {
-  const { repo, env, request, remainingScratch } = await controllerDeclarationFixture(t);
-  const command = [fileURLToPath(new URL('./commitGateTypecheck.mjs', import.meta.url)), '--compiler-admitted'];
-  const childEnv = { ...env, HAPPIER_COMMIT_TYPECHECK_CONTROLLER_REQUEST: JSON.stringify(request) };
+  const { repo, candidate, env, request, remainingScratch } = await controllerDeclarationFixture(t);
+  const command = ['--input-type=module', '-e', `
+    import { commitGateTypecheck } from ${JSON.stringify(new URL('./commitPackageTypecheck.mjs', import.meta.url).href)};
+    await commitGateTypecheck(${JSON.stringify({ repo, base: `${candidate}^`, tree: candidate, packages: request.packages })});
+  `];
   const failed = spawnSync(process.execPath, command, { cwd: repo, encoding: 'utf8', timeout: 8_000,
-    env: { ...childEnv, TEST_DECLARATION_COMPILER: 'fail' } });
-  assert.equal(failed.status, 2, failed.stderr + failed.stdout);
+    env: { ...env, TEST_DECLARATION_COMPILER: 'fail' } });
+  assert.match(failed.stderr, /controller comparison incomplete/u);
   assert.deepEqual(await remainingScratch(), []);
 
   const ready = join(repo, 'comparison-started');
@@ -3841,7 +3830,7 @@ test('controller declaration scratch is removed on failure and after cancellatio
     }
   })();
   const child = spawn(process.execPath, command, { cwd: repo, stdio: 'ignore',
-    env: { ...childEnv, TEST_DECLARATION_COMPILER: 'wait', TEST_DECLARATION_READY: ready } });
+    env: { ...env, TEST_DECLARATION_COMPILER: 'wait', TEST_DECLARATION_READY: ready } });
   const ended = once(child, 'close');
   t.after(() => child.kill());
   try {

@@ -3261,7 +3261,7 @@ function canMountPublishedDependencies(selected, installed, dirs) {
   return true;
 }
 
-async function compileControllerDeclarations({ repo, trees, packages, sides, scratch }, signal) {
+async function compileControllerDeclarations({ repo, trees, packages, sides, scratch }) {
   const { assertCommitGateDisk } = await import('./commitGateScratch.mjs');
   const { mountCapturedWorkspaceDependencies } = await import('./buildInputConvergence.mjs');
   const { inspectDependencyRefresh, readDependencyPublicationState, withDependencyConsumption } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
@@ -3271,7 +3271,7 @@ async function compileControllerDeclarations({ repo, trees, packages, sides, scr
     // Both sides use one private Git index and checkout. Moving its index
     // retains unchanged files, including compiler inputs outside the package
     // closure. Nothing reads or writes the committer's index or worktree.
-    await withDependencyConsumption({ installDir: repo, signal, wait: false }, async admittedEnv => {
+    await withDependencyConsumption({ installDir: repo, wait: false }, async admittedEnv => {
       const installed = await readDependencyPublicationState({ installDir: repo });
       const state = join(scratch, 'comparison');
       const worktree = join(state, 'worktree');
@@ -3282,7 +3282,6 @@ async function compileControllerDeclarations({ repo, trees, packages, sides, scr
       mkdirSync(worktree, { recursive: true });
       let publishedLock;
       for (const [index, tree] of trees.entries()) {
-        signal?.throwIfAborted();
         const side = sides[index];
         assertCommitGateDisk(admittedEnv, scratch);
         git(['read-tree', '--reset', '-u', tree]);
@@ -3303,7 +3302,6 @@ async function compileControllerDeclarations({ repo, trees, packages, sides, scr
           }
           const dirs = [...workspaces.values()].map(workspace => workspace.root);
           await mountCapturedWorkspaceDependencies({ sourceDir: repo, captureDir: worktree, workspaceDirs: dirs, capturedOnly: true });
-          signal?.throwIfAborted();
           // Keep compiler emit directories inside the dispatcher's lifetime as well.
           mkdirSync(outputs);
           const env = { ...admittedEnv, HAPPIER_HSTACK_EXECUTION: '1', TMPDIR: outputs, TMP: outputs, TEMP: outputs };
@@ -3321,9 +3319,7 @@ async function compileControllerDeclarations({ repo, trees, packages, sides, scr
         }
       }
     });
-    signal?.throwIfAborted();
   } catch (error) {
-    if (signal?.aborted) return 2;
     log(`[commit-package-typecheck] controller comparison incomplete: ${error.message}`);
   }
   process.stdout.write(`${WORKER_ROWS}${JSON.stringify(byTree)}\n`);
@@ -5724,14 +5720,7 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
       : prepare();
   }
   if (argv.includes('--compiler-admitted') && process.env.HAPPIER_COMMIT_TYPECHECK_CONTROLLER_REQUEST) {
-    const request = JSON.parse(process.env.HAPPIER_COMMIT_TYPECHECK_CONTROLLER_REQUEST);
-    if (request.scratch) return await compileControllerDeclarations(request);
-    // A queued dispatcher can start the current child with the earlier request shape.
-    const { result, cancelled } = await withControllerDeclarationScratch(process.env, (scratch, signal) => {
-      console.error(`[commit-package-typecheck] retained controller declaration request scratch=${scratch}`);
-      return compileControllerDeclarations({ ...request, scratch }, signal);
-    });
-    return cancelled ? 2 : result;
+    return await compileControllerDeclarations(JSON.parse(process.env.HAPPIER_COMMIT_TYPECHECK_CONTROLLER_REQUEST));
   }
   if (argv.includes('--compiler-admitted') && process.env.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST) {
     // Admitted on the worker: rows for one tree in the worker's warm worktree.
