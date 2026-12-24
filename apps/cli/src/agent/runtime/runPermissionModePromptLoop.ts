@@ -1282,7 +1282,6 @@ export async function runPermissionModePromptLoop(opts: {
       observeLocalSpecialCommandSettlement({
         session: opts.session,
         message: message.message,
-        outcome: { kind: 'accepted' },
       });
       confirmLocallyConsumedPrompt(opts.session, message.message);
       await opts.sendReady();
@@ -1309,7 +1308,6 @@ export async function runPermissionModePromptLoop(opts: {
       observeLocalSpecialCommandSettlement({
         session: opts.session,
         message: message.message,
-        outcome: { kind: 'accepted' },
       });
       confirmLocallyConsumedPrompt(opts.session, message.message);
       await opts.sendReady();
@@ -1512,7 +1510,6 @@ export async function runPermissionModePromptLoop(opts: {
         return dispatchStatus;
       };
       if (special.type === 'compact') {
-        let compactFailureMessage: string | null = null;
         const dispatchCompactContext = async (): Promise<void> => {
           try {
             if (typeof opts.runtime.compactContext === 'function') {
@@ -1523,8 +1520,7 @@ export async function runPermissionModePromptLoop(opts: {
             }
           } catch (error) {
             if (isAbortLikeError(error)) throw error;
-            compactFailureMessage = opts.formatPromptErrorMessage(error);
-            await publishPromptLoopAgentMessage(opts, { type: 'message', message: compactFailureMessage });
+            await publishPromptLoopAgentMessage(opts, { type: 'message', message: opts.formatPromptErrorMessage(error) });
           }
         };
         if (
@@ -1543,9 +1539,6 @@ export async function runPermissionModePromptLoop(opts: {
         observeLocalSpecialCommandSettlement({
           session: opts.session,
           message: message.message,
-          outcome: compactFailureMessage === null
-            ? { kind: 'accepted' }
-            : { kind: 'rejected_before_effect', diagnosticMessage: compactFailureMessage },
         });
         confirmLocallyConsumedPrompt(opts.session, message.message);
         continue;

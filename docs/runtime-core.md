@@ -324,6 +324,8 @@ queued or running compaction. While a compaction between turns is the last
 transcript row, the composer offers Stop. It aborts the signal the host passed to
 the Agent's `compact`, and the Agent ends its native operation and reports it as
 cancelled. Pi supports that since 1.8.0; older versions finish the compaction.
+The typed command counts as handled once the host has answered it, also when the
+Agent refuses it: the transcript says why, and the messages behind it are delivered.
 The loop's existing compaction lifecycle tracks
 running work; native execution and lifecycle projection remain plugin-owned.
 Action admission reports queueing rather than completion. Unlike composer Pending

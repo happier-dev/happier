@@ -150,19 +150,24 @@ describe('registerPermissionModeMessageQueueBinding', () => {
       const harness = createSessionHarness();
       registerPermissionModeMessageQueueBinding({ session: harness.session, queue, manualCompaction,
         getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+      const settlements: unknown[] = [];
+      Object.assign(harness.session, { observeProviderInputSettlement: (outcome: unknown) => { settlements.push(outcome); } });
       harness.emit({ role: 'user', localId: 'before', content: { type: 'text', text: 'Before' }, meta: {} });
       if (state === 'queued') {
         harness.emit({ role: 'user', localId: 'compact', content: { type: 'text', text: '/compact retain decisions' }, meta });
       }
-      harness.emit({ role: 'user', localId: 'rejected-compact', content: { type: 'text', text: '/compact retain decisions' }, meta });
+      harness.emit({ role: 'user', localId: 'second-compact', content: { type: 'text', text: '/compact retain decisions' }, meta });
       harness.emit({ role: 'user', localId: 'after', content: { type: 'text', text: 'After' }, meta: {} });
 
       expect(queue.queue.map(item => item.message.localId)).toEqual(state === 'queued'
-        ? ['before', 'compact', 'after'] : ['before', 'after']);
-      if (state === 'queued') {
+        ? ['before', 'compact', 'after'] : state === 'running' ? ['before', 'after'] : ['before', 'second-compact', 'after']);
+      // A second command asks for what is already coming; one the Agent lacks goes to the loop, which says so.
+      expect(settlements).toEqual(state === 'unsupported' ? []
+        : [expect.objectContaining({ kind: 'accepted', localId: 'second-compact' })]);
+      if (state !== 'running') {
         expect((await queue.waitForMessagesAndGetAsString())?.message.text).toBe('Before');
         expect((await queue.waitForMessagesAndGetAsString())?.message).toMatchObject({
-          localId: 'compact', text: '/compact retain decisions',
+          localId: state === 'queued' ? 'compact' : 'second-compact', text: '/compact retain decisions',
           ...('happierStructuredInputV1' in meta ? { structuredInput: meta.happierStructuredInputV1 }
             : { attachments: meta.happier.payload.attachments }),
         });

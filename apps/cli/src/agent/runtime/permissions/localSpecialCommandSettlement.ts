@@ -34,38 +34,19 @@ export function confirmLocallyConsumedPrompt(session: LocalSpecialCommandSession
   session.confirmUserMessageLocallyConsumed?.(identity);
 }
 
+/** The host answered the command itself, also when it refused it: nothing waits behind it. */
 export function observeLocalSpecialCommandSettlement(params: Readonly<{
   session: LocalSpecialCommandSession;
   message: PermissionModeQueuedPrompt;
-  outcome:
-    | Readonly<{ kind: 'accepted' }>
-    | Readonly<{ kind: 'rejected_before_effect'; diagnosticMessage: string }>;
 }>): void {
   if (params.message.hostContextOnly) return;
   const identity = readQueuedPromptDeliveryIdentity(params.message);
   if (identity.localIds.length !== 1) return;
   const localId = identity.localIds[0]!;
-  const sharedIdentity = {
+  params.session.observeProviderInputSettlement?.({
+    kind: 'accepted',
     localId,
     userMessageSeq: identity.userMessageSeq,
     ...(identity.userMessageSeqs.length > 0 ? { userMessageSeqs: identity.userMessageSeqs } : {}),
-  };
-  if (params.outcome.kind === 'accepted') {
-    params.session.observeProviderInputSettlement?.({
-      kind: 'accepted',
-      ...sharedIdentity,
-    });
-    return;
-  }
-  params.session.observeProviderInputSettlement?.({
-    kind: 'rejected_before_effect',
-    ...sharedIdentity,
-    reason: 'provider_rejected_before_acceptance',
-    diagnostic: {
-      code: 'local_special_command_rejected',
-      severity: 'error',
-      message: params.outcome.diagnosticMessage,
-    },
-    retryable: false,
   });
 }

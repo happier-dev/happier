@@ -492,17 +492,14 @@ export function registerPermissionModeMessageQueueBinding(opts: {
 
     const enqueuePrompt = (): void => {
       if (parseSpecialCommand(text).type === 'compact' && opts.manualCompaction) {
-        const result = opts.manualCompaction.enqueue(queuedPrompt, queueMode);
-        if (result.status !== 'admitted') {
-          observeLocalSpecialCommandSettlement({ session, message: queuedPrompt, outcome: {
-            kind: 'rejected_before_effect',
-            diagnosticMessage: result.status === 'already_pending'
-              ? 'A compaction is already queued or running.'
-              : 'Manual compaction is unavailable for this Session.',
-          } });
+        const { status } = opts.manualCompaction.enqueue(queuedPrompt, queueMode);
+        if (status === 'already_pending') {
+          observeLocalSpecialCommandSettlement({ session, message: queuedPrompt });
           confirmLocallyConsumedPrompt(session, queuedPrompt);
           return;
         }
+        // The loop owns the words for an Agent that can't compact.
+        if (status === 'unsupported') opts.queue.pushIsolate(queuedPrompt, queueMode);
       } else if (structuredInput || attachments.length) {
         opts.queue.pushIsolate(queuedPrompt, queueMode);
       } else {

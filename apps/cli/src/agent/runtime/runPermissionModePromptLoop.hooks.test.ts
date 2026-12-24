@@ -1424,7 +1424,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     expect(result.confirmUserMessageLocallyConsumed).toHaveBeenCalledTimes(1);
   });
 
-  it('settles an unsupported local compact command as rejected before effect with its exact opaque local id', async () => {
+  it('says why a compact command was refused, and holds nothing back behind it', async () => {
     const localId = '  local-compact-opaque  ';
     const runtime = createRuntime();
     delete (runtime as Partial<ReturnType<typeof createRuntime>>).compactContext;
@@ -1432,17 +1432,12 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     const result = await runSingleSpecialCommand({ text: '/compact', localId, runtime });
 
     expect(result.observeProviderInputSettlement).toHaveBeenCalledWith({
-      kind: 'rejected_before_effect',
+      kind: 'accepted',
       localId,
       userMessageSeq: null,
-      reason: 'provider_rejected_before_acceptance',
-      diagnostic: {
-        code: 'local_special_command_rejected',
-        severity: 'error',
-        message: 'Error: Error: /compact is not supported by this runtime',
-      },
-      retryable: false,
     });
+    expect(result.enqueueAgentMessageCommitted.mock.calls.map(call => call[1])).toEqual([expect.objectContaining({
+      type: 'message', message: 'Error: Error: /compact is not supported by this runtime' })]);
     expect(result.confirmUserMessageLocallyConsumed).toHaveBeenCalledTimes(1);
   });
 
