@@ -23,7 +23,7 @@ it('names the missing deployed routing fact before native Caddy setup', () => {
         async acquirePluginRuntimeRegistryLease() { throw new Error('No native acquisition for missing routing facts'); } });
     const request = { domain: { hostname: 'app.example.test', target: { service: 'web', containerPort: 80 } },
         environment,
-        replicas: [], privateNetworks: [], daemonGroup: 'happier', daemonGroupId: 1001 };
+        replicas: [], privateNetworks: [], publicAddress: '0.0.0.0', daemonGroup: 'happier', daemonGroupId: 1001 };
     expect(runtime.prepareDomainCaddy!(request)).toMatchObject({ status: 'unavailable', reason: 'required_fact_unavailable',
         details: { requiredFact: 'deployed_replicas' } });
     expect(runtime.prepareDomainCaddy!({ ...request, replicas: [{ containerName: 'web-1', networkNames: [] }] }))
@@ -71,7 +71,7 @@ it('retains observed public listeners while preparing a Tunnel network reconcili
     const prepared = runtime.prepareDomainCaddy!({
         domain: { hostname: 'app.example.test', target: { service: 'web', containerPort: 80 } }, environment,
         replicas: [{ containerName: 'web-1', networkNames: ['new_default'] }], privateNetworks: [],
-        daemonGroup: 'happier', daemonGroupId: 1000,
+        publicAddress: '0.0.0.0', daemonGroup: 'happier', daemonGroupId: 1000,
         retainedCaddy: { status: 'ready', containerId: 'caddy', containerName: 'happier-caddy',
             adminSocketPath: '/run/happier-caddy/admin.sock', networkNames: [], containerOrigins: [],
             servers: [{ serverId: 'happier_public', listen: [':443'], tls: true, automaticHttpsDisabled: false,
@@ -105,7 +105,7 @@ it.skipIf(process.platform === 'win32').each(['public', 'tunnel'] as const)('tra
         domain: { hostname: 'app.example.test', target: { service: 'web', containerPort: 80 } },
         environment: { ...environment, ingress: ingress === 'public' ? undefined : environment.ingress },
         replicas: [{ containerName: 'deployed-web-1', networkNames: ['deployed_default'] }],
-        privateNetworks: [], daemonGroup: 'happier', daemonGroupId: process.getgid!(),
+        privateNetworks: [], publicAddress: '0.0.0.0', daemonGroup: 'happier', daemonGroupId: process.getgid!(),
     });
     if (prepared.status !== 'ready') throw new Error('Expected public Caddy preparation');
     const produced = prepared.steps.find(step => step.kind === 'file');
@@ -157,7 +157,7 @@ it('assembles the Machine Caddy origin independently of the unpublished workload
             { provider: { kind: 'builtin', id: 'tailscale' }, networkIdentity: 'tailnet-b',
                 displayName: null, dnsName: null, state: 'ready', addresses: ['100.70.80.91'],
                 interfaceName: 'tailscale1', sourceRanges: ['100.64.0.0/10'], magicDnsEnabled: null }],
-        daemonGroup: 'happier', daemonGroupId: 1001,
+        publicAddress: '0.0.0.0', daemonGroup: 'happier', daemonGroupId: 1001,
     });
     expect(prepared.status).toBe('ready');
     if (prepared.status !== 'ready') throw new Error('Caddy profile unavailable');
@@ -188,14 +188,14 @@ it('assembles the Machine Caddy origin independently of the unpublished workload
     ]));
     const containerOnly = runtime.prepareDomainCaddy!({ domain: { hostname: 'app.example.test', target: { service: 'web', containerPort: 80 } },
         environment: environment, replicas: [{ containerName: 'deployed-web-1', networkNames: ['deployed_default'] }],
-        privateNetworks: [], daemonGroup: 'happier', daemonGroupId: 1001 });
+        privateNetworks: [], publicAddress: '0.0.0.0', daemonGroup: 'happier', daemonGroupId: 1001 });
     expect(containerOnly).toMatchObject({ status: 'ready', input: { originPort: 8080, publicBindings: [] } });
     if (containerOnly.status === 'ready') expect(containerOnly.input.privateBinding).toBeUndefined();
     const offlinePrivate = runtime.prepareDomainCaddy!({ domain: { hostname: 'app.example.test', target: { service: 'web', containerPort: 80 } },
         environment: { ...environment, ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, serviceExports: [{ key: 'web', service: 'web', containerPort: 80,
             scheme: 'http', exposure: 'privateNetwork', privateNetwork: 'tailnet-a' }] } },
         replicas: [{ containerName: 'deployed-web-1', networkNames: ['deployed_default'] }],
-        privateNetworks: [], daemonGroup: 'happier', daemonGroupId: 1001 });
+        privateNetworks: [], publicAddress: '0.0.0.0', daemonGroup: 'happier', daemonGroupId: 1001 });
     expect(offlinePrivate).toMatchObject({ status: 'ready', input: { originPort: 8080, publicBindings: [] } });
     if (offlinePrivate.status === 'ready') expect(offlinePrivate.input.privateBinding).toBeUndefined();
 
@@ -209,7 +209,7 @@ it.each(['none', 'preauthorized'] as const)('preserves the Caddy administrator r
     const prepared = runtime.prepareDomainCaddy!({
         domain: { hostname: 'app.example.test', target: { service: 'web', containerPort: 80 } },
         environment: { ...environment, ingress: undefined }, replicas: [{ containerName: 'deployed-web-1', networkNames: ['deployed_default'] }],
-        privateNetworks: [], daemonGroup: 'happier', daemonGroupId: 1001,
+        privateNetworks: [], publicAddress: '0.0.0.0', daemonGroup: 'happier', daemonGroupId: 1001,
     });
     expect(prepared.status).toBe('ready');
     if (prepared.status !== 'ready') throw new Error('No ingress is required for the native Caddy origin');
@@ -252,7 +252,7 @@ it.skipIf(process.platform === 'win32').each(['preauthorized', 'ask', 'failed-se
     const prepared = runtime.prepareDomainCaddy!({
         domain: { hostname: 'app.example.test', target: { service: 'web', containerPort: 80 } },
         environment, replicas: [{ containerName: 'deployed-web-1', networkNames: ['deployed_default'] }],
-        privateNetworks: [], daemonGroup: 'happier', daemonGroupId: 1001,
+        privateNetworks: [], publicAddress: '0.0.0.0', daemonGroup: 'happier', daemonGroupId: 1001,
     });
     if (prepared.status !== 'ready') throw new Error('Expected the container Caddy leaf');
     const socketDirectory = await mkdtemp('/tmp/hcr-');
@@ -363,7 +363,7 @@ it('retains the managed CLI install recovery when preauthorization has no usable
     const prepared = runtime.prepareDomainCaddy!({
         domain: { hostname: 'app.example.test', target: { service: 'web', containerPort: 80 } },
         environment, replicas: [{ containerName: 'deployed-web-1', networkNames: ['deployed_default'] }],
-        privateNetworks: [], daemonGroup: 'happier', daemonGroupId: 1001,
+        privateNetworks: [], publicAddress: '0.0.0.0', daemonGroup: 'happier', daemonGroupId: 1001,
     });
     if (prepared.status !== 'ready') throw new Error('Expected the container Caddy leaf');
     await expect(prepared.ensure({

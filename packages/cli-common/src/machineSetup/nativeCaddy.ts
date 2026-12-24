@@ -261,6 +261,25 @@ function nativeDocker(input: ContainerInput, options: NativeOptions) {
             ...(options.signal ? { signal: options.signal } : {}), ...(inputBytes ? { inputBytes } : {}) });
     };
 }
+/** The one decision on which address Caddy publishes 80 and 443. A container that is there
+ * keeps its own. Otherwise it is every address, unless only a joined Network's addresses hold
+ * one of the ports (Tailscale Serve): then the address of the default route, so that nothing
+ * sent to the other one can reach Caddy. Any other holder stays a conflict for the port check. */
+export async function chooseNativeCaddyPublicAddress(input: ContainerInput & Readonly<{ privateNetworks: readonly MachinePrivateNetworkObservationV1[] }>,
+    options: NativeOptions & Pick<Parameters<typeof checkCaddyPublishedPortConflicts>[1], 'readLocalListeners'>
+        & Readonly<{ readDefaultRouteAddress(): Promise<string | undefined> }>): Promise<string> {
+    const everyAddress = '0.0.0.0';
+    const ports = nativeCaddyProfile.publicPortRequirements;
+    const container = await inspectOwnedContainer(input, nativeDocker(input, options));
+    const installed = container.status === 'observed' && installedPublicAddress(container);
+    if (installed) return installed;
+    const holders = (await options.readLocalListeners?.() ?? []).filter(listener => isIP(listener.address) === 4
+        && ports.some(port => port.hostPort === listener.port));
+    const joined = new Set(input.privateNetworks.flatMap(network => network.addresses));
+    if (!holders.length || !holders.every(listener => joined.has(listener.address))) return everyAddress;
+    const address = await options.readDefaultRouteAddress();
+    return address && !joined.has(address) ? address : everyAddress;
+}
 /** Admission-time observation only. Docker start remains the final binding
  * authority if another process acquires a port after this finite review. */
 export async function checkNativeCaddyPortAvailability(input: Pick<NativeCaddySetupInput, 'dockerHost' | 'containerName' | 'publicBindings'>,
@@ -687,6 +706,10 @@ async function startNativeCaddyContainer(input: NativeCaddySetupInput, container
         await exit;
     }
 }
+function installedPublicAddress(container: OwnedContainer): string | undefined {
+    return publishedEndpoints(container.host.PortBindings)?.find(endpoint =>
+        nativeCaddyProfile.publicPortRequirements.some(port => port.containerPort === endpoint.containerPort))?.hostAddress;
+}
 function portBindings(exposures: readonly NativeCaddyFirewallExposure[]) {
     const ports: Record<string, Array<{ HostIp: string; HostPort: string }>> = {};
     for (const exposure of exposures) {
@@ -739,7 +762,7 @@ function canReconfigurePorts(container: OwnedContainer, input: NativeCaddySetupI
     // profile can become private without stopping a live public Domain.
     if (container.created && !container.running && !input.publicBindings?.length
         && matchingPorts(actual, portBindings(nativeCaddyProfile.publicPortRequirements.map(({ id, ...requirement }) => ({
-            ...requirement, requirementId: id, hostAddress: '0.0.0.0',
+            ...requirement, requirementId: id, hostAddress: installedPublicAddress(container) ?? '',
         }))))) return true;
     const ports = actual === null ? {} : object(actual);
     if (!ports) return false;

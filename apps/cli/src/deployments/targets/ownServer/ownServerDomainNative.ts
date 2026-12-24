@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { readCaddyExpectedIngressIpv4, readCaddyGeneratedAddressOffer, readCaddyWildcardAddressOffer } from '@happier-dev/cli-common/relayAccess';
 import {
-    observeNativeCaddyContainer, observeNativeCaddyIdlePorts, nativeCaddyProfile, connectNativeCaddyNetworks, createNativeCaddyAdminExchange, hashNativeCaddyPassword, checkNativeCaddyPortAvailability,
+    observeNativeCaddyContainer, observeNativeCaddyIdlePorts, nativeCaddyProfile, connectNativeCaddyNetworks, createNativeCaddyAdminExchange, hashNativeCaddyPassword, checkNativeCaddyPortAvailability, chooseNativeCaddyPublicAddress,
     nativeCaddyTelemetryNetwork,
     type MachineSetupNativeCommand, type MachineSetupNativeCommandResult,
 } from '@happier-dev/cli-common/machineSetup';
@@ -34,7 +34,7 @@ import { createProjectNativeInvocationCustody } from '@/workspaces/projectSetup/
 import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
 import { readNativeComposeEngine, retainNativeDockerContainerRemoval } from '@/daemon/local/services/launch/nativeComposeEngine';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
-import { readNativeCaddyHostListeners } from '@/machines/reachability/nativeCaddyHostListeners';
+import { readNativeCaddyHostListeners, readNativeDefaultRouteAddress } from '@/machines/reachability/nativeCaddyHostListeners';
 import { readNativeCaddyDnsReadiness, nativeCaddyDnsResult } from '@/machines/reachability/nativeCaddyDnsReadiness';
 import { readNativeCaddyCertificateRenewal } from '@/machines/reachability/nativeCaddyCertificateRenewal';
 import { readNativeComposeLogsForHost } from '@/daemon/local/services/launch/nativeComposeLogs';
@@ -414,7 +414,8 @@ export function createOwnServerDomainNative(host: Readonly<{
                 if (docker.engineRootless && !rootlessDaemonUsername)
                     return refuse('required_fact_unavailable', { requiredFact: 'daemonUsername' });
                 const prepared = host.runtime?.prepareDomainCaddy?.({ domain: domain, environment: environmentContent,
-                    replicas, retainedCaddy, privateNetworks, daemonGroup: admin.daemonPrimaryGroup, daemonGroupId,
+                    replicas, retainedCaddy, privateNetworks, publicAddress: await chooseNativeCaddyPublicAddress({ privateNetworks },
+                        { run, signal, readLocalListeners: readNativeCaddyHostListeners, readDefaultRouteAddress: readNativeDefaultRouteAddress }), daemonGroup: admin.daemonPrimaryGroup, daemonGroupId,
                     ...(rootlessDaemonUsername ? { rootlessDaemonUsername } : {}) });
                 if (!prepared) return refuse('native_route_unavailable');
                 if (prepared.status !== 'ready') return refuse(prepared.reason, 'details' in prepared ? prepared.details : undefined);

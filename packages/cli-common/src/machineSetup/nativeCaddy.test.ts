@@ -9,7 +9,7 @@ import { DeploymentDomainMachineTopologyV1Schema } from '@happier-dev/protocol/d
 import { getRelayAccessProvider } from '../relayAccess/registry.js';
 import { applyMachineSetupEffectPlan, checkMachineSetupEffectPlan } from './index.js';
 import { createMachineSetupNativeBackend, type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from './nativeBackend.js';
-import { checkNativeCaddyPortAvailability, ensureNativeCaddyContainer, nativeCaddyImage, nativeCaddyTelemetryNetwork, nativeCaddyProfile, readCaddyContainerFirewallExposures, observeNativeCaddyContainer, observeNativeCaddyFirewallBindings, observeNativeCaddyRetainedNetwork, createNativeCaddyBindings, connectNativeCaddyNetworks, disconnectNativeCaddyNetworks, hashNativeCaddyPassword, createCaddyContainerSetupSteps, type NativeCaddySetupInput } from './nativeCaddy.js';
+import { checkNativeCaddyPortAvailability, chooseNativeCaddyPublicAddress, ensureNativeCaddyContainer, nativeCaddyImage, nativeCaddyTelemetryNetwork, nativeCaddyProfile, readCaddyContainerFirewallExposures, observeNativeCaddyContainer, observeNativeCaddyFirewallBindings, observeNativeCaddyRetainedNetwork, createNativeCaddyBindings, connectNativeCaddyNetworks, disconnectNativeCaddyNetworks, hashNativeCaddyPassword, createCaddyContainerSetupSteps, type NativeCaddySetupInput } from './nativeCaddy.js';
 
 const roots: string[] = [];
 const servers: Server[] = [];
@@ -101,6 +101,41 @@ it('uses one native listener snapshot when privileged bind probes are denied', a
         remedy: expect.stringMatching(/Identify .* listener.*Tunnel/),
     } });
     expect(readLocalListeners.mock.calls).toEqual([[], [443]]);
+});
+
+it.skipIf(process.platform === 'win32')('publishes beside Tailscale on the address of the default route, and keeps that address afterwards', async () => {
+    vi.spyOn(net.Server.prototype, 'listen').mockImplementation(function (this: net.Server) {
+        queueMicrotask(() => this.emit('error', Object.assign(new Error('native bind denied'), { code: 'EACCES' })));
+        return this;
+    });
+    const f = await fixture(false); await f.setup();
+    const tailscale = { address: '100.70.80.90', port: 443, name: 'tailscaled' };
+    const privateNetworks = [{ provider: { kind: 'builtin' as const, id: 'tailscale' as const }, networkIdentity: 'tailnet-a', displayName: null, dnsName: null,
+        state: 'ready' as const, addresses: [tailscale.address], interfaceName: 'tailscale0', sourceRanges: ['100.64.0.0/10'], magicDnsEnabled: null }];
+    const choose = (listeners: readonly { address: string; port: number; name?: string }[], defaultRoute: string | undefined = '203.0.113.7') =>
+        chooseNativeCaddyPublicAddress({ ...f.input, privateNetworks }, { run: f.run, readLocalListeners: async () => listeners,
+            readDefaultRouteAddress: async () => defaultRoute });
+    const bindings = (hostAddress: string) => nativeCaddyProfile.publicPortRequirements.map(({ id, ...requirement }) => ({ ...requirement, requirementId: id, hostAddress }));
+
+    expect(await choose([])).toBe('0.0.0.0');
+    expect(await choose([{ address: tailscale.address, port: 8443 }])).toBe('0.0.0.0');
+    // Something else also holds the port: publishing beside Tailscale would not help, so the refusal stays as it was.
+    expect(await choose([tailscale, { address: '0.0.0.0', port: 443, name: 'nginx' }])).toBe('0.0.0.0');
+    expect(await chooseNativeCaddyPublicAddress({ ...f.input, privateNetworks }, { run: f.run, readLocalListeners: async () => [tailscale],
+        readDefaultRouteAddress: async () => undefined })).toBe('0.0.0.0');
+
+    const address = await choose([tailscale]);
+    const input = { ...f.input, publicBindings: bindings(address) };
+    expect(await checkNativeCaddyPortAvailability(input, { run: f.run, readLocalListeners: async () => [tailscale] })).toEqual({ status: 'ready' });
+    expect(await checkNativeCaddyPortAvailability(input, { run: f.run, readLocalListeners: async () => [tailscale, { address, port: 443, name: 'nginx' }] }))
+        .toMatchObject({ status: 'unavailable', details: { remedy: expect.stringContaining('nginx') } });
+    vi.restoreAllMocks();
+    expect(await ensureNativeCaddyContainer(input, f.options())).toMatchObject({ status: 'ready' });
+    expect(f.readContainer().HostConfig.PortBindings).toEqual({ '80/tcp': [{ HostIp: '203.0.113.7', HostPort: '80' }], '443/tcp': [{ HostIp: '203.0.113.7', HostPort: '443' }] });
+    // Tailscale leaves, or the computer has another address: the container that is there keeps its own.
+    expect(await choose([], '198.51.100.9')).toBe('203.0.113.7');
+    f.readContainer().State = { Running: false, Status: 'exited' };
+    expect(await choose([])).toBe('203.0.113.7');
 });
 
 it.skipIf(process.platform === 'win32')('prepares Caddy on a non-systemd fresh host with no Happier state parent and remains idempotent', async () => {
@@ -1049,15 +1084,16 @@ it('keeps no-network origins container-only and refuses a foreign or incompatibl
     expect(f.commands.slice(before).every(command => command.args[3] === 'ls' || command.args[3] === 'inspect')).toBe(true);
 });
 
-it.skipIf(process.platform === 'win32').each(['created', 'running', 'exited', 'custom binding'] as const)(
+it.skipIf(process.platform === 'win32').each(['created', 'created beside Tailscale', 'running', 'exited', 'custom binding'] as const)(
     'recovers only the never-started owned public Caddy for private ingress: %s', async state => {
     const f = await fixture(false); await f.setup();
     expect(await ensureNativeCaddyContainer(f.input, f.options())).toMatchObject({ status: 'ready' });
     await f.closeAdmin();
     const retained = f.readContainer();
     retained.State = { Running: state === 'running', Status: state === 'custom binding' ? 'created' : state, ExitCode: 128 };
+    if (state === 'created beside Tailscale') retained.State.Status = 'created';
     retained.HostConfig.PortBindings = Object.fromEntries(nativeCaddyProfile.publicPortRequirements.map(port => [
-        `${port.containerPort}/${port.protocol}`, [{ HostIp: '0.0.0.0', HostPort: String(port.hostPort) }],
+        `${port.containerPort}/${port.protocol}`, [{ HostIp: state === 'created beside Tailscale' ? '203.0.113.7' : '0.0.0.0', HostPort: String(port.hostPort) }],
     ]));
     if (state === 'custom binding') retained.HostConfig.PortBindings['9000/tcp'] = [{ HostIp: '127.0.0.1', HostPort: '9000' }];
     retained.NetworkSettings.Networks = {};
@@ -1065,7 +1101,7 @@ it.skipIf(process.platform === 'win32').each(['created', 'running', 'exited', 'c
     await writeFile(autosave, '{"retainedDomain":"other-app.example"}');
     const before = f.commands.length;
     const result = await ensureNativeCaddyContainer(f.input, f.options());
-    if (state === 'created') {
+    if (state === 'created' || state === 'created beside Tailscale') {
         expect(result).toMatchObject({ status: 'ready' });
         expect(f.readContainer()).not.toBe(retained);
         expect(f.readContainer().HostConfig.PortBindings).toEqual({});

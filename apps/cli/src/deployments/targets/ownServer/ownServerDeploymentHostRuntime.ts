@@ -765,7 +765,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                 || request.retainedCaddy?.servers.some(server => server.tls && server.endpoints.length > 0) === true;
             if (publicIngress) exposures.push(...nativeCaddyProfile.publicPortRequirements.map(requirement => ({
                 requirementId: requirement.id, exposure: requirement.exposure, protocol: requirement.protocol,
-                containerPort: requirement.containerPort, hostPort: requirement.hostPort, hostAddress: '0.0.0.0',
+                containerPort: requirement.containerPort, hostPort: requirement.hostPort, hostAddress: request.publicAddress,
             })));
             const candidates = request.privateNetworks.filter(network => network.state === 'ready'
                 && network.interfaceName && network.networkIdentity && (!networks.length || network.networkIdentity === networks[0]));

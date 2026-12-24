@@ -1,7 +1,17 @@
 import { readFile } from 'node:fs/promises';
+import { isIPv4 } from 'node:net';
+import os from 'node:os';
 import { basename } from 'node:path';
 import { parseLinuxProcNetTcpListeners } from '@/daemon/local/services/inventory/platform/linux';
 import { readProcessCensus } from '@/processes/census/processCensus';
+
+/** This computer's own address on its default route, from the kernel's main table: an exit node
+ * of a joined Network has a table of its own and does not count. */
+export async function readNativeDefaultRouteAddress(): Promise<string | undefined> {
+    const routes = (await readFile('/proc/net/route', 'utf8').catch(() => '')).split('\n').slice(1).map(line => line.split('\t'))
+        .filter(route => route[1] === '00000000' && route[7] === '00000000').sort((left, right) => Number(left[6]) - Number(right[6]));
+    return routes[0] && os.networkInterfaces()[routes[0][0]!]?.find(entry => !entry.internal && isIPv4(entry.address))?.address;
+}
 
 /** Unprivileged Linux cannot bind privileged ports even to test occupancy.
  * Read the kernel table for occupancy. Attribute only a confirmed conflict. */

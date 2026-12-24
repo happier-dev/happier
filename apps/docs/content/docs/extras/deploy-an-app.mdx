@@ -642,7 +642,12 @@ submitting the change. Complete any approval the app requests.
 
 Direct public routing needs DNS pointing at the serving Machine and reachable
 ports 80/443. If Caddy cannot bind a public port, free the port only when you own
-the competing proxy and can safely stop it, or configure Tunnel ingress. A
+the competing proxy and can safely stop it, or configure Tunnel ingress. Tailscale
+may keep those ports on its own address, for example for a Home on the same server:
+Caddy then uses only the server's main network address. If that address changes
+later, Caddy keeps the old one and does not start. Remove the stopped
+`happier-caddy` container and set the public address up again; certificates and
+settings are kept. A
 firewall you or your hosting provider set up has to allow those ports; Happier
 only changes its own. The
 Cloudflare tunnel controls let you choose the connection, zone, and tunnel;

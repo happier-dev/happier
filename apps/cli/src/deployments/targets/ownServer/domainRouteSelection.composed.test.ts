@@ -6,7 +6,7 @@ import { createServer, type Server } from 'node:http';
 import { Server as TcpServer } from 'node:net';
 import { PassThrough, Transform } from 'node:stream';
 import { createInterface } from 'node:readline';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -34,6 +34,7 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } 
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -627,7 +628,7 @@ it.skipIf(process.platform === 'win32')('selects one container origin common to 
         tunnelOrigin: { members: [{ machineId: 'a' }, { machineId: 'joining' }] } });
 });
 
-it.skipIf(process.platform === 'win32').each(['membership join installed', 'membership drain', 'shared', 'no active Domain members', 'Domain Environment HTTP unavailable', 'Domain Home purpose refused', 'Domain stale Link child refused', 'missing tunnel origin', 'misdirected discovery', 'administrator access off', 'administrator access not applied', 'administrator access unavailable', 'administrator elevation denied', 'administrator native check unavailable', 'administrator native outcome unknown', 'administrator native outcome unknown with fact', 'managed CLI unavailable', 'firewall prerequisite failed', 'firewall policy unavailable', 'firewall partial failure', 'daemon ACK unavailable', 'daemon ACK unknown', 'Remove native parsed output invalid', 'Remove malformed native observation', 'native cancelled', 'direct installed Caddy', 'direct installed Caddy redirect', 'incumbent receipt joining member', 'incumbent other installation', 'incumbent no serving release', 'direct installed Caddy admin write refused', 'direct installed Caddy admin unavailable', 'Tunnel review after reinstall', 'native Caddy port occupied', 'native Caddy host port occupied', ...(process.platform === 'linux' ? ['native Caddy privileged host port occupied'] as const : []), 'Tunnel retained public seed', 'Tunnel foreign seed', 'Tunnel running public Caddy', 'Tunnel running private network failure', 'Tunnel running private retired network'] as const)(
+it.skipIf(process.platform === 'win32').each(['membership join installed', 'membership drain', 'shared', 'no active Domain members', 'Domain Environment HTTP unavailable', 'Domain Home purpose refused', 'Domain stale Link child refused', 'missing tunnel origin', 'misdirected discovery', 'administrator access off', 'administrator access not applied', 'administrator access unavailable', 'administrator elevation denied', 'administrator native check unavailable', 'administrator native outcome unknown', 'administrator native outcome unknown with fact', 'managed CLI unavailable', 'firewall prerequisite failed', 'firewall policy unavailable', 'firewall partial failure', 'daemon ACK unavailable', 'daemon ACK unknown', 'Remove native parsed output invalid', 'Remove malformed native observation', 'native cancelled', 'direct installed Caddy', 'direct installed Caddy redirect', 'incumbent receipt joining member', 'incumbent other installation', 'incumbent no serving release', 'direct installed Caddy admin write refused', 'direct installed Caddy admin unavailable', 'Tunnel review after reinstall', 'native Caddy port occupied', 'native Caddy host port occupied', ...(process.platform === 'linux' ? ['native Caddy privileged host port occupied', 'native Caddy port held by Tailscale only'] as const : []), 'Tunnel retained public seed', 'Tunnel foreign seed', 'Tunnel running public Caddy', 'Tunnel running private network failure', 'Tunnel running private retired network'] as const)(
     'carries the complete shared origin through the real controller and private child transport: %s', async scenario => {
     const noActiveDomainMembers = scenario === 'no active Domain members' || scenario === 'incumbent other installation'
         || scenario === 'incumbent no serving release';
@@ -688,7 +689,8 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
     if (noActiveDomainMembers || incumbentJoining) link.members[0]!.state = 'joining';
     if (scenario === 'no active Domain members') delete link.activeDeploymentId;
     if (scenario === 'membership join installed') link.members[0]!.state = 'joining';
-    const occupiedPort = scenario === 'native Caddy port occupied' || scenario === 'native Caddy host port occupied' || scenario === 'native Caddy privileged host port occupied';
+    const tailscaleHoldsPort = scenario === 'native Caddy port held by Tailscale only';
+    const occupiedPort = tailscaleHoldsPort || scenario === 'native Caddy port occupied' || scenario === 'native Caddy host port occupied' || scenario === 'native Caddy privileged host port occupied';
     const installedCaddy = incumbentJoining || scenario === 'direct installed Caddy admin write refused' || recordedReplicaCase || scenario === 'membership join installed' || scenario === 'direct installed Caddy admin unavailable' || occupiedPort || retainedSeed || reviewTunnel;
     if (installedCaddy) {
         link.state = 'deployed';
@@ -701,16 +703,18 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
         serverId: 'home', serverHttpBaseUrl: 'https://domain-origin.test', machineId: 'a',
         resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
         async acquirePluginRuntimeRegistryLease() { throw new Error('Uses the active deployed service'); } });
+    let hostFactsReady = false;
+    const preparations = tailscaleHoldsPort ? vi.spyOn(nativeRuntime, 'prepareDomainCaddy') : undefined;
     const prepared = scenario !== 'shared' && scenario !== 'misdirected discovery' && scenario !== 'missing tunnel origin' && scenario !== 'membership drain' ? nativeRuntime.prepareDomainCaddy!({
         domain: { hostname: 'qa-domain-1101-r23b.localhost', target: { service: 'web', containerPort: 80 } },
         environment: environment.content, replicas: [{ containerName: 'deployed-web-1', networkNames: ['deployed_default'] }],
-        privateNetworks: [], daemonGroup: 'happier', daemonGroupId: 1000,
+        privateNetworks: [], publicAddress: '0.0.0.0', daemonGroup: 'happier', daemonGroupId: 1000,
     }) : undefined;
     const publicPrepared = retainedSeed ? nativeRuntime.prepareDomainCaddy!({
         domain: { hostname: 'qa-domain-1101-r23b.localhost', target: { service: 'web', containerPort: 80 } },
         environment: { ...environment.content, ingress: undefined },
         replicas: [{ containerName: 'deployed-web-1', networkNames: ['deployed_default'] }],
-        privateNetworks: [], daemonGroup: 'happier', daemonGroupId: process.getgid!(),
+        privateNetworks: [], publicAddress: '0.0.0.0', daemonGroup: 'happier', daemonGroupId: process.getgid!(),
     }) : undefined;
     if (publicPrepared && publicPrepared.status !== 'ready') throw new Error('Expected producer-built public Caddy seed');
     const publicSeed = publicPrepared?.status === 'ready' ? publicPrepared.input.initialConfig : undefined;
@@ -760,11 +764,17 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
                         { id: 'database', composeProject: 'deployed', service: 'db', containerName: 'deployed-db-1', networkNames: ['deployed_default'] },
                     ] : [])],
                 nativeDocker: async () => occupiedPort ? { engineId: 'engine-a', async run(args) {
-                    if (args.includes('--all')) return { exitCode: 0, stdout: '', stderr: '' };
-                    if (scenario === 'native Caddy host port occupied' || scenario === 'native Caddy privileged host port occupied') {
-                        if (scenario === 'native Caddy privileged host port occupied') {
+                    // The address is chosen before the port check, so its host facts must be there from the first call.
+                    if (tailscaleHoldsPort ? hostFactsReady : args.includes('--all')) return { exitCode: 0, stdout: '', stderr: '' };
+                    hostFactsReady = true;
+                    if (scenario === 'native Caddy host port occupied' || scenario === 'native Caddy privileged host port occupied' || tailscaleHoldsPort) {
+                        if (scenario !== 'native Caddy host port occupied') {
+                            if (tailscaleHoldsPort) vi.spyOn(os, 'networkInterfaces').mockReturnValue({ 'uplink-test0': [{ address: '10.20.0.4',
+                                netmask: '255.255.255.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '10.20.0.4/24' }] });
                             const realReadFile = nativeFs.readFile;
                             vi.spyOn(nativeFs, 'readFile').mockImplementation(async (...args: Parameters<typeof realReadFile>) => {
+                                if (args[0] === '/proc/net/route') return 'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\nuplink-test0\t00000000\t0100140A\t0003\t0\t0\t0\t00000000\n';
+                                if (tailscaleHoldsPort && args[0] === '/proc/net/tcp') return '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 09004664:01BB 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 123\n';
                                 if (args[0] === '/proc/net/tcp') return '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0300007F:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 123\n';
                                 if (args[0] === '/proc/net/tcp6') return '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n';
                                 return realReadFile(...args);
@@ -773,7 +783,7 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
                         // The server is the OS boundary; the Domain acquisition,
                         // port owner and public failure projection remain real.
                         vi.spyOn(TcpServer.prototype, 'listen').mockImplementation(function (this: TcpServer) {
-                            queueMicrotask(() => this.emit('error', Object.assign(new Error('native listener'), { code: scenario === 'native Caddy privileged host port occupied' ? 'EACCES' : 'EADDRINUSE' })));
+                            queueMicrotask(() => this.emit('error', Object.assign(new Error('native listener'), { code: scenario === 'native Caddy host port occupied' ? 'EADDRINUSE' : 'EACCES' })));
                             return this;
                         });
                         return { exitCode: 0, stdout: '', stderr: '' };
@@ -876,7 +886,9 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
                 metadataVersion: 1, daemonStateVersion: 1,
                 metadata: encodePlainMachineStoredContent({ host: 'own-server', platform: 'linux', happyCliVersion: '0.3',
                     homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier', adminAccess: { version: 1, mode: 'preauthorized' } }),
-                daemonState: encodePlainMachineStoredContent({ status: 'running', adminAccess: { version: 1, observedAt: 1,
+                daemonState: encodePlainMachineStoredContent({ status: 'running', ...(tailscaleHoldsPort ? { reachability: { revision: 1,
+                    management: { daemon: 'ready', providers: [], publicSsh: 'closed' }, ingress: [], privateNetworks: [network('100.70.0.9')] } } : {}),
+                    adminAccess: { version: 1, observedAt: 1,
                     daemonUid: 1000, daemonUsername: 'happier', daemonPrimaryGroup: 'happier', daemonIdentity: 'nonRoot',
                     rootEquivalentGroups: [], passwordlessSudoToRoot: 'allowed', managedDropIn: 'valid',
                     tailscaledOperator: { authorization: 'unknown' } } }),
@@ -948,7 +960,9 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
         return { status: 200, data: { ok: true, environmentId: input.environmentId, revision: input.expectedRevision + 1, domain } };
     });
     // The Account HTTP boundary retains the real approval Artifact codec and CAS path.
-    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+        const signIn = answerOtherComputerSignIn(url, body, config);
+        if (signIn) return signIn;
         if (!isRecord(body)) throw new Error('Expected an Artifact write object at the Home HTTP boundary');
         const path = new URL(url).pathname;
         if (path === '/v1/artifacts') {
@@ -1195,7 +1209,7 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
         acquirePluginRuntimeRegistryLease: async () => installed.lease,
         captureNativeSetup: () => ({
             readDesired: () => {
-                if (!retainedSeed) throw new Error('Port refusal cannot read setup intent');
+                if (!retainedSeed && !tailscaleHoldsPort) throw new Error('Port refusal cannot read setup intent');
                 return getMachineSetupDesiredV1({
                     read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 38 }),
                     compareAndSwap: async () => { throw new Error('Domain cannot change Machine policy'); },
@@ -1203,7 +1217,7 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
             },
             elevation: {
                 readPolicy: async () => {
-                    if (reviewTunnel) return { version: 1, mode: 'none' };
+                    if (reviewTunnel || tailscaleHoldsPort) return { version: 1, mode: 'none' };
                     if (!retainedSeed) throw new Error('Port refusal cannot request elevation');
                     return { version: 1, mode: 'preauthorized' };
                 },
@@ -1447,6 +1461,11 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
             expect(result).toMatchObject({ ok: false, errorCode: 'target_mismatch' });
             expect(admissions).toHaveLength(0);
             expect(children).toHaveLength(0);
+        } else if (tailscaleHoldsPort) {
+            // Past the port check: only the switched off administrator access stops this setup.
+            expect(result).toMatchObject({ ok: false, errorCode: 'machine_admin_access_required' });
+            expect(preparations!.mock.results.slice(-1).map(item => item.value)).toMatchObject([{ status: 'ready', input: { publicBindings: [
+                { hostAddress: '10.20.0.4', hostPort: 80 }, { hostAddress: '10.20.0.4', hostPort: 443 }] } }]);
         } else if (occupiedPort) {
             expect(ActionExecuteResultSchema.parse(result)).toMatchObject({ ok: false, errorCode: 'foreign_effect_conflict', details: {
                 failure: { kind: 'native_observation_unavailable', reason: 'port_in_use', stepId: 'caddy-public-port', port: scenario === 'native Caddy port occupied' ? 443 : 80 },

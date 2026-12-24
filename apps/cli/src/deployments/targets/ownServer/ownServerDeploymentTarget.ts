@@ -108,6 +108,8 @@ export type OwnServerDomainCaddyRequest = Readonly<{
     replicas: readonly Readonly<{ containerName: string; networkNames: readonly string[] }>[];
     retainedCaddy?: Extract<import('@happier-dev/cli-common/machineSetup').NativeCaddyObservationResult, { status: 'ready' }>;
     privateNetworks: readonly import('@happier-dev/protocol/plugins/contributions/accessProviders').MachinePrivateNetworkObservationV1[];
+    /** From `chooseNativeCaddyPublicAddress`. */
+    publicAddress: string;
     daemonGroup: string; daemonGroupId: number; rootlessDaemonUsername?: string;
 }>;
 export type OwnServerDomainCaddyPreparation = Readonly<{
