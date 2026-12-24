@@ -64,6 +64,7 @@ import type { MachinePresetEditContinuation, MachinePresetEditDraft } from './ma
 import { type PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { defineProtocolObject, defineProtocolNumber, defineProtocolString, defineProtocolUnion, defineProtocolLiteral } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
+import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 
 function ApprovalCommandPublication() {
@@ -715,7 +716,7 @@ describe('mounted managed configurator', () => {
       ? await import('../../../../../../../packages/plugins/machine-e2b/src/account')
       : await import('../../../../../../../packages/plugins/machine-freestyle/src/account');
     harness.answer(serverId, 'GET /v4/connect/qualified/accounts', { body: { service: { pluginId: PLUGIN.manifest.id, localId: ACCOUNT_ID }, accounts: [] } });
-    const actions: readonly import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2[] = PLUGIN.manifest.contributes.actions!;
+    const actions = PLUGIN.manifest.contributes.actions!.map(action => PluginActionContributionV2Schema.parse(action));
     const declared = actions.find(action => action.id === descriptor.actions.options)!;
     const options = !timed ? declared : { ...declared, inputHints: { ...declared.inputHints, fields: [...declared.inputHints!.fields!,
       { path: 'timeoutSeconds', title: 'Running duration', widget: 'integer' as const, required: true, defaultValue: 300 }] } };
@@ -1065,6 +1066,71 @@ describe('mounted managed configurator', () => {
       expect(ManagedMachinePresetContentV1Schema.parse(saved.content.v).hostedProviderSecretRef)
         .toEqual(mode === 'cloud-runs' ? { resourceId: secrets[0]!.resourceId, resourceRevision: 1 } : undefined);
       expect(harness.requestsFor('/v4/connect/qualified/credential')).toHaveLength(0);
+      expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(0);
+      expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(0);
+      expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
+      expect(nativeBoundary.rpc).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); }
+  });
+
+  it.each([
+    { surface: 'use', allowed: true }, { surface: 'create', allowed: true }, { surface: 'use', allowed: false },
+  ] as const)('starts a preset the Home can make from a device that cannot reach its provider ($surface, already allowed: $allowed)', async ({ surface, allowed }) => {
+    runtimeHost.current = 'browser';
+    const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-agent37/src/manifest');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+    const { ACCOUNT_ID } = await import('../../../../../../../packages/plugins/machine-agent37/src/account');
+    const homeId = `srv_home_makes_${surface}_${allowed}`;
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://home-makes-${surface}-${allowed}.example.test`,
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    await publishPresetEditorDeclaration(serverId, manifest);
+    const provider = { pluginId: manifest.id, localId: 'agent37' };
+    const account = { service: { pluginId: manifest.id, localId: ACCOUNT_ID }, accountId: 'work' };
+    const { ManagedMachinePresetUpdateInputV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const saved = { id: 'home-makes', homeId, revision: 3, name: 'Cloud box', owner: { kind: 'account' as const, accountId: 'owner' },
+      launch: { provider, schemaVersion: 1, name: 'Cloud box', choices: { kind: 'default', size: '2-4', region: 'us' },
+        credentials: [{ purpose: { consumer: provider, purpose: 'cloud-api' }, account }] } };
+    const pin = { resourceId: 'allowed', resourceRevision: 1 };
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createPlainManagedMachinePresetFixture({
+      ...saved, ...(allowed ? { hostedProviderSecretRef: pin } : {}) }) } });
+    harness.answer(serverId, '/v1/machines/presets/update', { select: value => {
+      const { patch } = ManagedMachinePresetUpdateInputV1Schema.parse(value);
+      if (patch.content?.t !== 'plain') throw new Error('Expected plain preset content');
+      const { hostedProviderSecretRef } = ManagedMachinePresetContentV1Schema.parse(patch.content.v);
+      return { body: { kind: 'saved', preset: createPlainManagedMachinePresetFixture({ ...saved, revision: 4, ...(hostedProviderSecretRef ? { hostedProviderSecretRef } : {}) }) } };
+    } });
+    const secrets: { resourceId: string }[] = [];
+    harness.answer(serverId, '/v1/account/saved-secrets/resources/hosted-credentials', { body: { resources: [] } });
+    harness.answer(serverId, '/v1/account/saved-secrets/resources', { select: body => {
+      const input = body as (typeof secrets)[number] | undefined;
+      if (!input?.resourceId) return { body: { resources: [] } };
+      secrets.push(input);
+      return { body: { resourceId: input.resourceId, revision: 1 } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { t } = await import('@/text');
+    const onUse = vi.fn();
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(provider)} presetId={saved.id} {...(surface === 'use' ? { onUse } : {})} />);
+    const primary = `managed-config.${surface}`;
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId(primary)?.props.disabled, screen.getTextContent()).toBe(false));
+      expect(screen.getTextContent()).toContain('Cloud box');
+      // The same button gives the missing permission and goes on, so nothing else has to be found or pressed.
+      expect(screen.getTextContent().includes(t('machinePresets.cloudRuns'))).toBe(!allowed);
+      await screen.pressByTestIdAsync(primary);
+      if (surface === 'use') {
+        await waitForHomeGovernance(() => expect(onUse, screen.getTextContent()).toHaveBeenCalledOnce());
+        expect(onUse.mock.lastCall?.[0]).toMatchObject({ selection: { kind: 'preset', id: saved.id, revision: allowed ? 3 : 4 },
+          presetOrigin: { homeCreates: true } });
+      } else await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/managed/controller/admit')).toHaveLength(1));
+      const updates = harness.requestsFor('/v1/machines/presets/update').map(request => ManagedMachinePresetUpdateInputV1Schema.parse(request.input));
+      expect(updates.map(update => update.expectedRevision)).toEqual(allowed ? [] : [3]);
+      expect(secrets).toHaveLength(allowed ? 0 : 1);
+      if (updates[0]?.patch.content?.t === 'plain') expect(ManagedMachinePresetContentV1Schema.parse(updates[0].patch.content.v))
+        .toMatchObject({ launch: saved.launch, hostedProviderSecretRef: { resourceId: secrets[0]!.resourceId, resourceRevision: 1 } });
+      // This device asks the provider nothing, and no computer of the person is involved.
       expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(0);
       expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(0);
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);

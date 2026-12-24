@@ -21,16 +21,16 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
-import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
-import { projectWorkflowMaterializationLaunchFacts, readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { AutomationDefinitionDetailSchema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1,
+import { openTeamControllerArmedWorkflowGrantV1, prepareAutomationArmingGrantV1, projectWorkflowMaterializationLaunchFacts, readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { AccountArmedWorkflowGrantV1Schema, AutomationDefinitionDetailSchema, automationRunGrantXWingContextV1,
     createHostedChannelsArmingSigningInputV1, type AutomationArmingGrantV1, type HostedChannelsArmingRequestV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { attestTeamControllerArmingKeyV1, openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2, signRestrictedArmingDelegationV1,
+    type HostedRestrictedRunGrantOriginScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
@@ -98,7 +98,7 @@ import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { openHostedPresetSnapshotForTeardown } from '@/app/machines/managed/hostedMachineCleanup';
 import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
-import { signMachineInstallationBindingV1, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { signMachineInstallationBindingV1, signMachineInstallationBindingV2, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { auth } from '@/app/auth/auth';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
@@ -752,7 +752,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         return current;
                     }, { timeout: 5_000 });
                     expect(settled).toMatchObject({ state: 'succeeded', errorCode: null, attempt: 2,
-                        hostedDataViewDeliveryOutcome: 'delivered', dataViewResultRowCount: 8,
+                        // Six earlier weekdays and the latest day. The day between is another weekday, so the alert doesn't count it.
+                        hostedDataViewDeliveryOutcome: 'delivered', dataViewResultRowCount: 7,
                     });
                     expect((await db.automationRun.findUniqueOrThrow({ where: { id: crawlRun.id } })).state).toBe('succeeded');
                     await runAutomationScheduleWorkerPass({ now: new Date() });
@@ -1854,17 +1855,56 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             ownerAccountId: account.accountId, displayName: 'Selected resource', kind: 'value',
             encryptionMode: 'e2ee', storedContent: 'opaque-value',
         } });
-        const sealArm = async (templateVersion: number, targetAutomationId = automationId) => {
-            const scope = { homeId, automationId: targetAutomationId, templateVersion, armingGrantId: randomUUID() };
-            const sealedContent = await sealMachineSecretGrantBoxV1({
-                plaintext: new TextEncoder().encode('arm-secret-sentinel'),
-                recipientXWingPublicKey: account.currentRecipient.publicKey,
-                context: automationArmingGrantXWingContextV1({ ...scope, accountId: account.accountId }),
-                randomBytes,
+        const { mlDsa65Pk: accountMlDsa65Pk } = accountBinding.binding;
+        const controllerXWingSeed = randomBytes(32);
+        const controllerRecipient = await createXWingDraft11Recipient(controllerXWingSeed);
+        controllerRecipient.secretKey.fill(0);
+        const controllerInstallation = { v: 1 as const, homeId, accountId: account.accountId, machineId: controller.id,
+            installationId: controllerInstallationId, installationEd25519Pk: encodeBase64(controllerKeys.publicKey, 'base64url'),
+            installationXWingPk: encodeBase64(controllerRecipient.publicKey, 'base64url') };
+        const controllerBinding = await signMachineInstallationBindingV1({ payload: controllerInstallation,
+            accountMlDsa65Pk, recoverySecret, randomBytes });
+        if (!controllerBinding) throw new Error('Expected the Account-signed controller');
+        await db.machine.update({ where: { id: controller.id }, data: {
+            installationXWingPublicKey: Buffer.from(controllerRecipient.publicKey), installationBinding: controllerBinding } });
+        const accountCurrentness = await inTx(tx => fetchAutomationAccountCurrentnessWitnessTx(tx, account.accountId));
+        if (accountCurrentness?.mode !== 'e2ee') throw new Error('Expected the current E2EE Account');
+        const savedResource = { kind: 'savedSecret' as const, ownerAccountId: account.accountId,
+            resourceId: saved.id, resourceRevision: saved.revision };
+        // Arms the way the person's device does: sealed to the paired controller, which attests the key it will sign the start with.
+        const sealArm = async (templateVersion: number, targetAutomationId = automationId,
+            resources: AutomationArmingGrantV1['resources'] = [savedResource]) => {
+            const recipient = projectVerifiedOtherResourceRecipientV1(accountBinding.binding);
+            const arm = await prepareAutomationArmingGrantV1({ kind: 'personal-device', resources,
+                material: { v: 1, scope: { homeId, accountId: account.accountId, automationId: targetAutomationId, templateVersion,
+                    armingGrantId: randomUUID(), presetId },
+                    definition: readPlainFixtureWorkflowRecipe(presetId, templateVersion, controller.id).workflow.v,
+                    launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+                    runKeyCensus: { ownerAccountId: account.accountId, ownerAccountCurrentness: accountCurrentness,
+                        ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(recipient.publicKey),
+                            bindingFingerprint: recipient.bindingFingerprint } } },
+                installation: controllerInstallation, controllerAccountMlDsa65Pk: accountMlDsa65Pk,
+                requesterBinding: accountBinding.proof, requesterXWingPublicKey: account.currentRecipient.publicKey, randomBytes,
+                signDelegation: (scope, teamControllerProof) => signRestrictedArmingDelegationV1({ scope, teamControllerProof,
+                    accountMlDsa65Pk, recoverySecret, randomBytes }),
+                requestAttestation: async scope => ({ installation: controllerBinding,
+                    ...await attestTeamControllerArmingKeyV1({ scope, installationSecretKey: controllerKeys.secretKey }) }),
             });
-            return { v: 1, ...scope, recipientBindingDigest: computeAccountPqBindingDigestV1(accountBinding.proof),
-                resources: [{ kind: 'savedSecret', ownerAccountId: account.accountId,
-                    resourceId: saved.id, resourceRevision: saved.revision }], sealedContent };
+            if (!arm || arm.issuerMode !== undefined) throw new Error('Expected an arm for the paired controller');
+            return arm;
+        };
+        // What the paired controller signs for the guest of one start, with the key inside the stored arm.
+        const signGuestOfArm = async (stored: unknown, scope: HostedRestrictedRunGrantOriginScopeV1, sealedContent: string) => {
+            const signed = await openTeamControllerArmedWorkflowGrantV1({ grant: AccountArmedWorkflowGrantV1Schema.parse(stored),
+                presetId, installation: controllerInstallation, installationEd25519SecretKey: controllerKeys.secretKey,
+                installationXWingSeed: controllerXWingSeed, requesterBinding: accountBinding.proof,
+                use: async ({ delegation, delegateSigningSeed }) => {
+                    const signer = { delegation, delegateSigningSeed, scope, randomBytes };
+                    return { installationBinding: await signMachineInstallationBindingV2(signer),
+                        originProof: await signHostedRestrictedRunGrantOriginV2({ ...signer, sealedContent }) };
+                } });
+            if (!signed?.installationBinding || !signed.originProof) throw new Error('Expected the controller to sign for its guest');
+            return { installationBinding: signed.installationBinding, originProof: signed.originProof };
         };
 
         const app = createAuthenticatedTestApp();
@@ -1894,11 +1934,11 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 encryptionMode: 'e2ee', storedContent: 'opaque-value',
             } });
             const foreignAutomationId = randomUUID();
-            const foreignArm = await sealArm(1, foreignAutomationId);
+            const foreignArm = await sealArm(1, foreignAutomationId, [{
+                kind: 'savedSecret', ownerAccountId: foreignOwner.id, resourceId: shared.id, resourceRevision: shared.revision,
+            }]);
             const armWithForeignResource = () => app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
-                ...input, automationId: foreignAutomationId, restrictedArmingGrant: { ...foreignArm, resources: [{
-                    kind: 'savedSecret', ownerAccountId: foreignOwner.id, resourceId: shared.id, resourceRevision: shared.revision,
-                }] },
+                ...input, automationId: foreignAutomationId, restrictedArmingGrant: foreignArm,
             } });
             const assertForeignResourceRefusal = async () => {
                 const refusal = await armWithForeignResource();
@@ -1951,10 +1991,13 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     machineId: controller.id, installationId: controllerInstallationId,
                 }));
             });
-            const claimWithFullMachine = () => claimAutomationRun({
+            // The paired controller claims the one Run it was told about, and gets the arm only it can open.
+            const claimWithFullMachine = (runId?: string) => claimAutomationRun({
                 accountId: account.accountId, machineId: controller.id, scope: 'workflow', leaseDurationMs: 30_000,
                 verifiedMachine: { accountId: account.accountId, kind: controller.kind, installationId: controllerInstallationId,
                     encryptionMode: 'e2ee' },
+                ...(runId ? { teamArmedClaim: { runId, accountId: account.accountId, machineId: controller.id, installationId: controllerInstallationId } } : {}),
+                claimRequest: { machineInstallationId: controllerInstallationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
                 recipeFeaturePolicy: { workflowsEnabled: true },
             });
             const startWithConsent = await queueColdStart();
@@ -1963,16 +2006,17 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             let queuedFullRun: string | undefined;
             if (cloudMachineDefaultAccess === 'full') {
                 const claimable = await inTx(tx => queueForeignRun(tx, controller.id));
-                await expect(claimWithFullMachine()).resolves.toMatchObject({ run: { id: claimable } });
+                await expect(claimWithFullMachine(claimable)).resolves.toMatchObject({ run: { id: claimable },
+                    teamArmedStart: { grant: { sealedContent: foreignArm.sealedContent } } });
                 queuedFullRun = await inTx(tx => queueForeignRun(tx, controller.id));
             }
             const revoke = await setScope(foreignOwner.id, false);
             expect(revoke.statusCode, revoke.body).toBe(200);
             if (queuedFullRun) {
-                await expect(claimWithFullMachine()).resolves.toMatchObject({ run: null });
+                await expect(claimWithFullMachine(queuedFullRun)).resolves.toMatchObject({ run: null, teamArmedRefusal: 'automation_rearm_required' });
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: queuedFullRun },
-                    select: { attempt: true, state: true, errorCode: true } }))
-                    .toMatchObject({ attempt: 0, state: 'failed', errorCode: 'automation_rearm_required' });
+                    select: { attempt: true, claimedByMachineId: true, startedAt: true } }))
+                    .toEqual({ attempt: 0, claimedByMachineId: null, startedAt: null });
             }
             await expect(startAfterRevocation()).rejects.toMatchObject({ code: 'automation_rearm_required' });
 
@@ -1991,6 +2035,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             await expect(startAfterDisarming()).rejects.toMatchObject({ code: 'automation_rearm_required' });
             if (claimAfterDisarming) {
                 await expect((await queueColdStart())()).resolves.toMatchObject({ kind: 'full' });
+                await expect(claimWithFullMachine(claimAfterDisarming)).resolves.toMatchObject({ run: null, teamArmedRefusal: 'automation_rearm_required' });
+                // Without an arm the Run is ordinary work again, so the ordinary claim says why it cannot start.
                 await expect(claimWithFullMachine()).resolves.toMatchObject({ run: null });
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: claimAfterDisarming },
                     select: { attempt: true, state: true, errorCode: true } }))
@@ -2019,24 +2065,22 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const credentialResource = await db.teamCredentialResource.create({ data: share });
             const sibling = await db.teamCredentialResource.create({ data: { ...share, allMembersAllowTeamAutomations: true } });
             const credentialAutomationId = randomUUID();
-            const credentialArm = await sealArm(1, credentialAutomationId);
-            const armConnected = (resourceId: string, revision: number) => app.inject({
-                method: 'POST', url: '/v3/automations', headers, payload: { ...input, automationId: credentialAutomationId,
-                    restrictedArmingGrant: { ...credentialArm, resources: [{
-                        kind: 'connectedService', ownerAccountId: foreignOwner.id, ref, credentialRevision: connected.credentialRevision,
-                        teamCredentialResource: { teamId: team.id, resourceId, resourceRevision: revision },
-                    }] } },
-            });
+            const credentialArm = await sealArm(1, credentialAutomationId, [{
+                kind: 'connectedService', ownerAccountId: foreignOwner.id, ref, credentialRevision: connected.credentialRevision,
+                teamCredentialResource: { teamId: team.id, resourceId: credentialResource.id, resourceRevision: credentialResource.revision },
+            }]);
+            const armConnected = () => app.inject({ method: 'POST', url: '/v3/automations', headers,
+                payload: { ...input, automationId: credentialAutomationId, restrictedArmingGrant: credentialArm } });
             const setCredentialScope = (actorAccountId: string, allowed: boolean) => inTx(tx => setTeamCredentialAudienceInTx(tx, {
                 actorAccountId, authentication: { authenticationAuthority: 'present_user' },
                 input: { resourceId: credentialResource.id, expectedRevision: credentialResource.revision,
                     allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], automationScope: { grant: { kind: 'team' }, allowed } },
             }));
-            const denied = await armConnected(credentialResource.id, credentialResource.revision);
+            const denied = await armConnected();
             expect(denied.json()).toEqual({ error: 'automation_resource_consent_required' });
             await expect(setCredentialScope(account.accountId, true)).resolves.toMatchObject({ ok: false });
             await expect(setCredentialScope(admin.id, true)).resolves.toMatchObject({ ok: true });
-            const connectedArm = await armConnected(credentialResource.id, credentialResource.revision);
+            const connectedArm = await armConnected();
             expect(connectedArm.statusCode, connectedArm.body).toBe(200);
             const startConnected = await queueColdStart(credentialAutomationId);
             await expect(startConnected()).resolves.toMatchObject({ kind: cloudMachineDefaultAccess });
@@ -2053,7 +2097,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 select: { armedWorkflowGrant: true } })).armedWorkflowGrant;
             const first = await readArm();
             expect(first).toMatchObject({ ...input.restrictedArmingGrant, armingGrantId: expect.any(String) });
-            expect(JSON.stringify(first)).not.toContain('arm-secret-sentinel');
+            expect(JSON.stringify(first)).not.toContain('notifications.notify_me');
 
             const retry = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: input });
             expect(retry.statusCode, retry.body).toBe(200);
@@ -2072,6 +2116,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await readForRun()).toEqual({
                 status: 'available',
                 grant: first,
+                teamController: { presetId, installation: controllerInstallation, requesterBinding: accountBinding.proof },
                 frozenInputs: {
                     runId: run.run.id,
                     automationRunId: run.run.id,
@@ -2093,16 +2138,10 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const { grant } = storedArm;
             const scope = { homeId, accountId: account.accountId, automationId, runId: run.run.id, automationRunId: run.run.id,
                 managedId, machineId, installationId: guestInstallationId, templateVersion: grant.templateVersion, armingGrantId: grant.armingGrantId };
-            const installationBinding = await signMachineInstallationBindingV1({
-                payload: { v: 1, homeId, accountId: account.accountId, machineId, ...guest },
-                accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk, recoverySecret, randomBytes,
-            });
             const sealedContent = await sealMachineSecretGrantBoxV1({ plaintext: new Uint8Array([19]), recipientXWingPublicKey: guestXWing.publicKey,
                 context: new TextEncoder().encode('test'), randomBytes });
-            const originProof = await signHostedRestrictedRunGrantOriginV1({ scope: { ...scope, ...guest }, sealedContent,
-                accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk, recoverySecret, randomBytes });
+            const { installationBinding, originProof } = await signGuestOfArm(grant, { ...scope, ...guest }, sealedContent);
             guestXWing.secretKey.fill(0);
-            if (!installationBinding || !originProof) throw new Error('Expected Account signing custody');
             const issue = (runGrant: typeof restrictedRunGrant) => inTx(tx => issueRestrictedControllerEnrollmentInTx(tx, {
                 grant, accountBinding: accountBinding.proof, managedId, runId: run.run.id,
                 registration: { installationBinding, restrictedRunGrant: runGrant },
@@ -2163,19 +2202,26 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     installationId: guestInstallationId,
                     installationEd25519Pk: encodeBase64(guestKeys.publicKey, 'base64url'),
                     installationXWingPk: encodeBase64(guestRecipient.publicKey, 'base64url') };
-                const recoverySecret = new Uint8Array(32).fill(accountSeed + 12);
-                const signing = { recoverySecret, accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk, randomBytes };
-                const binding = await signMachineInstallationBindingV1({ ...signing, payload: { v: 1, ...installation } });
-                if (!binding) throw new Error('Expected Account-signed installation');
+                const scope = { homeId, accountId: account.accountId, automationId,
+                    templateVersion: 2, armingGrantId: nextGrant.armingGrantId,
+                    runId: admitted.run.id, automationRunId: admitted.run.id, managedId: randomUUID(),
+                    machineId: guestId, installationId: guestInstallationId };
+                const sealedContent = await sealMachineSecretGrantBoxV1({
+                    plaintext: new TextEncoder().encode('arm-secret-sentinel'),
+                    recipientXWingPublicKey: guestRecipient.publicKey,
+                    context: automationRunGrantXWingContextV1(scope), randomBytes,
+                });
+                const { installationBinding, originProof } = await signGuestOfArm(await readArm(), { ...scope, ...installation }, sealedContent);
                 const signInId = randomUUID();
                 await db.accountSignIn.create({ data: { id: signInId, accountId: account.accountId, kind: 'terminal' } });
                 const guest = await db.machine.create({ data: {
                     id: guestId, accountId: account.accountId, installationId: guestInstallationId,
                     active: true, lastActiveAt: now, metadata: 'guest', accessClass: 'restricted', signInId,
                     installationPublicKey: guestKeys.publicKey, installationXWingPublicKey: guestRecipient.publicKey,
-                    installationBinding: binding,
+                    installationBinding,
                 } });
                 const managed = await db.managedMachine.create({ data: {
+                    id: scope.managedId,
                     homeId, custodianAccountId: account.accountId, controllerMachineId: controller.id,
                     controllerInstallationId, presetId, presetRevision: 1, admittedActionRequestId: admitted.run.id,
                     admittedInput: {}, allocation: 'bound', enrolledMachineId: guest.id,
@@ -2186,21 +2232,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     controller: { machineId: controller.id, installationId: controllerInstallationId },
                     runId: admitted.run.id, managedId: managed.id, enrolledMachineId: guest.id,
                 }))).toEqual({ bound: true });
-                const scope = { homeId, accountId: account.accountId, automationId,
-                    templateVersion: 2, armingGrantId: nextGrant.armingGrantId,
-                    runId: admitted.run.id, automationRunId: admitted.run.id, managedId: managed.id,
-                    machineId: guest.id, installationId: guestInstallationId };
-                const sealedContent = await sealMachineSecretGrantBoxV1({
-                    plaintext: new TextEncoder().encode('arm-secret-sentinel'),
-                    recipientXWingPublicKey: guestRecipient.publicKey,
-                    context: automationRunGrantXWingContextV1(scope), randomBytes,
-                });
-                const originProof = await signHostedRestrictedRunGrantOriginV1({
-                    ...signing, sealedContent, scope: { ...scope, installationXWingPk: installation.installationXWingPk,
-                        installationEd25519Pk: installation.installationEd25519Pk },
-                });
-                recoverySecret.fill(0);
-                if (!originProof) throw new Error('Expected Account proof over the guest box');
                 const grant = { v: 1 as const, ...scope, sealedContent, originProof };
                 const nonce = randomUUID();
                 const claim = (restrictedRunGrant: typeof grant, requestNonce = nonce) => claimAutomationRun({
@@ -2304,12 +2335,15 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     for (const refused of [
                         await post(storagePath, storage, 'foreign'), await post(storagePath, storage, 'unsigned'),
                         await post(storagePath, { ...storage, runId: run.run.id }, 'own'),
-                        await post(storagePath, { ...storage, expectedAttempt: 2 }, 'own'),
                         await post(storagePath, { operation: 'get', runId: pending.id }, 'own'),
                     ]) {
                         expect(refused.statusCode, refused.body).toBe(403);
                         expect(refused.json()).toEqual({ error: 'present_user_required' });
                     }
+                    // A held Run goes on under a later attempt, so the Run itself judges the attempt, not the route.
+                    const wrongAttempt = await post(storagePath, { ...storage, expectedAttempt: 2 }, 'own');
+                    expect(wrongAttempt.statusCode, wrongAttempt.body).toBe(409);
+                    expect(wrongAttempt.json()).toEqual({ error: 'currentness_conflict' });
                     const rootId = randomUUID();
                     const encryption = { mode: 'e2ee' as const, runDataKey, randomBytes };
                     const binding = { v: 1 as const, accountId: account.accountId, runId: pending.id };
@@ -2341,22 +2375,16 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     const routeRefusals = [
                         await post(storagePath, afterSnapshot, 'foreign'), await post(storagePath, afterSnapshot, 'unsigned'),
                         await post(storagePath, { ...afterSnapshot, runId: run.run.id }, 'own'),
-                        await post(storagePath, { ...afterSnapshot, parentAttempt: 2 }, 'own'),
                         await post(storagePath, { ...afterSnapshot, restrictedRunGrant: undefined }, 'own'),
                     ];
                     const stale = await post(storagePath, { ...afterSnapshot, expectedRevision: pending.revision }, 'own');
+                    const laterAttempt = await post(storagePath, { ...afterSnapshot, parentAttempt: 2 }, 'own');
                     const invalidGrant = await post(storagePath, {
                         ...afterSnapshot, restrictedRunGrant: { ...grant, sealedContent: nextGrant.sealedContent },
                     }, 'own');
                     await db.automationRun.update({ where: { id: pending.id }, data: { leaseExpiresAt: new Date(0) } });
                     const expired = await post(storagePath, afterSnapshot, 'own');
                     await db.automationRun.update({ where: { id: pending.id }, data: { leaseExpiresAt: pending.leaseExpiresAt } });
-                    expect(await db.workflowRunInvocation.count({ where: { runId: pending.id } })).toBe(0);
-                    const initialized = await post(storagePath, afterSnapshot, 'own');
-                    expect(initialized.statusCode, initialized.body).toBe(200);
-                    expect(initialized.json()).toMatchObject({ initialization: 'created',
-                        run: { id: pending.id, state: 'running' },
-                        rootInvocation: { index: { id: rootId, lifecycle: 'running' } } });
                     for (const refused of routeRefusals) {
                         expect(refused.statusCode, refused.body).toBe(403);
                         expect(refused.json()).toEqual({ error: 'present_user_required' });
@@ -2365,10 +2393,18 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     expect(beforeSnapshot.json()).toEqual({ error: 'currentness_conflict' });
                     expect(stale.statusCode, stale.body).toBe(409);
                     expect(stale.json()).toEqual({ error: 'currentness_conflict' });
+                    expect(laterAttempt.statusCode, laterAttempt.body).toBe(409);
+                    expect(laterAttempt.json()).toEqual({ error: 'currentness_conflict' });
                     expect(invalidGrant.statusCode, invalidGrant.body).toBe(403);
                     expect(invalidGrant.json()).toEqual({ error: 'run_access_denied' });
                     expect(expired.statusCode, expired.body).toBe(403);
                     expect(expired.json()).toEqual({ error: 'run_access_denied' });
+                    expect(await db.workflowRunInvocation.count({ where: { runId: pending.id } })).toBe(0);
+                    const initialized = await post(storagePath, afterSnapshot, 'own');
+                    expect(initialized.statusCode, initialized.body).toBe(200);
+                    expect(initialized.json()).toMatchObject({ initialization: 'created',
+                        run: { id: pending.id, state: 'running' },
+                        rootInvocation: { index: { id: rootId, lifecycle: 'running' } } });
                     const replay = await post(storagePath, afterSnapshot, 'own');
                     expect(replay.statusCode, replay.body).toBe(200);
                     expect(replay.json()).toMatchObject({ initialization: 'existing', run: { id: pending.id, state: 'running' } });

@@ -29,6 +29,7 @@ import { startAccountErasureTestProcess } from '@/app/plugins/data/accountErasur
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
+import { SERVER_IDENTITY_CACHE_KEY } from '@/app/serverIdentity/serverIdentity';
 import { prismaRuntime } from '@/storage/prisma';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -107,6 +108,8 @@ it('lists only current-Home hosted managed Machine IDs eligible for automatic er
     const env = { HAPPIER_SERVER_IDENTITY_ID: homeId };
     const listed = await inTx(tx => listHostedManagedMachineIdsForAccountInTx(tx, account.id, env));
     expect(listed).toEqual([eligible.id]);
+    // A Home without an identity knows none of them as its own.
+    await db.simpleCache.delete({ where: { key: SERVER_IDENTITY_CACHE_KEY } });
     expect(await inTx(tx => listHostedManagedMachineIdsForAccountInTx(tx, account.id, {}))).toEqual([]);
 });
 
