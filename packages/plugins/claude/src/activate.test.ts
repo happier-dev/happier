@@ -99,9 +99,9 @@ describe('activate', () => {
                 v: 1,
                 adapterVersion: CLAUDE_PROVIDER_BINDING_ADAPTER_V1.adapterVersion,
                 modelRoles: expect.arrayContaining([
-                    { id: 'fast', title: expect.any(String) },
-                    { id: 'default', title: expect.any(String) },
-                    { id: 'strongest', title: expect.any(String) },
+                    { id: 'fast', title: expect.objectContaining({ fallback: expect.any(String) }) },
+                    { id: 'default', title: expect.objectContaining({ fallback: expect.any(String) }) },
+                    { id: 'strongest', title: expect.objectContaining({ fallback: expect.any(String) }) },
                 ]),
                 prepare: expect.any(Function),
                 materialize: expect.any(Function),
