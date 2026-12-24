@@ -821,11 +821,15 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         }
     }
 
-    async function upgradeSettingsBaseline(baseline: AccountSettingsServerBaseline): Promise<AccountSettingsServerBaseline> {
+    /** The Home's document governs the App as soon as it is read, so every caller applies it before this starts; `applyFirst` does it here. */
+    async function upgradeSettingsBaseline(baseline: AccountSettingsServerBaseline, applyFirst = false): Promise<AccountSettingsServerBaseline> {
         const opening = params.upgradeReleasedSettings;
         if (!opening || !settingsScope) return baseline;
         if (opening.state === 'awaiting-sign-in' && !isLegacyHomeAccountToken(credentials.token)) opening.state = 'pending';
         if (opening.state !== 'pending') return baseline;
+        if (applyFirst) applyRawSettingsProjection({ raw: baseline.raw, version: baseline.version,
+            remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus, remoteAlertPolicyWriteSupported: baseline.remoteAlertPolicyWriteSupported,
+            remainingPendingSettings: loadPendingSettingsForCapturedScope() });
         const { keySetupSettled } = opening;
         let result: Awaited<ReturnType<typeof import('./upgradeAccountSettings').upgradeAccountSettings>>;
         try {
@@ -877,10 +881,10 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         const admitted = readRetainedAccountSettingsRawSnapshot(settingsScope);
         if (admitted && admitted.version === loadSettingsForCapturedScope().version
             && writeMaterial.settingsVersion === admitted.version) {
+            confirmAccountSettingsHead(settingsScope, admitted.version);
             const opened = await upgradeSettingsBaseline({ api: 'v2', version: admitted.version, raw: { ...admitted.raw }, serverIdentityKeysChanged: false,
                 remoteAlertPolicyStatus: storage.getState().settingsRemoteAlertPolicyStatus ?? undefined,
                 remoteAlertPolicyWriteSupported: admitted.remoteAlertPolicyWriteSupported });
-            confirmAccountSettingsHead(settingsScope, opened.version);
             await maybeImportLegacySessionOrganization(opened.raw);
             return;
         }
@@ -900,7 +904,6 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     const prefetchedBaseline = coldBaseline ?? headBaseline;
     let initialBaseline = await fetchAccountSettingsBaseline(admittedBaseline
         ?? (prefetchedBaseline ? { value: prefetchedBaseline } : undefined));
-    initialBaseline = await upgradeSettingsBaseline(initialBaseline);
     let prefetchedFinalBaseline: AccountSettingsServerBaseline | null = initialBaseline;
 
     // Apply pending settings
@@ -915,6 +918,8 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             base: summarizeSettings(storage.getState().settings, { version: storage.getState().settingsVersion }),
         });
 
+        // A write starts from the converted document.
+        initialBaseline = await upgradeSettingsBaseline(initialBaseline, initialBaseline.version !== loadSettingsForCapturedScope().version);
         let baseline = initialBaseline;
         prefetchedFinalBaseline = null;
         let pendingLegacySessionOrganizationImported = params.oneShotServerSettingsMutation ? false
@@ -1236,7 +1241,6 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
 
     const fetched = prefetchedFinalBaseline ?? await fetchAccountSettingsBaseline();
     const decryptedSettings = fetched.raw;
-    await maybeImportLegacySessionOrganization(decryptedSettings);
 
     // Merge any locally-pending settings deltas before applying server settings.
     //
@@ -1254,6 +1258,9 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         remoteAlertPolicyWriteSupported: fetched.remoteAlertPolicyWriteSupported,
         remainingPendingSettings: pendingLatest,
     });
+    await maybeImportLegacySessionOrganization(decryptedSettings);
+    // A write already converted, before it was sent.
+    if (prefetchedFinalBaseline) await upgradeSettingsBaseline(prefetchedFinalBaseline);
 
     dbgSettings('syncSettings: GET applied', {
         endpoint: settingsEndpointUrl,

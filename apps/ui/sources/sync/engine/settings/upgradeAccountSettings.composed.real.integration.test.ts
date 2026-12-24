@@ -29,6 +29,7 @@ import { createAccountSettingsStoredContentReader } from '@/sync/domains/setting
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { storage } from '@/sync/domains/state/storage';
 import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { parseToken } from '@/utils/auth/parseToken';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -279,6 +280,23 @@ describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a rea
         device = installLocalStorageMock();
         await openApp(account);
         expect(await read(account)).toEqual(first);
+    }, timeout);
+
+    it('applies the settings of the Home while the conversion still runs', async () => {
+        const account = await createAccount(mode);
+        await writeVersions(account, releasedVersions(account));
+        const converting = Promise.withResolvers<void>();
+        const goOn = Promise.withResolvers<void>();
+        intercept = async path => {
+            if (path === promotePath) { converting.resolve(); await goOn.promise; }
+            return null;
+        };
+        const opened = openApp(account);
+        try {
+            await converting.promise;
+            expect(storage.getState()).toMatchObject({ settingsVersion: 9, settings: { analyticsOptOut: true } });
+        } finally { goOn.resolve(); await opened; }
+        expectConverted(await read(account));
     }, timeout);
 
     it.each([

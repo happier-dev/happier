@@ -8,6 +8,8 @@ import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
+import type { AccountSettingsUpgradeOpening } from './accountSettingsUpgradeOpening';
+import { resetAccountSettingsRawSnapshotsForTests, retainAccountSettingsRawSnapshot } from './accountSettingsRawSnapshot';
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -18,7 +20,7 @@ const { Encryption } = await import('@/sync/encryption/encryption');
 const normalization = await import('@/sync/domains/settings/accountSettingsNormalization');
 
 beforeEach(() => installHomeGovernanceBoundaries(harness));
-afterEach(async () => { vi.restoreAllMocks(); await harness.reset(); });
+afterEach(async () => { vi.restoreAllMocks(); resetAccountSettingsRawSnapshotsForTests(); await harness.reset(); });
 
 async function serveSettings(mode: 'plain' | 'e2ee', raw: Record<string, unknown> = { analyticsOptOut: false }) {
     const credentials = { token: createAccountTokenForTests('owner', { currentAccount: true }),
@@ -316,5 +318,48 @@ describe('Account settings write acquisition cost', () => {
             resume.resolve();
             try { await refusal; } finally { home.account.dispose(); }
         }
+    });
+
+    it.each(['a refresh', 'a waiting change', 'a waiting change whose Home document only a catalog reader has seen'] as const)('applies the Home document before it looks for anything to convert on %s', async kind => {
+        const home = await serveSettings('plain');
+        harness.answer(home.serverId, 'POST /v2/account/settings', { select: home.commit });
+        home.advance({ ...home.raw, crashReportsOptOut: true });
+        if (kind.endsWith('has seen')) {
+            retainAccountSettingsRawSnapshot(home.scope, home.version, home.raw);
+            harness.answer(home.serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: home.version }) });
+        }
+        const { syncSettings } = await import('./syncSettings');
+        const opening: AccountSettingsUpgradeOpening = { state: 'pending', keySetupSettled: true };
+        const pendingSettings = kind === 'a refresh' ? {} : { analyticsOptOut: true };
+        const applied: unknown[] = [];
+        const unsubscribe = storage.subscribe((state, previous) => {
+            if (state.settingsVersion !== previous.settingsVersion || state.settings !== previous.settings) applied.push([state.settingsVersion, opening.state]);
+        });
+        try {
+            await syncSettings({ credentials: home.credentials, encryption: null, settingsScope: home.scope, upgradeReleasedSettings: opening,
+                pendingSettings, getPendingSettings: () => pendingSettings, clearPendingSettings: () => {},
+                requestContext: { scope: home.scope, endpointUrl: 'https://write-cost.example', request: home.account.request } });
+        } finally { unsubscribe(); home.account.dispose(); }
+        expect(applied).toEqual(kind === 'a refresh' ? [[2, 'pending']] : [[2, 'pending'], [3, 'ready']]);
+        expect(opening.state).toBe('ready');
+        expect(storage.getState().settings.crashReportsOptOut).toBe(true);
+    });
+
+    it('applies the Home document before it moves an older session organization', async () => {
+        const home = await serveSettings('plain');
+        home.advance({ ...home.raw, crashReportsOptOut: true, pinnedSessionKeysV1: ['legacy-session'] });
+        const asked = createDeferred<void>();
+        const answer = createDeferred<void>();
+        harness.answer(home.serverId, '/v2/session-organization', { select: () => { asked.resolve(); return { respondAfter: answer.promise, body: { snapshot: {
+            schemaVersion: 1, version: 0, pins: [], folders: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [], labels: [],
+        } } }; } });
+        const { syncSettings } = await import('./syncSettings');
+        const sync = syncSettings({ credentials: home.credentials, encryption: null, settingsScope: home.scope,
+            pendingSettings: {}, getPendingSettings: () => ({}), clearPendingSettings: () => {},
+            requestContext: { scope: home.scope, endpointUrl: 'https://write-cost.example', request: home.account.request } });
+        try {
+            await asked.promise;
+            expect(storage.getState().settings.crashReportsOptOut).toBe(true);
+        } finally { answer.resolve(); try { await sync; } finally { home.account.dispose(); } }
     });
 });
