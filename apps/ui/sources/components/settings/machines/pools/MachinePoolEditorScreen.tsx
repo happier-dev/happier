@@ -10,8 +10,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
-import { Text, TextInput } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
+import { TextInput } from '@/components/ui/text/Text';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
@@ -770,7 +769,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                 />
                 <Item
                     title={t('machinePools.descriptionTitle')}
-                    titleAccessory={<Text style={styles.optionalMarker}>{t('common.optional')}</Text>}
+                    titleQualifier={t('common.optional')}
                     showChevron={false}
                     accessoryLayout="stacked"
                     rightElement={<FieldTextInput
@@ -844,7 +843,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                                     testID={`settings.machinePools.editor.member.${id}`}
                                     pressableRef={getMemberRowRef(id)}
                                     title={label}
-                                    titleAccessory={<Text style={styles.optionalMarker}>{t('machinePools.presetTag')}</Text>}
+                                    titleQualifier={t('machinePools.presetTag')}
                                     subtitle={ineligible ? t('machinePools.presetNotEligibleDetail') : summary}
                                     icon={preset ? <ManagedPresetMark serverId={props.serverId} accountScope={binding?.scope} preset={preset} size={18} />
                                         : <Icon name="desktop" size={18} color={theme.colors.text.secondary} />}
@@ -1029,10 +1028,8 @@ export function MachinePoolEditorRoute(props: Readonly<{ params: { serverId?: st
 }
 
 const styles = StyleSheet.create((theme) => ({
-    // The field's quiet "Optional" suffix beside its label.
-    optionalMarker: { ...Typography.default('regular'), fontSize: 15, color: theme.colors.text.tertiary },
     tierActions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s4 },
-    presenceDot: { width: 6, height: 6, borderRadius: 3, marginRight: theme.space.s6 },
+    presenceDot: { width: 6, height: 6, borderRadius: 3 },
     presenceOnline: { backgroundColor: theme.colors.status.connected },
     presenceOther: { backgroundColor: theme.colors.text.tertiary },
 }));
