@@ -368,27 +368,36 @@ describe('Azure DevOps Reviews publication', () => {
     const expected = {
       ...priorResult,
       entries: priorResult.entries.map((candidate, index) => index === 0 ? candidate : {
-        ...candidate, outcome: { kind: 'failed', code: 'anchor_unresolvable' },
+        ...candidate, outcome: { kind: 'published', externalRef: '900:901' },
       }),
     };
     const { context, requests, claimedPlans } = harness({ claimDisposition, priorResult });
     await expect(submitAzureDevOpsPullRequestReview(request(publicationPlan), context)).resolves.toMatchObject({ kind: 'settled', publication: expected });
     expect(claimedPlans.at(-1)).toMatchObject({ settlement: { result: expected } });
-    expect(providerWrites(requests)).toHaveLength(0);
+    expect(providerWrites(requests)).toHaveLength(claimDisposition === 'dispatch' ? 1 : 0);
   });
 
-  it.each(['inline', 'summary'] as const)('durably fails a fresh unresolvable %s snapshot without provider writes', async (kind) => {
+  it.each([
+    { kind: 'inline', verdict: false }, { kind: 'inline', verdict: true }, { kind: 'summary', verdict: true },
+  ] as const)('publishes a $kind comment without a place on this comparison (verdict: $verdict)', async ({ kind, verdict }) => {
     const original = kind === 'inline' ? entry('comment-1') : summaryEntry('comment-1');
     const publicationPlan = plan({
-      entries: [{ ...original, snapshot: { ...original.snapshot, commitSha: ADVANCED_HEAD } }],
-      verdict: kind === 'summary' ? { kind: 'comment', body: 'Summary' } : null,
+      entries: [{ ...original, snapshot: { ...original.snapshot,
+        diffContext: { ...original.snapshot.diffContext, headSha: ADVANCED_HEAD } } }],
+      verdict: verdict ? { kind: 'comment', body: 'Summary' } : null,
     });
     const { context, requests, claimedPlans } = harness({});
+    const published = { entries: [{ outcome: { kind: 'published', externalRef: '900:901' } }] };
     await expect(submitAzureDevOpsPullRequestReview(request(publicationPlan), context)).resolves.toMatchObject({
-      kind: 'settled', publication: { entries: [{ outcome: { kind: 'failed', code: 'anchor_unresolvable' } }] },
+      kind: 'settled', publication: published,
     });
-    expect(claimedPlans.at(-1)).toMatchObject({ settlement: { result: { entries: [{ outcome: { kind: 'failed', code: 'anchor_unresolvable' } }] } } });
-    expect(providerWrites(requests)).toHaveLength(0);
+    expect(claimedPlans.at(-1)).toMatchObject({ settlement: { result: published } });
+    expect(threadWrites(requests)).toHaveLength(1);
+    const posted = threadWrites(requests)[0]?.body;
+    expect(posted).not.toHaveProperty('threadContext');
+    const words = kind === 'inline' ? `**\`src/index.ts\` (at ${ADVANCED_HEAD.slice(0, 7)})**\n\nBody comment-1` : 'Body comment-1';
+    expect(posted).toMatchObject({ comments: [{ content: [words, marker('A'.repeat(43)),
+      ...(verdict ? ['Summary', verdictMarker()] : [])].join('\n\n') }] });
   });
 
   it.each(['claim', 'settlement'] as const)('retains typed %s failure identity beside publication truth', async (phase) => {
@@ -936,7 +945,7 @@ describe('Azure DevOps Reviews publication', () => {
     expect(threadWrites(requests)[0]?.body).not.toHaveProperty('pullRequestThreadContext');
   });
 
-  it('refuses inline publication when iteration support is unknown without selecting legacy context', async () => {
+  it('publishes without a position when iteration support is unknown, never with the legacy context', async () => {
     const { context, requests, claimedPlans } = harness({
       pullRequests: [pullRequest({ supportsIterations: undefined })],
     });
@@ -945,9 +954,10 @@ describe('Azure DevOps Reviews publication', () => {
       await submitAzureDevOpsPullRequestReview(request(plan()), context),
     );
 
-    expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'failed', code: 'anchor_unresolvable' } }] } });
-    expect(claimedPlans.at(-1)).toMatchObject({ settlement: { result: { entries: [{ outcome: { kind: 'failed', code: 'anchor_unresolvable' } }] } } });
-    expect(providerWrites(requests)).toHaveLength(0);
+    expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published' } }] } });
+    expect(claimedPlans.at(-1)).toMatchObject({ settlement: { result: { entries: [{ outcome: { kind: 'published' } }] } } });
+    expect(threadWrites(requests)).toHaveLength(1);
+    expect(threadWrites(requests)[0]?.body).not.toHaveProperty('threadContext');
     expect(requests.some(({ url }) => new URL(url).pathname.toLowerCase().includes('/iterations')))
       .toBe(false);
   });

@@ -45,7 +45,7 @@ export type TriageReviewPublicationHeadAnchorV1 = Readonly<{
 
 /** A captured base can differ, but a head coordinate belongs to just one commit. */
 export function readTriageReviewPublicationHeadAnchorV1(
-  entry: ReviewCommentPublicationEntryV1,
+  entry: Pick<ReviewCommentPublicationEntryV1, 'anchor' | 'snapshot'>,
   headRevision: string | null,
 ): TriageReviewPublicationHeadAnchorV1 | null {
   const { anchor, snapshot } = entry;
@@ -59,6 +59,48 @@ export function readTriageReviewPublicationHeadAnchorV1(
     startLine: anchor.kind === 'line' ? anchor.line : anchor.startLine,
     endLine: anchor.kind === 'line' ? anchor.line : anchor.endLine,
   };
+}
+
+/** Where one comment can go on a pull request, before a service adds what only it can read. */
+export type TriageReviewPublicationPlacementV1 =
+  /** Captured on this very comparison, so its line is there. */
+  | Readonly<{ kind: 'exact' }>
+  /** Captured against another base: the service must still show the line. */
+  | Readonly<{ kind: 'head'; anchor: TriageReviewPublicationHeadAnchorV1 }>
+  /** No line of this comparison. It is still published, naming its file and line. */
+  | Readonly<{ kind: 'none' }>;
+
+/** The one placement rule for every service. `linesOnly` is a service that takes neither line ranges nor whole files. */
+export function readTriageReviewPublicationPlacementV1(
+  entry: Pick<ReviewCommentPublicationEntryV1, 'anchor' | 'snapshot'>,
+  revisions: Readonly<{ baseRevision: string | null; headRevision: string | null }>,
+  linesOnly = false,
+): TriageReviewPublicationPlacementV1 {
+  const { anchor, snapshot } = entry;
+  if (anchor.kind !== 'line' && (linesOnly || (anchor.kind !== 'range' && anchor.kind !== 'file'))) return { kind: 'none' };
+  if (snapshot.kind !== 'text' || snapshot.diffContext === undefined) return { kind: 'none' };
+  const { baseSha, headSha } = snapshot.diffContext;
+  if (baseSha === revisions.baseRevision && headSha === revisions.headRevision
+    && (snapshot.commitSha === undefined || snapshot.commitSha === headSha)) return { kind: 'exact' };
+  const head = readTriageReviewPublicationHeadAnchorV1(entry, revisions.headRevision);
+  return head === null ? { kind: 'none' } : { kind: 'head', anchor: head };
+}
+
+/** What a comment without a line posts: its own words under the file and line they are about. */
+export function buildTriageReviewPublicationUnplacedBodyV1(
+  entry: Pick<ReviewCommentPublicationEntryV1, 'anchor' | 'body' | 'snapshot'>,
+  headRevision: string | null,
+): string {
+  const { anchor, snapshot } = entry;
+  if (!('filePath' in anchor)) return entry.body;
+  const lines = anchor.kind === 'line' ? `:${anchor.line}`
+    : anchor.kind !== 'range' ? ''
+      : anchor.startLine === anchor.endLine ? `:${anchor.startLine}` : `:${anchor.startLine}-${anchor.endLine}`;
+  const diff = snapshot.kind === 'text' ? snapshot.diffContext : undefined;
+  const commit = diff?.headSha ?? (snapshot.kind === 'text' ? snapshot.commitSha : undefined);
+  const about = lines !== '' && 'side' in anchor && (anchor.side ?? diff?.side) === 'before' ? ' (before the change)'
+    : commit !== undefined && commit !== headRevision ? ` (at ${commit.slice(0, 7)})` : '';
+  return `**\`${anchor.filePath.replaceAll('`', '')}${lines}\`${about}**\n\n${entry.body}`;
 }
 
 /** The provider's confirmed file spans are ordered by head line. Every line must be covered. */

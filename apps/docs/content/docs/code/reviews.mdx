@@ -191,6 +191,11 @@ it out. Findings you already accepted are listed unchecked; ignored and resolved
 ones aren't offered. You only need to write a summary when you comment or request changes
 without any checked finding.
 
+A comment that isn't about a line in the current change, for example one on an
+earlier commit, is still published. It goes into the review summary with its
+file and line, or onto the whole pull request when you publish without a
+verdict. The Publish step names these comments before you send anything.
+
 In the development GitHub and GitLab Publish controls, preview the verdict and
 expand the Walkthrough before you approve the write with your connected forge
 account. The formatter includes the selected verdict, captured head, finding

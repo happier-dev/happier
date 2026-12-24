@@ -304,50 +304,31 @@ describe('Bitbucket canonical review publication', () => {
     expect(requests.filter((candidate) => candidate.method !== 'GET')).toHaveLength(0);
   });
 
-  it('settles an unresolvable provider anchor exactly without a provider write', async () => {
-    const invalid = entry('comment-1', 12);
-    const publicationPlan = plan({
-      entries: [{ ...invalid, anchor: { kind: 'file' as const, filePath: 'src/index.ts' } }],
-    });
-    let claims = 0;
-    const { http, requests } = createHttpStub((url) => {
+  it.each([
+    ['in the summary', { kind: 'comment' as const, body: 'Two notes.' }, 2],
+    ['on its own without a verdict', null, 2],
+  ])('publishes a comment on several lines %s, naming them, beside the one on its line', async (_label, verdict, count) => {
+    const several = { ...entry('comment-1', 12), anchor: { kind: 'range' as const, filePath: 'src/index.ts', startLine: 12, endLine: 14, side: 'after' as const } };
+    const publicationPlan = plan({ entries: [several, entry('comment-2', 18)], verdict });
+    const posted: { content: { raw: string }; inline?: unknown }[] = [];
+    const { http } = createHttpStub((url, init) => {
       if (url.endsWith('/2.0/user')) return { body: { uuid: VIEWER_UUID } };
       if (url === PULL_REQUEST_URL) return { body: pullRequest() };
-      return undefined;
+      if (init?.method === 'POST') {
+        posted.push(init.body as (typeof posted)[number]);
+        return { status: 201, body: { id: 500 + posted.length, content: posted.at(-1)!.content } };
+      }
+      return { body: { values: [] } };
     });
     const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
-    const base = createInvocationContext(connectedAccounts, http);
-    const context = {
-      ...base,
-      services: {
-        ...base.services,
-        actions: {
-          execute: async () => {
-            claims += 1;
-            return {
-              disposition: 'dispatch',
-              dispatchToken: 'dispatch-token-1',
-              publicationPlanId: 'P'.repeat(43),
-              entries: [{ happierCommentId: 'comment-1', publicationCorrelationId: 'A'.repeat(43) }],
-              verdict: { publicationCorrelationId: 'V'.repeat(43) },
-              instructions: { entries: ['dispatch'], verdict: 'dispatch' },
-              priorResult: null,
-            };
-          },
-        },
-      },
-    } as PluginInvocationContext;
-
-    await expect(publishBitbucketPullRequestReviewAction(request(publicationPlan), context))
-      .resolves.toMatchObject({
-        kind: 'settled',
-        publication: {
-          entries: [{ outcome: { kind: 'failed', code: 'anchor_unresolvable' } }],
-          verdict: { outcome: { kind: 'skippedPriorFailure' } },
-        },
-      });
-    expect(claims).toBe(2);
-    expect(requests.filter((candidate) => candidate.method !== 'GET')).toHaveLength(0);
+    const context = withClaim(createInvocationContext(connectedAccounts, http), publicationPlan);
+    await expect(publishBitbucketPullRequestReviewAction(request(publicationPlan), context)).resolves.toMatchObject({
+      kind: 'settled', publication: { entries: [{ outcome: { kind: 'published' } }, { outcome: { kind: 'published' } }] },
+    });
+    expect(posted).toHaveLength(count);
+    const whole = posted.filter((comment) => comment.inline === undefined);
+    expect(whole).toHaveLength(1);
+    expect(whole[0]!.content.raw).toContain('**`src/index.ts:12-14`**\n\nComment comment-1');
   });
 
   it('never presents a failed canonical settlement as a recorded one', async () => {
@@ -374,7 +355,6 @@ describe('Bitbucket canonical review publication', () => {
       .resolves.toMatchObject({
         kind: 'settled',
         settlement: 'unrecorded',
-        publication: { entries: [{ outcome: { kind: 'failed', code: 'anchor_unresolvable' } }] },
       });
   });
 

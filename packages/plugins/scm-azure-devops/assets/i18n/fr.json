@@ -320,6 +320,8 @@
   "plugins.triage.publication.proposals.loading": "Lecture des commentaires de revue proposés…",
   "plugins.triage.publication.proposals.failed": "Les commentaires de revue proposés sont indisponibles",
   "plugins.triage.publication.proposals.empty": "Aucun commentaire de revue proposé n’est encore lié à cet élément.",
+  "plugins.triage.publication.unplaced.summary": "Aucune ligne dans ce changement, publié dans le résumé de la revue : {comments}",
+  "plugins.triage.publication.unplaced.pullRequest": "Aucune ligne dans ce changement, publié comme commentaire sur toute la pull request : {comments}",
   "plugins.triage.publication.reload": "Recharge cet élément avant de décider de réessayer.",
   "plugins.triage.publication.canceled": "Publication annulée",
   "plugins.triage.publication.canceled.description": "Rien n’a été envoyé à {forge}.",

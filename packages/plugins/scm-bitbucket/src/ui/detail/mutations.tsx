@@ -385,7 +385,7 @@ function BitbucketReviewPublicationControls({
 }: Readonly<{ input: TriageDetailSurfaceInputV1; open: boolean; onOpenChange: (open: boolean) => void }>): React.ReactElement {
   const text = usePluginTranslation();
   const form = useTriageReviewPublicationFormV1({
-    input, proposals: useProposals(input), open, onOpenChange, verdictRequired: true,
+    input, proposals: useProposals(input), open, onOpenChange, verdictRequired: true, linesOnly: true,
     buildInput: buildPublicationInput, buildSingleComment: buildPublicationInput,
   });
   const action = useTriageReviewPublicationActionV1({

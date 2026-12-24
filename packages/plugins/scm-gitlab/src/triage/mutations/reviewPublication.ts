@@ -1,10 +1,12 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import {
+  buildTriageReviewPublicationUnplacedBodyV1,
   isTriageReviewPublicationHeadAnchorCoveredV1,
   projectTriageReviewPublicationHeadLineSpansV1,
   projectTriageSourceInvocationFailureV1,
   readTriageReviewPublicationHeadAnchorV1,
+  readTriageReviewPublicationPlacementV1,
 } from '@happier-dev/triage-sources/runtime';
 import {
   createReviewCommentPublicationSettlementRequestV1,
@@ -266,28 +268,15 @@ async function projectEntry(
   plan: ReviewCommentPublicationPlanV1,
   startRevision: string,
   correlationId: string,
-  route: 'inline' | 'summary',
   readEvidence: () => Promise<VersionEvidence>,
-): Promise<EntrySpec | null | Readonly<{ failure: TriageSourceFailureV1 }>> {
-  if (route === 'summary') {
-    const marker = formatReviewCommentPublicationMarkerV1('entry', correlationId);
-    return {
-      kind: 'summaryEntry',
-      commentId: entry.happierCommentId,
-      marker,
-      body: bodyWithMarker(entry.body, marker),
-    };
-  }
-  if (entry.snapshot.kind !== 'text' || entry.snapshot.diffContext === undefined) return null;
+): Promise<DraftSpec | null | Readonly<{ failure: TriageSourceFailureV1 }>> {
+  const placement = readTriageReviewPublicationPlacementV1(entry, plan);
+  if (placement.kind === 'none' || entry.snapshot.kind !== 'text' || entry.snapshot.diffContext === undefined) return null;
   const diff = entry.snapshot.diffContext;
   if (entry.anchor.kind !== 'line' && entry.anchor.kind !== 'range' && entry.anchor.kind !== 'file') return null;
   let oldPath = entry.anchor.filePath;
-  if (diff.baseSha !== plan.baseRevision
-    || diff.headSha !== plan.headRevision
-    || diff.startSha !== startRevision
-    || (entry.snapshot.commitSha !== undefined && entry.snapshot.commitSha !== plan.headRevision)
-  ) {
-    const anchor = readTriageReviewPublicationHeadAnchorV1(entry, plan.headRevision);
+  if (placement.kind === 'head' || diff.startSha !== startRevision) {
+    const anchor = placement.kind === 'head' ? placement.anchor : readTriageReviewPublicationHeadAnchorV1(entry, plan.headRevision);
     if (anchor === null) return null;
     const evidence = await readEvidence();
     if (evidence.failure !== undefined) return { failure: evidence.failure };
@@ -336,6 +325,22 @@ async function projectEntry(
     marker,
     body: bodyWithMarker(entry.body, marker),
     position,
+  };
+}
+
+/** A comment without a line of its own: part of the summary when this dispatch writes one, else a comment on the whole merge request. */
+function wholeRequestEntry(
+  entry: ReviewCommentPublicationEntryV1,
+  correlationId: string,
+  body: string,
+  withSummary: boolean,
+): EntrySpec {
+  const marker = formatReviewCommentPublicationMarkerV1('entry', correlationId);
+  return {
+    kind: withSummary ? 'summaryEntry' : 'entry',
+    commentId: entry.happierCommentId,
+    marker,
+    body: bodyWithMarker(body, marker),
   };
 }
 
@@ -674,24 +679,20 @@ export async function publishGitlabMergeRequestReview(
   });
   let versionEvidence: Promise<VersionEvidence> | undefined;
   let positionFailure: TriageSourceFailureV1 | undefined;
-  const specs = await Promise.all(plan.entries.map(async (entry, index) => {
-    const spec = await projectEntry(
-      entry,
-      plan,
-      revisions.start!,
-      claim.entries[index]!.publicationCorrelationId,
-      routing.verdictSummaryEntryIndexes.includes(index) ? 'summary' : 'inline',
-      () => claim.instructions.entries[index] === 'dispatch'
-        ? versionEvidence ??= readDiffVersionEvidence(current, revisions)
-        : Promise.resolve({}),
-    );
+  const specs = await Promise.all(plan.entries.map(async (entry, index): Promise<EntrySpec | null> => {
+    if (claim.instructions.entries[index] !== 'dispatch') return null;
+    const correlationId = claim.entries[index]!.publicationCorrelationId;
+    if (routing.verdictSummaryEntryIndexes.includes(index)) return wholeRequestEntry(entry, correlationId, entry.body, true);
+    const spec = await projectEntry(entry, plan, revisions.start!, correlationId,
+      () => versionEvidence ??= readDiffVersionEvidence(current, revisions));
     if (spec !== null && 'failure' in spec) {
       positionFailure ??= spec.failure;
       return null;
     }
-    return spec;
+    return spec ?? wholeRequestEntry(entry, correlationId,
+      buildTriageReviewPublicationUnplacedBodyV1(entry, plan.headRevision), claim.instructions.verdict === 'dispatch');
   }));
-  if (specs.some((spec, index) => spec === null && claim.instructions.entries[index] === 'dispatch')) {
+  if (positionFailure !== undefined) {
     const publication = validateReviewCommentPublicationResultAgainstPlanV1(plan, claim, {
       publicationPlanId: claim.publicationPlanId,
       entries: claim.entries.map((entry, index) => {
@@ -704,7 +705,7 @@ export async function publishGitlabMergeRequestReview(
             outcome: instruction !== 'dispatch'
               ? { kind: 'uncertain' }
               : specs[index] === null
-                ? { kind: 'failed', code: 'unsupported_anchor' }
+                ? { kind: 'failed', code: positionFailure!.code }
                 : { kind: 'skippedPriorFailure' },
           };
       }),
@@ -715,10 +716,9 @@ export async function publishGitlabMergeRequestReview(
           ? claim.priorResult.verdict
           : { ...claim.verdict, outcome: { kind: 'skippedPriorFailure' } },
     });
-    const settlementFailure = await reportPublication(plan, claim, publication, context, current.dependencies.signal);
-    const failure = positionFailure ?? settlementFailure;
+    await reportPublication(plan, claim, publication, context, current.dependencies.signal);
     // A read GitLab did not answer says nothing about where the comment goes.
-    return rejected(positionFailure === undefined ? 'unsupported_anchor' : 'admission_failed', { observed: current.row, ...(failure === null ? {} : { failure }) });
+    return rejected('admission_failed', { observed: current.row, failure: positionFailure });
   }
 
   // DiscussionNote is excluded from GitLab's Notes API. Discussions includes
@@ -1199,11 +1199,11 @@ export async function publishGitlabMergeRequestReviewComment(
     responseKind: 'discussion',
     buildWrite: async (_markedBody, correlationId) => {
       const spec = await projectEntry(
-        plan.entries[0]!, plan, revisions.start!, correlationId, 'inline',
+        plan.entries[0]!, plan, revisions.start!, correlationId,
         () => readDiffVersionEvidence(current, revisions),
       );
       if (spec !== null && 'failure' in spec) return spec;
-      return spec === null || spec.kind !== 'entry' ? null : {
+      return spec === null ? null : {
         url: `${buildGitlabItemUrl(current.route)}/discussions`,
         body: { body: spec.body, position: spec.position },
       };

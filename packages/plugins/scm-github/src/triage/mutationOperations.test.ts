@@ -2597,20 +2597,22 @@ describe('GitHub pull-request review publication', () => {
     });
 
     it.each([[10, 'after'], [3, 'before']] as const)(
-      'keeps line %s (%s) unsupported when the new-round coordinate has no current head-side proof',
+      'posts line %s (%s) in the summary with its place when the new-round coordinate has no current head-side proof',
       async (line, side) => {
         const { stub, fields } = roundPublication(line, side);
-        const result = await publishGithubPullRequestReviewAction(
+        await publishGithubPullRequestReviewAction(
           publicationInput({ publicationPlan: publicationPlan(fields) }), stub.context,
         );
-        expect(GithubPullRequestReviewPublicationResultV1Schema.parse(result))
-          .toMatchObject({ kind: 'rejected', reason: 'unsupported_anchor' });
-        expect(writes(stub)).toHaveLength(0);
+        expect(writes(stub)).toHaveLength(1);
+        const posted = readRecordedJsonBody(writes(stub)[0]!) as { body: string; comments: unknown[] };
+        expect(posted.comments).toEqual([]);
+        expect(posted.body).toContain(`\`${path}:${line}\``);
+        expect(posted.body).toContain('Explain why this is safe.');
       },
     );
 
     it.each(['review', 'comment'] as const)(
-      'does not publish a %s from an intervening comparison even when the pull request metadata agrees',
+      'does not publish a %s on a line of an intervening comparison even when the pull request metadata agrees',
       async (kind) => {
         // The mutable /files response spans RIGHT:9 but this SHA-bound
         // comparison ends at line 8. Both metadata reads report main...B.
@@ -2620,8 +2622,12 @@ describe('GitHub pull-request review publication', () => {
             publicationInput({ publicationPlan: publicationPlan(fields) }), stub.context,
           )
           : await createGithubPullRequestReviewCommentAction(standaloneInput(fields), stub.context);
-        expect(result.kind === 'rejected' ? result.reason : result.kind).toBe('unsupported_anchor');
-        expect(writes(stub)).toHaveLength(0);
+        if (kind === 'review') {
+          expect(readRecordedJsonBody(writes(stub)[0]!)).toMatchObject({ comments: [] });
+        } else {
+          expect(result.kind === 'rejected' ? result.reason : result.kind).toBe('unsupported_anchor');
+          expect(writes(stub)).toHaveLength(0);
+        }
         const reads = stub.requests.filter(request => request.method === 'GET').map(request => new URL(request.url).pathname);
         expect(reads.filter(read => read === comparePath)).toHaveLength(1);
         expect(reads).not.toContain(`${PULL_REQUEST_PATH}/files`);
@@ -2634,64 +2640,33 @@ describe('GitHub pull-request review publication', () => {
         publicationInput({ publicationPlan: publicationPlan(fields) }), stub.context,
       );
       expect(GithubPullRequestReviewPublicationResultV1Schema.parse(result))
-        .toMatchObject({ kind: 'rejected', reason: 'unsupported_anchor' });
+        .toMatchObject({ kind: 'rejected', reason: 'head_advanced' });
       expect(writes(stub)).toHaveLength(0);
     });
   });
 
-  it('settles an unsupported fresh anchor as failed without guessing positions or writing', async () => {
-    const stub = transportFor({ reads: [pullRequestBody()] });
-    const unsupported = {
-      ...publicationEntry,
-      anchor: { kind: 'hunk', filePath: 'src/index.ts', hunkId: 'hunk-1' },
-    };
-
+  it.each([
+    ['a hunk', { anchor: { kind: 'hunk', filePath: 'src/index.ts', hunkId: 'hunk-1' } }, '`src/index.ts`'],
+    ['an earlier commit', { snapshot: { ...publicationEntry.snapshot,
+      diffContext: { ...publicationEntry.snapshot.diffContext, headSha: ADVANCED_HEAD } } },
+    `\`src/index.ts:12\` (at ${ADVANCED_HEAD.slice(0, 7)})`],
+  ])('posts the review with a comment on %s in its summary, naming the place', async (_label, overrides, place) => {
+    const reviewBody = `Reviewed\n\n<!-- happier-review-comment:v1:${COMMENT_CORRELATION_ID} -->`
+      + `\n\n<!-- happier-review-verdict:v1:${VERDICT_CORRELATION_ID} -->`;
+    const stub = transportFor({ reads: [pullRequestBody()], reviewPublicationReads: [[reviewRecord(reviewBody)]] });
     const result = GithubPullRequestReviewPublicationResultV1Schema.parse(
       await publishGithubPullRequestReviewAction(
-        publicationInput({ publicationPlan: publicationPlan({ entries: [unsupported] }) }),
+        publicationInput({ publicationPlan: publicationPlan({ entries: [{ ...publicationEntry, ...overrides }] }) }),
         stub.context,
       ),
     );
-
-    expect(result.kind).toBe('rejected');
-    if (result.kind !== 'rejected') throw new Error(`expected rejected, got ${result.kind}`);
-    expect(result.reason).toBe('unsupported_anchor');
-    expect(stub.claimedPlans[1]).toMatchObject({ settlement: {
-      dispatchToken: 'dispatch-token-1',
-      result: {
-        entries: [{ happierCommentId: REVIEW_COMMENT_ID, outcome: { kind: 'failed', code: 'unsupported_anchor' } }],
-        verdict: { outcome: { kind: 'skippedPriorFailure' } },
-      },
+    expect(result).toMatchObject({ kind: 'settled', publication: {
+      entries: [{ outcome: { kind: 'published', externalRef: '991' } }], verdict: { outcome: { kind: 'published', externalRef: '991' } },
     } });
-    expect(writes(stub)).toHaveLength(0);
-  });
-
-  it('settles a stale fresh diff snapshot as failed without writing', async () => {
-    const stub = transportFor({ reads: [pullRequestBody()] });
-    const stale = {
-      ...publicationEntry,
-      snapshot: {
-        ...publicationEntry.snapshot,
-        diffContext: { ...publicationEntry.snapshot.diffContext, baseSha: ADVANCED_BASE },
-      },
-    };
-    const result = GithubPullRequestReviewPublicationResultV1Schema.parse(
-      await publishGithubPullRequestReviewAction(
-        publicationInput({ publicationPlan: publicationPlan({ entries: [stale] }) }),
-        stub.context,
-      ),
-    );
-    expect(result.kind).toBe('rejected');
-    if (result.kind !== 'rejected') throw new Error(`expected rejected, got ${result.kind}`);
-    expect(result.reason).toBe('unsupported_anchor');
-    expect(stub.claimedPlans[1]).toMatchObject({ settlement: {
-      dispatchToken: 'dispatch-token-1',
-      result: {
-        entries: [{ happierCommentId: REVIEW_COMMENT_ID, outcome: { kind: 'failed', code: 'unsupported_anchor' } }],
-        verdict: { outcome: { kind: 'skippedPriorFailure' } },
-      },
-    } });
-    expect(writes(stub)).toHaveLength(0);
+    expect(writes(stub)).toHaveLength(1);
+    const posted = readRecordedJsonBody(writes(stub)[0]!) as { body: string; comments: unknown[] };
+    expect(posted.comments).toEqual([]);
+    expect(posted.body).toContain(`**${place}**\n\nExplain why this is safe.`);
   });
 
   it.each([

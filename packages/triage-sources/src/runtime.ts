@@ -83,10 +83,12 @@ export { publishTriageIssueTransitionV1 } from './observations/issueTransition.j
 export { shouldCompleteTriagePostMutation, completeTriagePostMutationIfNeeded } from './invocation/postMutation.js';
 export { executeTriageReviewWorkspaceActionV1 } from './invocation/reviewWorkspace.js';
 export {
+  buildTriageReviewPublicationUnplacedBodyV1,
   isTriageReviewPublicationHeadAnchorCoveredV1,
   projectTriageReviewPublicationHeadLineSpanV1,
   projectTriageReviewPublicationHeadLineSpansV1,
   readTriageReviewPublicationHeadAnchorV1,
+  readTriageReviewPublicationPlacementV1,
   type TriageReviewPublicationHeadAnchorV1,
   type TriageReviewPublicationHeadLineSpanV1,
 } from './projection/reviewPublicationHeadAnchor.js';

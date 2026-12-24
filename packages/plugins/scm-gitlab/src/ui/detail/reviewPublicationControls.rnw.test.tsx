@@ -708,6 +708,20 @@ describe('mounted GitLab Review publication controls', () => {
       expect(entryIds()).toEqual(['review-comment-5']);
     });
 
+    it('says before publishing which comment has no line on this change, and where it goes', async () => {
+      const earlier = finding('review-comment-6', 'blocker', 'Lease is dropped on resume', 21);
+      const detail = await mountControl('merge-request', { input: INPUT, proposals: { status: 'ready', proposals: [
+        THREE.proposals[1]!,
+        { ...earlier, snapshot: { ...earlier.snapshot, diffContext: { side: 'after', baseSha: BASE, headSha: 'd'.repeat(40) } } } as typeof PROPOSAL,
+      ] } });
+      await expect(detail.getByText('No line on this change, posted as a comment on the whole pull request: Lease is dropped on resume')).resolves.toBeDefined();
+      await act(async () => detail.press(await detail.getByRole('radio', { name: 'Approve' })));
+      await expect(detail.getByText('No line on this change, posted in the review summary: Lease is dropped on resume')).resolves.toBeDefined();
+      await expect(detail.getByText('1 inline comment')).resolves.toBeDefined();
+      await act(async () => detail.press(await detail.getByRole('checkbox', { name: 'Lease is dropped on resume' })));
+      await expect(detail.queryByText('No line on this change, posted in the review summary: Lease is dropped on resume')).resolves.toBeUndefined();
+    });
+
     it('keeps every finding unchecked when the next page of proposals loads', async () => {
       const detail = await mountControl('merge-request', { input: INPUT, proposals: THREE, pages: [
         THREE.proposals,

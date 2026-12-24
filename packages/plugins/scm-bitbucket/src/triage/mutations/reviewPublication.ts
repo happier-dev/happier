@@ -1,10 +1,11 @@
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { parseScmPatchPaths, splitUnifiedDiffByFile } from '@happier-dev/plugin-sdk/scm';
 import {
+  buildTriageReviewPublicationUnplacedBodyV1,
   isTriageReviewPublicationHeadAnchorCoveredV1,
   projectTriageReviewPublicationHeadLineSpansV1,
   projectTriageSourceInvocationFailureV1,
-  readTriageReviewPublicationHeadAnchorV1,
+  readTriageReviewPublicationPlacementV1,
   type TriageReviewPublicationHeadLineSpanV1,
 } from '@happier-dev/triage-sources/runtime';
 import type {
@@ -169,18 +170,14 @@ async function inlineForEntry(
   readEvidence: (revisions: ComparisonRevisions) => Promise<HeadDiffEvidence>,
 ): Promise<Readonly<{ path: string; from: number } | { path: string; to: number }> | Readonly<{ failure: BitbucketTriageFailure }> | null> {
   // Bitbucket's from/to identify one old/new diff line. It cannot publish a range.
-  if (entry.anchor.kind !== 'line' || entry.snapshot.kind !== 'text'
-    || entry.snapshot.diffContext === undefined || plan.baseRevision === null || plan.headRevision === null) return null;
-  const diff = entry.snapshot.diffContext;
-  const side = entry.anchor.side ?? diff.side;
+  const placement = readTriageReviewPublicationPlacementV1(entry, plan, true);
+  if (placement.kind === 'none' || entry.anchor.kind !== 'line' || plan.baseRevision === null || plan.headRevision === null) return null;
   const { filePath: path, line } = entry.anchor;
-  if (diff.baseSha === plan.baseRevision && diff.headSha === plan.headRevision
-    && (diff.startSha === undefined || diff.startSha === plan.baseRevision)
-    && (entry.snapshot.commitSha === undefined || entry.snapshot.commitSha === plan.headRevision)) {
+  if (placement.kind === 'exact') {
+    const side = entry.anchor.side ?? (entry.snapshot.kind === 'text' ? entry.snapshot.diffContext?.side : undefined);
     return side === 'before' ? { path, from: line } : { path, to: line };
   }
-  const anchor = readTriageReviewPublicationHeadAnchorV1(entry, plan.headRevision);
-  if (anchor === null) return null;
+  const { anchor } = placement;
   const evidence = await readEvidence({ headRevision: plan.headRevision, baseRevision: plan.baseRevision });
   if ('failure' in evidence) return evidence;
   const spans = evidence.spans.get(anchor.path);
@@ -493,8 +490,9 @@ export async function publishBitbucketReview(
   if (routing.kind === 'rejected') {
     return { kind: 'rejected', reason: 'unsupported_anchor', observation: initial.observation };
   }
-  const summaryIndexes = routing.verdictSummaryEntryIndexes;
+  const summaryIndexes = [...routing.verdictSummaryEntryIndexes];
   const summaryIndexSet = new Set(summaryIndexes);
+  const unplacedBodies = new Map<number, string>();
 
   let claim: ReviewCommentClaimPublicationDispatchResponseV1;
   try {
@@ -548,10 +546,18 @@ export async function publishBitbucketReview(
     }
     if (summaryIndexSet.has(index)) continue;
     const projection = await inlineForEntry(entry, input.plan, readEvidence);
-    if (projection === null || 'failure' in projection) {
-      settleEntry(index, projection === null ? { kind: 'failed', code: 'anchor_unresolvable' } : failedOutcome(projection.failure));
-      if (projection !== null) firstFailure ??= dependencies.toTriageFailure(projection.failure);
+    if (projection !== null && 'failure' in projection) {
+      settleEntry(index, failedOutcome(projection.failure));
+      firstFailure ??= dependencies.toTriageFailure(projection.failure);
       stopped = true;
+      continue;
+    }
+    const body = projection === null
+      ? buildTriageReviewPublicationUnplacedBodyV1(entry, input.plan.headRevision) : entry.body;
+    // Without a line it belongs to the summary this dispatch still writes, or else to the whole pull request.
+    if (projection === null && claim.instructions.verdict === 'dispatch') {
+      unplacedBodies.set(index, body);
+      summaryIndexes.push(index);
       continue;
     }
     const marker = formatReviewCommentPublicationMarkerV1('entry', correlation.publicationCorrelationId);
@@ -568,8 +574,8 @@ export async function publishBitbucketReview(
     } else {
       const written = await writeComment(
         dependencies,
-        `${entry.body}\n\n${marker}`,
-        projection,
+        `${body}\n\n${marker}`,
+        projection ?? undefined,
       );
       if (written.ok) {
         outcome = { kind: 'published', externalRef: written.externalRef };
@@ -630,7 +636,7 @@ export async function publishBitbucketReview(
       && summaryFailure === undefined
       && claim.instructions.verdict === 'dispatch') {
       const summary = await writeComment(dependencies, [
-        ...foldedEntries.map((folded) => `${folded.entry.body}\n\n${folded.marker}`),
+        ...foldedEntries.map((folded) => `${unplacedBodies.get(folded.index) ?? folded.entry.body}\n\n${folded.marker}`),
         `${input.plan.verdict.body}\n\n${marker}`,
       ].join('\n\n'));
       if (summary.ok) summaryRef = summary.externalRef;

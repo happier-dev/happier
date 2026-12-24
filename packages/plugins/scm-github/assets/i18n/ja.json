@@ -1209,6 +1209,8 @@
   "plugins.triage.publication.proposals.loading": "提案されたレビューコメントを読み込み中…",
   "plugins.triage.publication.proposals.failed": "提案されたレビューコメントを利用できません",
   "plugins.triage.publication.proposals.empty": "この項目にリンクされた提案レビューコメントはまだありません。",
+  "plugins.triage.publication.unplaced.summary": "この変更に該当する行がないため、レビューの概要に投稿します: {comments}",
+  "plugins.triage.publication.unplaced.pullRequest": "この変更に該当する行がないため、プルリクエスト全体へのコメントとして投稿します: {comments}",
   "plugins.triage.publication.reload": "再試行するかどうかを決める前に、この項目を再読み込みしてください。",
   "plugins.triage.publication.canceled": "公開はキャンセルされました",
   "plugins.triage.publication.canceled.description": "{forge} には何も送信されていません。",

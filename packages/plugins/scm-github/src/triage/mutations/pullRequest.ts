@@ -17,7 +17,8 @@ import {
   hasExplicitMergeMessage,
   isTriageReviewPublicationHeadAnchorCoveredV1,
   MERGE_MESSAGE_STRIPPING_UNAVAILABLE,
-  readTriageReviewPublicationHeadAnchorV1,
+  buildTriageReviewPublicationUnplacedBodyV1,
+  readTriageReviewPublicationPlacementV1,
   settleAtMostOnceProviderWrite,
   stripAgentCoAuthorTrailers,
   type TriageReviewPublicationHeadAnchorV1,
@@ -322,64 +323,41 @@ function githubReviewComment(
   });
 }
 
-function supportsGithubReviewEntryOnExactComparison(
-  entry: ReviewCommentPublicationEntryV1,
-  plan: ReviewCommentPublicationPlanV1,
-  routesToVerdictSummary = false,
-): boolean {
-  if (routesToVerdictSummary) {
-    if (entry.snapshot.kind !== 'text') return true;
-    const diff = entry.snapshot.diffContext;
-    return (diff === undefined
-      || (diff.baseSha === plan.baseRevision && diff.headSha === plan.headRevision))
-      && (diff?.startSha === undefined || diff.startSha === plan.baseRevision)
-      && (entry.snapshot.commitSha === undefined || entry.snapshot.commitSha === plan.headRevision);
-  }
-  if ((entry.anchor.kind !== 'file' && entry.anchor.kind !== 'line' && entry.anchor.kind !== 'range')
-    || entry.snapshot.kind !== 'text'
-    || entry.snapshot.diffContext === undefined
-  ) return false;
-  const diff = entry.snapshot.diffContext;
-  return diff.baseSha === plan.baseRevision
-    && diff.headSha === plan.headRevision
-    && (diff.startSha === undefined || diff.startSha === plan.baseRevision)
-    && (entry.snapshot.commitSha === undefined || entry.snapshot.commitSha === plan.headRevision);
-}
-
 async function proveGithubPublicationAnchors(
   input: Readonly<{
     localRef: GithubTriageEntryLocalRefV1;
     route: GithubRepositoryRouteV1;
     publicationPlan: ReviewCommentPublicationPlanV1;
   }>,
-  dispatch: readonly Readonly<{ entry: ReviewCommentPublicationEntryV1; routesToVerdictSummary: boolean }>[],
+  dispatch: readonly Readonly<{ entry: ReviewCommentPublicationEntryV1; index: number }>[],
   dependencies: GithubMutationDependenciesV1,
-): Promise<Readonly<{ supported: boolean; failure?: TriageSourceFailureV1 }>> {
+): Promise<Readonly<{ unplaced: ReadonlySet<number>; failure?: undefined }> | Readonly<{ failure: TriageSourceFailureV1 | 'head_advanced' }>> {
   const { baseRevision, headRevision } = input.publicationPlan;
-  const needsEvidence: TriageReviewPublicationHeadAnchorV1[] = [];
-  for (const { entry, routesToVerdictSummary } of dispatch) {
-    if (supportsGithubReviewEntryOnExactComparison(entry, input.publicationPlan, routesToVerdictSummary)) continue;
-    if (routesToVerdictSummary) return { supported: false };
-    const anchor = readTriageReviewPublicationHeadAnchorV1(entry, headRevision);
-    if (anchor === null) return { supported: false };
-    needsEvidence.push(anchor);
+  const unplaced = new Set<number>();
+  const needsEvidence: Readonly<{ index: number; anchor: TriageReviewPublicationHeadAnchorV1 }>[] = [];
+  for (const { entry, index } of dispatch) {
+    const placement = readTriageReviewPublicationPlacementV1(entry, input.publicationPlan);
+    if (placement.kind === 'none') unplaced.add(index);
+    else if (placement.kind === 'head') needsEvidence.push({ index, anchor: placement.anchor });
   }
-  if (needsEvidence.length === 0) return { supported: true };
+  if (needsEvidence.length === 0) return { unplaced };
   const repositoryId = readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope);
-  if (repositoryId === null || baseRevision === null || headRevision === null) return { supported: false };
-  const evidence = await readGithubPublicationHeadLineEvidence({
-    route: input.route,
-    repositoryId,
-    entryNumber: input.localRef.entryId,
-    baseOid: baseRevision,
-    headOid: headRevision,
-    paths: new Set(needsEvidence.map(anchor => anchor.path)),
-  }, dependencies);
-  if (!evidence.ok) return { supported: false, failure: toTriageFailure(evidence.failure) };
-  return {
-    supported: needsEvidence.every(anchor =>
-      isTriageReviewPublicationHeadAnchorCoveredV1(anchor, evidence.value.get(anchor.path) ?? [])),
-  };
+  const evidence = repositoryId === null || baseRevision === null || headRevision === null ? null
+    : await readGithubPublicationHeadLineEvidence({
+      route: input.route,
+      repositoryId,
+      entryNumber: input.localRef.entryId,
+      baseOid: baseRevision,
+      headOid: headRevision,
+      paths: new Set(needsEvidence.map(({ anchor }) => anchor.path)),
+    }, dependencies);
+  // A read GitHub did not answer says nothing about where a comment goes.
+  if (evidence !== null && !evidence.ok) return { failure: toTriageFailure(evidence.failure) };
+  if (evidence?.value === null) return { failure: 'head_advanced' };
+  for (const { index, anchor } of needsEvidence) {
+    if (!isTriageReviewPublicationHeadAnchorCoveredV1(anchor, evidence?.value?.get(anchor.path) ?? [])) unplaced.add(index);
+  }
+  return { unplaced };
 }
 
 /**
@@ -466,6 +444,7 @@ export async function publishGithubPullRequestReview(
     });
   }
   const verdictSummaryEntryIndexes = new Set(publicationRouting.verdictSummaryEntryIndexes);
+  const summaryBodies = new Map<number, string>();
 
   if (!capability.ok) {
     return Object.freeze({
@@ -508,19 +487,21 @@ export async function publishGithubPullRequestReview(
     });
   }
   // Prior-round entries already have a provider thread. Only fresh dispatch
-  // needs a line address valid on the captured head of this Review.
+  // needs a line address valid on the captured head of this Review; a comment
+  // without one goes into the summary with its file and line.
   const anchorProof = await proveGithubPublicationAnchors(input, input.publicationPlan.entries.flatMap((entry, index) =>
-    claim.instructions.entries[index] === 'dispatch'
-      ? [{ entry, routesToVerdictSummary: verdictSummaryEntryIndexes.has(index) }]
+    claim.instructions.entries[index] === 'dispatch' && !verdictSummaryEntryIndexes.has(index)
+      ? [{ entry, index }]
       : []), dependencies);
-  if (!anchorProof.supported) {
+  if (anchorProof.failure !== undefined) {
+    const { failure } = anchorProof;
     const publication = validateReviewCommentPublicationResultAgainstPlanV1(input.publicationPlan, claim, {
       publicationPlanId: claim.publicationPlanId,
       entries: claim.entries.map((entry, index) => ({
         ...entry,
         outcome: claim.priorResult?.entries[index]?.outcome
           ?? (claim.instructions.entries[index] === 'dispatch'
-            ? { kind: 'failed', code: 'unsupported_anchor' }
+            ? { kind: 'failed', code: failure === 'head_advanced' ? failure : failure.code }
             : { kind: 'uncertain' }),
       })),
       verdict: claim.verdict === null ? { kind: 'notRequested' } : {
@@ -529,29 +510,22 @@ export async function publishGithubPullRequestReview(
           ? claim.priorResult.verdict.outcome : { kind: 'skippedPriorFailure' },
       },
     });
-    const settlementFailure = await recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication);
-    const failure = anchorProof.failure ?? settlementFailure;
-    return { kind: 'rejected', reason: 'unsupported_anchor', observation: current.observation,
-      ...(failure !== undefined ? { failure } : {}) };
+    await recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication);
+    return failure === 'head_advanced' ? { kind: 'rejected', reason: failure, observation: current.observation }
+      : { kind: 'rejected', reason: 'admission_failed', observation: current.observation, failure };
+  }
+  for (const index of anchorProof.unplaced) {
+    verdictSummaryEntryIndexes.add(index);
+    summaryBodies.set(index, buildTriageReviewPublicationUnplacedBodyV1(
+      input.publicationPlan.entries[index]!, input.publicationPlan.headRevision));
   }
   const projectedComments = input.publicationPlan.entries.map((entry, index) => (
     verdictSummaryEntryIndexes.has(index) || claim.instructions.entries[index] !== 'dispatch'
       ? undefined
       : githubReviewComment(entry, orderedCorrelations[index] as string)
   ));
-  if (projectedComments.some((comment) => comment === null)) {
-    return Object.freeze({
-      kind: 'rejected' as const,
-      reason: 'unsupported_anchor' as const,
-      observation: current.observation,
-    });
-  }
-  const summaryEntries = publicationRouting.verdictSummaryEntryIndexes.map(
-    (index) => input.publicationPlan.entries[index]!,
-  );
-  const dispatchSummaryEntries = publicationRouting.verdictSummaryEntryIndexes
-    .filter((index) => claim.instructions.entries[index] === 'dispatch')
-    .map((index) => input.publicationPlan.entries[index]!);
+  const dispatchSummaryIndexes = input.publicationPlan.entries.flatMap((_entry, index) =>
+    verdictSummaryEntryIndexes.has(index) && claim.instructions.entries[index] === 'dispatch' ? [index] : []);
   const comments = projectedComments.filter(
     (comment): comment is Readonly<Record<string, unknown>> => comment !== null && comment !== undefined,
   );
@@ -572,7 +546,7 @@ export async function publishGithubPullRequestReview(
     const repositoryId = readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope);
     const [reviewRead, confirmedComments] = await Promise.all([
       canUseResponseShortcut ? { reviews: [responseReview], failure: null, incomplete: false }
-      : verdictMarker === null && summaryEntries.length === 0
+      : verdictMarker === null && verdictSummaryEntryIndexes.size === 0
       ? Object.freeze({ reviews: [], failure: null, incomplete: false })
       : readGithubPullRequestReviewPublicationRecords({
         route: input.route,
@@ -687,9 +661,10 @@ export async function publishGithubPullRequestReview(
         : GITHUB_REVIEW_EVENT_BY_VERDICT.comment,
       body: [
         input.publicationPlan.verdict.body,
-        ...dispatchSummaryEntries.map((entry) => {
+        ...dispatchSummaryIndexes.map((index) => {
+          const entry = input.publicationPlan.entries[index]!;
           const correlation = correlationByCommentId.get(entry.happierCommentId)!;
-          return `${entry.body}\n\n${formatReviewCommentPublicationMarkerV1('entry', correlation)}`;
+          return `${summaryBodies.get(index) ?? entry.body}\n\n${formatReviewCommentPublicationMarkerV1('entry', correlation)}`;
         }),
         ...(claim.instructions.verdict === 'dispatch' && verdictMarker !== null ? [verdictMarker] : []),
         // A partial retry can post new inline entries with an already settled
@@ -824,8 +799,8 @@ export async function publishGithubPullRequestComment(
   const marker = formatReviewCommentPublicationMarkerV1('entry', correlation.publicationCorrelationId);
   let projected: Readonly<Record<string, unknown>> | null = null;
   if (input.mode === 'create' && claim.instructions.entries[0] === 'dispatch') {
-    const anchorProof = await proveGithubPublicationAnchors(input, [{ entry, routesToVerdictSummary: false }], dependencies);
-    projected = anchorProof.supported
+    const anchorProof = await proveGithubPublicationAnchors(input, [{ entry, index: 0 }], dependencies);
+    projected = anchorProof.failure === undefined && !anchorProof.unplaced.has(0)
       ? githubReviewComment(entry, correlation.publicationCorrelationId) ?? null
       : null;
     if (projected === null) {

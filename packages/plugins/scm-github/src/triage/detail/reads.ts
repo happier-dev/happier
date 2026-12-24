@@ -337,7 +337,7 @@ export async function verifyGithubPullRequestComparisonMembership(
   return succeeded(base.value === input.pinned.baseOid && head.value === input.pinned.headOid);
 }
 
-/** One SHA-bound comparison read, followed by a check that this is still the target PR. */
+/** One SHA-bound comparison read, followed by a check that this is still the target PR; null once the pull request moved on. */
 export async function readGithubPublicationHeadLineEvidence(
   input: Readonly<{
     route: GithubRepositoryRouteV1;
@@ -348,7 +348,7 @@ export async function readGithubPublicationHeadLineEvidence(
     paths: ReadonlySet<string>;
   }>,
   dependencies: GithubDetailReadDependenciesV1,
-): Promise<GithubDetailReadResultV1<ReadonlyMap<string, readonly TriageReviewPublicationHeadLineSpanV1[]>>> {
+): Promise<GithubDetailReadResultV1<ReadonlyMap<string, readonly TriageReviewPublicationHeadLineSpanV1[]> | null>> {
   const comparison = await readGithubPullRequestComparison(input, dependencies);
   if (!comparison.ok) return comparison;
   const byPath = projectGithubChangedFileHeadLineSpans(comparison.value.files, input.paths);
@@ -360,7 +360,7 @@ export async function readGithubPublicationHeadLineEvidence(
   if (!current.ok) return current;
   return succeeded(current.value.baseOid === input.baseOid && current.value.headOid === input.headOid
     ? byPath
-    : new Map());
+    : null);
 }
 
 /* -------------------------------------------------------------------- reviews */

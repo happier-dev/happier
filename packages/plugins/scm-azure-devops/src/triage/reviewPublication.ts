@@ -1,6 +1,7 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import {
+  buildTriageReviewPublicationUnplacedBodyV1,
   isTriageReviewPublicationHeadAnchorCoveredV1,
   projectTriageSourceInvocationFailureV1,
   readTriageReviewPublicationHeadAnchorV1,
@@ -178,18 +179,6 @@ function snapshotMatchesPlan(entry: ReviewCommentPublicationEntryV1, plan: Revie
     && diff.baseSha === plan.baseRevision
     && diff.headSha === plan.headRevision
     && (diff.startSha === undefined || diff.startSha === plan.baseRevision)
-    && (entry.snapshot.commitSha === undefined || entry.snapshot.commitSha === plan.headRevision);
-}
-
-function summarySnapshotMatchesPlan(
-  entry: ReviewCommentPublicationEntryV1,
-  plan: ReviewCommentPublicationPlanV1,
-): boolean {
-  if (entry.snapshot.kind !== 'text') return true;
-  const diff = entry.snapshot.diffContext;
-  return (diff === undefined
-    || (diff.baseSha === plan.baseRevision && diff.headSha === plan.headRevision))
-    && (diff?.startSha === undefined || diff.startSha === plan.baseRevision)
     && (entry.snapshot.commitSha === undefined || entry.snapshot.commitSha === plan.headRevision);
 }
 
@@ -531,10 +520,7 @@ async function executePublication(input: Readonly<{
   if (routing?.kind === 'rejected') {
     return Object.freeze({ kind: 'rejected', reason: 'unsupported-anchor', observation: current.observation });
   }
-  const summaryEntryIndexes = routing?.kind === 'ready'
-    ? routing.verdictSummaryEntryIndexes
-    : [];
-  const summaryEntryIndexSet = new Set(summaryEntryIndexes);
+  const summaryEntryIndexSet = new Set(routing?.kind === 'ready' ? routing.verdictSummaryEntryIndexes : []);
 
   let contexts: readonly (PublicationContext | null)[] = [];
   let projectionFailure: AzureDevOpsFailure | undefined;
@@ -578,7 +564,7 @@ async function executePublication(input: Readonly<{
       }
       if (summaryEntryIndexSet.has(index)
         || (input.mode.kind !== 'submit' && reviewCommentPublicationEntryIsDiffLessV1(entry))) {
-        return summarySnapshotMatchesPlan(entry, input.plan) ? Object.freeze({}) : null;
+        return Object.freeze({});
       }
       return null;
     });
@@ -622,6 +608,21 @@ async function executePublication(input: Readonly<{
     if (isPluginError(error)) throw error;
     return Object.freeze({ kind: 'rejected', reason: 'dispatch-claim-failed', observation: preclaim.observation });
   }
+
+  // A comment without a line on this comparison is still published, naming its file and line: in the summary when one
+  // is posted, else as a comment on the pull request. A read Azure did not answer says nothing about where it goes.
+  const readFailureFor = (index: number) => projectionFailure ?? (headCandidates.has(index) ? headEvidenceFailure : undefined);
+  const unplacedBodies = new Map<number, string>();
+  if (input.mode.kind === 'submit') {
+    contexts = contexts.map((context, index) => {
+      if (context !== null || readFailureFor(index) !== undefined) return context;
+      unplacedBodies.set(index, buildTriageReviewPublicationUnplacedBodyV1(input.plan.entries[index]!, input.plan.headRevision));
+      if (claim.instructions.verdict === 'dispatch') summaryEntryIndexSet.add(index);
+      return Object.freeze({});
+    });
+  }
+  const summaryEntryIndexes = [...summaryEntryIndexSet].sort((left, right) => left - right);
+  const bodyOf = (index: number) => unplacedBodies.get(index) ?? input.plan.entries[index]!.body;
 
   let cachedInventoryPromise: Promise<InventoryRead> | undefined = replyInitialInventory !== undefined
     ? Promise.resolve(replyInitialInventory)
@@ -736,7 +737,7 @@ async function executePublication(input: Readonly<{
       continue;
     }
     if (contexts[index] === null) {
-      const failure = projectionFailure ?? (headCandidates.has(index) ? headEvidenceFailure : undefined);
+      const failure = readFailureFor(index);
       entryResults[index] = Object.freeze({
         happierCommentId: entry.happierCommentId,
         publicationCorrelationId: correlation.publicationCorrelationId,
@@ -779,7 +780,7 @@ async function executePublication(input: Readonly<{
       });
       continue;
     }
-    const content = `${entry.body}\n\n${exactMarker}`;
+    const content = `${bodyOf(index)}\n\n${exactMarker}`;
     const written = input.mode.kind === 'reply'
       ? normalizeCommentWrite(await createAzurePullRequestThreadReply({
         client: input.mutation.client, address: input.mutation.address,
@@ -856,8 +857,7 @@ async function executePublication(input: Readonly<{
       const summaryParts = [
         ...summaryEntryIndexes.flatMap((index) => {
           if (claim.instructions.entries[index] !== 'dispatch') return [];
-          const entry = input.plan.entries[index]!;
-          return [entry.body, formatReviewCommentPublicationMarkerV1('entry', claim.entries[index]!.publicationCorrelationId)];
+          return [bodyOf(index), formatReviewCommentPublicationMarkerV1('entry', claim.entries[index]!.publicationCorrelationId)];
         }),
         input.plan.verdict.body,
         exactMarker,

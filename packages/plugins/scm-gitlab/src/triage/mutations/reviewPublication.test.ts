@@ -750,7 +750,7 @@ describe('gitlab/merge-request/submit-review', () => {
     }]);
   });
 
-  it('rejects a moved base before claiming and settles an unsupported fresh anchor without writing', async () => {
+  it('rejects a moved base before claiming', async () => {
     const transport = createTransport((request) => request.method === 'GET' && request.url === ITEM_URL
       ? { status: 200, body: mergeRequestBody({ diff_refs: { base_sha: 'd'.repeat(40), head_sha: OBSERVED_HEAD, start_sha: OBSERVED_START } }) }
       : undefined);
@@ -759,28 +759,37 @@ describe('gitlab/merge-request/submit-review', () => {
     expect(moved).toMatchObject({ kind: 'rejected', reason: 'base_advanced' });
     expect(transport.claimCount()).toBe(0);
     expect(transport.requests).toHaveLength(1);
+  });
 
-    const unsupportedTransport = createTransport((request) => {
+  it.each([
+    ['in the summary', { kind: 'comment', body: 'Ready.' }],
+    ['as a comment on the whole merge request without a verdict', null],
+  ] as const)('publishes a comment GitLab cannot place %s, naming its line', async (_label, verdict) => {
+    let note = '';
+    const transport = createTransport((request) => {
       if (request.method === 'GET' && request.url === ITEM_URL) return { status: 200, body: mergeRequestBody() };
       if (request.method === 'GET' && request.url === DRAFTS_LIST_URL) return { status: 200, body: [] };
+      if (request.method === 'GET' && (request.url === DISCUSSIONS_LIST_URL || request.url === NOTES_LIST_URL)) {
+        return { status: 200, body: request.url === NOTES_LIST_URL ? [{ id: 91, body: note }] : [discussion(91, note, true)] };
+      }
+      if (request.method === 'POST' && request.url === DRAFTS_URL) {
+        note = String(bodyOf(request).note);
+        return { status: 201, body: { id: 81 } };
+      }
+      if (request.method === 'PUT') return { status: 204, bodyText: '' };
       return undefined;
     });
-    const unsupported = await publishGitlabMergeRequestReview(actionInput({
-      publicationPlan: plan({
-        entries: [{ ...plan().entries[0], anchor: { kind: 'hunk', filePath: 'src/index.ts', hunkId: 'h1' } }],
-      }),
-    }), unsupportedTransport.context);
-    expect(unsupported).toMatchObject({ kind: 'rejected', reason: 'unsupported_anchor' });
-    expect(unsupportedTransport.settlements).toContainEqual({
-      dispatchToken: 'dispatch-token-1',
-      result: {
-        publicationPlanId: PLAN_ID,
-        entries: [{ happierCommentId: 'comment-1', publicationCorrelationId: ENTRY_CORRELATION,
-          outcome: { kind: 'failed', code: 'unsupported_anchor' } }],
-        verdict: { publicationCorrelationId: VERDICT_CORRELATION, outcome: { kind: 'skippedPriorFailure' } },
-      },
-    });
-    expect(unsupportedTransport.requests.filter((request) => request.method !== 'GET')).toHaveLength(0);
+    const original = plan().entries[0]!;
+    const result = await publishGitlabMergeRequestReview(actionInput({ publicationPlan: plan({ verdict, entries: [{
+      ...original, anchor: { ...original.anchor, side: 'before' },
+      snapshot: { ...original.snapshot, diffContext: { ...original.snapshot.diffContext, side: 'before', startSha: 'd'.repeat(40) } },
+    }] }) }), transport.context);
+    expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published', externalRef: '91' } }] } });
+    expect(note).toContain('`src/index.ts:12` (before the change)');
+    expect(note).toContain('Please explain this constant.');
+    const drafts = transport.requests.filter((request) => request.method === 'POST' && request.url === DRAFTS_URL);
+    expect(drafts).toHaveLength(1);
+    expect(bodyOf(drafts[0])).not.toHaveProperty('position');
   });
 
   it('stops at the first failed draft creation and reports the exact skipped suffix without a verdict write', async () => {
