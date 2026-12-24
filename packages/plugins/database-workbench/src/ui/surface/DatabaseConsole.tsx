@@ -443,6 +443,11 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
   );
   const errorMessage = readModeRefusal
     ? translate('plugins.database.console.readModeRefusal', 'Read mode only runs statements that leave the database unchanged.')
+    // The answer was lost: a read changed nothing, a write may have. The cause itself stays in the details.
+    : error?.outcomeUnknown ? sql.mode === 'read'
+      ? translate('plugins.database.console.answerLost', 'The connection dropped before the answer came back. Run it again.')
+      : translate('plugins.database.failure.database_outcome_unknown',
+        'Workbench could not confirm the result, so check what changed in the database before trying again.')
     : error?.message;
   const { savedQuery } = props;
   // A phone's header folds its actions into "…": History and the saved query's actions are its rows and open what they
@@ -644,7 +649,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
               ? translate('plugins.database.console.errorAtLine', 'Line {line}: {message}', {
                 line: String(editorPosition(sql.error.positionedIn, sql.error.range.start).line), message: errorMessage ?? sql.error.message })
               : errorMessage ?? sql.error.message}
-            details={[sql.error.code, nativeErrorCode === sql.error.code ? undefined : nativeErrorCode,
+            details={[sql.error.outcomeUnknown ? sql.error.message : undefined, sql.error.code, nativeErrorCode === sql.error.code ? undefined : nativeErrorCode,
               sql.error.phase, sql.error.requestId].filter(Boolean).join(' · ') || undefined}
             description={[sql.error.hint, sql.error.outcomeUnknown || (sql.mode === 'write' && engineIsMysql) ? null
               : translate('plugins.database.console.nothingChanged', 'Nothing was changed.')].filter(Boolean).join('\n') || undefined}

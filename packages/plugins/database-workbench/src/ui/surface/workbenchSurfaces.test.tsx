@@ -3012,7 +3012,7 @@ describe('Database workbench surfaces', () => {
       expect(openResource).toHaveBeenCalledExactlyOnceWith({ resource: { kind: 'saved_secret', ref: teamLogin }, signal: expect.any(AbortSignal) });
       // The owner's own login is the other choice, once the read-only share has ended.
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
-      await fixture.press(await fixture.getByRole('radio', { name: 'My own login, The Team can do everything your login can, and keeps it after you stop sharing.' }));
+      await fixture.press(await fixture.getByRole('radio', { name: 'My own login, The Team can only look here, but holds your login and keeps it after you stop sharing.' }));
       await settle();
       await act(async () => control.press('Share with Team'));
       await settle();
@@ -4738,6 +4738,11 @@ describe('Database workbench surfaces', () => {
       await act(async () => control.press('Run'));
       expect(write.mock.calls[1]?.[0].input).toEqual(write.mock.calls[0]?.[0].input);
       expect(await fixture.getByText('Done')).toBeTruthy();
+      // The answer to a write can be lost after the database took it: the person checks before repeating it.
+      write.mockResolvedValueOnce({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
+      await act(async () => control.press('Run'));
+      expect(await fixture.getByText('Workbench could not confirm the result, so check what changed in the database before trying again.')).toBeTruthy();
+      expect(await fixture.queryByText('Nothing was changed.')).toBeUndefined();
     } finally { await fixture.dispose(); }
   });
 
@@ -5316,7 +5321,10 @@ describe('Database workbench surfaces', () => {
 
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-unknown-console' }); });
       await settle();
-      expect(await fixture.queryByText('Connection reset during COMMIT')).toBeTruthy();
+      // A lost answer to a read is run again.
+      expect(await fixture.queryByText('The connection dropped before the answer came back. Run it again.')).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+      expect(document.body.textContent).toContain('Connection reset during COMMIT');
       expect(await fixture.queryByText('Nothing was changed.')).toBeFalsy();
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-stopped-waiting' }); });
       await settle();
