@@ -102,6 +102,88 @@ describe('OpenCode public model and delivery configuration', () => {
   });
 });
 
+describe('OpenCode instructions of Happier', () => {
+  const ENTRY = '/api/experimental/session/native-1/instructions/entries/happier';
+  const open = async (params: Readonly<{
+    dialect: OpenCodeServerDialect;
+    startupInstructions: string | null;
+    kind: 'create' | 'resume';
+    entryStatus?: number;
+  }>) => {
+    const requests: ManagedServiceRequest[] = [];
+    const client = createClient({ directory: '/repo', dialect: params.dialect, request: async request => {
+      const path = new URL(request.pathAndQuery, 'http://native.invalid').pathname;
+      if (request.method !== 'GET') requests.push(request);
+      if (path.endsWith('/event')) return {
+        ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' },
+        body: new ReadableStream<Uint8Array>({ start(controller) {
+          controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'server.connected',
+            ...(params.dialect === 'v2' ? { data: {} } : { properties: {} }) })}\n\n`));
+          request.signal?.addEventListener('abort', () => controller.close(), { once: true });
+        } }),
+      };
+      if (path === ENTRY) return params.entryStatus
+        ? { ...createJsonResponse({}), ok: false, status: params.entryStatus } : createNoContentResponse();
+      if (path.endsWith('/session') && request.method === 'POST') {
+        return createJsonResponse(params.dialect === 'v2' ? { data: { id: 'native-1' } } : { id: 'native-1' });
+      }
+      if (path.endsWith('/prompt') || (path.endsWith('/message') && request.method === 'POST')) {
+        return createJsonResponse(params.dialect === 'v2' ? { data: { id: 'native-input' } } : { id: 'native-input' });
+      }
+      if (path === '/provider') return createJsonResponse({ all: [], connected: [], default: {} });
+      if (path === '/api/plugin') return createJsonResponse({ data: [{ id: 'models-dev' }] });
+      if (path.endsWith('/config')) return createJsonResponse({});
+      return createJsonResponse(params.dialect === 'v2' ? { data: [] } : []);
+    } });
+    const operations = createOpenCodeServerRuntime({ ctx: createContextFixture({ managedServerBaseUrl: 'http://native.invalid' }),
+      directory: '/repo', happierSessionId: 'instructed-session', client, dialect: params.dialect,
+      startupInstructions: params.startupInstructions,
+      mcpRegistration: Promise.resolve({ requiredHappier: { status: 'ready' }, registeredServers: [] }),
+      mcpProjection: { registrations: [], requiredHappierServerName: null, requiredHappierConfigurationPresent: false } });
+    const opened = operations.openSession(params.kind === 'create'
+      ? { kind: 'create' } : { kind: 'resume', providerSessionId: 'native-1' });
+    return { requests, operations, opened,
+      entries: () => requests.filter(request => request.pathAndQuery === ENTRY)
+        .map(request => [request.method, request.method === 'PUT' ? readJsonRequestBody(request) : undefined]) };
+  };
+
+  it.each([
+    { dialect: 'v1', kind: 'create' }, { dialect: 'v1', kind: 'resume' },
+    { dialect: 'v2', kind: 'create' }, { dialect: 'v2', kind: 'resume' },
+  ] as const)('reach the model beside the words of the person ($dialect, $kind)', async ({ dialect, kind }) => {
+    const { requests, operations, opened, entries } = await open({ dialect, kind, startupInstructions: 'Happier plan' });
+    await opened;
+    const runtime = createOpenCodeSessionRuntime({ operations,
+      request: { kind: 'create', sessionId: 'instructed-session', cwd: '/repo' },
+      disposeOperations: async () => { await operations.resetOrDisposeRuntime(); } });
+    try {
+      expect(await runtime.send({ inputIds: ['input-1'], input: { text: 'Words of the person' },
+        delivery: { kind: 'newTurn', turnId: 'turn-1' } })).toMatchObject({ status: 'admitted' });
+      const prompt = readJsonRequestBody(requests.find(request => /\/(prompt|message)(\?|$)/u.test(request.pathAndQuery)));
+      if (dialect === 'v1') {
+        expect(prompt).toMatchObject({ system: 'Happier plan', parts: [{ type: 'text', text: 'Words of the person' }] });
+        expect(entries()).toEqual([]);
+      } else {
+        expect(prompt).toEqual({ text: 'Words of the person' });
+        expect(entries()).toEqual([['PUT', { value: 'Happier plan' }]]);
+      }
+    } finally { await runtime.dispose(); }
+  });
+
+  it('are taken out of a V2 conversation that goes on without them', async () => {
+    const { operations, opened, entries } = await open({ dialect: 'v2', kind: 'resume', startupInstructions: null });
+    await opened;
+    expect(entries()).toEqual([['DELETE', undefined]]);
+    await operations.resetOrDisposeRuntime();
+  });
+
+  it.each([404, 413])('stay with the host when this V2 server cannot keep them (%i)', async (entryStatus) => {
+    const { operations, opened } = await open({ dialect: 'v2', kind: 'create', startupInstructions: 'Happier plan', entryStatus });
+    await expect(opened).rejects.toMatchObject({ code: 'agent_session_startup_instructions_unsupported' });
+    await operations.resetOrDisposeRuntime();
+  });
+});
+
 describe('OpenCode semantic event custody while catalog projection awaits', () => {
   it('drains admitted semantic work before reporting a transport read failure', async () => {
     const owner = new AbortController();

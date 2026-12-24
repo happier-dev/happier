@@ -273,6 +273,8 @@ describe('managed External Sessions dialect', () => {
 
   it.each([
     { leadingRecordType: 'model-switched', skipped: undefined },
+    // OpenCode's own note to the model, for example that its instructions changed.
+    { leadingRecordType: 'system', skipped: undefined },
     { leadingRecordType: 'unknown-record', skipped: [{ code: 'unsupported_record_skipped', severity: 'required', count: 1, positions: [0] }] },
   ])('pages a completed V2 transcript with a $leadingRecordType record', async ({ leadingRecordType, skipped }) => {
     const { exec } = createExec(V2_EXECUTABLE);

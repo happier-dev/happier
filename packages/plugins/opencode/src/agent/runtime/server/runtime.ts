@@ -23,6 +23,7 @@ export function createOpenCodeServerRuntime(params: Readonly<{
   dialect?: OpenCodeServerDialect;
   providerModelId?: string;
   pinNativeAgent?: boolean;
+  startupInstructions?: string | null;
   readManagedServiceSnapshot?: () => ManagedServiceSnapshot | null | undefined;
   mcpRegistration: Promise<OpenCodeMcpRegistrationResult>;
   mcpProjection: OpenCodeSessionMcpProjection;

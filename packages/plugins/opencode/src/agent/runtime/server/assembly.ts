@@ -361,6 +361,8 @@ export async function createOpenCodeServerRuntimeAssembly(
       dialect: dialectDetection.dialect,
       toolPolicy: configuration,
       pinNativeAgent: noTools,
+      ...(params.executionRunId !== undefined ? {}
+        : { startupInstructions: params.request.kind === 'fork' ? null : params.request.startupInstructions?.instructions ?? null }),
       ...(typeof providerConfigPart?.model === 'string' ? { providerModelId: providerConfigPart.model } : {}),
       readManagedServiceSnapshot: () => server.managedService.snapshot(),
       mcpRegistration,
