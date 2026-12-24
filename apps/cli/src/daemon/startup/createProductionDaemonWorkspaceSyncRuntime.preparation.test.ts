@@ -30,6 +30,7 @@ import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcEr
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { AxiosError } from 'axios';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { doesWorkspaceSyncSourceWriterTargetRootMatchRouting } from '@/api/machine/machineRpcAuthorization';
 import { composeBindChildSourcePhaseTestRuntime } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
 
 const socketIo = vi.hoisted(() => vi.fn());
@@ -199,7 +200,12 @@ describe('signed Project clean preparation', () => {
     const result = await receiver(request, context);
     if (scenario === 'native failure') {
       expect(accountMutations).toBeGreaterThan(0);
-      expect(result).toMatchObject({ kind: 'outcomeUnknown' });
+      // The failed creation is withdrawn completely, so its refusal is certain.
+      expect(result).toMatchObject({ kind: 'refused', code: 'engine_unavailable' });
+      await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(rows.flatMap(row => row.key.kind === 'workspace-ref' && row.content ? [row.key.id] : [])).toEqual([fixture.sourceRef.id]);
+      expect(rows.find(row => row.key.kind === 'relationship-graph')?.content).toMatchObject({ v: { value: { relationships: [] } } });
+      expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId: envelope.requestId })).toBeNull();
       expect(settlement.mock.calls).toContainEqual(['[Project Open] Source Sync settlement failed',
         expect.objectContaining({ effectsIssued: true })]);
     } else if (accountId === 'owner') {
@@ -483,7 +489,7 @@ describe('signed Project clean preparation', () => {
   // source is the person's own Session Workspace, read from their rows only; the copy is prepared at the TARGET under
   // the same root and leaves no lasting link.
   it.each(['own TARGET', 'another handoff root', 'custody retired before finalize',
-    'Session runtime retired after the handoff', 'person copy_once', "another Account's Workspace, copy_once",
+    'Session runtime retired after the handoff', 'person copy_once', 'person copy_once, access ended before its cleanup', "another Account's Workspace, copy_once",
     'copy_once under a root this SOURCE never admitted'] as const)(
     'keeps what a person hands off with in their own rows, signed with the handoff root (%s)', async scenario => {
     const copyOnce = scenario.includes('copy_once');
@@ -504,6 +510,8 @@ describe('signed Project clean preparation', () => {
     // Every Machine RPC the SOURCE sends during the handoff, by method (the unsigned path to the TARGET).
     const machineRpcs: string[] = [];
     let handingOff = false;
+    // Whether Home still admits the person to both computers. Home's own decision is tested on the Server.
+    let personAdmitted = true;
     const operationId = 'person-handoff-link';
     const targetInstallation = { machineId: 'target-parent', installationId: 'target-parent-installation',
       installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url') };
@@ -554,9 +562,11 @@ describe('signed Project clean preparation', () => {
         const handoff = root.binding.handoffAdmission!;
         const claimed = source?.sourceContext?.machineAdmission;
         if (phase === 'release') {
-          // Rootless cleanup: only the installed SOURCE writer, under its own custody.
-          if (presented || writer?.target.phase !== 'release' || !descriptor.physicalEndpoint
-            || context.machineAdmission?.actorAccountId !== 'owner' || context.machineAdmission.custodianAccountId !== 'owner') {
+          // Cleanup carries the person's handoff root; the installed computers match it to this handoff with this same rule.
+          if (!personAdmitted || !presented || presented.token !== root.token || !source?.sourceContext
+            || !doesWorkspaceSyncSourceWriterTargetRootMatchRouting(presented, {
+              v: 1, sourceWriter: { machineId: current.sourceRef.machineId, installationId: 'parent-installation' },
+              source: { ...source, sourceContext: source.sourceContext }, target: descriptor.routing })) {
             signed.push({ phase, refused: true });
             throw homeRefusal();
           }
@@ -579,15 +589,13 @@ describe('signed Project clean preparation', () => {
         const targetAdmission = { actorAccountId: person, custodianAccountId: 'target-owner',
           machineId: targetInstallation.machineId, installationId: targetInstallation.installationId,
           role: 'manage' as const, encryptionMode: 'plain' as const };
-        const incoming: RpcHandlerContext = phase === 'release'
-          ? { signal: new AbortController().signal, callerAuthority: 'present_user', machineAdmission: context.machineAdmission,
-              workspaceSyncSourceWriterTargetRouting: writer, verifyMachineAdmissionCurrent: async () => true }
-          : { signal: new AbortController().signal, callerAuthority: source!.sourceContext!.callerAuthority,
-              machineAdmission: targetAdmission, callerInputAuthorization: presented,
-              // The installed TARGET receives the writer → target routing; its own ingress projects the target phase.
-              workspaceSyncSourceWriterTargetRouting: { v: 1, sourceWriter: { machineId: current.sourceRef.machineId,
-                installationId: 'parent-installation' }, source: source!, target: descriptor.routing },
-              verifyMachineAdmissionCurrent: async () => true };
+        const incoming: RpcHandlerContext = { signal: new AbortController().signal,
+          callerAuthority: source!.sourceContext!.callerAuthority,
+          machineAdmission: targetAdmission, callerInputAuthorization: presented,
+          // The installed TARGET receives the writer → target routing; its own ingress projects the target phase.
+          workspaceSyncSourceWriterTargetRouting: { v: 1, sourceWriter: { machineId: current.sourceRef.machineId,
+            installationId: 'parent-installation' }, source: source!, target: descriptor.routing },
+          verifyMachineAdmissionCurrent: async () => true };
         await runWithServerHttpBaseUrl('https://bind-child-home.invalid', () => readProjectAccountRows({
           credentials: personCredentials, serverId: current!.serverId, publication: 'installed' }));
         await current.settleProjects(targetInstallation.machineId);
@@ -622,7 +630,7 @@ describe('signed Project clean preparation', () => {
     root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-person-handoff-root', binding: {
       accountId: person, authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: fixture.serverId,
       accountEncryptionMode: 'plain', actionId: 'session.handoff', machineId: fixture.sourceRef.machineId,
-      installationId: 'parent-installation', custodianAccountId: 'owner',
+      installationId: 'parent-installation', custodianAccountId: 'owner', admittedMachineRole: admission.role,
       requestId: scenario === 'another handoff root' ? 'another-handoff' : operationId,
       requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: fixture.sourceRef.machineId },
       handoffAdmission: { sessionId: 'person-session', sourceMachineId: fixture.sourceRef.machineId,
@@ -656,7 +664,6 @@ describe('signed Project clean preparation', () => {
         // A root this installation's ingress never admitted carries no custody of the person here.
         localActionContext: { externalActionExecutionAuthorization: scenario === 'copy_once under a root this SOURCE never admitted'
           ? ExternalActionExecutionAuthorizationV1Schema.parse(admittedRoot) : dispatch.authorization } } : {}) };
-    const releasePrivateExecution = vi.spyOn(fixture.parent.handoffAdapter, 'releasePrivateExecution');
     handingOff = true;
     const settled = await runWithServerHttpBaseUrl('https://bind-child-home.invalid',
       () => fixture.parent.handoffAdapter.prepare(input, undefined, context)).then(value => ({ value }), (error: unknown) => ({ error }));
@@ -684,7 +691,6 @@ describe('signed Project clean preparation', () => {
           failureCause: { phase: 'workspace_sync.copy_source.resolve', errorCode: 'peer_unavailable' } });
         expect(signed, evidence).toEqual([]);
         expect(targetResults, evidence).toEqual([]);
-        expect(releasePrivateExecution, evidence).toHaveBeenCalledWith(operationId);
         expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId }) ?? null, evidence).toBeNull();
         return;
       }
@@ -700,6 +706,16 @@ describe('signed Project clean preparation', () => {
       // and the TARGET's prepared copy.
       expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId })?.relationshipId, evidence).toBeUndefined();
       if (!('value' in settled)) throw new Error('The person copy must be prepared');
+      if (scenario === 'person copy_once, access ended before its cleanup') {
+        personAdmitted = false;
+        await expect(runWithServerHttpBaseUrl('https://bind-child-home.invalid', () => fixture.parent.handoffAdapter.abort({
+          operationId, prepared: settled.value }))).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+        // Home's refusal is final: the SOURCE does not reach the TARGET another way.
+        expect(signed, evidence).toEqual([{ phase: 'prepare' }, { phase: 'release', refused: true }]);
+        expect(targetResults).toHaveLength(1);
+        expect(machineRpcs.filter(method => method.startsWith(`${fixture.targetRef.machineId}:`))).toEqual([]);
+        return;
+      }
       await runWithServerHttpBaseUrl('https://bind-child-home.invalid', () => fixture.parent.handoffAdapter.abort({
         operationId, prepared: settled.value }));
       expect(signed, evidence).toEqual([{ phase: 'prepare' }, { phase: 'release' }]);
@@ -776,7 +792,10 @@ describe('signed Project clean preparation', () => {
     expect(finalized).toMatchObject({ code: 'project_requester_authority_unavailable',
       failureCause: { phase: 'project_rows.requester_custody' } });
     // No further TARGET effect after the refusal; only the prepared bootstrap's cleanup release.
-    expect(signed.filter(entry => entry.phase !== 'release'), evidence).toEqual([{ phase: 'prepare' }]);
+    expect(signed[0]).toEqual({ phase: 'prepare' });
+    expect(new Set(signed.slice(1).map(entry => JSON.stringify(entry)))).toEqual(new Set([JSON.stringify({ phase: 'release' })]));
+    // The copied files stay on the person's own TARGET; its reservation ends.
+    expect(targetResults.at(-1), evidence).toMatchObject({ phase: 'release', result: { ok: true, released: true } });
   });
 
   it.each(['requester', 'owner'] as const)('keeps persistent Script preparation in its requester Account (%s)', async requesterAccountId => {
