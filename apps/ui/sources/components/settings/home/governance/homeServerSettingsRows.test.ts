@@ -66,7 +66,7 @@ describe('selectHomeServerSettings', () => {
                 entry('AUTH_SIGNUP_PROVIDERS', { type: 'list', section: 'policies', group: 'signup' }),
                 entry('HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__PROVISION_ENABLED', { type: 'boolean', section: 'policies', family: 'auth.emailPassword' }),
                 entry('AUTH_ANONYMOUS_SIGNUP_ENABLED', { type: 'boolean', section: 'policies', group: 'signup' }),
-                // Automatic sign-in is edited with certificate sign-in, on Sign-in providers.
+                // Automatic sign-in can open any method; the certificate setup only offers itself.
                 entry('HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED', { type: 'boolean', section: 'policies' }),
                 entry('HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID', { type: 'string', section: 'policies' }),
                 entry('HAPPIER_PUBLIC_SERVER_URL', { type: 'url', section: 'reach', group: 'addresses' }),
@@ -89,7 +89,11 @@ describe('selectHomeServerSettings', () => {
             ui: ['HAPPIER_SERVER_UI_DIR'],
             rateLimits: ['HAPPIER_SESSION_MESSAGES_RATE_LIMIT_MAX'],
             signup: ['AUTH_SIGNUP_PROVIDERS'],
-            other: ['HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__PROVISION_ENABLED'],
+            other: [
+                'HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__PROVISION_ENABLED',
+                'HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED',
+                'HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID',
+            ],
             addresses: ['HAPPIER_WEBAPP_OAUTH_RETURN_URL_BASE'],
         });
         expect(layout.readOnly.map((row) => row.key)).toEqual(['HAPPIER_CANONICAL_SERVER_URL']);

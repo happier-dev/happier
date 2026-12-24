@@ -36,7 +36,10 @@ export const HOME_CERTIFICATE_SETTING_KEYS = Object.freeze({
     forwardedFingerprintHeader: 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FINGERPRINT_HEADER',
     forwardedIssuerHeader: 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_ISSUER_HEADER',
 });
-/** The Home's one automatic sign-in and the method it opens, edited in the certificate setup's "When people open Happier". */
+/**
+ * The Home's one automatic sign-in and the method it opens. Any method can be that one, so Server settings edits both;
+ * the certificate setup's "When people open Happier" only offers the certificate.
+ */
 export const HOME_AUTOMATIC_SIGN_IN_KEYS = Object.freeze({
     enabled: 'HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED',
     providerId: 'HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID',
@@ -65,9 +68,7 @@ export const HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT = Object.freeze({
 
 export const HOME_TRUSTED_PROXIES_KEY = 'HAPPIER_SERVER_TRUST_PROXY';
 
-const certificateKeys: ReadonlySet<string> = new Set([
-    ...Object.values(HOME_CERTIFICATE_SETTING_KEYS), ...Object.values(HOME_AUTOMATIC_SIGN_IN_KEYS),
-]);
+const certificateKeys: ReadonlySet<string> = new Set(Object.values(HOME_CERTIFICATE_SETTING_KEYS));
 
 /** Whether the certificate setup on Sign-in providers is the one place that edits `key`. */
 export function isHomeCertificateSetupSetting(key: string): boolean {
