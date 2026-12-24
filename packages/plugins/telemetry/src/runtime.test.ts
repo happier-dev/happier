@@ -13,8 +13,10 @@ import { CapturedDatabaseFindingV1Schema } from '@happier-dev/database-protocol'
 import { otlpSchema } from './otlp/schema.js';
 import { createCaptureRuntime } from './runtime.js';
 import { createCaptureReader } from './read.js';
+import { countCapturedQueryExecutions } from './analysis/requests.js';
 import { captureMigrations } from './store/capture.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
+import instrumentedNodeApp from './testing/instrumentedNodeApp.traces.json' with { type: 'json' };
 import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects } from './telemetry/databaseFindings.js';
 
 import { setTimeout as delay } from 'node:timers/promises';
@@ -59,6 +61,28 @@ async function post(endpoint: string, signal: 'traces' | 'logs' | 'metrics', bod
 }
 
 describe('capture runtime through real HTTP and SQLite', () => {
+    it('shows the requests, queries and N+1 of an unprepared app that only uses the OpenTelemetry http and pg instrumentations', async () => {
+        const f = await fixture();
+        const receiver = await f.runtime.acquireReceiver({ port: 0, context: { partition } });
+        try {
+            // One recorded export, as sent: `GET /orders` runs one query, `GET /customers` runs one for its list and one per row.
+            expect((await post(receiver.endpoint, 'traces', instrumentedNodeApp)).status).toBe(200);
+            await f.runtime.ingest.settled();
+            const reader = createCaptureReader(f.runtime.store);
+            const endpoints = await reader.endpoints({ worktree: partition, limit: 10, pageSize: 100 });
+            expect(endpoints.map(({ method, route }) => `${method} ${route}`).sort()).toEqual(['GET /customers', 'GET /orders']);
+            const requests = (await f.runtime.store.list({ worktree: partition, limit: 100 })).filter(row => row.endpointRoute);
+            const queries = Object.fromEntries(await Promise.all(requests.map(async ({ endpointRoute, traceId: requestTrace }) => {
+                const request = await reader.trace({ worktree: partition, traceId: requestTrace!, pageSize: 100 });
+                return [endpointRoute, { count: countCapturedQueryExecutions(request.summaries), repeated: request.repeatedQueries.map(({ kind, repetitionCount, shape: repeatedShape }) => ({ kind, repetitionCount, repeatedShape })) }];
+            })));
+            expect(queries).toEqual({
+                '/orders': { count: 1, repeated: [] },
+                '/customers': { count: 13, repeated: [{ kind: 'suspected_n_plus_one', repetitionCount: 12,
+                    repeatedShape: expect.stringContaining('from insights_probe_customers where order_id =') }] },
+            });
+        } finally { await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
+    });
     it('decodes an admitted gzip export while the Capture writer is busy', async () => {
         const normalizeStatement = vi.fn(createPostgresqlObservationNormalizer());
         const f = await fixture(normalizeStatement);
