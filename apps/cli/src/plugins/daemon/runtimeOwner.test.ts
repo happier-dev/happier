@@ -125,6 +125,7 @@ vi.mock('@/plugins/projection/registry/builtIn/snapshot', async () => {
   return {
     // Recovery-mode contribution projection is separately owned; this test only
     // verifies that the daemon runtime owner supplies its built-in snapshot.
+    readCurrentBundledPluginEnablement: vi.fn(async () => ({})),
     getResolvedContributionRegistry: vi.fn(() => actual.createResolvedContributionRegistry({})),
   };
 });

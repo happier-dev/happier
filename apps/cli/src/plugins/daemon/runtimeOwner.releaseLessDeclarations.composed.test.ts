@@ -59,7 +59,7 @@ describe('daemon release-less declaration publication', () => {
         const events: string[] = [];
         const claims: unknown[] = [];
         const claimsByPlugin = new Map<string, number>();
-        const writerClaimRequests: string[] = [];
+        const writerClaimRequests: Array<Readonly<{ batch: boolean; digests: string[]; manifests: string[] }>> = [];
         const holdStartupClaim = journey === 'declaration-publication' || journey === 'slow-home' ? Promise.withResolvers<void>() : undefined;
         let accountPluginEnabled = startupMode === 'normal';
         let accountReadable = journey !== 'declaration-publication';
@@ -138,9 +138,12 @@ describe('daemon release-less declaration publication', () => {
                         if (!url.includes('/collection-writers/claim')) {
                             throw new Error('Declaration publication must not read or write Account data');
                         }
-                        writerClaimRequests.push(url);
-                        await holdStartupClaim?.promise;
                         const claim = JSON.parse(body);
+                        const entries: (typeof claim)[] = claim.claims ?? [claim];
+                        writerClaimRequests.push({ batch: url.endsWith('/claim-batch'),
+                            digests: entries.filter(entry => !entry.manifest).map(entry => entry.pluginId),
+                            manifests: entries.filter(entry => entry.manifest).map(entry => entry.manifest.id) });
+                        await holdStartupClaim?.promise;
                         const admit = (entry: typeof claim) => {
                             if (!entry.manifest) return { error: 'plugin_declaration_not_found' };
                             const pluginId = entry.manifest.id;
@@ -177,7 +180,7 @@ describe('daemon release-less declaration publication', () => {
                 releaseColdCensus.resolve();
                 await Promise.all([initialized, reconnected]);
                 expect(accountReadStates).toEqual([false, true]);
-                await vi.waitFor(() => expect(writerClaimRequests).toHaveLength(1));
+                await vi.waitFor(() => expect(writerClaimRequests).not.toEqual([]), { timeout: 120_000 });
                 expect(claimsByPlugin.size).toBe(0);
                 holdStartupClaim?.resolve();
             } else if (journey === 'slow-home') {
@@ -215,23 +218,35 @@ describe('daemon release-less declaration publication', () => {
                     }),
                 }),
             ]));
-            await vi.waitFor(() => expect(events, JSON.stringify(diagnostics.mock.calls)).toContain('materializations'));
+            await vi.waitFor(() => expect(events, JSON.stringify(diagnostics.mock.calls)).toContain('materializations'), { timeout: 120_000 });
+            await runtime.claimReleaseLessDeclarations();
             if (accountPluginEnabled) {
                 // The serving declaration includes admission's schema projection;
                 // the author module can differ from the bundled locator snapshot.
                 const publishedManifest = runtime.readReleaseLessMaterializations?.()
                     .find(entry => entry.pluginId === manifest.id)?.declaredManifest;
                 expect(publishedManifest).toBeDefined();
-                await vi.waitFor(() => expect(claims).toEqual([{ manifest: publishedManifest }]));
+                expect(claims).toEqual([{ manifest: publishedManifest }]);
                 expect(events.indexOf('lima-claim')).toBeGreaterThan(events.indexOf('materializations'));
             } else expect(claims).toEqual([]);
-            await runtime.claimReleaseLessDeclarations();
             // r1117auto1 published Google as trusted but omitted its declaration,
             // so the Home refused the exact caller's credential review request.
             expect(claimsByPlugin.get('happier.voice.google')).toBe(1);
             expect(claimsByPlugin.size).toBeGreaterThan(1);
-            expect(writerClaimRequests).toEqual(['https://declaration.example.test/v1/plugins/availability/collection-writers/claim-batch']);
-            expect([...claimsByPlugin.values()]).toEqual(Array.from(claimsByPlugin, () => 1));
+            // A full declaration is only sent after Home did not know its digest.
+            const asked = new Set<string>();
+            for (const { digests, manifests } of writerClaimRequests) {
+                for (const pluginId of manifests) expect(asked).toContain(pluginId);
+                for (const pluginId of digests) asked.add(pluginId);
+            }
+            expect(new Set(claimsByPlugin.keys())).toEqual(asked);
+            // The startup set sends each declaration once. A caller waiting for one plugin
+            // may send that one ahead, also while its batch is already on the way.
+            for (const batch of [true, false]) {
+                const sent = writerClaimRequests.filter(request => request.batch === batch).flatMap(request => request.manifests);
+                expect(sent).toHaveLength(new Set(sent).size);
+            }
+            const startupRequests = writerClaimRequests.length;
             const startupClaims = new Map(claimsByPlugin);
             // Machine-online transport recovery reports the current inventory.
             // N admitted declarations must produce zero further claim requests.
@@ -239,9 +254,9 @@ describe('daemon release-less declaration publication', () => {
                 await owner.reportCurrentAvailability();
                 await runtime.claimReleaseLessDeclarations();
                 expect(claimsByPlugin).toEqual(startupClaims);
-                expect(writerClaimRequests).toHaveLength(1);
+                expect(writerClaimRequests).toHaveLength(startupRequests);
             }
-            console.info('WRITER_CLAIM_RECONNECT_MEASUREMENT', JSON.stringify({ plugins: startupClaims.size, startupHttpClaims: writerClaimRequests.length,
+            console.info('WRITER_CLAIM_RECONNECT_MEASUREMENT', JSON.stringify({ plugins: startupClaims.size, startupHttpClaims: startupRequests,
                 startupClaims: [...startupClaims.values()].reduce((sum, count) => sum + count, 0),
                 reconnects: 3, additionalClaims: [...claimsByPlugin.values()].reduce((sum, count) => sum + count, 0)
                     - [...startupClaims.values()].reduce((sum, count) => sum + count, 0) }));

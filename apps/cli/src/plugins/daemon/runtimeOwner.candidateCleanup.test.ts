@@ -41,11 +41,14 @@ vi.mock('@/plugins/daemon/currentCatalog', () => ({
 vi.mock('@/plugins/runtime/reload/registryRuntimeLifecycle', () => ({
   createDaemonPluginRegistryRuntimeLifecycle: () => Object.freeze({}),
 }));
-vi.mock('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry', () => ({
-  resolveExecutablePluginRuntimeRegistry: vi.fn(async () => Object.freeze({
-    contributes: Object.freeze({ generationId: 'candidate-generation' }),
-  })),
-}));
+vi.mock('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry', async () => {
+  const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
+  return {
+    resolveExecutablePluginRuntimeRegistry: vi.fn(async () => Object.freeze({
+      contributes: createResolvedContributionRegistry({}),
+    })),
+  };
+});
 vi.mock('@/plugins/store/registry/currentState', () => ({
   createPluginRegistryStateStore: () => Object.freeze({
     initialize: ownerMocks.initializeStore,
