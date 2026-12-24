@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
-import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import tweetnacl from "tweetnacl";
 
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from "./accountRecipientEnvelopeReadiness";
 import {
     projectSavedSecretRecipientEnvelopeCensusRecipientsV1,
     resolveSavedSecretAudienceAccountIdsInTx,
@@ -13,9 +13,14 @@ import {
     type ResourceRecipientEnvelopeRow,
 } from "./savedSecretRecipientEnvelopeCensus";
 
-function recipient(id: string): ResourceRecipientAccountRow {
-    const signing = tweetnacl.sign.keyPair();
+/** An Account as the audience owner reads it after attaching its current signed recipient. */
+async function recipient(id: string) {
+    const recoverySecret = tweetnacl.randomBytes(32);
+    const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
     const content = tweetnacl.box.keyPair();
+    const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        accountId: id, homeId: "srv_census_home", recoverySecret, randomBytes: tweetnacl.randomBytes,
+    });
     return {
         id,
         name: id,
@@ -30,22 +35,25 @@ function recipient(id: string): ResourceRecipientAccountRow {
             accountSigningSecretKey: signing.secretKey,
             contentPublicKey: content.publicKey,
         }),
-    };
+        currentRecipient: {
+            recipientEd25519Pk: Buffer.from(signing.publicKey).toString("base64url"),
+            signedXWingRecipient: enrollment,
+            recipient: projectVerifiedOtherResourceRecipientV1(enrollment.binding),
+        },
+    } satisfies ResourceRecipientAccountRow;
 }
 
-function envelopeFor(account: ResourceRecipientAccountRow): ResourceRecipientEnvelopeRow {
-    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-    if (readiness.status !== "available") throw new Error("Expected test recipient to be ready");
+async function envelopeFor({ currentRecipient }: Awaited<ReturnType<typeof recipient>>): Promise<ResourceRecipientEnvelopeRow> {
+    const sealed = await sealAccountRecipientDataKey({
+        recipient: { kind: "other", recipient: currentRecipient.recipient },
+        purpose: "saved-secret",
+        dataKey: tweetnacl.randomBytes(32),
+        randomBytes: tweetnacl.randomBytes,
+    });
     return {
-        accountId: account.id,
-        encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'saved-secret',
-            suite: 'legacy',
-            dataKey: tweetnacl.randomBytes(32),
-            recipientPublicKey: readiness.binding.contentPublicKey,
-            randomBytes: tweetnacl.randomBytes,
-        }),
-        recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
+        accountId: currentRecipient.recipient.recipientAccountId,
+        encryptedDataKey: new Uint8Array(Buffer.from(sealed.encryptedDataKey, "base64")),
+        recipientContentPublicKeyFingerprint: sealed.recipientContentPublicKeyFingerprint,
     };
 }
 
@@ -68,11 +76,11 @@ describe("Saved Secret recipient envelope census", () => {
         })).resolves.toEqual(["team-member"]);
     });
 
-    it("projects readiness and refuses a partial or stale required Team recipient set", () => {
-        const owner = recipient("owner");
-        const member = recipient("member");
-        const ownerEnvelope = envelopeFor(owner);
-        const memberEnvelope = envelopeFor(member);
+    it("projects readiness and refuses a partial or stale required Team recipient set", async () => {
+        const owner = await recipient("owner");
+        const member = await recipient("member");
+        const ownerEnvelope = await envelopeFor(owner);
+        const memberEnvelope = await envelopeFor(member);
         const recipientsById = new Map([
             [owner.id, owner],
             [member.id, member],
@@ -107,35 +115,40 @@ describe("Saved Secret recipient envelope census", () => {
         })).toBe("fingerprint_mismatch");
     });
 
-    it("refuses a transition target envelope unless it is exactly the verified owner envelope", () => {
-        const owner = recipient("owner");
-        const other = recipient("other");
-        const ownerEnvelope = envelopeFor(owner);
-        const otherEnvelope = envelopeFor(other);
+    it("refuses a transition target envelope unless it is exactly the verified owner envelope", async () => {
+        const owner = await recipient("owner");
+        const other = await recipient("other");
+        const ownerEnvelope = await envelopeFor(owner);
+        const otherEnvelope = await envelopeFor(other);
 
         expect(readTargetOwnerRecipientEnvelopeRejectionV1({
             ownerAccountId: owner.id,
             ownerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
+            targetRecipient: owner.currentRecipient.recipient,
             envelopes: [ownerEnvelope],
         })).toBeNull();
         expect(readTargetOwnerRecipientEnvelopeRejectionV1({
             ownerAccountId: owner.id,
             ownerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
+            targetRecipient: owner.currentRecipient.recipient,
             envelopes: [ownerEnvelope, otherEnvelope],
         })).toBe("recipient_set_mismatch");
         expect(readTargetOwnerRecipientEnvelopeRejectionV1({
             ownerAccountId: owner.id,
             ownerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
+            targetRecipient: owner.currentRecipient.recipient,
             envelopes: [{ ...otherEnvelope, recipientContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint }],
         })).toBe("owner_recipient_mismatch");
         expect(readTargetOwnerRecipientEnvelopeRejectionV1({
             ownerAccountId: owner.id,
             ownerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
+            targetRecipient: owner.currentRecipient.recipient,
             envelopes: [{ ...ownerEnvelope, recipientContentPublicKeyFingerprint: "content-public-key-sha256:stale" }],
         })).toBe("fingerprint_mismatch");
         expect(readTargetOwnerRecipientEnvelopeRejectionV1({
             ownerAccountId: owner.id,
             ownerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
+            targetRecipient: owner.currentRecipient.recipient,
             envelopes: [{ ...ownerEnvelope, encryptedDataKey: new Uint8Array([1, 2, 3]) }],
         })).toBe("malformed_envelope");
     });

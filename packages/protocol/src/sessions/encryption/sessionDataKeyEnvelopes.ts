@@ -67,9 +67,9 @@ export const SESSION_DATA_KEY_ENVELOPE_BASE64_LENGTH_V1 = ENCRYPTED_DATA_KEY_ENV
  * 59.81 ms and 142.59 ms for those same sizes under shared load. That host is
  * not a browser or native certification, so it bounds neither.
  *
- * The approved large-fanout boundary is 500 recipients. The canonical SQLite
- * owner exercises 10, 100, and 500 entries as single atomic tuple-write plus
- * private AccountChange transactions, while the Protocol test proves the
+ * The approved large-fanout boundary is 500 recipients. The Home writes a page
+ * and its private AccountChanges in one transaction whose statement count does
+ * not grow per entry, while the Protocol test proves the
  * worst-case 500-entry JSON body remains below the server's canonical 100 MiB
  * request boundary. This is a per-request bound, not a total audience limit:
  * larger audiences continue through the same keyset resource. The measurement

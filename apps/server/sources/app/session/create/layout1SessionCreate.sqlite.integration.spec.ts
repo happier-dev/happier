@@ -16,7 +16,6 @@ import {
     sealEncryptedDataKeyEnvelopeV1,
     signAccountContentKeyBindingV1,
     openEncryptedDataKeyEnvelopeV1,
-    prepareSessionDataKeyEnvelopeItemV1,
     runSessionDataKeyPreparationPass,
     SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1,
     type SessionDataKeyEnvelopeItemV1,
@@ -26,7 +25,9 @@ import {
     AutomationTriggerIdSchema,
 } from "@happier-dev/protocol";
 
+import { sealSessionDataKeyEnvelopeItemV1 } from "@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1";
 import { db, getActivePrismaRuntime } from "@/storage/db";
+import { decodeSessionStoredContent } from "@/storage/sessionMachineStoredContent";
 import { inTx } from "@/storage/inTx";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
@@ -57,7 +58,7 @@ import {
 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { eventRouter } from "@/app/events/eventRouter";
 import { publishSessionArchiveTransition } from "@/app/session/archive/publishSessionArchiveTransition";
 import { createQualifiedConnectedAccountGroupDigest, createQualifiedConnectedAccountServiceDigest } from "@/app/api/routes/connect/qualifiedConnectedAccounts/identity";
@@ -915,14 +916,14 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
 
     it.each(["plain", "e2ee"] as const)("creates %s Team-view Sessions that teammates can open without permission approval and keeps non-Team Sessions private", async (mode) => {
         const ownerContent = tweetnacl.box.keyPair();
-        const recipientContent = tweetnacl.box.keyPair();
         const makeAccount = (content: typeof ownerContent) => {
             const binding = createSignedAccountContentBinding(content.publicKey);
             return db.account.create({ data: { publicKey: binding.publicKey, encryptionMode: mode,
                 ...(mode === "e2ee" ? { contentPublicKey: Buffer.from(binding.contentPublicKey), contentPublicKeySig: Buffer.from(binding.contentPublicKeySig) } : {}) } });
         };
         const owner = await makeAccount(ownerContent);
-        const recipient = await makeAccount(recipientContent);
+        const enrolled = mode === "e2ee" ? await createEnrolledE2eeFixtureAccount() : null;
+        const recipient = enrolled ?? await makeAccount(tweetnacl.box.keyPair());
         const team = await db.team.create({ data: { name: "Initial access rejoin" } });
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: owner.id, role: "owner" },
@@ -948,6 +949,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         const access = await inTx(tx => resolveEffectiveSessionAccess(tx, { accountId: recipient.id, sessionId: created.session.id, authentication: TEST_AUTHENTICATION }));
         expect(access).toMatchObject({ level: "view", capabilities: { readTranscript: true, approveRuntimePermissions: false } });
         if (mode === "e2ee") {
+            const homeId = await getOrCreateServerIdentityId();
             const result = await runSessionDataKeyPreparationPass<SessionDataKeyEnvelopeItemV1, PatchSessionDataKeyEnvelopesV1['entries'][number]>({
                 fetchPage: async cursor => {
                     const result = await readSessionDataKeyEnvelopePage({ actorAccountId: owner.id, sessionId: created.session.id, authentication: TEST_AUTHENTICATION,
@@ -960,7 +962,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
                     const entries: Array<PatchSessionDataKeyEnvelopesV1['entries'][number]> = [];
                     const failedItemKeys: string[] = [];
                     for (const item of items) {
-                        const result = prepareSessionDataKeyEnvelopeItemV1({ item, sessionDataKey: dataKey, randomBytes: tweetnacl.randomBytes });
+                        const result = await sealSessionDataKeyEnvelopeItemV1({ item, sessionDataKey: dataKey, homeId, randomBytes: tweetnacl.randomBytes });
                         if (result.kind === "prepared") entries.push(result.entry);
                         else failedItemKeys.push(item.recipientAccountId);
                     }
@@ -975,7 +977,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
             });
             expect(result).toMatchObject({ status: "complete", preparedCount: 1 });
             const envelope = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: { sessionId_recipientAccountId: { sessionId: created.session.id, recipientAccountId: recipient.id } } });
-            expect(openEncryptedDataKeyEnvelopeV1({ envelope: new Uint8Array(envelope.encryptedDataKey), recipientSecretKeyOrSeed: recipientContent.secretKey })).toEqual(dataKey);
+            expect(await enrolled?.openDataKey(new Uint8Array(envelope.encryptedDataKey), "session")).toEqual(dataKey);
         }
         const privateSession = await inTx(tx => createOrRejoinLayout1SessionByTagInTx(tx, prepared({ ...encryptionFields, accountId: owner.id, tag: "private-non-team" })));
         if (privateSession.kind !== "created") throw new Error("Private Session fixture failed");
@@ -1318,7 +1320,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         const rejoined = await inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx, input));
         expect(rejoined.kind).toBe("rejoined");
         if (rejoined.kind !== "rejoined") return;
-        expect(rejoined.session).toEqual(before);
+        expect(rejoined.session).toEqual(decodeSessionStoredContent(before));
         expect(rejoined.publication).toBeNull();
         await expect(db.session.findUniqueOrThrow({ where: { id: before.id } })).resolves.toEqual(before);
     });

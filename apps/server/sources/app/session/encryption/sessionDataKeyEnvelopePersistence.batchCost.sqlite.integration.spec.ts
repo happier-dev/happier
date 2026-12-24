@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import {
-    openEncryptedDataKeyEnvelopeV1,
     sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
@@ -11,7 +10,7 @@ import { removeSessionCloudCopyInTx } from '@/app/session/delete/removeSessionCl
 import { deleteSessionPublicShare } from '@/app/share/storedContentPublicShare';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, sealSessionGrantEnvelopeFixture } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
@@ -70,24 +69,18 @@ describe('Session data-key envelope batch write, cloud-copy removal & public-sha
         await harness?.close();
     });
 
-    async function createE2eeAccount() {
-        const keyPair = tweetnacl.box.keyPair();
-        const binding = createSignedAccountContentBinding(keyPair.publicKey);
-        const account = await db.account.create({
-            data: {
-                publicKey: binding.publicKey,
-                encryptionMode: 'e2ee',
-                contentPublicKey: Buffer.from(binding.contentPublicKey),
-                contentPublicKeySig: Buffer.from(binding.contentPublicKeySig),
-            },
-            select: { id: true },
-        });
-        return { id: account.id, contentPublicKey: binding.contentPublicKey, contentSecretKey: keyPair.secretKey };
+    async function sealFor(recipientAccountId: string, dataKey: Uint8Array) {
+        const sealed = await sealSessionGrantEnvelopeFixture(recipientAccountId, dataKey);
+        if (!('recipientContentPublicKeyFingerprint' in sealed)) throw new Error('Expected a signed Session recipient');
+        return {
+            encryptedDataKey: new Uint8Array(Buffer.from(sealed.encryptedDataKey, 'base64')),
+            recipientContentPublicKeyFingerprint: sealed.recipientContentPublicKeyFingerprint,
+        };
     }
 
     it('batches 16 recipient envelopes (mixed new + overwrite) in O(1) SQL instead of 4N upserts & per-row changes', async () => {
-        const owner = await createE2eeAccount();
-        const recipients = await Promise.all(Array.from({ length: 16 }, () => createE2eeAccount()));
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const recipients = await Promise.all(Array.from({ length: 16 }, () => createEnrolledE2eeFixtureAccount()));
         const session = await db.session.create({
             data: {
                 accountId: owner.id,
@@ -106,20 +99,20 @@ describe('Session data-key envelope batch write, cloud-copy removal & public-sha
                 {
                     sessionId: session.id,
                     recipientAccountId: owner.id,
-                    encryptedDataKey: Buffer.from(sealLegacy(owner.contentPublicKey, newDataKey)),
+                    encryptedDataKey: Buffer.from(sealLegacy(owner.content.publicKey, newDataKey)),
                 },
                 ...recipients.slice(0, 4).map((r) => ({
                     sessionId: session.id,
                     recipientAccountId: r.id,
-                    encryptedDataKey: Buffer.from(sealLegacy(r.contentPublicKey, oldDataKey)),
+                    encryptedDataKey: Buffer.from(sealLegacy(r.content.publicKey, oldDataKey)),
                 })),
             ],
         });
 
-        const entries = recipients.map((r) => ({
+        const entries = await Promise.all(recipients.map(async (r) => ({
             recipientAccountId: r.id,
-            encryptedDataKey: sealLegacy(r.contentPublicKey, newDataKey),
-        }));
+            ...await sealFor(r.id, newDataKey),
+        })));
 
         const { result, summary } = await captureSqlTelemetry(() =>
             inTx((tx) => writeSessionDataKeyEnvelopePageInTx(tx, {
@@ -148,10 +141,7 @@ describe('Session data-key envelope batch write, cloud-copy removal & public-sha
         expect(stored).toHaveLength(16);
         for (const r of recipients) {
             const row = stored.find((s) => s.recipientAccountId === r.id)!;
-            const opened = openEncryptedDataKeyEnvelopeV1({
-                envelope: new Uint8Array(row.encryptedDataKey),
-                recipientSecretKeyOrSeed: r.contentSecretKey,
-            });
+            const opened = await r.openDataKey(new Uint8Array(row.encryptedDataKey), 'session');
             expect(opened).toEqual(newDataKey);
         }
         const changes = await db.accountChange.findMany({
@@ -161,8 +151,8 @@ describe('Session data-key envelope batch write, cloud-copy removal & public-sha
     });
 
     it('batches 16 sessions for one recipient in O(1) SQL via writeSessionDataKeyEnvelopePageInTx', async () => {
-        const owner = await createE2eeAccount();
-        const recipient = await createE2eeAccount();
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const recipient = await createEnrolledE2eeFixtureAccount();
         const dataKey = tweetnacl.randomBytes(32);
         const sessions = await Promise.all(Array.from({ length: 16 }, () =>
             db.session.create({
@@ -180,18 +170,17 @@ describe('Session data-key envelope batch write, cloud-copy removal & public-sha
             data: sessions.map((s) => ({
                 sessionId: s.id,
                 recipientAccountId: owner.id,
-                encryptedDataKey: Buffer.from(sealLegacy(owner.contentPublicKey, dataKey)),
+                encryptedDataKey: Buffer.from(sealLegacy(owner.content.publicKey, dataKey)),
             })),
         });
+
+        const entries = await Promise.all(sessions.map(async (s) => ({ sessionId: s.id, ...await sealFor(recipient.id, dataKey) })));
 
         const { result, summary } = await captureSqlTelemetry(() =>
             inTx((tx) => writeSessionDataKeyEnvelopePageInTx(tx, {
                 recipientAccountId: recipient.id,
                 sessions,
-                entries: sessions.map((s) => ({
-                    sessionId: s.id,
-                    encryptedDataKey: sealLegacy(recipient.contentPublicKey, dataKey),
-                })),
+                entries,
             })),
         );
         expect(result).toEqual({ ok: true, appliedCount: 16 });

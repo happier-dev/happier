@@ -1,3 +1,4 @@
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -116,23 +117,32 @@ describe("prepareLayout1SessionCreate", () => {
             accountEncryptionMode: "e2ee",
             ownerMetadata: ENCRYPTED_OWNER_METADATA,
             metadata: "opaque-ciphertext",
-            dataEncryptionKey: Buffer.from([1, 2, 3]).toString("base64"),
+            dataEncryptionKey: Buffer.from([0, 2, 3]).toString("base64"),
         });
         expect(result.ok).toBe(true);
         if (!result.ok) return;
         expect(result.prepared.effectiveEncryptionMode).toBe("e2ee");
-        expect(result.prepared.dataEncryptionKey).toEqual(new Uint8Array([1, 2, 3]));
+        expect(result.prepared.dataEncryptionKey).toEqual(new Uint8Array([0, 2, 3]));
     });
 
-    it("rejects a fresh E2EE Layout-1 create without its owner Session envelope", () => {
+    it("rejects a truncated owner key that claims the Account's own seal", () => {
+        expect(prepare({
+            accountEncryptionMode: "e2ee",
+            ownerMetadata: ENCRYPTED_OWNER_METADATA,
+            metadata: "opaque-ciphertext",
+            dataEncryptionKey: Buffer.from([ENCRYPTED_DATA_KEY_SELF_TAG, 2, 3]).toString("base64"),
+        })).toEqual({
+            ok: false,
+            rejection: { reason: "invalid-params" },
+        });
+    });
+
+    it("keeps an E2EE create without a per-Session key, which its owner opens with the Account key", () => {
         expect(prepare({
             accountEncryptionMode: "e2ee",
             ownerMetadata: ENCRYPTED_OWNER_METADATA,
             metadata: "opaque-ciphertext",
             dataEncryptionKey: null,
-        })).toEqual({
-            ok: false,
-            rejection: { reason: "invalid-params" },
-        });
+        })).toMatchObject({ ok: true, prepared: { effectiveEncryptionMode: "e2ee", dataEncryptionKey: null } });
     });
 });
