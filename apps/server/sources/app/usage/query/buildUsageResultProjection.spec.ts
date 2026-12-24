@@ -291,9 +291,9 @@ describe("canonical usage result projection", () => {
                 ...(index % 2 === 0 ? { metadata: { usageAccounting: { inputIncludesCache: true } } } : {}),
             };
         });
-        const projectRows = vi.spyOn(selected, "map");
+        const projectRows = vi.spyOn(selected, Symbol.iterator);
         const request = { granularity: "day" as const, timeZoneOffsetMinutes: 0, includeSeries: true, topLimit: 20 };
-        const result = buildUsageResultProjection({ contributions: selected, evidenceRows: [], coverageReasons: [], request });
+        const result = buildUsageResultProjection({ contributions: selected, evidenceRows: [], missingDimensions: [], coverageReasons: [], request });
         expect(projectRows.mock.calls.length, "single projection pass over the selected contribution rows").toBe(1);
         expect(result.contributions.map(contribution => contribution.id)).toEqual(Array.from({ length: selected.length }, (_, index) => String(index)));
         expect(result.tokenCategories).toMatchObject({ input: 2_560, cacheRead: 2_560, total: 5_120 });

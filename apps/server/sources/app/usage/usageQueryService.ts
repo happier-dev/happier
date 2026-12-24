@@ -17,7 +17,7 @@ import { usageContributionEventCount, type ScopedUsageContribution, type ScopedU
 import { createEmptyUsageCost, createEmptyUsageTokens } from "./usageMetrics";
 import type { UsageQueryEvent } from "./query/loadUsageEventsForQuery";
 import { projectUsageCoverageEvidence } from './query/projectUsageCoverageEvidence';
-import { buildUsageResultProjection, projectUsageResultDimensions } from "./query/buildUsageResultProjection";
+import { buildUsageResultProjectionSteps, projectUsageResultDimensions } from "./query/buildUsageResultProjection";
 import { addUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { projectUsageContributionTotals } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
@@ -271,11 +271,19 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
         }
         return ranked;
     };
-    const { projectCoverage, ...projection } = buildUsageResultProjection({
+    let resultSliceStartedAt = performance.now();
+    const result = buildUsageResultProjectionSteps({
         contributions: totalContributions, evidenceRows, coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(evidenceRows, request.dateRange, snapshot.nativeCoverage, request.filters), missingDimensions,
         coverageReasons: totalContributions.flatMap((row) => row.coverageReasons ?? []),
         timelineTruncated: timelineTruncatedFor(request), request, ranked: rankedFor(request),
-    });
+    }, () => performance.now() - resultSliceStartedAt >= projectionSliceMs);
+    let resultStep = result.next();
+    while (!resultStep.done) {
+        yield;
+        resultSliceStartedAt = performance.now();
+        resultStep = result.next();
+    }
+    const { projectCoverage, ...projection } = resultStep.value;
     yield;
     const series = request.includeSeries && groupedBuckets
         ? buildSeriesFromGrouped(groupedBuckets)

@@ -350,8 +350,16 @@ type ReplayBasisWithKeys = Readonly<{
     [subjectKeysSymbol]?: readonly string[];
 }>;
 
-/** Admission and chronological ranks depend on the captured historical scope. */
 export function prepareScopedUsageReplayBasis(rows: readonly (ScopedUsageEvidenceRow | ScopedUsageReplayFact)[]) {
+    const steps = prepareScopedUsageReplayBasisSteps(rows, () => false);
+    let next = steps.next();
+    while (!next.done) next = steps.next();
+    return next.value;
+}
+
+/** Admission and chronological ranks depend on the captured historical scope. */
+export function* prepareScopedUsageReplayBasisSteps(rows: readonly (ScopedUsageEvidenceRow | ScopedUsageReplayFact)[],
+    shouldYield: () => boolean): Generator<void, ReplayBasisWithKeys, void> {
     const subjects = new Map<string, string>();
     const subjectKeys = new Array<string>(rows.length);
     for (let i = 0; i < rows.length; i += 1) {
@@ -359,6 +367,7 @@ export function prepareScopedUsageReplayBasis(rows: readonly (ScopedUsageEvidenc
         const key = 'subjectKey' in row ? row.subjectKey : usageAccountingSubjectKey(row);
         subjects.set(row.id, key);
         subjectKeys[i] = key;
+        if (shouldYield()) yield;
     }
     const basis: ReplayBasisWithKeys = { eligible: rows, subjects, ranks: rankRuntimeObservations(rows), [subjectKeysSymbol]: subjectKeys };
     return basis;
@@ -366,6 +375,14 @@ export function prepareScopedUsageReplayBasis(rows: readonly (ScopedUsageEvidenc
 
 export function selectScopedUsageReplayContext(basis: ReturnType<typeof prepareScopedUsageReplayBasis>,
     startMs?: number, filters?: UsageAnalyticsQueryRequest['filters']): ScopedUsageReplayContext {
+    const steps = selectScopedUsageReplayContextSteps(basis, startMs, filters, () => false);
+    let next = steps.next();
+    while (!next.done) next = steps.next();
+    return next.value;
+}
+
+export function* selectScopedUsageReplayContextSteps(basis: ReplayBasisWithKeys, startMs: number | undefined,
+    filters: UsageAnalyticsQueryRequest['filters'], shouldYield: () => boolean): Generator<void, ScopedUsageReplayContext, void> {
     const { eligible, ranks, subjects } = basis;
     const subjectKeys = basis[subjectKeysSymbol];
     const selectedSubjects = new Set<string>();
@@ -381,6 +398,7 @@ export function selectScopedUsageReplayContext(basis: ReturnType<typeof prepareS
         if (row.source === 'legacy_usage_report' && row.sessionId) {
             (legacyRowIndices ??= []).push(i);
         }
+        if (shouldYield()) yield;
     }
     // A report in the view depends on linked modern history up to its
     // observation. Select those bodies even when they precede the window.
@@ -405,6 +423,7 @@ export function selectScopedUsageReplayContext(basis: ReturnType<typeof prepareS
         const row = eligible[i]!;
         const subjectKey = subjectKeys ? subjectKeys[i]! : subjects.get(row.id)!;
         if (selectedSubjects.has(subjectKey)) selectedEventIds.add(row.id);
+        if (shouldYield()) yield;
     }
     return { selectedEventIds, ranks, subjects };
 }
@@ -474,6 +493,7 @@ export function* resolveScopedUsageContributionsSteps(
             if (!row) continue;
             hydrated.push(admitRow(row));
             ranks.set(id, replayContext.ranks.get(id)!);
+            if (shouldYield()) yield;
         }
         eligibleRows = hydrated;
     } else {
@@ -486,6 +506,7 @@ export function* resolveScopedUsageContributionsSteps(
         const group = groups.get(key) ?? [];
         group.push(row);
         groups.set(key, group);
+        if (shouldYield()) yield;
     }
 
     const releasedSessions = new Map<string, ScopedUsageEventRow[]>();

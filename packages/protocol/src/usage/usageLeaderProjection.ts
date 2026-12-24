@@ -74,11 +74,14 @@ function selectTop<T>(entries: Iterable<T>, limit: number, compare: (left: T, ri
 /** Price can reorder a token tie, but cannot admit a lower token population. */
 export function selectUsageLeaderTokenFrontier<T extends UsageLeaderContribution>(rows: readonly T[],
     dimension: UsageLeaderDimension, topLimit: number, labels: ReadonlyMap<string, string | undefined> = new Map()) {
-    return prepareUsageLeaderTokenFrontier(rows, dimension, topLimit, labels).candidates;
+    const steps = prepareUsageLeaderTokenFrontierSteps(rows, dimension, topLimit, labels);
+    let next = steps.next();
+    while (!next.done) next = steps.next();
+    return next.value.candidates;
 }
 
-function prepareUsageLeaderTokenFrontier<T extends UsageLeaderContribution>(rows: readonly T[],
-    dimension: UsageLeaderDimension, topLimit: number, labels: ReadonlyMap<string, string | undefined>, collectContext = false) {
+function* prepareUsageLeaderTokenFrontierSteps<T extends UsageLeaderContribution>(rows: readonly T[],
+    dimension: UsageLeaderDimension, topLimit: number, labels: ReadonlyMap<string, string | undefined>, collectContext = false, shouldYield?: () => boolean) {
     type Group = { value: Omit<UsageRankedLeader, 'cost'> & { label: string }; rows: T[]; decoration?: UsageRankContext };
     const groups = new Map<string, Group>();
     for (const row of rows) {
@@ -94,6 +97,7 @@ function prepareUsageLeaderTokenFrontier<T extends UsageLeaderContribution>(rows
         if (collectContext && row.context != null) {
             recordUsageRankContext(group.decoration ??= {}, row.context, dimension);
         }
+        if (shouldYield?.()) yield;
     }
     // Context-only observations remain accounting facts, but do not imply
     // unattributed usage. Preserve unknown measurements and monetary witnesses.
@@ -157,8 +161,8 @@ export function buildUsageLeaderList<T extends UsageLeaderContribution>(rows: re
 export function* buildUsageLeaderListSteps<T extends UsageLeaderContribution>(rows: readonly T[], dimension: UsageLeaderDimension, topLimit: number,
     mode: UsageCostMode, labels: ReadonlyMap<string, string | undefined> = new Map(), includeSources = false,
     pricing?: { price: (rows: readonly T[]) => Generator<void, UsagePricedRows, void>; admit: (rank: UsagePricingRank) => void },
-    onPopulation?: (totalEntries: number) => void): Generator<void, UsageRankedLeader[] | undefined, void> {
-    const { candidates, totalEntries } = prepareUsageLeaderTokenFrontier(rows, dimension, topLimit, labels, pricing !== undefined);
+    onPopulation?: (totalEntries: number) => void, shouldYield?: () => boolean): Generator<void, UsageRankedLeader[] | undefined, void> {
+    const { candidates, totalEntries } = yield* prepareUsageLeaderTokenFrontierSteps(rows, dimension, topLimit, labels, pricing !== undefined, shouldYield);
     onPopulation?.(totalEntries);
     const sourceRows = includeSources ? new Map(candidates.map(group => [group.value.key, group.rows])) : undefined;
     if (!candidates.length) {
@@ -304,7 +308,7 @@ export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(v
     projectCost: (raw: UsageLeaderContribution['cost'], rows: readonly UsageAnalyticsContribution[], range?: UsageTimelineRange, partition?: Partition) => Generator<void, UsageLeaderContribution['cost'], void>,
     rankingDemand?: Pick<UsageAnalyticsQueryRequest, 'breakdowns' | 'includeLeaders' | 'topLimit'>,
     pricing?: { partitions: UsageAnalyticsPricingPartitions;
-        price: (rows: readonly UsageAnalyticsContribution[]) => Generator<void, Partition, void> }):
+        price: (rows: readonly UsageAnalyticsContribution[]) => Generator<void, Partition, void> }, shouldYield?: () => boolean):
     Generator<void, Pick<UsageAnalyticsQueryResponse, 'series' | 'breakdowns' | 'leaders' | 'modelTimeline' | 'engineTimeline' | 'coverage'>, void> {
     let incomplete = false;
     const rankedPopulationCounts = new Map<UsageLeaderDimension, number>();
@@ -316,7 +320,7 @@ export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(v
             },
             admit: admitted => { if (range) pricing.partitions.timelines.set(usageTimelinePartitionKey(dimension, range), admitted);
                 else pricing.partitions.ranked.set(dimension, admitted); },
-        }, totalEntries => { if (!range) rankedPopulationCounts.set(dimension, totalEntries); });
+        }, totalEntries => { if (!range) rankedPopulationCounts.set(dimension, totalEntries); }, shouldYield);
     };
     const project = function* (entries: UsageLeader[] | undefined, rows: readonly UsageAnalyticsContribution[], dimension: UsageLeaderDimension, includeSources = false, range?: UsageTimelineRange, partition?: Partition) {
         if (!entries) return undefined;

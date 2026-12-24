@@ -154,19 +154,31 @@ function createUsageResultCoverageProjector(facts: UsageResultCoverageFacts, evi
     return createUsageCoverageProjector(facts.coverageReasons, reasons, sourceRows, missingDimensions, historyComplete);
 }
 
-/** Projects selected canonical contributions; it never reconciles or admits observations. */
-export function buildUsageResultProjection(input: UsageResultProjectionInput): {
+type UsageResultProjection = {
     coverage: UsageAnalyticsCoverage;
     contributions: NonNullable<UsageAnalyticsQueryResponse["contributions"]>;
     tokenCategories?: UsageObservationTokens;
     projectCoverage: (request: UsageAnalyticsQueryRequest, ranked: readonly RankedCoverage[], timelineTruncated: boolean) => UsageAnalyticsCoverage;
-} {
+};
+
+export function buildUsageResultProjection(input: UsageResultProjectionInput): UsageResultProjection {
+    const steps = buildUsageResultProjectionSteps(input, () => false);
+    let next = steps.next();
+    while (!next.done) next = steps.next();
+    return next.value;
+}
+
+/** Projects selected canonical contributions; it never reconciles or admits observations. */
+export function* buildUsageResultProjectionSteps(input: UsageResultProjectionInput,
+    shouldYield: () => boolean): Generator<void, UsageResultProjection, void> {
     let unknownTokenCategories = false;
-    const contributions = input.contributions.map(row => {
+    const contributions: UsageResultProjection['contributions'] = [];
+    for (const row of input.contributions) {
         const categories = resolveObservedUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting);
         if (!hasWholeUsageTokenCategories(categories)) unknownTokenCategories = true;
-        return projectScopedUsageContributionWithCategories(row, categories);
-    });
+        contributions.push(projectScopedUsageContributionWithCategories(row, categories));
+        if (shouldYield()) yield;
+    }
     let missingDimensions = input.missingDimensions;
     if (!missingDimensions) {
         const dimensions = projectUsageResultDimensions(input.contributions, input.request, new Set(), new Set());

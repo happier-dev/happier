@@ -48,9 +48,18 @@ type CoverageWitness = Pick<ScopedUsageEventRow, 'source' | 'machineId' | 'metad
 export type NativeUsageCoverageFacts = Readonly<{ accountId: string; completeKeys: ReadonlySet<string>;
     partial: readonly PartialNativeUsageSource[] }>;
 
-/** After reconciliation, coverage needs producer groups rather than historical row bodies. */
 export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[], dateRange?: UsageAnalyticsQueryRequest['dateRange'],
     native?: NativeUsageCoverageFacts, filters?: UsageAnalyticsQueryRequest['filters']): UsageCoverageEvidence {
+    const steps = projectUsageCoverageEvidenceSteps(rows, dateRange, native, filters, () => false);
+    let next = steps.next();
+    while (!next.done) next = steps.next();
+    return next.value;
+}
+
+/** After reconciliation, coverage needs producer groups rather than historical row bodies. */
+export function* projectUsageCoverageEvidenceSteps(rows: readonly CoverageWitness[], dateRange: UsageAnalyticsQueryRequest['dateRange'],
+    native: NativeUsageCoverageFacts | undefined, filters: UsageAnalyticsQueryRequest['filters'],
+    shouldYield: () => boolean): Generator<void, UsageCoverageEvidence, void> {
     const completeBySource = new Map<string, boolean>();
     const bounded = dateRange?.startMs !== undefined;
     const boundedEnd = bounded ? dateRange.endMs : undefined;
@@ -74,6 +83,7 @@ export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[], d
     let firstIncompleteHistory: number | undefined;
 
     for (let index = 0; index < rows.length; index++) {
+        if (shouldYield()) yield;
         const row = rows[index]!;
         if (row.scope === usageRetentionBoundaryScope) {
             if (row.observedAt && overlapsUsageRetentionLoss({ observedAt: row.observedAt, metadata: row.metadata }, dateRange)

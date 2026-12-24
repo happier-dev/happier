@@ -11,7 +11,7 @@ import { prepareUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/u
 import { prepareUsageAnalyticsBatchResultDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { setImmediate } from 'node:timers/promises';
 import type { UsageQueryTiming } from './usageQueryTiming';
-import { projectUsageCoverageEvidence } from './projectUsageCoverageEvidence';
+import { projectUsageCoverageEvidenceSteps } from './projectUsageCoverageEvidence';
 import { loadAdmittedUsageEventBodies, loadBoundedUsageEventEvidence, loadLinkedUsageEventEvidence, loadRetainedLegacyUsageReports, loadUsageEventEvidenceForQuery, loadUsageEventsForQuery } from './loadUsageEventsForQuery';
 import { createScopedUsageEvidenceRowNormalizer, readScopedUsageAccountingEvidence, type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 import { matchesUsageFilters } from './usageQueryFilters';
@@ -78,18 +78,22 @@ function* prepareUsageBatchPopulation(snapshot: UsageAnalyticsSnapshot, query: U
     // too. Reset at each advance so other requests' work is never our budget.
     let sliceStartedAt = 0;
     const shouldYield = () => performance.now() - sliceStartedAt >= usageQuerySliceMs;
-    const steps = projectUsageAnalyticsPopulationSteps(snapshot, query, shouldYield, prepareHistory);
-    const advance = () => {
-        sliceStartedAt = performance.now();
-        return timing ? timing.measure('fold', () => steps.next()) : steps.next();
+    const inSlices = function* <T>(steps: Generator<void, T, void>): Generator<void, T, void> {
+        const advance = () => {
+            sliceStartedAt = performance.now();
+            return timing ? timing.measure('fold', () => steps.next()) : steps.next();
+        };
+        let next = advance();
+        while (!next.done) {
+            yield;
+            next = advance();
+        }
+        return next.value;
     };
-    let next = advance();
-    while (!next.done) {
-        yield;
-        next = advance();
-    }
-    const population = next.value;
-    return { ...population, coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(population.evidenceRows, query.dateRange, snapshot.nativeCoverage, query.filters), evidenceRows: [] };
+    const population = yield* inSlices(projectUsageAnalyticsPopulationSteps(snapshot, query, shouldYield, prepareHistory));
+    const coverageEvidence = population.coverageEvidence ?? (yield* inSlices(projectUsageCoverageEvidenceSteps(
+        population.evidenceRows, query.dateRange, snapshot.nativeCoverage, query.filters, shouldYield)));
+    return { ...population, coverageEvidence, evidenceRows: [] };
 }
 
 async function captureUsageBatchSupportInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[],

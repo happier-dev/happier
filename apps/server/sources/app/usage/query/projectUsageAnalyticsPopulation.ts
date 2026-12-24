@@ -3,7 +3,7 @@ import { matchesUsageFilters } from './usageQueryFilters';
 import type { UsageAnalyticsSnapshot } from '../usageQueryService';
 import { LegacyUsageReportDataSchema, legacyUsageReportAgentId, readLegacyUsageReportKey } from '../legacyUsageReportSchema';
 import { normalizeLegacyUsageCost, normalizeLegacyUsageTokens } from '../usageMetrics';
-import { prepareScopedUsageReplayBasis, resolveScopedUsageContributionsSteps, selectScopedUsageReplayContext, usageAccountingSubjectKey,
+import { prepareScopedUsageReplayBasisSteps, resolveScopedUsageContributionsSteps, selectScopedUsageReplayContextSteps, usageAccountingSubjectKey,
     type ScopedUsageContribution, type ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { isPublicEligibleUsageRow, readKeyedUsageThread, readScopedUsageAccountingEvidence, toScopedUsageEvidenceRow, toScopedUsageEventRow, toScopedUsageEventRowWithEvidence,
     type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
@@ -93,7 +93,7 @@ interface PreparedUsageAnalyticsHistory {
     legacyReports: UsageAnalyticsSnapshot['legacyReports'];
     evidenceRows: ScopedUsageEvidenceRow[];
     normalizedEvidenceById: ReadonlyMap<string, ScopedUsageEvidenceRow>;
-    basis: ReturnType<typeof prepareScopedUsageReplayBasis>;
+    basis: Parameters<typeof selectScopedUsageReplayContextSteps>[0];
 }
 
 function* prepareUsageAnalyticsHistorySteps(snapshot: UsageAnalyticsSnapshot, request: UsageAnalyticsQueryRequest,
@@ -125,7 +125,7 @@ function* prepareUsageAnalyticsHistorySteps(snapshot: UsageAnalyticsSnapshot, re
         if (shouldYield()) yield;
     }
     const evidenceRows = normalizeUsageAnalyticsEvidenceRows(normalized, legacyReports);
-    const basis = prepareScopedUsageReplayBasis(evidenceRows);
+    const basis = yield* prepareScopedUsageReplayBasisSteps(evidenceRows, shouldYield);
     return { legacyReports, evidenceRows: laterBoundaries.length ? [...evidenceRows, ...laterBoundaries] : evidenceRows,
         normalizedEvidenceById, basis };
 }
@@ -174,7 +174,7 @@ export function* prepareUsageAnalyticsSnapshotSteps(snapshot: UsageAnalyticsSnap
     const preparedQueryKey = getUsageAnalyticsQueryRequestKey(request);
     if (snapshot.replayContext && snapshot.preparedQueryKey === preparedQueryKey) return snapshot;
     const history = yield* prepareHistory(snapshot, request, shouldYield);
-    const replayContext = selectScopedUsageReplayContext(history.basis, request.dateRange?.startMs, request.filters);
+    const replayContext = yield* selectScopedUsageReplayContextSteps(history.basis, request.dateRange?.startMs, request.filters, shouldYield);
     return { ...snapshot, rows: snapshot.rows.filter(row => replayContext.selectedEventIds.has(row.id)),
         legacyReports: history.legacyReports, evidenceRows: history.evidenceRows, rawEvidenceRows: undefined,
         normalizedEvidenceById: history.normalizedEvidenceById, replayContext, preparedQueryKey };

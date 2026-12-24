@@ -271,7 +271,7 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
     return selected ? withUsageMoney({ ...selectedCost, effectiveUsd: selected.amountUsd },
       { effectiveUsd: readUsageMoney(selected, 'amountUsd', selected.amountUsd) }) : selectedCost;
   };
-  const ranking = yield* reprojectUsageLeadersSteps(value, contributions, mode, projectCost, rankingDemand, { partitions, price: pricePartition });
+  const ranking = yield* reprojectUsageLeadersSteps(value, contributions, mode, projectCost, rankingDemand, { partitions, price: pricePartition }, shouldYield);
   const totals = { ...value.totals, cost: yield* projectCost(value.totals.cost, contributions) };
   const selected = resolveUsageCostBasis(totalCost, mode);
   const costPresentation = selected ? { mode, effectiveUsd: selected.amountUsd, currency: selected.currency, source: selected.source } : undefined;
