@@ -184,9 +184,11 @@ export function createCodeRabbitAgentOutput() {
       const errorType = errors[0]?.errorType;
       const code = invalidOutput ? 'coderabbit_invalid_output'
         : errorType ? `coderabbit_${errorType}` : 'coderabbit_review_failed';
-      const summary = `CodeRabbit review: ${findings.length} finding(s), ${reviewOutcome}.`;
+      const reported = `CodeRabbit reported ${findings.length === 0 ? 'no findings' : findings.length === 1 ? '1 finding' : `${findings.length} findings`}`;
+      const summary = reviewOutcome === 'complete' ? `${reported}.`
+        : reviewOutcome === 'partial' ? `${reported} before it stopped.` : 'CodeRabbit could not finish the review.';
       const details = [summary,
-        terminal?.unreviewedFileCount ? `${terminal.unreviewedFileCount} file(s) were not reviewed.` : undefined,
+        terminal?.unreviewedFileCount ? `${terminal.unreviewedFileCount === 1 ? '1 file was' : `${terminal.unreviewedFileCount} files were`} not reviewed.` : undefined,
         terminal?.reused ? 'CodeRabbit reused an earlier review result.' : undefined,
         terminal?.gate?.status ? `Severity gate: ${terminal.gate.status}.` : undefined,
         terminal?.persistence?.status === 'failed' ? 'Local findings could not be saved. Check local storage permissions and free space.' : undefined,

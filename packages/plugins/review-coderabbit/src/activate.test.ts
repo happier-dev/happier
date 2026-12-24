@@ -197,7 +197,7 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     const result = await runFixture({ records: [finding, { ...complete, findings: 1, outcome: 'failed', unreviewedFileCount: 2, message: 'Two files could not be reviewed.' }], exitCode: 1 });
     expect(result.events.at(-1)?.kind).toBe('run-complete');
     expect(result.output).toMatchObject({ reviewOutcome: 'partial', findings: [{ suggestion: finding.codegenInstructions }] });
-    expect(result.output.overviewMarkdown).toContain('2 file(s) were not reviewed');
+    expect(result.output.overviewMarkdown).toContain('2 files were not reviewed');
   });
 
   it('preserves a valid failed review document and its typed cause with no findings', async () => {

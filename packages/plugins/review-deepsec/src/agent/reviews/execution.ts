@@ -227,10 +227,10 @@ function createOutput(params: Readonly<{
     : selectedScopeDiagnostics
       ? 'DeepSec could not validate the selected file scope, so no scan was launched.'
       : partialDiagnostics
-        ? `DeepSec reported ${count} security finding(s) before processing stopped early.`
+        ? `DeepSec reported ${findingCount(count)} before it stopped early.`
         : count > 0
-          ? `DeepSec reported ${count} security finding(s).`
-          : 'DeepSec review: no findings.';
+          ? `DeepSec reported ${findingCount(count)}.`
+          : 'DeepSec reported no findings.';
   const usageNotice = params.runResult.usageUnavailable === 'not_reported'
     ? 'DeepSec did not report usage for this review.'
     : params.runResult.usageUnavailable === 'unavailable' ? 'DeepSec usage was unavailable for this review.' : undefined;
@@ -247,8 +247,8 @@ function createOutput(params: Readonly<{
       : selectedScopeDiagnostics
         ? 'DeepSec selected-file scope validation failed.'
         : partialDiagnostics
-          ? `DeepSec review partially completed with ${count} finding(s).`
-          : `DeepSec review: ${count} finding(s).`,
+          ? `DeepSec reported ${findingCount(count)} before it stopped early.`
+          : `DeepSec reported ${findingCount(count)}.`,
     overviewMarkdown: usageNotice ? `${overviewMarkdown}\n\n${usageNotice}` : overviewMarkdown,
     findings: [...params.findings],
     questions: [],
@@ -460,12 +460,16 @@ function createRuntime(
   });
 }
 
+function findingCount(count: number): string {
+  return count === 0 ? 'no findings' : count === 1 ? '1 finding' : `${count} findings`;
+}
+
 export function createDeepSecExecutionRunFactory(): AgentExecutionRunRuntimeFactory {
   return Object.freeze({
     readSavedReview(document: string) {
       const findings = normalizeDeepSecFindings(parseDeepSecExport(document));
       // The export lists findings and has no scan completion or coverage field.
-      return { summary: `DeepSec review: ${findings.length} finding(s).`, reviewOutcome: 'partial' as const, findings };
+      return { summary: `DeepSec reported ${findingCount(findings.length)}.`, reviewOutcome: 'partial' as const, findings };
     },
     open(request: AgentExecutionRunOpenRequest, context: AgentRuntimeContext) {
       if (request.kind !== 'create') throw new Error('DeepSec execution runs support create only');
