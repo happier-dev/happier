@@ -29,6 +29,8 @@ installHomeGovernanceBoundaries(harness);
 const { ManagedGitHubAppDetailContent } = await import('./ManagedGitHubAppDetailScreen');
 const { ManagedGitHubAppEditorContent } = await import('./ManagedGitHubAppEditorScreen');
 const listPath = '/v1/identity/github-apps/list';
+/** A page about one App asks for that App in the address (`?registrationId=`). */
+const listReads = () => harness.requests.filter(request => request.path.split('?')[0] === listPath);
 function answerRegistration() {
     harness.answer(surface.scope.serverId, listPath, { body: ManagedGitHubAppsListOutputV1Schema.parse({
         registrations: [{
@@ -117,7 +119,7 @@ describe('managed GitHub App callback URL', () => {
                 registrationId="registration-1"
             />,
         );
-        await waitForHomeGovernance(() => expect(harness.requestsFor(listPath)).toHaveLength(2));
+        await waitForHomeGovernance(() => expect(listReads()).toHaveLength(2));
         expect(editor.findByTestId('github-app-callback-url')).toBeNull();
     });
 });

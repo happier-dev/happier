@@ -24,6 +24,8 @@ const { ManagedGitHubAppEditorContent } = await import('./ManagedGitHubAppEditor
 const { consumePendingGitHubAppManifestSetup, consumePendingGitHubAppVerification } = await import('./githubAppOAuthReturn');
 const { Modal } = await import('@/modal');
 const listPath = '/v1/identity/github-apps/list';
+/** A page about one App asks for that App in the address (`?registrationId=`). */
+const listReads = () => harness.requests.filter(request => request.path.split('?')[0] === listPath);
 const createPath = '/v1/identity/github-apps/create';
 const manifestPath = '/v1/identity/github-apps/manifest-setup/start';
 const verifyPath = '/v1/identity/github-apps/verify-installation';
@@ -74,7 +76,7 @@ const surface = {
 
 async function renderReady(content: React.ReactElement) {
     const screen = await renderScreen(content);
-    await waitForHomeGovernance(() => expect(harness.requestsFor(listPath).length).toBeGreaterThan(0));
+    await waitForHomeGovernance(() => expect(listReads().length).toBeGreaterThan(0));
     // Lists settle through the real Action client before a registration is available.
     await waitForHomeGovernance(() => {
         expect(screen.findByTestId('github-app-loading')).toBeNull();
@@ -279,7 +281,7 @@ describe('managed GitHub App present-user mutations', () => {
         expect(harness.requestsFor(path)).toHaveLength(0);
         expect(replaceMock).not.toHaveBeenCalled();
         expect(openExternalUrlMock).not.toHaveBeenCalled();
-        expect(harness.requestsFor(listPath)).toHaveLength(1);
+        expect(listReads()).toHaveLength(1);
         openExternalUrlMock.mockResolvedValueOnce(true);
         await act(async () => confirm!(true));
         await pressing;
@@ -293,7 +295,7 @@ describe('managed GitHub App present-user mutations', () => {
             expect(openExternalUrlMock).toHaveBeenCalledWith('https://github.com/login/oauth/authorize');
             expect(consumePendingGitHubAppVerification('registration-1')).toEqual({ registrationId: 'registration-1', returnTo: surface.routes.detail('registration-1') });
         } else if (kind === 'remove') {
-            await waitForHomeGovernance(() => expect(harness.requestsFor(listPath)).toHaveLength(2));
+            await waitForHomeGovernance(() => expect(listReads()).toHaveLength(2));
         } else expect(replaceMock).toHaveBeenCalledWith(surface.routes.detail('registration-1'));
     });
 
