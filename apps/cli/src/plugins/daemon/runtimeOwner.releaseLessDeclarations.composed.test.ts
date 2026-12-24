@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { PLUGIN_MANIFEST as LIMA_MANIFEST } from '@happier-dev/plugins-machine-lima/manifest';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import { acquireExecutableAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { createDaemonPluginRegistryRuntimeLifecycle } from '@/plugins/runtime/reload/registryRuntimeLifecycle';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import type { AccountPluginDataStorageHostDependencies } from '@/plugins/runtime/context/accountPluginDataStorage';
@@ -48,6 +49,7 @@ describe('daemon release-less declaration publication', () => {
         ['normal', 'declaration-publication'],
         ['normal', 'availability-recovery'],
         ['pluginRecovery', 'availability-recovery'],
+        ['pluginRecovery', 'slow-home'],
     ] as const)('starts without a last-green UI graph in %s: %s and preserves Account admission', async (startupMode, journey) => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-native-declaration-'));
         const manifest = PluginManifestV2Schema.parse(LIMA_MANIFEST);
@@ -58,7 +60,7 @@ describe('daemon release-less declaration publication', () => {
         const claims: unknown[] = [];
         const claimsByPlugin = new Map<string, number>();
         const writerClaimRequests: string[] = [];
-        const holdStartupClaim = journey === 'declaration-publication' ? Promise.withResolvers<void>() : undefined;
+        const holdStartupClaim = journey === 'declaration-publication' || journey === 'slow-home' ? Promise.withResolvers<void>() : undefined;
         let accountPluginEnabled = startupMode === 'normal';
         let accountReadable = journey !== 'declaration-publication';
         let accountReadErrorCode = 'ECONNREFUSED';
@@ -137,6 +139,7 @@ describe('daemon release-less declaration publication', () => {
                             throw new Error('Declaration publication must not read or write Account data');
                         }
                         writerClaimRequests.push(url);
+                        await holdStartupClaim?.promise;
                         const claim = JSON.parse(body);
                         const admit = (entry: typeof claim) => {
                             if (!entry.manifest) return { error: 'plugin_declaration_not_found' };
@@ -146,7 +149,6 @@ describe('daemon release-less declaration publication', () => {
                             return {};
                         };
                         if (url.endsWith('/collection-writers/claim-batch')) {
-                            await holdStartupClaim?.promise;
                             return { status: 200, data: { results: claim.claims.map((entry: typeof claim) => ({
                                 pluginId: entry.manifest?.id ?? entry.pluginId, ...admit(entry),
                             })) } };
@@ -178,6 +180,22 @@ describe('daemon release-less declaration publication', () => {
                 await vi.waitFor(() => expect(writerClaimRequests).toHaveLength(1));
                 expect(claimsByPlugin.size).toBe(0);
                 holdStartupClaim?.resolve();
+            } else if (journey === 'slow-home') {
+                const initialized = owner.initialize();
+                await vi.waitFor(() => expect(writerClaimRequests).not.toEqual([]), { timeout: 120_000 });
+                // The first message's composition takes this lease. A Home that has not
+                // admitted the background declarations yet must not hold it.
+                let ready = false;
+                const composition = acquireExecutableAuthoritativePluginRuntimeRegistryLease({ happyHomeDir, controller })
+                    .then(async lease => { await lease.release(); await initialized; ready = true; });
+                try {
+                    await vi.waitFor(() => expect(ready).toBe(true), { timeout: 10_000 });
+                    expect(claimsByPlugin.size).toBe(0);
+                } finally {
+                    holdStartupClaim?.resolve();
+                    await composition;
+                }
+                return;
             } else {
                 await owner.initialize();
             }

@@ -1274,7 +1274,9 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
           logger.warn('[PLUGIN RUNTIME] Account availability refresh failed', error);
         });
       });
-      await reportCurrentAvailability();
+      // The Home settles this report, however slowly. Starting work needs only the
+      // published registry, so the report never belongs to initialization.
+      void reportCurrentAvailability();
       await developmentRoots.initialize();
       })();
       // The first authenticated connection can arrive before cold admission settles.

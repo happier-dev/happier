@@ -35,6 +35,8 @@ it('publishes and withdraws a probed MCP event on its declaring Machine without 
     commitActiveAccountSettingsSnapshot({ scopeKey, source: 'network', settingsVersion: 1,
       settings: accountSettingsParse({}), settingsSecretsReadKeys: [], loadedAtMs: 1 });
     await owner.initialize();
+    // Initialization no longer waits for the first configured activation; settle it before timing the refresh.
+    await owner.reportCurrentAvailability();
     const publish = (revision: number, servers: McpServerCatalogEntryV1[]) => commitActiveMcpServerCatalog({
       scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
       catalog: { status: 'ready', authority: 'active', revision, diagnostics: [], catalog: { v: 1, servers, bindings: [] } },
