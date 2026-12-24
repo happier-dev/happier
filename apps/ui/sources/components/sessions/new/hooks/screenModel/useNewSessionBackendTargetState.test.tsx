@@ -256,6 +256,7 @@ describe('useNewSessionBackendTargetState', () => {
     });
     it.each([
         { name: 'nothing was chosen before', lastUsedAgent: null, others: 'ready', expected: 'codex' },
+        { name: 'the only other one cannot say whether it is signed in', lastUsedAgent: null, others: 'signInUnknown', expected: 'codex' },
         { name: 'the person used it before', lastUsedAgent: 'claude', others: 'ready', expected: 'claude' },
         { name: 'no other Agent can run there', lastUsedAgent: null, others: 'missing', expected: 'claude' },
     ] as const)('starts on $expected when the default Agent is missing on the Machine and $name', async ({ lastUsedAgent, others, expected }) => {
@@ -277,8 +278,8 @@ describe('useNewSessionBackendTargetState', () => {
         expect(hook.getCurrent().selectedCatalogAgentId).toBe('claude');
         await act(async () => machineAgentInventoryStore.publish(key, { status: 'ready', lastCheckedAt: 1,
             items: candidates.map(entry => MachineAgentInventoryItemSchema.parse({ agentId: entry.agentId, title: entry.title,
-                installed: entry.agentId === 'codex' && others === 'ready', version: null, latestVersion: null,
-                update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'status_only' },
+                installed: entry.agentId === 'codex' && others !== 'missing', version: null, latestVersion: null,
+                update: { supported: false, command: null }, signIn: { status: others === 'signInUnknown' ? 'unknown' : 'signedIn', loginSupport: 'login_terminal' },
                 platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] })),
         }));
         expect(hook.getCurrent().selectedCatalogAgentId).toBe(expected);
