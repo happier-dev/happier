@@ -1204,6 +1204,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
+        columnGap: AGENT_INPUT_ACTION_CHIP_GAP_X,
     },
     /**
      * The trailing cluster: an optional accessory plus submit.
@@ -3844,7 +3845,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const stopPlacement = resolveComposerStopPlacement({
         canStop: canStopFromComposer,
         trailingAvailable: submitEnabled && !submitButtonDisabled,
-        hasSendIntent: hasSendableContent || props.armedContinuationTarget != null || props.armedRouteContinuation != null,
+        hasSendIntent: hasSendableContent || props.armedContinuationTarget != null,
         dictationHoldsTrailing: Boolean(dictationPressHandler) || dictationActive,
     });
 
@@ -4231,6 +4232,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
     const {
         controlNodes: renderedActionControlNodes,
+        stopControls: stopControlNodes,
         headerControls: headerControlNodes,
         hasPermissionControl,
         secondaryLeadingControls: secondaryLeadingControlsForWrap,
@@ -4321,6 +4323,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const namedSubmitFillsRow = submitEnabled && props.submitLabel !== undefined && isMobileLayoutWidth(screenWidth);
     const submitOwnsRow = namedSubmitFillsRow || (submitEnabled
         && (props.armedContinuationTarget != null || props.armedRouteContinuation != null)
+        && stopPlacement !== 'trailing'
         && isMobileLayoutWidth(screenWidth)
         && actionBarShouldScroll);
 
@@ -4705,6 +4708,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         <View testID="agent-input-embedded-tools" style={styles.embeddedTools}>
             <AgentInputChipRowReach reach={chipRowReach}>
                 {renderedActionControlNodes}
+                {stopControlNodes}
                 {secondaryLeadingControlsForWrap}
                 {secondaryTrailingControlsForWrap}
             </AgentInputChipRowReach>
@@ -4903,7 +4907,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         key="row1"
                         style={[styles.actionButtonsRow, showSecondaryControlsRow ? styles.actionButtonsRowWithBelow : null]}
                     >
-                        {actionBarShouldScroll ? (
+                        {actionBarShouldScroll ? (<>
                             <AgentInputScrollableChipRow
                                 containerStyle={styles.actionButtonsLeftScroll}
                                 contentStyle={styles.actionButtonsLeftScrollContent}
@@ -4913,9 +4917,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             >
                                 <AgentInputChipRowReach reach={chipRowReach}>{renderedActionControlNodes as any}</AgentInputChipRowReach>
                             </AgentInputScrollableChipRow>
-                        ) : (
+                            {stopControlNodes.length > 0 ? (
+                                <View style={styles.actionButtonsLeftScrollInline}>
+                                    <AgentInputChipRowReach reach={chipRowReach}>{stopControlNodes}</AgentInputChipRowReach>
+                                </View>
+                            ) : null}
+                        </>) : (
                             <View style={styles.actionButtonsLeft}>
-                                <AgentInputChipRowReach reach={chipRowReach}>{renderedActionControlNodes as any}</AgentInputChipRowReach>
+                                <AgentInputChipRowReach reach={chipRowReach}>{renderedActionControlNodes as any}{stopControlNodes}</AgentInputChipRowReach>
                                 {showSecondaryControlsRow ? null : railTrailingCluster}
                             </View>
                         )}

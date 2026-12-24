@@ -173,7 +173,8 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     const { theme: currentTheme } = useUnistyles();
     const theme = props.appearance ?? currentTheme;
     const dictationActive = props.dictationStatus !== 'idle';
-    const hasSendIntent = props.hasSendableContent || props.armedContinuationTarget != null || props.armedRouteContinuation != null;
+    const hasSendIntent = props.hasSendableContent || props.armedContinuationTarget != null
+        || (props.armedRouteContinuation != null && props.holdsStop !== true);
     const sendMenuAnchorRef = React.useRef<View>(null);
     const [sendMenuOpen, setSendMenuOpen] = React.useState(false);
     const sendMenuEnabled = props.hasSendableContent && !props.disabled && !props.isSending
@@ -196,6 +197,9 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
         && props.armedContinuationTarget == null && !props.hasSendableContent;
     const disabled = props.disabled || (showDictation && props.dictationAvailable === false)
         || ((!hasSendIntent || emptyArmedRoute) && !showDictation && !showStopWhenEmpty);
+    const disabledReason = disabled
+        ? props.submitDisabledReason ?? (emptyArmedRoute ? t('agentInput.model.applyTimingNextMessage') : undefined)
+        : undefined;
 
     // The armed switch only reaches the button while the button is actually a
     // send. Dictation and Stop are other actions, and labelling either
@@ -297,6 +301,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
                     trailing={armedContinuation?.markPlacement === 'trailing' ? mark : undefined}
                     loading={props.isSending}
                     disabled={disabled}
+                    disabledReason={disabledReason}
                     onPress={submitPress}
                     onLongPress={sendMenuEnabled ? openSendMenu : undefined}
                     accessibilityHint={sendMenuEnabled ? t('agentInput.sendOptions.hint') : undefined}
@@ -315,7 +320,6 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     }
 
     if (armedSubmit && !sendMenuEnabled) return armedSubmit;
-    const disabledReason = disabled ? props.submitDisabledReason : undefined;
     const tooltipLabel = disabledReason ?? (sendMenuEnabled
         ? (props.sendMenuItems ?? []).map(item => item.shortcut ? `${item.title} (${item.shortcut})` : item.title).join('\n')
         : hasSendIntent ? props.submitTooltipLabel : undefined);

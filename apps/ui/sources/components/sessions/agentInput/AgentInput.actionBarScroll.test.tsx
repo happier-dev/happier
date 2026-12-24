@@ -325,7 +325,6 @@ describe('AgentInput (action bar scroll layout)', () => {
         expect(primaryRowIds).toEqual([
             'agent-input-agent-chip',
             'agent-input-permission-chip',
-            'agent-input-abort',
         ]);
         expect(secondaryRowIds).toEqual([
             'agent-input-machine-chip',
@@ -386,8 +385,9 @@ describe('AgentInput (action bar scroll layout)', () => {
             'agent-input-agent-chip',
             'agent-input-permission-chip',
             'agent-input-delivery-chip',
-            'agent-input-abort',
         ]);
+        // The one Stop stands beside the scrolling chips, so a narrow rail can never scroll it out of sight.
+        expect(getOrderedTestIdsWithin(tree!.root, ['agent-input-abort'])).toEqual(['agent-input-abort']);
         expect(secondaryRowIds).toEqual([
             'agent-input-machine-chip',
             'agent-input-path-chip',

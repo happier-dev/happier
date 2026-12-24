@@ -40,7 +40,8 @@ describe('resolveRenderedAgentInputControls', () => {
             },
             extraControlNodesById: { 'providerOption:first': [node('first')], 'providerOption:second': [node('second')] },
         });
-        expect(keys(controls.chips)).toEqual(['actionMenu', 'second', 'permission', 'first', 'stop']);
+        expect(keys(controls.chips)).toEqual(['actionMenu', 'second', 'permission', 'first']);
+        expect(keys(controls.stopControls)).toEqual(['stop']);
         expect(keys(controls.secondaryLeadingControls)).toEqual(['resume', 'path']);
         expect(controls.secondaryTrailingControls).toEqual([]);
         expect(controls.hasPermissionControl).toBe(true);

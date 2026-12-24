@@ -194,6 +194,7 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
 
         return {
             controlNodes: renderedControls.chips,
+            stopControls: renderedControls.stopControls,
             headerControls: renderedControls.headerControls,
             hasPermissionControl: renderedControls.hasPermissionControl,
             secondaryLeadingControls: renderedControls.secondaryLeadingControls,

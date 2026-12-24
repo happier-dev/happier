@@ -10,6 +10,8 @@ export function resolveRenderedAgentInputControls(params: Readonly<{
     extraControlNodesById: ControlNodesById;
 }>): Readonly<{
     chips: readonly React.ReactNode[];
+    /** The turn's Stop when it is a chip. Apart from `chips`, so a scrolling rail can't carry it out of sight. */
+    stopControls: readonly React.ReactNode[];
     headerControls: readonly React.ReactNode[];
     secondaryLeadingControls: readonly React.ReactNode[];
     secondaryTrailingControls: readonly React.ReactNode[];
@@ -27,8 +29,8 @@ export function resolveRenderedAgentInputControls(params: Readonly<{
         chips: [
             ...(controlNodesById.actionMenu ?? []),
             ...resolveNodes(primary),
-            ...(controlNodesById.stop ?? []),
         ].filter(Boolean),
+        stopControls: resolveNodes(['stop']),
         headerControls: resolveNodes(header),
         secondaryLeadingControls: resolveNodes(secondary),
         secondaryTrailingControls: [],

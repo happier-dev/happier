@@ -1861,6 +1861,30 @@ describe('createSessionModelTransitionCoordinator', () => {
     await harness.coordinator.dispose();
   });
   it.each([
+    ['the Agent reports no model yet', null],
+    ['the Agent still reports its launch model', 'default'],
+    ['the Agent names the chosen model its own way', 'gateway/chosen'],
+  ] as const)('takes back only the newer choice while the first message on a chosen model is retried (%s)', async (_case, running) => {
+    const harness = createHarness({ initial: native('default'), readRuntimeModelId: () => running });
+    harness.applyRuntime.mockImplementation(async () =>
+      mapRuntimeConfigUpdateOutcomeToSessionModelTransitionApplyResult({ status: 'applied', timing: 'before_next_prompt' }));
+    const chosen = provider('pc_gateway', 'chosen');
+    try {
+      await harness.coordinator.submit(chosen, { source: 'prompt', runWithActiveSelection: async transfer => {
+        await transfer({ abortSignal: new AbortController().signal, dispatch: async () => undefined });
+      } });
+      const applied = harness.applyRuntime.mock.calls.length;
+      expect(await harness.coordinator.submit(provider('pc_gateway', 'newer'), { source: 'command', applyTiming: 'next_prompt' }))
+        .toMatchObject({ ok: true, status: 'armed' });
+
+      expect(await harness.coordinator.unarm()).toMatchObject({ ok: true });
+      expect(harness.coordinator.readArmedSelection()).toBeNull();
+      expect(harness.publishIntent.mock.calls.at(-1)?.[0]).toEqual(chosen);
+      expect(harness.coordinator.readActiveTarget().selection).toEqual(chosen);
+      expect(harness.applyRuntime).toHaveBeenCalledTimes(applied);
+    } finally { await harness.coordinator.dispose(); }
+  });
+  it.each([
     ['from its first answer on', ['other']],
     ['after it had answered with the chosen one', ['old', 'other']],
   ] as const)('gives up the choice for the model that runs when the Agent answers with another one (%s)', async (_case, answers) => {

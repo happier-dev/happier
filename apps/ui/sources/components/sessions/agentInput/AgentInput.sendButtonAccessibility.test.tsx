@@ -955,11 +955,52 @@ describe('AgentInput (send button accessibility)', () => {
             autocompleteKinds={[]} autocompleteSuggestions={async () => []}
         />;
         const screen = await renderScreen(composer(''));
-        expect(screen.findByTestId('session-composer-send')?.props.disabled).toBe(true);
+        const waiting = screen.findByTestId('session-composer-send');
+        expect(waiting?.props.accessibilityState?.disabled).toBe(true);
+        waiting?.props.onPress?.();
+        expect(onSend).not.toHaveBeenCalled();
+        expect(waiting?.props.accessibilityHint).toBe('agentInput.model.applyTimingNextMessage');
         await screen.update(composer('hello'));
+        expect(screen.findByTestId('session-composer-send')?.props.accessibilityHint).toBeUndefined();
         expect(screen.findByTestId('session-composer-send')?.props.disabled).toBe(false);
         await screen.pressByTestIdAsync('session-composer-send');
         expect(onSend).toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it.each([{ modelLabel: 'Other model' }, { sourceLabel: 'Other source' }])('keeps Stop while the turn runs and %o waits for the next message', async (armedRouteContinuation) => {
+        featureEnabledState.voice = false;
+        const { AgentInput } = await import('./AgentInput');
+        const onAbort = vi.fn();
+        const onSend = vi.fn();
+        const onUnarmRoute = vi.fn();
+        const composer = (value: string) => <AgentInput
+            sessionId="session-1" value={value} placeholder="Type"
+            onChangeText={() => {}} onSend={onSend}
+            onAbort={onAbort} showAbortButton={true}
+            armedRouteContinuation={armedRouteContinuation} onUnarmRoute={onUnarmRoute}
+            autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+        />;
+        let screen = await renderScreen(composer(''));
+
+        // Nothing typed: the disc has nothing to send, so it is the turn's Stop.
+        expect(screen.findAllHostsByTestId('agent-input-abort')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('session-composer-send')).toHaveLength(0);
+        expect(screen.findByTestId('agent-input-abort')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('agent-input-abort');
+        expect(onAbort).toHaveBeenCalledTimes(1);
+        expect(onSend).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('agent-input-route-unarm');
+        expect(onUnarmRoute).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+
+        // A message typed: Send applies the change and Stop stands beside it.
+        screen = await renderScreen(composer('hello'));
+        expect(screen.findAllHostsByTestId('agent-input-abort')).toHaveLength(1);
+        await screen.pressByTestIdAsync('session-composer-send');
+        expect(onSend).toHaveBeenCalledTimes(1);
+        await screen.pressByTestIdAsync('agent-input-abort');
+        expect(onAbort).toHaveBeenCalledTimes(2);
         await screen.unmount();
     });
 

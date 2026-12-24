@@ -2441,10 +2441,27 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     return disposalPromise;
   };
 
+  const readArmedSelection = (): SessionModelRef | null => {
+    if (armedSelection) return armedSelection;
+    const intent = params.readModelSelectionIntent();
+    if (intent?.v !== 2) return null;
+    if (intent.ref.source === 'connected_account') {
+      return areConnectedAccountSessionModelRefsEqual(intent.ref, activeTarget.connectedAccountSelection) ? null : intent.ref;
+    }
+    if (intent.ref.source !== 'team_resource') return null;
+    const selection = { agentTargetKey: intent.ref.agentTargetKey,
+      providerConnectionId: null, modelId: intent.ref.modelId };
+    return sameSelection(activeTarget.selection, selection)
+      && sameTeamResourceBinding(intent.ref, readTeamRoute(activeTarget)) ? null : selection;
+  };
+
   return Object.freeze({
     submit,
     unarm: async (callerInputConstraints?: CallerInputConstraintsV1) => {
-      const running = await readRunningModelId();
+      // A choice waiting for the next message is all there is to take back. The configured model stays,
+      // also while its own first message is still unanswered.
+      const takesBackArmedChoice = runtimeObservedDriftModelId === null && readArmedSelection() !== null;
+      const running = takesBackArmedChoice ? null : await readRunningModelId();
       if (runtimeObservedDriftModelId !== null) {
         // The person accepts the model the Agent changed to. Read it back like the first one after a start.
         await pumpPromise;
@@ -2455,7 +2472,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         observedAppliedTarget = null;
         awaitingRuntimeConfirmation = { basis: activeTarget };
       }
-      const applied = awaitingRuntimeConfirmation?.basis ?? activeTarget;
+      const applied = takesBackArmedChoice ? activeTarget : awaitingRuntimeConfirmation?.basis ?? activeTarget;
       return await submit(
         applied.connectedAccountSelection
           ?? (running === null || running === applied.selection.modelId ? applied.selection
@@ -2476,19 +2493,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       if (activeTarget.connectedAccountSelection || readTeamRoute(activeTarget)) return undefined;
       return { v: 1, ref: activeTarget.selection, updatedAt: params.readModelSelectionIntent()?.updatedAt ?? 0 };
     },
-    readArmedSelection: () => {
-      if (armedSelection) return armedSelection;
-      const intent = params.readModelSelectionIntent();
-      if (intent?.v !== 2) return null;
-      if (intent.ref.source === 'connected_account') {
-        return areConnectedAccountSessionModelRefsEqual(intent.ref, activeTarget.connectedAccountSelection) ? null : intent.ref;
-      }
-      if (intent.ref.source !== 'team_resource') return null;
-      const selection = { agentTargetKey: intent.ref.agentTargetKey,
-        providerConnectionId: null, modelId: intent.ref.modelId };
-      return sameSelection(activeTarget.selection, selection)
-        && sameTeamResourceBinding(intent.ref, readTeamRoute(activeTarget)) ? null : selection;
-    },
+    readArmedSelection,
     readAppliedTarget,
     readChildStartTarget,
     markStartupSettled,
