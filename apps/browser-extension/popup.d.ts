@@ -30,7 +30,7 @@ type PopupViewModel = {
   privacyText: string;
   notices: PopupNotice[];
   groups: PopupTabGroup[];
-  attachedCount: number;
+  canDetachAll: boolean;
   consoleErrorCount: number;
   agentPointerVisible: boolean;
   destination: 'side_chat' | 'active_session';

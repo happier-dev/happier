@@ -249,6 +249,18 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it('keeps the name of a group when a later page opens in it without one', async () => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      const named = (await ext.daemonGroups())!.map(group => group.title);
+      expect(named[0]).toContain('Auth refactor');
+      await ext.bridge.openPage({ url: 'https://example.test/next', focus: false, browserSessionId: 'surface-sess-auth',
+        viewId: 'view-2', requester: ext.requester });
+      expect((await ext.daemonGroups())!.map(group => group.title)).toEqual(named);
+    } finally { ext.dispose(); }
+  });
+
   it('keeps a group listed while Cancel holds it paused, and hands back every tab of it', async () => {
     const ext = await connectExtension();
     try {
@@ -260,6 +272,7 @@ describe('browser extension tab groups', () => {
       expect(paused.groups[0]).toMatchObject({ count: 2, status: 'paused', activity: 'waiting for you' });
       expect(paused.notices[0]).toMatchObject({ tone: 'amber', actionLabel: 'Hand back', groupKey: 'surface-sess-auth' });
       expect((await ext.daemonGroups())![0]).toMatchObject({ tabCount: 2, pausedTabCount: 2 });
+      expect(paused.canDetachAll).toBe(true);
       await expect(ext.mock.sendPopupMessage({ kind: 'popup_handback', groupKey: 'surface-sess-auth' })).resolves.toEqual({ ok: true });
       expect([...ext.controller.getAttachedTabs().keys()]).toEqual(tabs);
       expect((await ext.popup()).notices).toEqual([]);

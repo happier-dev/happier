@@ -528,8 +528,9 @@ export function createExtensionController(chromeApi) {
   }
 
   async function ensureSessionTabGroup(tabId, ownerSessionId, sessionLabel, captureSessionId) {
-    const label = typeof sessionLabel === 'string' && sessionLabel.trim() ? sessionLabel.trim() : 'session';
     const existing = sessionGroups.get(ownerSessionId);
+    // A later page may open without a name; the group keeps the one it has.
+    const label = (typeof sessionLabel === 'string' && sessionLabel.trim()) || existing?.sessionLabel || 'session';
     const existingGroupId = existing?.groupId;
     let groupId;
     if (typeof existingGroupId === 'number') {

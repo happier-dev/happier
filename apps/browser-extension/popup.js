@@ -99,7 +99,6 @@ export function derivePopupViewModel(status, ui = {}) {
     ? status.machineLabel.trim()
     : '';
   const groups = connected && supportsCdpAutomation ? presentTabGroups(status?.groups, ui?.now) : [];
-  const attachedCount = Number(status?.attachedCount ?? groups.reduce((acc, g) => acc + g.count, 0));
   const consoleErrorCount = Math.max(0, Number(status?.consoleErrorCount || 0));
   const destination = ui?.destination === 'side_chat' ? 'side_chat' : 'active_session';
 
@@ -145,7 +144,8 @@ export function derivePopupViewModel(status, ui = {}) {
     privacyText,
     notices,
     groups,
-    attachedCount,
+    // A group that is only paused or holds skipped tabs can still be withdrawn.
+    canDetachAll: groups.length > 0,
     consoleErrorCount,
     agentPointerVisible: status?.agentPointerVisible !== false,
     destination,
@@ -377,7 +377,7 @@ async function initPopup() {
     statusDot.classList.toggle('off', !vm.connected);
     statusText.textContent = vm.connectionText;
 
-    detachAllBtn.hidden = !(vm.connected && vm.supportsCdpAutomation && vm.attachedCount > 0);
+    detachAllBtn.hidden = !vm.canDetachAll;
     disconnectBtn.hidden = !vm.connected;
     agentPointerBtn.hidden = !vm.supportsCdpAutomation;
     agentPointerBtn.setAttribute('aria-checked', String(vm.agentPointerVisible));
