@@ -412,6 +412,7 @@ function ReviewDetailRoundSection(props: Readonly<{
             activeTabId={String(props.round.ordinal)}
             onSelectTab={select}
             segmentSizing="content"
+            overflow="scroll"
             testIDPrefix="review-detail:rounds"
             accessibilityLabel={t('reviewWalkthrough.detail.rounds')}
         />

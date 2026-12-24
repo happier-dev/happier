@@ -121,3 +121,32 @@ it.each([
     dimensions.mockRestore();
   }
 });
+
+it('keeps every round name on one line and inside the page on a phone', async () => {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  const viewport = { width: 390, height: 844 };
+  const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ ...Dimensions.get('window'), ...viewport });
+  const measureRounds = async (count: number) => {
+    const rounds = Array.from({ length: count }, (_, index) => ({ ordinal: index + 1, state: 'completed' as const,
+      groups: [{ id: 'agents', title: 'Agents', status: 'done' as const, participants: [] }] }));
+    await act(async () => root!.render(<View style={viewport}>
+      <ReviewDetailView title="Private access" meta={[]} menu={[]} glance={null} rounds={rounds} selectedRound={count}
+        onSelectRound={() => {}} tabs={[{ id: 'findings' }]} activeTab="findings" onSelectTab={() => {}}>
+        <View />
+      </ReviewDetailView>
+    </View>));
+    return await measureWebLayout(host!, { viewport, settle: replay => act(replay) });
+  };
+  try {
+    const oneLine = (await measureRounds(2)).rect('review-detail:round:1').height;
+    const many = await measureRounds(6);
+    for (let ordinal = 1; ordinal <= 6; ordinal += 1) {
+      expect(many.rect(`review-detail:round:${ordinal}`).height).toBe(oneLine);
+    }
+    expect(many.rect('review-detail:round').right).toBeLessThanOrEqual(viewport.width);
+  } finally {
+    dimensions.mockRestore();
+  }
+});
