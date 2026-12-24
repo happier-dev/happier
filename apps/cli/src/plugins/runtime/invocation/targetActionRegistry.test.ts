@@ -45,6 +45,10 @@ import type { TargetActionCurrentIntentRequest } from './actionExecutor';
 import { TriageStartEntrySessionInputV1Schema, TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 } from '../../../../../../packages/plugins/triage/src/actions/entrySessionProtocol';
 import { createTriageSelectedPrStartApprovalInput } from '../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support';
 import { PLUGIN_MANIFEST as TRIAGE_MANIFEST, TRIAGE_PLUGIN } from '../../../../../../packages/plugins/triage/src/manifest';
+import { PLUGIN_MANIFEST as SOCIAL_MANIFEST, actions as SOCIAL_ACTION_DEFINITIONS } from '../../../../../../packages/plugins/social/src/manifest';
+import { saveProposals } from '../../../../../../packages/plugins/social/src/proposals';
+import { weeklyLearning } from '../../../../../../packages/plugins/social/src/workflows';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { PLUGIN_MANIFEST as CHANNELS_MANIFEST } from '../../../../../../packages/plugins/channels/src/manifest';
 import { createTestkitCorpusCollections } from '../../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support';
 import { testkitEntryRef, testkitLocator, TESTKIT_SOURCE_INSTANCE_ID } from '../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support';
@@ -141,6 +145,12 @@ function createRegistry(
         ),
         ...params,
     });
+}
+
+/** The Home's own rows for posts it sends itself: none. */
+function listNothing(options: { cloudSocialPost: { openedPage(page: { rows: [] }): void } }) {
+    options.cloudSocialPost.openedPage({ rows: [] });
+    return { rows: [] };
 }
 
 function reviewedActionContext(pluginId: string, localId: string, input: unknown) {
@@ -539,6 +549,61 @@ describe('target action invocation registry', () => {
             expect(asks, JSON.stringify(result)).toEqual(['run', 'child']);
             expect(runs).toEqual(['run']);
             expect(result.status).not.toBe('executed');
+        } finally {
+            registry.dispose();
+            await services.dispose();
+        }
+    });
+
+    it.each([
+        { step: 'write-weekly-learnings', input: {}, version: 'the owner saved', saved: 'document' },
+        { step: 'write-weekly-learnings', input: {}, version: 'that ships with Happier', saved: 'document' },
+        { step: 'proposals/save', input: { targets: [], proposals: [{ campaign: '', text: 'Next post' }] }, version: 'the owner saved', saved: 'draft' },
+        { step: 'write-weekly-learnings', input: {}, version: 'another person saved', saved: 'question' },
+        { step: 'write-weekly-learnings', input: {}, version: 'that ships with Happier', approvalProfileId: 'builtin:external_restricted', saved: 'question' },
+    ])('leaves a $saved from the scheduled Social step $step in a version $version (approvals: $approvalProfileId)', async ({ step, input, version, approvalProfileId, saved }) => {
+        const written: string[] = [];
+        const services = createProductionPluginInvocationServiceOwners({
+            actionExecutor: createActionExecutor({
+                ...createUnavailableActionTransportDeps(),
+                readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {} }),
+                approvalsCreate: async () => { written.push('question'); return { artifactId: 'question' }; },
+                artifactAction: async () => {
+                    written.push('document');
+                    return { artifactId: 'saved', revision: { headerVersion: 1, bodyVersion: 1 } };
+                },
+            }),
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed child'); },
+        });
+        const definition = normalizePluginManifestV2(SOCIAL_MANIFEST).contributes!.actions!.find(({ id }) => id === step)!;
+        const social = Object.values(SOCIAL_ACTION_DEFINITIONS).find(({ run }) => run === (step === 'proposals/save' ? saveProposals : weeklyLearning))!;
+        const { pluginVersion, occurrenceId, sourceCustody } = action();
+        const registry = createRegistry({
+            actions: [{ pluginId: 'happier.social', pluginVersion, occurrenceId, sourceCustody, localId: step,
+                definition: { ...definition, hostAccessRequests: [], resultSchema: undefined } as never,
+                handler: async (value, context) => await (social.run as ActionHandler)(value, { ...context, services: { ...context.services,
+                    // The Account's rows are the storage boundary: nothing published yet, and drafts are kept.
+                    storage: { account: { collection: () => ({ query: async () => ({ rows: [], nextCursor: null }),
+                        put: async () => { written.push('draft'); return { revision: 1 }; } }) } },
+                    actions: { ...context.services.actions, execute: async (id: never, args: never, options: never) =>
+                        id === 'growth.social.post.list' ? listNothing(options) : await context.services.actions.execute(id, args, options) },
+                } } as never) as JsonValue }],
+            createServices: services.createServices, resolveHostBinding: services.resolveHostBinding,
+        });
+        const starter = { requestRef: 'weekly', requester: { serverId: 'home', accountId: 'account' } };
+        const context = buildWorkflowActionContext({ runId: 'run', sourceKey: '$root', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+            source: (version === 'that ships with Happier' ? { kind: 'catalog', ref: 'plugin:happier.social/social-weekly-learning', version: 1 }
+                : { kind: 'automation', automationId: 'weekly', definitionId: 'definition',
+                    savedBy: { kind: 'person', accountId: version === 'the owner saved' ? 'account' : 'another-person' } }) as never,
+            ...(approvalProfileId ? { approvalProfileId } : {}), origin: { kind: 'direct', authenticatedStarterV1: starter } as never,
+                automationId: 'weekly', automationCause: { kind: 'trigger', triggerId: 'weekly', triggerKind: 'schedule', triggerRevision: 0, occurredAt: 1,
+                    occurrenceKey: 'weekly', evidence: { scheduledFor: 1 } } as never });
+        try {
+            const result = await registry.invoke({ pluginId: 'happier.social', localId: step, surface: 'agent', invocationAuthority: 'account_automation', input,
+                ...(context.actionCaller ? { initiatingActionCaller: context.actionCaller } : {}),
+                approvalContext: { ...context, serverId: 'home', runtimeAccountId: 'account' },
+                requestCurrentIntent: async ({ fingerprint }) => { written.push('question'); return { status: 'pending' as const, fingerprint } as never; } });
+            expect(written, JSON.stringify(result)).toEqual([saved]);
         } finally {
             registry.dispose();
             await services.dispose();

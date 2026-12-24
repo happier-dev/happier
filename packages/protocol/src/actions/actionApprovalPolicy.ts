@@ -34,7 +34,7 @@ import { delegatesApprovalClassificationToResolvedAction } from './executor/acti
 import { isApiTokenDeploymentGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import type { WorkflowApprovedOperationV1 } from '../workflows/workflowDefinitionV1.js';
 import { inheritsPersonDecisionV1, isHostAdmittedReviewedChildPolicyV1 } from './executor/deploymentRoleChild.js';
-import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from './invocationAuthority.js';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readInitiatingActionCallerV1 } from './invocationAuthority.js';
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
 import { APPROVAL_PROFILE_CHOICE_FIELDS_V1 } from './approvalProfileIdV1.js';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
@@ -307,7 +307,9 @@ function requiresDefaultApprovalFloor(
   // A Run a person started, or a trigger they switched on, is their yes for the steps they or their Agent saved.
   // Another person's version keeps the question, and so do a Run an Agent started itself and a triggered deployment:
   // its trigger page has the person's own choice.
-  const workflowRun = ctx?.actionCaller?.kind === 'workflowRun' ? ctx.actionCaller : undefined;
+  // What a step's plugin Action does with it is part of that step.
+  const initiating = readInitiatingActionCallerV1(ctx?.actionCaller);
+  const workflowRun = initiating?.kind === 'workflowRun' ? initiating : undefined;
   const cause = workflowRun?.automation?.cause;
   if (workflowRun?.stepSavedByOwner && (workflowRun.authenticatedStarterPolicySurface !== undefined
     || cause !== undefined && cause.kind !== 'manual' && actionId !== 'deployments.deploy')) return false;

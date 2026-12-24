@@ -39,6 +39,16 @@ const posting = { ...effect, ...selected, hostAccess: [...selected.hostAccess, w
 const accountField = { path: 'account', title: { key: 'bundledPlugins.shared.connectedAccount', fallback: 'Connected Account' } };
 const contributedAccountField = { path: 'contributedAccount', title: { key: 'plugins.social.text.providerAccount', fallback: 'Provider account' } };
 const postsField = { path: 'parts', title: { key: 'plugins.social.text.posts', fallback: 'Posts' }, preview: { kind: 'postThread' as const } };
+/**
+ * For what a Workflow writes for the person who started or scheduled it: a document, or drafts they review. The grammar
+ * has no plain "no", so the question depends on a value no valid input has.
+ */
+const neverAsks = (field: string) => ({ presentUserUi: false as const, default: { op: 'eq' as const, path: field, value: null } });
+/** The same facts when one press covers several accounts. */
+const targetFields = [
+    { ...accountField, path: 'targets.[].account' }, { ...contributedAccountField, path: 'targets.[].contributedAccount' },
+    { ...postsField, path: 'targets.[].parts', preview: { ...postsField.preview, accountPaths: ['targets.[].account', 'targets.[].contributedAccount'] } },
+];
 const projectFields = [
     { path: 'project.machineId', title: { key: 'bundledPlugins.shared.machine', fallback: 'Machine' } },
     { path: 'project.directory', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' } },
@@ -96,7 +106,8 @@ export const actions = {
         ] },
     },
     [ids.weeklyLearning]: {
-        ...global, dangerLevel: 'writesRemote' as const, hostAccess: [storage], title: { key: 'plugin.social.workflows.socialWeeklyLearning.title', fallback: 'Write weekly Social takeaways' },
+        ...global, dangerLevel: 'writesRemote' as const, readsAccountContent: true, confirmationWhen: neverAsks('campaign'),
+        hostAccess: [storage], title: { key: 'plugin.social.workflows.socialWeeklyLearning.title', fallback: 'Write weekly Social takeaways' },
         inputSchema: learningInput, run: weeklyLearning,
         confirmation: { title: { key: 'plugins.social.text.writeWeeklySocialTakeawaysQuestion', fallback: 'Write weekly Social takeaways?' } },
     },
@@ -216,7 +227,7 @@ export const actions = {
     [ids.proposalsSave]: {
         ...ownDraft, title: { key: 'plugins.social.text.saveProposedPosts', fallback: 'Save proposed social posts as drafts' }, inputSchema: saveProposalsInput, run: saveProposals,
         // A condition that never holds: a scheduled Run saves its proposals without a question, unless the person chose Ask.
-        confirmationWhen: { presentUserUi: false, default: { op: 'eq' as const, path: 'proposals', value: null } },
+        confirmationWhen: neverAsks('proposals'),
         confirmation: { title: { key: 'plugins.social.text.saveProposedPostsQuestion', fallback: 'Save these proposed posts as drafts?' }, inputFields: [
             { path: 'proposals', title: { key: 'plugins.social.text.posts', fallback: 'Posts' } }] },
     },

@@ -86,6 +86,14 @@ describe('Workflow steps under the default question', () => {
     expect(asks(actionId, { ...run, automation: { automationId: 'automation', cause: { kind: 'manual', invokedAt: 1 } } })).toBe(true);
   });
 
+  it('answers for what a plugin Action does inside such a step, and asks where the step itself would', () => {
+    const inside = (initiatingCaller: NonNullable<Parameters<typeof asks>[1]>) => ({ kind: 'plugin' as const, pluginId: 'acme.posts', initiatingCaller });
+    expect(asks('webhooks.call', inside(triggered))).toBe(false);
+    expect(asks('webhooks.call', inside({ ...triggered, stepSavedByOwner: undefined }))).toBe(true);
+    expect(asks('webhooks.call', inside({ kind: 'host' }))).toBe(true);
+    expect(asks('deployments.deploy', inside(triggered))).toBe(true);
+  });
+
   it('asks for a step in a version another person saved', () => {
     for (const caller of [started, triggered]) expect(asks('machines.command.run', { ...caller, stepSavedByOwner: undefined })).toBe(true);
   });

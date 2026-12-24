@@ -21,6 +21,9 @@ export function isSignedSessionSpawnWithoutRequesterTeam(ctx: Pick<ActionExecuto
 }
 
 /** Nested Plugin Actions retain the original host-stamped initiating caller. */
+export function readInitiatingActionCallerV1(caller: ActionExecutorContext['actionCaller']): ActionExecutorContext['actionCaller'];
+export function readInitiatingActionCallerV1(caller: ActionExecutorContext['actionCaller'] | ApprovalExecutionOriginV1['caller']):
+  ActionExecutorContext['actionCaller'] | ApprovalExecutionOriginV1['caller'];
 export function readInitiatingActionCallerV1(caller: ActionExecutorContext['actionCaller'] | ApprovalExecutionOriginV1['caller']):
   ActionExecutorContext['actionCaller'] | ApprovalExecutionOriginV1['caller'] {
   while (caller?.kind === 'plugin' && 'initiatingCaller' in caller && caller.initiatingCaller) caller = caller.initiatingCaller;
