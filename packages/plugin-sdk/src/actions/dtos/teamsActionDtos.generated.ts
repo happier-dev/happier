@@ -330,6 +330,7 @@ export type TeamsActionInputById = {
         accountId: string;
         role: 'admin' | 'guest' | 'member';
         historyAccess: 'all_existing' | 'from_membership';
+        approveSeat?: true | undefined;
     };
     readonly "teams.members.role.set": {
         v: 1;

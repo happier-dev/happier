@@ -1482,6 +1482,7 @@
 | `./agents/runtime` | `HandoffSurfaceV1` | type | daemon |
 | `./agents/runtime` | `McpToolIdentityV1` | type | daemon |
 | `./agents/runtime` | `OPENAI_GPT56_PROMPT_CACHE_QUALIFICATION` | value | daemon |
+| `./agents/runtime` | `OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG` | value | any |
 | `./agents/runtime` | `PROMPT_CACHE_DURATIONS` | value | daemon |
 | `./agents/runtime` | `PluginAgentAcpMcpInputPolicyV2` | type | daemon |
 | `./agents/runtime` | `PluginAgentAcpNativeSessionMcpConfigV2` | type | daemon |
@@ -1609,6 +1610,7 @@
 | `./agents/runtime` | `requireAcpExecutionRunConversation` | value | any |
 | `./agents/runtime` | `requireAgentLaunchModelId` | value | any |
 | `./agents/runtime` | `resolveAcpToolPermissionPolicy` | value | daemon |
+| `./agents/runtime` | `resolveListedOpenCodeStyleToolName` | value | any |
 | `./agents/runtime` | `resolveOpenCodeStylePermissions` | value | any |
 | `./agents/runtime` | `resolvePromptCacheLastUseAtMs` | value | any |
 | `./agents/runtime` | `resolveProviderAttachStartingMode` | value | any |
@@ -1617,6 +1619,7 @@
 | `./agents/runtime` | `resolveTerminalPromptWriteTimeoutMs` | value | daemon |
 | `./agents/runtime` | `resolveUsageTokenCategories` | value | daemon |
 | `./agents/runtime` | `resolveVerifiedAgentInputImages` | value | any |
+| `./agents/runtime` | `restrictOpenCodeStylePermissionsToListedTools` | value | any |
 | `./agents/runtime` | `sanitizeOpenCodeStyleMcpName` | value | any |
 | `./agents/runtime` | `sessionRuntimeScheduledWakesEqual` | value | daemon |
 | `./agents/runtime` | `tailLiveToolOutput` | value | daemon |
