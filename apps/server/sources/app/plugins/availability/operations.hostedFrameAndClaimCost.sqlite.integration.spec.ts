@@ -21,8 +21,6 @@ import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/regist
 import { pluginDataRoutes } from "@/app/api/routes/plugins/data/pluginDataRoutes";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { retirePluginCollectionCandidatePreparation, stagePluginCollectionCandidatePreparation } from "@/app/plugins/data/collections/candidatePreparation";
-import { mutatePluginCollection } from "@/app/plugins/data/collections/mutation";
-import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { measurePluginCollectionStoredRowEncodedBytes } from "@/app/plugins/data/collections/storedRowUsage";
 import { backfillPluginCollectionUsageTotalsInTx } from "@/app/plugins/data/collections/usageTotals";
 import { createLightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -623,7 +621,12 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
             const pluginId = second.manifest.id;
             const declaration = second.manifest.contributes.accountCollections[0]!;
             const contract = normalizePluginAccountCollectionContractV1({ pluginId, contribution: declaration });
-            const scope = { pluginId, collectionId: contract.collectionId };
+            // Room for one small save, but not for the CLI's staging request.
+            harness.resetEnv({
+                HAPPIER_COLLECTION_MAX_ROW_ENCODED_BYTES: String(targetBytes),
+                HAPPIER_COLLECTION_MAX_BATCH_BYTES: String(quota),
+                HAPPIER_COLLECTION_MAX_ACCOUNT_BYTES: String(quota),
+            });
             // Give the CLI the original retained row, so its real migration must stage it again.
             const prepared = await ops.claimCollectionWriters({ accountId, input: { manifest: second.manifest, prepare: true } });
             await retirePluginCollectionCandidatePreparation({ accountId, request: { binding: prepared.preparation![0]!.binding } });
@@ -675,20 +678,13 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
                 }
                 expect.soft(preparations).toBe(1);
                 // The CLI's fresh staging request exceeds the batch limit before it can promote.
-                await expect.soft(collection.delete(rowId, { expectedRevision: 1 })).rejects.toMatchObject({
-                    code: "collection_quota_incompatible", details: { dimension: "maxBatchBytes", effectiveMaximum: targetBytes },
+                await expect(collection.put({ id: rowId, status: "open", title: "x" }, { expectedRevision: 1 })).rejects.toMatchObject({
+                    code: "collection_quota_incompatible", details: { dimension: "maxBatchBytes", effectiveMaximum: quota },
                 });
                 expect(mutationReply).toEqual({ error: "collection_writer_contract_unavailable" });
+                await expect(collection.delete(rowId, { expectedRevision: 1 })).resolves.toEqual({ rowId, revision: 2, deleted: true });
+                await expect(collection.get(rowId)).resolves.toBeNull();
             });
-            const operations = [{ kind: "delete", rowId, expectedRevision: 1 }] as const;
-            const authentication = createPresentUserSessionAccessAuthentication();
-            await expect(mutatePluginCollection({
-                accountId, authentication, request: {
-                    ...scope, operations, writerContext: {
-                        schemaVersion: second.row.schemaVersion, contractDigest: second.row.contractDigest,
-                    },
-                },
-            })).resolves.toMatchObject({ status: "updated", results: [{ rowId, deleted: true }] });
         }
         console.info("claim promotion statement groups", JSON.stringify({ quotaCase, sql: captured.summary?.sqlCount, censusReads }));
         if (quotaCase === "within quota") expect(censusReads).toBe(3);
