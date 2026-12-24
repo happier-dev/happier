@@ -17,7 +17,8 @@ export function usePreferredAuthoringPlacement(params: Readonly<{
     directory?: string | null;
 }>): Readonly<{ machineId: string | null; directory: string | null }> {
     const { scope } = params;
-    const machines = useActiveMachineFacts();
+    // Machines are read only while one of them has to be chosen, or has to name its folder.
+    const machines = useActiveMachineFacts(params.machineId === undefined || (params.machineId !== null && params.directory === undefined));
     const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
     const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
     const machineId = React.useMemo(() => params.machineId !== undefined ? params.machineId : resolvePreferredMachineId({

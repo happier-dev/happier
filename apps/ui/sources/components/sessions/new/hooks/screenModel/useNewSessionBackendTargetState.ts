@@ -2,7 +2,6 @@ import * as React from 'react';
 
 import { PersistedBackendTargetRefV2Schema, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { resolveSessionStartV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 
@@ -18,9 +17,7 @@ import { backendTargetKeysMatch, resolveBackendTargetKeyV2 } from '@/agents/back
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildLastUsedBackendTargetSettings } from '@/agents/backendCatalog/buildLastUsedBackendTargetSettings';
 import { useMachineAgents, useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
-import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
-import { findMachineAgentForBackendTargetKey } from '@/agents/machineAgents/machineAgentCatalog';
-import { isMachineAgentExecutionStateBlockingV1, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import { readPurposeDefaultTargets, resolveRunnableDefaultTarget } from '@/agents/backendCatalog/defaultSessionTarget';
 
 function findEntryByTarget(
     entries: ReadonlyArray<ResolvedBackendCatalogEntry>,
@@ -36,10 +33,6 @@ function isPluginLikeBackendTarget(target: PersistedBackendTargetRefV2 | null | 
         return resolveBundledAgentIdFromContributionIdentity(target.identity) === null;
     }
     return !target.configuredBackendId && !isBundledAgentId(target.backendId);
-}
-
-function isBlocked(agent: Pick<MachineAgent, 'state'>): boolean {
-    return isMachineAgentExecutionStateBlockingV1(resolveMachineAgentExecutionStateV1({ inventoryState: agent.state }));
 }
 
 function isConfiguredTarget(target: PersistedBackendTargetRefV2): boolean {
@@ -130,13 +123,8 @@ export function useNewSessionBackendTargetState(params: Readonly<{
     // A credential-purpose default expresses Account intent. Native probes
     // and sibling readiness never participate in choosing the target.
     const purposeBindings = purposeCatalog.value;
-    const purposeDefaultTargets = React.useMemo(() => followsAccountPurposeDefault && purposeBindings
-        ? params.entries.filter(({ agentCatalogEntry: agent }) => agent.identity
-            && resolveAgentConnectedAccountPurposeDefaults({
-                purposeBindings,
-                consumer: agent.identity, declarations: agent.connectedAccounts,
-            }).some(purpose => purpose.target !== null || purpose.teamResource !== null)).map(entry => entry.backendTarget)
-        : [], [followsAccountPurposeDefault, params.entries, purposeBindings]);
+    const purposeDefaultTargets = React.useMemo(() => followsAccountPurposeDefault
+        ? readPurposeDefaultTargets(params.entries, purposeBindings) : [], [followsAccountPurposeDefault, params.entries, purposeBindings]);
     const initialBackendTarget = React.useMemo(() => {
         if (explicitRouteTarget) return explicitRouteTarget;
         if (explicitDraftTarget) return explicitDraftTarget;
@@ -181,21 +169,9 @@ export function useNewSessionBackendTargetState(params: Readonly<{
         && !lastUsedAgent && !lastUsedBackendTarget;
     const observedAgents = useObservedMachineAgents({ serverId: params.machineTarget?.serverId,
         machineId: isBuiltInDefault ? params.machineTarget?.machineId : null }).agents;
-    const defaultAgent = isBuiltInDefault
-        ? findMachineAgentForBackendTargetKey(observedAgents, resolveBackendTargetKeyV2(baseTarget)) : null;
-    const defaultCannotRun = Boolean(defaultAgent && !defaultAgent.stale && isBlocked(defaultAgent));
-    const runnableTarget = React.useMemo(() => {
-        if (!defaultCannotRun) return null;
-        const targets = params.entries.map(entry => parseBackendTargetKeyV2(entry.backendTargetKey));
-        // An installed Agent that can't tell whether it is signed in may start, as in the picker; a ready one goes first.
-        const installed = targets.filter(target => {
-            const agent = findMachineAgentForBackendTargetKey(observedAgents, resolveBackendTargetKeyV2(target));
-            return agent?.installed && !agent.stale && !isBlocked(agent);
-        });
-        const runnable = resolvePreferredBackendTarget({ machineAgents: observedAgents, lastUsedAgent: null, availableBackendTargets: targets })
-            ?? (installed.length > 0 ? resolvePreferredBackendTarget({ lastUsedAgent: null, availableBackendTargets: installed }) : null);
-        return runnable ? findEntryByTarget(params.entries, runnable)?.backendTarget ?? null : null;
-    }, [defaultCannotRun, observedAgents, params.entries]);
+    const { cannotRun: defaultCannotRun, runnable: runnableTarget } = React.useMemo(() => isBuiltInDefault
+        ? resolveRunnableDefaultTarget({ entries: params.entries, target: baseTarget, observedAgents })
+        : { cannotRun: false, runnable: null }, [baseTarget, isBuiltInDefault, observedAgents, params.entries]);
     if (runnableTarget && !params.isSending) setBackendTargetState(runnableTarget);
     const setBackendTarget = React.useCallback<React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>>((next) => {
         if (params.isSending) return;

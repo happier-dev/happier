@@ -1,7 +1,7 @@
 import * as React from 'react';
 import 'fake-indexeddb/auto';
 import renderer, { act } from 'react-test-renderer';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
@@ -10,6 +10,7 @@ import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTarget
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveSessionStartV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import { createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installNewSessionScreenModelCommonModuleMocks } from '../newSessionScreenModelTestHelpers';
@@ -32,6 +33,8 @@ const { getPermissionModeOptionsForAgentType } = await import('@/sync/domains/pe
 const { storage } = await import('@/sync/domains/state/storage');
 const { settingsDefaults, settingsParse } = await import('@/sync/domains/settings/settings');
 const { useNewSessionBackendTargetState } = await import('./useNewSessionBackendTargetState');
+// A Role or Crew row without its own Agent names the one this composer would start with.
+const { useDefaultRoleEngineEntry } = await import('@/components/roles/catalog/useRoleEnginePresentation');
 let initialSettings = settingsDefaults;
 
 function seedPreferences(preferences: Readonly<{ lastUsedAgent?: unknown; lastUsedBackendTarget?: unknown }>) {
@@ -261,8 +264,12 @@ describe('useNewSessionBackendTargetState', () => {
         { name: 'no other Agent can run there', lastUsedAgent: null, others: 'missing', expected: 'claude' },
     ] as const)('starts on $expected when the default Agent is missing on the Machine and $name', async ({ lastUsedAgent, others, expected }) => {
         const home = await network.addHome('https://missing-default.test', 'missing-default-account');
+        const { getActiveServerId, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+        const previousServerId = getActiveServerId();
+        await setActiveServerId(home.id);
+        onTestFinished(async () => { await setActiveServerId(previousServerId); });
         const scope = { serverId: home.id, accountId: 'missing-default-account' };
-        const machine = createMachineFixture({ id: `missing-default-machine-${lastUsedAgent}-${others}`, active: false });
+        const machine = createAnsweredMachineFixture({ id: `missing-default-machine-${lastUsedAgent}-${others}`, activeAt: Date.now() });
         storage.setState({ profileScope: scope, machineListByServerId: { [home.id]: [machine] } });
         rememberLastUsedBackendSelection(storage.getState().settingsScope, { lastUsedAgent, lastUsedBackendTarget: null });
         const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
@@ -275,6 +282,7 @@ describe('useNewSessionBackendTargetState', () => {
         const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
         const hook = await renderHook(() => useNewSessionBackendTargetState({ entries: candidates, projectionPhase: 'ready',
             machineTarget: { machineId: machine.id, serverId: home.id, load: false } }));
+        const row = await renderHook(() => useDefaultRoleEngineEntry({ entries: candidates, ready: true, scope }));
         expect(hook.getCurrent().selectedCatalogAgentId).toBe('claude');
         await act(async () => machineAgentInventoryStore.publish(key, { status: 'ready', lastCheckedAt: 1,
             items: candidates.map(entry => MachineAgentInventoryItemSchema.parse({ agentId: entry.agentId, title: entry.title,
@@ -284,7 +292,9 @@ describe('useNewSessionBackendTargetState', () => {
         }));
         expect(hook.getCurrent().selectedCatalogAgentId).toBe(expected);
         expect(hook.getCurrent().authoredBackendTarget).toBeNull();
+        expect(row.getCurrent()?.agentId).toBe(expected);
         await hook.unmount();
+        await row.unmount();
     });
     it('follows an Account-purpose default without selecting an unrelated configured definition while loading', async () => {
         const home = await network.addHome('https://configured-default.test', 'configured-default-account');
@@ -294,7 +304,12 @@ describe('useNewSessionBackendTargetState', () => {
             entries: configuredPreferredEntries, configuredCatalogReady: false,
             machineTarget: { machineId: null, serverId: home.id, load: false },
         }));
+        const rowEntries = (['claude', 'codex'] as const).map(agentId => resolvedEntryFixture({ ...configuredPreferredEntries[0]!,
+            backendTarget: { kind: 'backend', backendId: agentId }, backendTargetKey: `agent:happier.agent.${agentId}/${agentId}`,
+            backendId: agentId, agentId, agentCatalogEntry: createResolvedAgentCatalogEntryFixture({ agentId }) }));
+        const row = await renderHook(() => useDefaultRoleEngineEntry({ entries: rowEntries, ready: true, scope }));
         try {
+            expect(row.getCurrent()?.agentId).toBe('claude');
             expect(resolveBackendTargetKeyV2(hook.getCurrent().backendTarget)).toBe('agent:happier.agent.codex/codex');
             const { applyConnectedAccountCatalogSnapshot } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
             await act(async () => applyConnectedAccountCatalogSnapshot(scope, 'purposes', {
@@ -304,7 +319,8 @@ describe('useNewSessionBackendTargetState', () => {
                 }] } },
             }, true));
             expect(resolveBackendTargetKeyV2(hook.getCurrent().backendTarget)).toBe(configuredPreferredEntries[0]!.backendTargetKey);
-        } finally { await hook.unmount(); }
+            expect(row.getCurrent()?.agentId).toBe('codex');
+        } finally { await hook.unmount(); await row.unmount(); }
     });
     it('keeps a matched implicit target when a sibling enters the catalog without a purpose-default change', async () => {
         const home = await network.addHome('https://default-before-agent.test', 'default-before-agent-account');

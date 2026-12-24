@@ -5,6 +5,10 @@ import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/provi
 import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
+import { useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { readPurposeDefaultTargets, resolveRunnableDefaultTarget } from '@/agents/backendCatalog/defaultSessionTarget';
+import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
+import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
 import { useLastUsedBackendSelection } from '@/hooks/session/useLastUsedBackendSelection';
@@ -111,20 +115,30 @@ export function useRoleEngineCatalog(serverId?: string | null) {
     return { entries, ready, scope, snapshot };
 }
 
-/** What a role or row without an engine runs on: the agent a new session would start with, from the same preference owner. */
-export function useDefaultRoleEngineEntry({ entries, ready }: Pick<ReturnType<typeof useRoleEngineCatalog>, 'entries' | 'ready'>): ResolvedBackendCatalogEntry | null {
+/**
+ * What a role or row without an engine runs on: the agent a new session would start with. The composer decides it from
+ * the same facts: an Agent with a default account, then the one used last, then one the preferred Machine can run.
+ */
+export function useDefaultRoleEngineEntry({ entries, ready, scope }: Pick<ReturnType<typeof useRoleEngineCatalog>, 'entries' | 'ready' | 'scope'>): ResolvedBackendCatalogEntry | null {
     const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection();
+    const purposeBindings = useConnectedAccountCatalog('purposes', scope).value;
+    const purposeTargets = React.useMemo(() => readPurposeDefaultTargets(entries, purposeBindings), [entries, purposeBindings]);
+    const builtInDefault = purposeTargets.length === 0 && !lastUsedAgent && !lastUsedBackendTarget;
+    const { machineId } = usePreferredAuthoringPlacement({ scope, directory: null, ...(builtInDefault ? {} : { machineId: null }) });
+    const observedAgents = useObservedMachineAgents({ serverId: scope?.serverId, machineId }).agents;
     return React.useMemo(() => {
         // Without an explicit preference, configured rows may determine the default.
-        if (entries.length === 0 || (!ready && lastUsedBackendTarget == null)) return null;
-        const target = resolvePreferredBackendTarget({
-            availableBackendTargets: entries.map((entry) => entry.backendTarget),
+        if (entries.length === 0 || (!ready && lastUsedBackendTarget == null && purposeTargets.length === 0)) return null;
+        const preferred = resolvePreferredBackendTarget({
+            availableBackendTargets: purposeTargets.length > 0 ? purposeTargets : entries.map((entry) => entry.backendTarget),
             lastUsedAgent,
             lastUsedBackendTarget,
         });
-        const key = resolveBackendTargetKeyV2(target);
+        const runnable = builtInDefault
+            ? resolveRunnableDefaultTarget({ entries, target: preferred, observedAgents }).runnable : null;
+        const key = resolveBackendTargetKeyV2(runnable ?? preferred);
         return entries.find((entry) => entry.backendTargetKey === key) ?? null;
-    }, [entries, lastUsedAgent, lastUsedBackendTarget, ready]);
+    }, [builtInDefault, entries, lastUsedAgent, lastUsedBackendTarget, observedAgents, purposeTargets, ready]);
 }
 
 export function useRoleEnginePresentation(serverId?: string | null): (engine: RoleEngineV1 | undefined, iconSize?: number) => RoleEnginePresentation {
@@ -134,7 +148,7 @@ export function useRoleEnginePresentation(serverId?: string | null): (engine: Ro
     const entriesByTargetKey = React.useMemo(() => new Map<string, ResolvedBackendCatalogEntry>(
         entries.map((entry) => [entry.backendTargetKey, entry]),
     ), [entries]);
-    const defaultEntry = useDefaultRoleEngineEntry({ entries, ready });
+    const defaultEntry = useDefaultRoleEngineEntry({ entries, ready, scope });
 
     return React.useCallback((engine, iconSize = 12) => {
         if (!engine) {
