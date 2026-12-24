@@ -40,6 +40,13 @@ function describeProviderRefusal(message: string | undefined, errorCode: string 
   return `${summary}${asked} ${recovery}`;
 }
 
+/** The Agent itself refused the model once it had started; name the one that was asked for. */
+function describeUnofferedModel(details: unknown, modelId: string | undefined): string | undefined {
+  const cause = isRecord(details) && isRecord(details.launchError) ? details.launchError.failureCause : undefined;
+  return modelId && isRecord(cause) && cause.code === 'native_model_not_selectable'
+    ? `The Agent does not offer the model “${modelId}”. Choose another model, then try again.` : undefined;
+}
+
 export function resolveActionFailureMessage(
   message: string | undefined,
   failureCause?: ActionFailureCauseV1,
@@ -89,6 +96,8 @@ export function resolveActionFailureMessage(
   }
   const provider = describeProviderRefusal(message, errorCode, details, options?.modelId);
   if (provider) return provider;
+  const model = describeUnofferedModel(details, options?.modelId);
+  if (model) return model;
   const handoff = !message || message === errorCode ? describeKeyHandoffRefusal(errorCode, details) : undefined;
   if (handoff) return handoff;
   const replacement = readDeploymentInstallationReplacementRefusalV1(errorCode, details);
