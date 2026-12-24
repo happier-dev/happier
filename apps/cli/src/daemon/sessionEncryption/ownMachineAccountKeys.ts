@@ -51,6 +51,17 @@ export type OwnMachineRequestEvidence =
   | Readonly<{ kind: 'custody' }>;
 
 /**
+ * Whether this Session process is signed in as someone else than the person whose Machine it runs on. Private
+ * custody that doesn't name the Machine's Account counts as someone else's: its owner's files must not be used.
+ */
+export function isSignedInOnAnotherAccountsMachine(
+  installed: Pick<StoredCredentials, 'token' | 'requesterSessionCredentialScope'>,
+): boolean {
+  const session = installed.requesterSessionCredentialScope?.requesterSession;
+  return session !== undefined && session.machineAdmission?.custodianAccountId !== readAccountIdFromToken(installed.token);
+}
+
+/**
  * The installed sign-in identifies the Machine's Account at requester ingress. A guest's own Session process
  * is signed in as the guest; there the daemon's private custody names whose Machine it is.
  */

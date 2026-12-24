@@ -32,6 +32,9 @@ import { logger } from '@/ui/logger';
 import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { configuration } from '@/configuration';
+import { isSignedInOnAnotherAccountsMachine } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
+import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
+import { readStoredCredentials } from '@/persistence';
 import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from '../backendTargets';
 import type { ExecutionRunLaunchAuthority } from '../requesterScope';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
@@ -117,6 +120,13 @@ function resolveExecutionRunCompatBackendTarget(
         canonical,
         compat: convertBackendTargetRefV2ToV1(canonical),
     };
+}
+
+async function isSignedInOnAnotherPersonsComputer(): Promise<boolean> {
+    const signIn = await readStoredCredentials();
+    // Unreadable private custody does not say whose computer this is, so nothing of its owner is used.
+    return signIn ? isSignedInOnAnotherAccountsMachine(signIn)
+        : sessionProcessEnvironment()[REQUESTER_SESSION_CREDENTIAL_FILE_ENV] !== undefined;
 }
 
 type LazyExecutionRunRuntimeShellConfig = Parameters<typeof createLazyExecutionRunHostRuntime>[0] & Readonly<{
@@ -393,6 +403,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ReturnType<typeof resolveExecutionRunConnectedServicesEnv>
             > = null;
             let requesterHome: Awaited<ReturnType<typeof resolveExecutionRunRequesterHome>> | undefined;
+            let usesHostHome = false;
             let secretReferenceRedaction: ReturnType<typeof createProviderRedactionLease> | null = null;
             let releaseSecretReferenceTranscript: readonly (() => void)[] = [];
             const closeSecretReference = () => {
@@ -469,8 +480,11 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 if (connectedServicesEnv && opts.onConnectedServicesRegistration) {
                     await opts.onConnectedServicesRegistration(connectedServicesEnv.registration);
                 }
+                // A guest's own Session is signed in as the guest and holds only their values, so its Run is their own.
+                // The Agent's ordinary home there is still the computer owner's.
+                usesHostHome = opts.launchAuthority === 'installed_account' && !await isSignedInOnAnotherPersonsComputer();
                 // An account selected for this person already comes with their own home.
-                if (opts.launchAuthority === 'requester' && !connectedServicesEnv) {
+                if (!usesHostHome && opts.launchAuthority !== 'unattributed' && !connectedServicesEnv) {
                     requesterHome = await trace('requester_home', () => resolveExecutionRunRequesterHome({ signal,
                         runId: connectedServicesRunKey, agentId: credentialResolution.agentId, cwd: opts.cwd,
                         ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}) }));
@@ -533,7 +547,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     hostSignIn: own ? { kind: 'own' } : { kind: 'withheld',
                         agentCliPathKey: resolveAgentCliOverrideEnvKey(credentialResolution.agent.runtimeSpec?.id ?? credentialResolution.agentId) },
                 });
-                const nativeHome = own && opts.start?.retentionPolicy === 'resumable'
+                const nativeHome = usesHostHome && opts.start?.retentionPolicy === 'resumable'
                     ? await resolveAgentNativeHomeLaunchEnvironment({
                         agent: credentialResolution.agent.catalogEntry,
                         settings: opts.accountSettings ?? {},

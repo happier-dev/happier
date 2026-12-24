@@ -10,7 +10,7 @@ import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto
 import { bindRequesterSessionCredentialScope, type AccountEncryptionCredentials, type StoredCredentials } from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
-import { admitOwnMachineAccount, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, type OwnMachineRequestEvidence } from './ownMachineAccountKeys';
+import { admitOwnMachineAccount, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, isSignedInOnAnotherAccountsMachine, type OwnMachineRequestEvidence } from './ownMachineAccountKeys';
 
 const tokenFor = (sub: string, provenance?: object) => `e30.${Buffer.from(JSON.stringify({ sub, ...(provenance ? { provenance } : {}) })).toString('base64url')}.signature`;
 const accountSignIn = { v: 1, kind: 'account', authority: 'present_user' };
@@ -46,6 +46,18 @@ it.each([
     requesterSession: { sessionId: 'session', attribution: { serverId: 'home', accountId: person, machineId: 'machine', installationId: 'installation' },
       machineAdmission: { custodianAccountId: machineOwner, role: 'use' } } });
   expect(admitOwnMachineAccount(signIn, person, reportedOwner)).toBe(own);
+});
+
+it.each([
+  ['a guest\'s Session', 'guest', { machineAdmission: { custodianAccountId: 'machine-owner', role: 'use' as const } }, true],
+  ['a Session whose private file doesn\'t name the computer\'s owner', 'guest', {}, true],
+  ['the owner\'s own Session', 'owner', { machineAdmission: { custodianAccountId: 'owner', role: 'manage' as const } }, false],
+  ['a Session without a private file', 'owner', null, false],
+])('uses the ordinary Agent home only for the computer\'s own person: %s', (_name, person, admission, another) => {
+  const signIn = installed(null, person);
+  expect(isSignedInOnAnotherAccountsMachine(admission ? bindRequesterSessionCredentialScope(signIn, { serverId: 'home',
+    serverHttpBaseUrl: 'https://home.test', requesterSession: { sessionId: 'session', ...admission,
+      attribution: { serverId: 'home', accountId: person, machineId: 'machine', installationId: 'installation' } } }) : signIn)).toBe(another);
 });
 
 it('gives the current root after a recovery-key replacement, never the recovery key', async () => {

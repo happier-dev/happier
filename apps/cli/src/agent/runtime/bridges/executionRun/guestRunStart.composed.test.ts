@@ -24,7 +24,7 @@ const method = SESSION_RPC_METHODS.EXECUTION_RUN_START;
  */
 it('starts the guest\'s Review and other Runs on somebody else\'s computer, and nobody else\'s', { timeout: 120_000 }, async () => {
   let encrypted = false;
-  await runRequesterAttributionCase('protected child', false, { parentRuntime: true, computerOwnerAccountId,
+  await runRequesterAttributionCase('protected child', false, { parentRuntime: true, computerOwnerAccountId, agentNativeHome: true,
     // The Home confirms a signed start only for the guest it lets use this computer.
     registerHomeRoutes: routes => {
       routes.post('/v1/actions/:actionId/execution-authorization/verify', async () => ({ ok: true }));
@@ -82,6 +82,7 @@ it('starts the guest\'s Review and other Runs on somebody else\'s computer, and 
 it('reopens the guest’s kept Run in their own Session after restarting the daemon', async () => {
   await runRequesterAttributionCase('protected child', true, {
     computerOwnerAccountId,
+    agentNativeHome: true,
     resume: true,
     tools: { async executeAccountAction() { throw new Error('Unexpected Account Action'); } },
     async run(fixture) {

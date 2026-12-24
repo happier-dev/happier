@@ -26,7 +26,7 @@ import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRun
 import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { isInstalledAccountExecutionRun, isUnnamedOwnerExecutionRun } from './requesterScope';
-import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
+import { runRequesterAttributionCase, withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 
 const SAMPLE_NAMES = ['EXAMPLE_HOST_VALUE', 'OPENAI_API_KEY'] as const;
 
@@ -118,6 +118,25 @@ it.each([
   await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
     const requester = other ? { ...fixture.requesterWorkAttributionV1, accountId: 'account-b' } : fixture.requesterWorkAttributionV1;
     const { runId } = await fixture.start({ requesterWorkAttributionV1: requester });
+    try {
+      await vi.waitFor(() => expect(fixture.nativeOpen, JSON.stringify(fixture.bridge!.getPublic(runId)?.error)).toHaveBeenCalledTimes(1));
+      expect(readNames(fixture.nativeOpen.mock.calls[0]![0].launchEnvironment)).toEqual(expected);
+    } finally {
+      await fixture.bridge!.stop(runId);
+      await fixture.bridge!.waitForTerminal(runId);
+    }
+  } });
+});
+
+// A guest's Session is signed in as the guest, so its Run looks like the person's own. The daemon's
+// private custody names whose computer it is. What the Session's process holds is already only the guest's.
+it.each([
+  { person: 'a guest', computerOwnerAccountId: 'computer-owner', expected: { ...inherited, agentHome: '/requester' } },
+  { person: 'the computer\'s owner', computerOwnerAccountId: 'bob', expected: inherited },
+])('starts a Run of $person in their own Session in their own Agent home', async ({ computerOwnerAccountId, expected }) => {
+  stubEnvironment();
+  await runRequesterAttributionCase('protected child', false, { directOwner: true, computerOwnerAccountId, run: async fixture => {
+    const { runId } = await fixture.start({ requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 });
     try {
       await vi.waitFor(() => expect(fixture.nativeOpen, JSON.stringify(fixture.bridge!.getPublic(runId)?.error)).toHaveBeenCalledTimes(1));
       expect(readNames(fixture.nativeOpen.mock.calls[0]![0].launchEnvironment)).toEqual(expected);
