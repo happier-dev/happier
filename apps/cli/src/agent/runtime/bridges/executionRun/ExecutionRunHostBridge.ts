@@ -410,8 +410,9 @@ async function prepareExecutionRunManagerStartParams(
 
   const prepared: Record<string, unknown> = {
     ...(params as unknown as Record<string, unknown>),
-    ...(startProfilePatch ?? {}),
     cwd,
+    // A profile may name its own folder: a captured comparison is investigated in its saved copy.
+    ...(startProfilePatch ?? {}),
     requesterWorkAttributionV1: params.requesterWorkAttributionV1,
     ...(offeredModel ? { nativeOfferedModel: offeredModel } : {}),
   };
