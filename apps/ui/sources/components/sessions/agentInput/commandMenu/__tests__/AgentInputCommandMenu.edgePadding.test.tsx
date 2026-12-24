@@ -60,7 +60,8 @@ describe('AgentInputCommandMenu edge padding', () => {
         const { AgentInputCommandMenu } = await import('../AgentInputCommandMenu');
 
         const screen = await renderScreen(<AgentInputCommandMenu {...buildProps()} />);
-        expect(screen.findAllByType(Popover)[0]?.props.edgePadding).toEqual({ horizontal: 12, vertical: 12 });
+        // The page's header band stays clear above the menu.
+        expect(screen.findAllByType(Popover)[0]?.props.edgePadding).toEqual({ horizontal: 12, vertical: 12, top: 56 });
     });
 
     it('keeps the default edge padding on a wide web viewport', async () => {

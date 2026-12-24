@@ -178,7 +178,7 @@ describe('useLocalServicePreviewState', () => {
         await act(async () => {
             await waitForHomeGovernance(() => expect(daemonBoundary.requests).not.toEqual([]));
         });
-        expect(daemonBoundary.requests).toEqual([{ serverUrl: home.serverUrl, token,
+        expect(daemonBoundary.requests).toEqual([{ serverUrl: new URL(home.serverUrl).href, token,
             method: 'machine_1:daemon.localServices.preview.snapshot', params: { machineId: 'machine_1' } }]);
         expect(hook.getCurrent().refreshState).toBe('idle');
     });

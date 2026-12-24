@@ -487,7 +487,7 @@ describe('Home atmosphere settings declarations', () => {
         }
         expect(owner.account().homeBackgroundField).toBe('still');
         expect(owner.account().homeAtmosphere).toMatchObject({ source: 'picture',
-            planet: { placement: 'rise', style: 'rich', digits: false },
+            planet: { intensity: 'full', digits: false },
             picture: { ref: { kind: 'builtin', id: 'calm-sea' }, layout: 'wallpaper' }, showOn: ['home', 'new-session', 'projects', 'sessions'],
             moments: { send: false, loading: true },
         });
@@ -2175,7 +2175,7 @@ async function offeredSummaryProfiles() {
     const account = await readSummaryCatalogAccount();
     const machine = createMachineFixture({ id: 'settings-summary-machine', activeAt: Date.now() });
     storage.setState({ settings: { ...settingsDefaults, ...machineAdministrationTargetPreferencesFixture({
-        [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl]: { serverIdentityId: 'srv_settings_summary', machineId: machine.id } })},
+        [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl]: { serverIdentityId: 'srv_settings_summary', machineId: machine.id } }, account.accountLifetime.scope) },
         profileScope: account.accountLifetime.scope, machineListStatusByServerId: { [account.serverId]: 'idle' } });
     // The Machine inventory writer fills the list and the per-id records that target admission reads (945927abd0a).
     storage.getState().applyMachines([machine], true, { sourceServerId: account.serverId, sourceAccountId: account.accountId });
@@ -3032,9 +3032,10 @@ describe('declared settings owner', () => {
         const anchor = 'voiceConversations.provider.happier.voice.xai/realtime-grok.model';
         const before = owner.account().voice;
         humanConfirmation.confirm.mockResolvedValueOnce(false);
-        expect(await owner.action({ actionId: 'settings.set', input: {
+        // Cancel is the person's own answer: the write says it was declined, not that it failed (702f75020e6).
+        await expect(owner.action({ actionId: 'settings.set', input: {
             anchor, value: JSON.stringify({ kind: 'moving_alias', id: 'grok-voice-latest' }),
-        } })).toMatchObject({ ok: false, errorCode: 'setting_value_unavailable' });
+        } })).rejects.toMatchObject({ message: 'approval_canceled' });
         expect(humanConfirmation.confirm).toHaveBeenCalled();
         expect(owner.account().voice).toEqual(before);
         humanConfirmation.confirm.mockResolvedValueOnce(true);

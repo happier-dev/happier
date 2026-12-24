@@ -303,7 +303,7 @@ describe('scoped data-key resolution coalesces concurrent callers', () => {
         })));
 
         for (const result of results) {
-            expect(result).toEqual({ encryptionMode: 'e2ee', sessionDataKey: new Uint8Array(32).fill(9) });
+            expect(result).toEqual({ encryptionMode: 'e2ee', sessionDataKey: new Uint8Array(32).fill(9), viewerRole: 'owner' });
         }
         expect(countCalls('/v2/sessions/read-batch')).toBe(1);
         expect(encryption.getSessionEncryption('session-1')).toBeNull();

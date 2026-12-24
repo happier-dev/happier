@@ -136,7 +136,7 @@ describe('AppPaneScopeHost (docked max widths)', () => {
         expect(lastProps.rightDockWidthPx).toBe(520);
     });
 
-    it('keeps the right sidebar at its 380 px default width at every window width until the user resizes it', async () => {
+    it('gives an undragged right sidebar the canvas beyond the reading width, and keeps a width the user chose', async () => {
         const { AppPaneScopeHost } = await import('./AppPaneScopeHost');
         const render = async (windowWidthPx: number, rightPaneWidthPx: number) => {
             lastProps = null;
@@ -147,8 +147,8 @@ describe('AppPaneScopeHost (docked max widths)', () => {
             await renderScreen(<AppPaneScopeHost scopeId="scope1" main={<div />} rightPaneBuiltinAdapter={rightPaneBuiltinAdapter} />);
             return lastProps.rightDockWidthPx as number;
         };
-        // The lab's side panel (calm-shell `csinfo`, `csrail`) is 380 px wide.
-        expect(await render(1440, DEFAULT_RIGHT_PREFERRED_PX)).toBe(380);
+        // 1440 px leaves 590 px beside the 850 px reading column; a narrower window keeps the 380 px default.
+        expect(await render(1440, DEFAULT_RIGHT_PREFERRED_PX)).toBe(1440 - 850);
         expect(await render(946, DEFAULT_RIGHT_PREFERRED_PX)).toBe(380);
         // A width the user chose is fixed pixels; it no longer scales with the window.
         expect(await render(1440, 400)).toBe(400);
