@@ -517,21 +517,37 @@ class SqliteTransaction implements Transaction {
     // Prisma sends COMMIT/ROLLBACK through executeRaw before calling commit()/rollback().
     readonly options = { usePhantomQuery: false };
 
+    private ended = false;
+
     constructor(private readonly connection: SqliteConnection, private readonly release: () => void) {}
 
     queryRaw(query: SqlQuery): Promise<SqlResultSet> {
         return this.connection.execute(queryRawStatement(query));
     }
 
-    executeRaw(query: SqlQuery): Promise<number> {
-        return this.connection.execute(executeRawStatement(query));
+    async executeRaw(query: SqlQuery): Promise<number> {
+        const changes = await this.connection.execute(executeRawStatement(query));
+        if (query.sql === "COMMIT" || query.sql === "ROLLBACK") this.ended = true;
+        return changes;
     }
 
     async commit(): Promise<void> {
-        this.release();
+        this.end();
     }
 
     async rollback(): Promise<void> {
+        this.end();
+    }
+
+    /** SQLite keeps a transaction open when its COMMIT fails; the next holder must not inherit it. */
+    private end(): void {
+        if (!this.ended) {
+            try {
+                this.connection.db.exec("ROLLBACK");
+            } catch {
+                // SQLite had already ended it (for example on a full disk).
+            }
+        }
         this.release();
     }
 

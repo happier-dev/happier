@@ -199,8 +199,9 @@ describe('Teams/Home journeys through the production API root', () => {
         expect(AccountNameUpdateResponseV1Schema.parse(await cleared.json())).toMatchObject({ name: null, firstName: null, lastName: null });
         expect((await db.account.findUniqueOrThrow({ where: { id: self.id } })).name).toBeNull();
         const username = await post(self.token, '/v1/account/username', { username: 'othername' });
-        expect(username.status).toBe(400);
-        expect(await username.json()).toEqual({ error: 'friends-disabled' });
+        // A handle also serves the public profile, so it no longer waits for Friends.
+        expect(username.status, await username.text()).toBe(200);
+        expect((await db.account.findUniqueOrThrow({ where: { id: self.id } })).username).toBe('othername');
 
         // Fail COMMIT, not the profile UPDATE: SQLite's deferred FK admits the
         // callback's writes but prevents their transaction becoming durable.

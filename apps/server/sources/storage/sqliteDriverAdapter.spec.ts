@@ -145,6 +145,20 @@ describe("SQLite driver adapter", () => {
         expect((await outside).rows).toEqual([[0]]);
     });
 
+    it("gives the connection back clean after a COMMIT that failed", async () => {
+        const { adapter } = await open();
+        await adapter.executeScript('CREATE TABLE "Child" ("rowId" TEXT REFERENCES "Row"("id") DEFERRABLE INITIALLY DEFERRED);');
+        const transaction = await adapter.startTransaction();
+        await transaction.executeRaw(query('INSERT INTO "Child" ("rowId") VALUES (?)', ["missing"]));
+        await expect(transaction.executeRaw(query("COMMIT"))).rejects.toThrow();
+        await transaction.rollback();
+
+        const next = await adapter.startTransaction();
+        expect((await next.queryRaw(query('SELECT COUNT(*) FROM "Child"'))).rows).toEqual([[0]]);
+        await next.executeRaw(query("COMMIT"));
+        await next.commit();
+    });
+
     it("serves other statements while a transaction waits to begin on a busy database", async () => {
         const { adapter, path, factory } = await open();
         const holder = await new SqliteDriverAdapterFactory({ path, connectionLimit: 1, busyTimeoutMs: 0 }).connect();
