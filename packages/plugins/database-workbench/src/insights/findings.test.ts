@@ -176,10 +176,8 @@ describe('selected native finding identity', () => {
             expect(await list(bob)).toMatchObject(first.map(({ recordKey }) => ({ recordKey })));
             expect(await list(alice, { ...target, connectionId: 'other-target' })).toEqual(first);
             changedSize = '2048';
-            const changed = await list(alice);
-            expect(changed).toHaveLength(50);
-            expect(changed[0]?.recordKey).toBe(first[0]?.recordKey);
-            expect(changed[0]?.dismissalKey).not.toBe(first[0]?.dismissalKey);
+            // Counters move on every look; what the person dismissed is this table's problem, not its numbers.
+            expect((await list(alice)).map(({ recordKey }) => recordKey)).toEqual(first.slice(1).map(({ recordKey }) => recordKey));
             expect(snapshots()).toBe(5);
             expect([...entries.values()]).toEqual([true]);
         } finally { await kit.dispose(); await native.dispose(); }

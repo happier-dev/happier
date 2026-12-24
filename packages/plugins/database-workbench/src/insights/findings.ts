@@ -266,9 +266,11 @@ export function createDatabaseInsightProducers(options: Readonly<{
             }
             const targetKey = workbenchTargetKey(input.target);
             const projected = rows.map(row => {
-                // Observation events have distinct identities even when the visible evidence is equal.
-                const dismissalKey = computeCanonicalDomainSeparatedDigest('happier.database.finding-content.v1', [
-                    result.stats.intervalBasis.bindingKey, result.stats.group, createCanonicalJsonSigningInput(row),
+                // A person dismisses one problem of one object. Its counters move on every look, so they are not part of it;
+                // another reason, or a new blocked transaction of the same session, is another problem.
+                const dismissalKey = computeCanonicalDomainSeparatedDigest('happier.database.finding-problem.v1', [
+                    result.stats.intervalBasis.bindingKey, result.stats.group, row.recordKey, row.reason,
+                    row.activity?.transactionStartedAt ?? '',
                 ]);
                 return { ...entry(row), dismissalKey };
             });
