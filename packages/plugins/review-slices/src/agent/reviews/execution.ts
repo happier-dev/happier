@@ -1,10 +1,10 @@
-import { computeCanonicalDomainSeparatedDigest, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeCanonicalDomainSeparatedDigest, isPluginError, projectPluginFailureText, type JsonValue } from '@happier-dev/plugin-sdk';
 import { createFiniteExecutionRunHostRuntime, type AgentExecutionRunRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ReviewFindingsV2, ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import { readReviewEngineOptionsV1 } from '@happier-dev/plugin-sdk/reviews';
 import { buildAgentTargetKeyV2, type PluginCustomAgentDeclaration } from '@happier-dev/plugin-sdk/agents';
 import { readProviderReasoningEffortSelection } from '@happier-dev/plugin-sdk/providers';
-import { runClawpatchReview, type RunClawpatchReviewInput } from './run.js';
+import { clawpatchFailure, runClawpatchReview, type RunClawpatchReviewInput } from './run.js';
 
 const CLAWPATCH_RUNNERS = [
   { declaration: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -35,9 +35,6 @@ function flattenCodexConfig(config: Readonly<Record<string, JsonValue>>, prefix 
   }));
 }
 
-const REVIEW_FAILED = { code: 'clawpatch_review_failed', severity: 'error',
-  message: 'clawpatch could not finish. Check the native installation and selected model access.' } as const;
-
 /** The host admits scope and validates the profile's options once. This leaf
  * translates that admitted input into the native repository-only contract. */
 export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFactory {
@@ -47,7 +44,7 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
       return createFiniteExecutionRunHostRuntime({
         request, signal: context.signal,
         unsupportedSendDiagnostic: { code: 'clawpatch_follow_up_unsupported', severity: 'error', message: 'Start a new clawpatch round for another run.' },
-        mapFailure: () => REVIEW_FAILED,
+        mapFailure: error => isPluginError(error) ? { code: error.code, severity: 'error', message: error.message } : clawpatchFailure(undefined),
         async execute({ signal, emit }) {
           const review = request.input.structuredInput as ReviewStartInput;
           const scope = review.scmReviewScope;
@@ -94,12 +91,13 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
                 text: `${progress.phase === 'start' ? 'Started' : 'Finished'} slice ${progress.featureId} (${progress.index}/${progress.total}).\n` });
             },
           });
-          if (result.status === 'failed' && result.findings.length === 0) return { status: 'failed', diagnostic: REVIEW_FAILED };
+          if (result.status === 'failed' && result.findings.length === 0) return { status: 'failed', diagnostic: clawpatchFailure(result.errors[0]?.message) };
           const output: ReviewFindingsV2 = {
             runRef: { runId: request.runId, callId: request.runId, backendId: 'clawpatch' },
             reviewOutcome: result.status === 'completed' ? 'complete' : result.status,
             summary: `${result.findings.length} clawpatch findings (${result.status})`,
-            overviewMarkdown: result.errors.length ? 'Some native clawpatch work could not finish.' : 'Native clawpatch repository review.',
+            overviewMarkdown: result.errors.length
+              ? `Some native clawpatch work could not finish: ${projectPluginFailureText(new Error(result.errors[0]!.message))}` : 'Native clawpatch repository review.',
             findings: result.findings.map((finding, index) => {
               const evidence = result.findingEvidence[index]!;
               return { ...finding, extensions: { 'happier.review.clawpatch': {

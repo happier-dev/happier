@@ -6,18 +6,18 @@ import { normalizeRoborevReview, RoborevReviewError, type RoborevReviewResult } 
 const ROBOREV_UTF8_ENCODER = new TextEncoder();
 const ROBOREV_UTF8_DECODER = new TextDecoder();
 
-function reportsNoUsablePanelOutput(result: PluginProcessResult, jobId: number): boolean {
-  if (result.stderrTruncated) return false;
-  let response: unknown;
-  try { response = JSON.parse(ROBOREV_UTF8_DECODER.decode(result.stderr)); }
-  catch { return false; }
-  if (!response || typeof response !== 'object' || !('error' in response)) return false;
-  const { error } = response;
-  // v0.79.0 reports the failed synthesis here because there is no review document.
-  return Boolean(error && typeof error === 'object'
-    && 'code' in error && error.code === 'runtime'
-    && 'message' in error
-    && error.message === `job ${jobId} has no review: it failed: all review agents failed or produced no usable output`);
+const NO_USABLE_PANEL_OUTPUT = 'all review agents failed or produced no usable output';
+
+/** v0.79.0 ends stderr with `Error: <reason>`, or writes `{"error":{"message"}}` for a `--json` command. */
+function readFailureReason(result: PluginProcessResult, jobId: number | null): string | undefined {
+  const stderr = ROBOREV_UTF8_DECODER.decode(result.stderr).trim();
+  let message: unknown;
+  try { message = JSON.parse(stderr)?.error?.message; }
+  catch { message = /^Error: (.+)$/mu.exec(stderr)?.[1] ?? stderr.split('\n').at(-1); }
+  if (typeof message !== 'string' || !message.trim()) return undefined;
+  // A failed job has no review document, so `job show` names the job's own failure here.
+  const prefix = `job ${jobId} has no review: it failed: `;
+  return (message.startsWith(prefix) ? message.slice(prefix.length) : message).trim();
 }
 
 export type RoborevReviewRunInput = Readonly<{
@@ -65,9 +65,9 @@ export async function runRoborevReview(
     // Native wait uses 1 for either a completed FAIL verdict or a job failure.
     // The selected stored document, never this exit code, supplies the result.
     if (observed.kind !== 'exit' || (observed.exitCode !== 0 && !(phase === 'wait' && observed.exitCode === 1))) {
-      const code = phase === 'show' && jobId !== null && observed.kind === 'exit' && observed.exitCode === 1
-        && reportsNoUsablePanelOutput(result, jobId) ? 'roborev_panel_no_usable_output' : 'roborev_native_process_failed';
-      throw new RoborevReviewError(code, phase, observed.kind === 'exit' ? observed.exitCode : undefined, result.termination);
+      const reason = readFailureReason(result, jobId);
+      const code = phase === 'show' && reason === NO_USABLE_PANEL_OUTPUT ? 'roborev_panel_no_usable_output' : 'roborev_native_process_failed';
+      throw new RoborevReviewError(code, phase, observed.kind === 'exit' ? observed.exitCode : undefined, result.termination, reason);
     }
     return result;
   };

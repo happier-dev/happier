@@ -50,7 +50,8 @@ type Checkout = Readonly<{ root: string; tracked: string; base: string;
  * registered tool. Only the vendor process and the Machine transport are substituted.
  */
 async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>>, arrange: (checkout: Checkout) => Promise<void>,
-  readPullRequestComparisonPage?: ReadPullRequestComparisonPage) {
+  readPullRequestComparisonPage?: ReadPullRequestComparisonPage,
+  vendor: Readonly<{ stderr?: (args: readonly string[]) => string | undefined; signedInAgents?: readonly string[]; options?: Readonly<Record<string, unknown>> }> = {}) {
   return runWithScmAccountScope(`review-tool-${tool}`, () => runWithRealGitScmRuntime(async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: `review-tool-${tool}-` });
     const root = fixture.rootPath;
@@ -81,7 +82,7 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
       const started = await executor.execute('review.start', { sessionId: 'review-session', cwd: root,
         instructions: 'Review this change.', base: { kind: 'none' }, ...subject,
         reviewers: [{ kind: 'engine', engineId: tool,
-          ...(tool === 'deepsec' ? { options: { confirmedCostWarning: true } } : {}) }] }, { surface: 'ui' });
+          ...(tool === 'deepsec' ? { options: vendor.options ?? { confirmedCostWarning: true } } : {}) }] }, { surface: 'ui' });
       if (!started.ok || !request) throw new Error(JSON.stringify(started));
       const prepared = await ReviewProfile.prepareStartParams!({ request, cwd: root, sessionId: 'review-session',
         resolveReviewScmScope: input => resolveReviewScmScope({ ...input, registry }) });
@@ -92,8 +93,15 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
       const processResult = (stdout = '') => ({ stdout: encoder.encode(stdout), stderr: new Uint8Array(),
         stdoutTruncated: false, stderrTruncated: false,
         termination: { observed: { kind: 'exit' as const, exitCode: 0 }, requestedBy: { kind: 'none' as const } } });
-      const run: PluginServices['exec']['run'] = async ({ args = [] }) => {
+      let deepsecGuidance: string | undefined;
+      const run: PluginServices['exec']['run'] = async ({ args = [], env }) => {
         commands.push([...args]);
+        const stderr = vendor.stderr?.(args);
+        if (stderr !== undefined) return { ...processResult(), stderr: encoder.encode(stderr),
+          termination: { observed: { kind: 'exit' as const, exitCode: 1 }, requestedBy: { kind: 'none' as const } } };
+        // DeepSec puts this file of its project into every prompt.
+        if (tool === 'deepsec' && args[0] === 'process') deepsecGuidance = await readFile(
+          join(env!.DEEPSEC_DATA_ROOT!, args[args.indexOf('--project-id') + 1]!, 'INFO.md'), 'utf8').catch(() => undefined);
         const list = args.indexOf('--files-from');
         if (list >= 0) deepsecFiles = (await readFile(args[list + 1]!, 'utf8')).split('\n').filter(Boolean);
         if (args[1] === 'list') return processResult(JSON.stringify([{ id: 3, job_type: 'synthesis' }]));
@@ -118,7 +126,7 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
           roots: { pluginData: join(tmpdir(), `review-tool-data-${process.pid}`), workspace: root, projects: new Map() } }) },
         connectedAccounts: { ...unavailable.connectedAccounts, resolveSelection: async () => ({ credentialSource: 'machineLogin' }) },
         exec: { ...unavailable.exec, run, spawn,
-          agentCli: { checkReadiness: async () => ({ launchable: [{ agentId: 'codex' }] }) },
+          agentCli: { checkReadiness: async () => ({ launchable: (vendor.signedInAgents ?? ['codex']).map(agentId => ({ agentId })) }) },
           systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'deepsec-cli' }, executablePath: '/native/deepsec' }) } },
       };
       const { id } = TOOLS[tool].manifest;
@@ -137,7 +145,7 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
       // What the person reads on the failed Run and its Review round.
       const failure = terminal?.kind === 'run-failed' && terminal.diagnostic
         ? projectExecutionRunError(createExecutionRunDiagnosticError(terminal.diagnostic, 1, tool)).message : undefined;
-      return { root, terminal, failure, deepsecFiles, commands,
+      return { root, terminal, failure, deepsecFiles, deepsecGuidance, commands,
         reviewed: commands.find(args => args[0] === 'review' || args[0] === 'process') };
     } finally {
       await activation.dispose();
@@ -242,6 +250,21 @@ describe('review tools with the start sheet\'s subjects', () => {
     const elsewhere = await start(false);
     if (tool === 'roborev') expect(elsewhere.terminal).toMatchObject({ kind: 'run-complete' });
     else expect(elsewhere.failure).toMatch(/checked out/);
+  }, 60_000);
+
+  it.each([
+    ['roborev', PENDING, { stderr: args => args[1] === 'show' ? JSON.stringify({ error: { code: 'runtime',
+      message: 'job 3 has no review: it failed: codex: 401 Unauthorized' } }) : undefined }, /401 Unauthorized/],
+    ['roborev', PENDING, { stderr: args => args[0] === 'review' ? 'Error: no agent is installed\n' : undefined }, /no agent is installed/],
+    ['clawpatch', { scope: 'repository' }, { stderr: args => args[0] === 'map' ? 'clawpatch map start\nerror: codex is not signed in\n' : undefined }, /codex is not signed in/],
+    ['deepsec', PENDING, { signedInAgents: [] }, /Claude or Codex/],
+    ['deepsec', PENDING, { options: {} }, /charges/],
+  ] satisfies [Tool, Record<string, unknown>, NonNullable<Parameters<typeof startReview>[4]>, RegExp][])('says why %s could not run (%#)', async (tool, subject, vendor, reason) => {
+    expect((await startReview(tool, subject, editCheckout, undefined, vendor)).failure).toMatch(reason);
+  }, 60_000);
+
+  it('hands DeepSec the instructions of the review', async () => {
+    expect((await startReview('deepsec', PENDING, editCheckout)).deepsecGuidance).toContain('Review this change.');
   }, 60_000);
 
   it('starts a whole-repository review with the tools that read a repository', async () => {

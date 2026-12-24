@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError, projectPluginFailureText } from '@happier-dev/plugin-sdk';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { FileSystemService } from '@happier-dev/plugin-sdk/fs';
 import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
@@ -43,6 +43,22 @@ function checkCancellation(signal: AbortSignal): void {
 function succeeded(result: PluginProcessResult): boolean {
   return result.termination.requestedBy.kind === 'none'
     && result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0;
+}
+
+/** Native 0.8.4 ends the stderr of a failed command with `error: <reason>`. */
+function readFailureReason(result: PluginProcessResult): string | undefined {
+  return Buffer.from(result.stderr).toString('utf8').match(/^error: .+$/gmu)?.at(-1)?.slice('error: '.length).trim();
+}
+
+/** The failure a person reads: clawpatch's own reason, or where to look when it gave none. */
+export function clawpatchFailure(reason: string | undefined) {
+  return { code: 'clawpatch_review_failed', severity: 'error', message: reason
+    ? `clawpatch could not finish: ${projectPluginFailureText(new Error(reason))}`
+    : 'clawpatch could not finish. Check the native installation and selected model access.' } as const;
+}
+
+function requireSuccess(result: PluginProcessResult): void {
+  if (!succeeded(result)) throw new PluginError(clawpatchFailure(readFailureReason(result)));
 }
 
 function decode(result: PluginProcessResult): unknown {
@@ -113,7 +129,7 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     else throw error;
   }
   if (!initialized) {
-    if (!succeeded(await invoke(['init']))) throw new Error('Native slice initialization failed');
+    requireSuccess(await invoke(['init']));
   }
   // Invocation-only CLI files are absolute secure temp paths, outside the rooted
   // FileSystemService contract; retained native state uses pluginData above.
@@ -128,7 +144,7 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
       await writeFile(configPath, JSON.stringify({ ...config, provider: { ...config.provider, codexConfig: input.codexConfig } }));
       common.unshift('--config', configPath);
     }
-    if (!succeeded(await invoke(['map', ...providerArgs]))) throw new Error('Native slice mapping failed');
+    requireSuccess(await invoke(['map', ...providerArgs]));
     let featureIds = input.featureIds;
     if (featureIds === undefined) {
       const names: string[] = [];
@@ -155,7 +171,7 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     const runId = response && typeof response === 'object' && 'run' in response && typeof response.run === 'string'
       ? response.run
       : !result.stderrTruncated ? /(?:^|\n)clawpatch review start run=([A-Za-z0-9_-]+)(?:\s|$)/u.exec(Buffer.from(result.stderr).toString('utf8'))?.[1] : undefined;
-    if (!runId) throw new Error('Native clawpatch review did not identify its run');
+    if (!runId) throw new PluginError(clawpatchFailure(readFailureReason(result)));
     const run = readSliceRun(JSON.parse(await readState(`runs/${safeRecordId(runId)}.json`)), runId);
     const mapped = await Promise.all(run.findingIds.map(async (id, index) => readSliceFinding(JSON.parse(
       await readState(`findings/${safeRecordId(id)}.json`)), id, runId, index)));

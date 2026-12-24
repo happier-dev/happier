@@ -5,18 +5,20 @@ import { buildDeepSecCommand } from './command.js';
 describe('buildDeepSecCommand', () => {
   it('honors the selected local harness', () => {
     expect(buildDeepSecCommand({ mode: 'staged', commentOutPath: '/tmp/comments.md', agentCli: 'claude' }))
-      .toEqual(['process', '--diff-staged', '--comment-out', '/tmp/comments.md', '--agent', 'claude']);
+      .toEqual(['process', '--project-id', 'happier-review', '--diff-staged', '--comment-out', '/tmp/comments.md', '--agent', 'claude']);
   });
 
   it('passes selected reasoning effort to investigation but not the regex scan', () => {
     expect(buildDeepSecCommand({ mode: 'staged', commentOutPath: '/tmp/comments.md', thinkingLevel: 'high' }))
-      .toEqual(['process', '--diff-staged', '--comment-out', '/tmp/comments.md', '--thinking-level', 'high']);
+      .toEqual(['process', '--project-id', 'happier-review', '--diff-staged', '--comment-out', '/tmp/comments.md', '--thinking-level', 'high']);
     expect(buildDeepSecCommand({ mode: 'repository_security_audit', thinkingLevel: 'high' })).toEqual(['scan', '--project-id', 'happier-review']);
   });
 
   it('maps supported review actions to exact DeepSec args', () => {
     expect(buildDeepSecCommand({ mode: 'current_diff', filesFromPath: '/tmp/files.txt', commentOutPath: '/tmp/comments.md' })).toEqual([
       'process',
+      '--project-id',
+      'happier-review',
       '--files-from',
       '/tmp/files.txt',
       '--no-ignore',
@@ -25,12 +27,16 @@ describe('buildDeepSecCommand', () => {
     ]);
     expect(buildDeepSecCommand({ mode: 'staged', commentOutPath: '/tmp/comments.md' })).toEqual([
       'process',
+      '--project-id',
+      'happier-review',
       '--diff-staged',
       '--comment-out',
       '/tmp/comments.md',
     ]);
     expect(buildDeepSecCommand({ mode: 'working_tree', commentOutPath: '/tmp/comments.md' })).toEqual([
       'process',
+      '--project-id',
+      'happier-review',
       '--diff-working',
       '--comment-out',
       '/tmp/comments.md',
@@ -39,7 +45,7 @@ describe('buildDeepSecCommand', () => {
       mode: 'selected_files',
       filesFromPath: '/tmp/files.txt',
       commentOutPath: '/tmp/comments.md',
-    })).toEqual(['process', '--files-from', '/tmp/files.txt', '--no-ignore', '--comment-out', '/tmp/comments.md']);
+    })).toEqual(['process', '--project-id', 'happier-review', '--files-from', '/tmp/files.txt', '--no-ignore', '--comment-out', '/tmp/comments.md']);
     expect(buildDeepSecCommand({ mode: 'repository_security_audit' })).toEqual(['scan', '--project-id', 'happier-review']);
     expect(buildDeepSecCommand({
       mode: 'repository_security_audit_process',

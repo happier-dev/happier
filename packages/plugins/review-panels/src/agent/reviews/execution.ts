@@ -1,3 +1,4 @@
+import { projectPluginFailureText } from '@happier-dev/plugin-sdk';
 import { createFiniteExecutionRunHostRuntime, type AgentExecutionRunRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ReviewFindingsV2, ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import { readReviewEngineOptionsV1 } from '@happier-dev/plugin-sdk/reviews';
@@ -57,10 +58,12 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
             return { code: error.code, severity: 'error',
               message: 'No reviewer in the native RoboRev panel produced usable output. Check the panel’s Agent sign-ins and configuration on this Machine.' };
           }
+          const reason = error instanceof RoborevReviewError && error.reason ? projectPluginFailureText(new Error(error.reason)) : undefined;
           if (error instanceof RoborevReviewError && error.phase === 'review') {
             return { code: error.code, severity: 'error',
-              message: 'RoboRev could not start this review. It reads commits from this repository, so fetch the branch or pull request first, then try again.' };
+              message: `RoboRev could not start this review${reason ? `: ${reason}` : ''}. If the commits are not on this Machine yet, fetch the branch or pull request first, then try again.` };
           }
+          if (error instanceof RoborevReviewError && reason) return { code: error.code, severity: 'error', message: `RoboRev could not finish: ${reason}` };
           return { code: error instanceof RoborevReviewError ? error.code : 'roborev_review_failed', severity: 'error',
             message: 'roborev could not finish. Check the native review installation and repository configuration.' };
         },

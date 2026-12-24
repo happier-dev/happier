@@ -170,6 +170,7 @@ const call = { args, home: process.env.HOME, codexHome: process.env.CODEX_HOME,
   hasAmbientCredential: ['OPENAI_API_KEY', 'AI_GATEWAY_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'].some(key => Boolean(process.env[key])) };
 const output = value => process.stdout.write(JSON.stringify(value));
 if (args[0] === 'review') {
+  call.guidance = fs.readFileSync(args.includes('--prompt-file') ? args[args.indexOf('--prompt-file') + 1] : path.join(process.env.ROBOREV_DATA_DIR, 'config.toml'), 'utf8');
   const engine = ${JSON.stringify(engineId)};
   const runner = ${JSON.stringify(runner)};
   let command = runner;
@@ -305,7 +306,7 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
       intentInput: selection });
     await bridge.waitForTerminal(started.runId);
     const calls = (await readFile(callsPath, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as {
-      args: string[]; nestedRunner?: string; home: string; codexHome: string; claudeHome: string; codexLogin: string; claudeLogin: string; hasAmbientCredential: boolean;
+      args: string[]; guidance?: string; nestedRunner?: string; home: string; codexHome: string; claudeHome: string; codexLogin: string; claudeLogin: string; hasAmbientCredential: boolean;
     });
     const run = bridge.getPublic(started.runId);
     expect(process.env.PATH).toBe(originalPath);
@@ -320,6 +321,9 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
     expect(run, JSON.stringify({ run, calls })).toMatchObject({ status: 'succeeded' });
     const review = calls.find(call => call.args[0] === 'review');
     if (managedRunnerPath) expect(review?.nestedRunner).toBe(managedRunnerPath);
+    // The tool gets the Role's instructions with the person's own words, as every other reviewer does.
+    expect(review?.guidance).toContain('Dedupe against supplied prior-round findings.');
+    expect(review?.guidance).toContain('Review the tracked file change');
     if (usesSavedProvider) {
       expect(review?.args).toEqual(expect.arrayContaining(['--agent', 'codex', '--model', providerModelId]));
       expect(review).toMatchObject({ hasSelectedCredential: true });

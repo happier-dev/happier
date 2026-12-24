@@ -10,7 +10,7 @@ import { PluginError, projectPluginFailureText, type PluginDiagnosticData } from
 import type { AgentExecutionRunOpenRequest, AgentFiniteExecutionRunProgressEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { buildDeepSecClaudeLauncherSource, findDeepSecBundledClaude } from './claudeLauncher.js';
-import { buildDeepSecCommand, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
+import { buildDeepSecCommand, DEEPSEC_REVIEW_PROJECT_ID, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
 import { resolveDeepSecExecutable } from './executable.js';
 import { checkDeepSecReadiness, type DeepSecReadiness } from './readiness.js';
 import type { DeepSecProviderRoute } from '../providerBinding.js';
@@ -43,6 +43,7 @@ export type DeepSecTempFiles = Readonly<{
   createTextFile(request: DeepSecTempFileRequest): Promise<string>;
   createScopedPathListFile?(request: DeepSecScopedPathListFileInput): Promise<DeepSecScopedPathListFileResult>;
   readText(path: string): Promise<string>;
+  writeText(path: string, contents: string): Promise<void>;
   /** An empty home owned by this Run, removed by `cleanup`. */
   createPrivateHome(): Promise<string>;
   cleanup(): Promise<void>;
@@ -90,6 +91,8 @@ export type DeepSecRuntimeDiagnostic = PluginDiagnosticData;
 export type RunDeepSecReviewParams = Readonly<{
   cwd: string;
   mode: DeepSecReviewMode;
+  /** The Role's instructions with the person's own words. */
+  instructions?: string;
   /** Workspace-relative paths already admitted by the host filesystem. */
   selectedFiles?: readonly string[];
   preferredExecutablePath?: string | null;
@@ -338,6 +341,8 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
     // Direct reviews also write native project data. Keep it with the temporary
     // report, while repository audits can reuse the host's saved work.
     const dataEnvironment = { ...params.environment, DEEPSEC_DATA_ROOT: work?.directory ?? `${commentOutPath}.data` };
+    if (params.instructions) await params.tempFiles.writeText(
+      join(dataEnvironment.DEEPSEC_DATA_ROOT, DEEPSEC_REVIEW_PROJECT_ID, 'INFO.md'), params.instructions);
     // DeepSec's nested Claude applies user, project and local `env` settings above the process environment
     // it is given, which sent the admitted key to whatever origin a settings file named (probe 12-07, DeepSec
     // 2.3.16). A Provider-bound, subscription or Gateway Claude review starts it through a launcher that adds the

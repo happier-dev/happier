@@ -689,7 +689,7 @@ describe('activate', () => {
       executable: { kind: 'systemTool', id: 'deepsec-cli' },
       cwd: { root: 'workspace', relativePath: '' },
       env: expect.objectContaining({ AI_GATEWAY_API_KEY: 'gateway-key' }),
-      args: ['process', '--files-from', expect.any(String), '--no-ignore', '--comment-out', expect.any(String),
+      args: ['process', '--project-id', 'happier-review', '--root', expect.any(String), '--files-from', expect.any(String), '--no-ignore', '--comment-out', expect.any(String),
         '--agent', 'claude', '--ai-provider', 'anthropic', '--ai-base-url', 'https://ai-gateway.vercel.sh'],
     }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(filesFromContents.split('\n').filter(Boolean)).toEqual(selectedPaths);

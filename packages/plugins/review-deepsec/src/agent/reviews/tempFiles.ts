@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
 
 import type { DeepSecTempFiles, DeepSecTempFileRequest } from './run.js';
@@ -20,6 +20,10 @@ export async function createDeepSecTempFiles(): Promise<DeepSecTempFiles> {
       const path = join(directory, `${randomUUID()}${request.suffix}`);
       await writeFile(path, `${request.paths.join('\n')}\n`, 'utf8');
       return { status: 'created', path, paths: request.paths };
+    },
+    async writeText(path, contents) {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, contents, 'utf8');
     },
     async createPrivateHome() {
       const path = join(directory, `${randomUUID()}.home`);

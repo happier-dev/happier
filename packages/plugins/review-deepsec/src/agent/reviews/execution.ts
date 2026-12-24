@@ -29,11 +29,13 @@ import {
 import { createDeepSecTempFiles } from './tempFiles.js';
 import { prepareDeepSecModelAccess, DeepSecProviderHarnessMismatchError } from './modelAccess.js';
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import type { DeepSecPrerequisite } from './readiness.js';
 import { DEEPSEC_SCOPE_FAILED, preflightDeepSecReviewScope } from './scopePreflight.js';
 import { buildDeepSecCostWarning } from './costWarning.js';
 
 type NormalizedDeepSecStart = Readonly<{
   mode: DeepSecReviewMode;
+  instructions?: string;
   scmScope?: ReviewScmScopeV1 | null;
   confirmedCostWarning: boolean;
   preferredExecutablePath?: string | null;
@@ -117,6 +119,7 @@ function normalizeDeepSecStart(params: Readonly<{
 
   return {
     mode,
+    instructions: readString(reviewInput.instructions),
     ...(scmScope ? { scmScope } : {}),
     confirmedCostWarning:
       readBoolean(engineConfig.confirmedCostWarning)
@@ -223,11 +226,11 @@ function createOutput(params: Readonly<{
     ? [params.runResult.diagnostic]
     : undefined;
   const overviewMarkdown = readiness
-    ? `DeepSec cannot start until these prerequisites are available: ${readiness.missing.join(', ')}.`
+    ? readinessFailureText(readiness.missing)
     : selectedScopeDiagnostics
       ? 'DeepSec could not validate the selected file scope, so no scan was launched.'
       : partialDiagnostics
-        ? `DeepSec reported ${findingCount(count)} before it stopped early.`
+        ? `DeepSec reported ${findingCount(count)} before it stopped early.${partialDiagnostics[0]?.message ? ` ${partialDiagnostics[0].message}` : ''}`
         : count > 0
           ? `DeepSec reported ${findingCount(count)}.`
           : 'DeepSec reported no findings.';
@@ -385,7 +388,8 @@ function createRuntime(
             warning,
           }),
         });
-        return { status: 'failed' as const, diagnostic: { code: 'deepsec_confirmation_required', severity: 'error' as const } };
+        return { status: 'failed' as const, diagnostic: { code: 'deepsec_confirmation_required', severity: 'error' as const,
+          message: 'DeepSec uses paid model access. Accept its charges, then start the review again.' } };
       }
       const mode = preflightDeepSecReviewScope({ mode: startInput.mode, scope: startInput.scmScope, signal });
       const selectedScope = startInput.mode === 'selected_files' || startInput.mode === 'current_diff'
@@ -419,6 +423,7 @@ function createRuntime(
       const runResult = await runDeepSecReview({
         cwd: request.cwd,
         mode,
+        instructions: startInput.instructions,
         selectedFiles: selectedScope?.paths,
         preferredExecutablePath: startInput.preferredExecutablePath,
         thinkingLevel: startInput.thinkingLevel,
@@ -452,12 +457,21 @@ function createRuntime(
       }
       return runResult.status === 'completed' || runResult.status === 'partial'
         ? { status: 'complete' }
-        : { status: 'failed', diagnostic: {
-          code: runResult.status === 'readiness_failed' ? 'deepsec_readiness_failed' : 'deepsec_process_failed',
-          severity: 'error',
-        } };
+        : { status: 'failed', diagnostic: runResult.status === 'readiness_failed'
+          ? { code: 'deepsec_readiness_failed', severity: 'error', message: readinessFailureText(runResult.readiness.missing) }
+          : { code: DEEPSEC_SCOPE_FAILED, severity: 'error', message: 'DeepSec could not validate the selected file scope, so no scan was launched.' } };
     },
   });
+}
+
+const PREREQUISITE_STEPS: Readonly<Record<DeepSecPrerequisite, string>> = {
+  deepsec: 'Install DeepSec on this Machine.',
+  'node>=22': 'DeepSec needs Node.js 22 or later on this Machine.',
+  'claude-or-codex': 'DeepSec needs Claude or Codex installed and signed in on this Machine.',
+};
+
+function readinessFailureText(missing: readonly DeepSecPrerequisite[]): string {
+  return missing.map(prerequisite => PREREQUISITE_STEPS[prerequisite]).join(' ');
 }
 
 function findingCount(count: number): string {

@@ -21,7 +21,7 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
       io: 'streaming' as const,
     },
     compatibleAgents: ['deepsec'],
-    metadata: { reviewScopes, reviewDefaultScopes: reviewScopes, reviewCostConsentOption: 'confirmedCostWarning', reviewInstructionsInput: 'unsupported', savedReviewImport: true },
+    metadata: { reviewScopes, reviewDefaultScopes: reviewScopes, reviewCostConsentOption: 'confirmedCostWarning', savedReviewImport: true },
     optionsInputHints: { fields: [
       {
         path: 'thinkingLevel', title: { key: 'bundledPlugins.shared.reasoningEffort', fallback: 'Reasoning effort' }, widget: 'select' as const,

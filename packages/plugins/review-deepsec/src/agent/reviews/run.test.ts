@@ -41,6 +41,7 @@ function createTempFiles(overrides?: Partial<DeepSecTempFiles>): DeepSecTempFile
     async readText() {
       return '';
     },
+    async writeText() {},
     async createPrivateHome() {
       return '/tmp/deepsec-private-home';
     },
@@ -232,6 +233,10 @@ describe('runDeepSecReview', () => {
       executable: resolvedTool.executable,
       args: [
         'process',
+        '--project-id',
+        'happier-review',
+        '--root',
+        '/repo',
         '--files-from',
         '/tmp/deepsec-files.txt',
         '--no-ignore',

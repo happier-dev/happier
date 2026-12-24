@@ -22,6 +22,8 @@ export class RoborevReviewError extends Error {
     readonly phase: 'document' | 'start' | 'review' | 'list' | 'wait' | 'show' | 'cancel' | 'stop',
     readonly exitCode?: number,
     readonly termination?: PluginProcessResult['termination'],
+    /** What RoboRev itself said went wrong. */
+    readonly reason?: string,
   ) {
     super(`${code} (${phase})`);
     this.name = 'RoborevReviewError';

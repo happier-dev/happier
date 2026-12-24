@@ -1,3 +1,4 @@
+import { hasOwn, isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { AgentExecutionRunEventSchema } from '@happier-dev/protocol/runtime/agentExecutionRunV1';
 import { createNativeAgentTurnInteraction } from '@happier-dev/agents';
@@ -1157,9 +1158,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     // Session-derived Runs receive intent through the host profile's prepared prompt.
     // Only the explicit executionRuns facet (e.g. native review engines) consumes
     // intent metadata as its own structured payload; Session media is separate.
-    const initialStructuredInput = params.options.start?.structuredInput
-        ?? (!openRun
-            ? params.options.start?.intentInput : undefined);
+    const { structuredInput, intentInput, instructions } = params.options.start ?? {};
+    // The intent keeps only the person's own words. The Run's admitted instructions include its Role's text.
+    const directInput = instructions && isRecord(intentInput) && hasOwn(intentInput, 'instructions')
+        ? { ...intentInput, instructions } : intentInput;
+    const initialStructuredInput = structuredInput ?? (!openRun ? directInput : undefined);
 
     if (!openRun && !directExecutionRuns) {
         throw new Error(`Agent runtime '${params.lease.agentId}' does not support execution runs`);
