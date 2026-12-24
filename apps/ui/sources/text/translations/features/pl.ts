@@ -1175,6 +1175,8 @@ const deploymentSettingsTranslations = {
         action: "Ostatnia udana kopia",
         empty: "Nie ma jeszcze udanej kopii.",
         unavailable: "Historia kopii jest niedostępna.",
+        loginMissing: "Kopie zapasowe wymagają danych logowania do tej bazy danych",
+        loginMissingBody: "Wybierz zapisany sekret z bezpośrednim połączeniem z tą bazą danych. Używają go kopie zapasowe i zmiany.",
         savedLoginMismatch: "Nie udało się użyć zapisanych danych logowania do utworzenia kopii zapasowej",
         savedLoginMismatchBody: "Zapisane dane logowania nie pasują do tej bazy danych. Połącz ponownie przed kolejną próbą.",
         rebind: "Połącz ponownie",

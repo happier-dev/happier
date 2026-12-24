@@ -1188,6 +1188,8 @@ const deploymentSettingsTranslations = {
         action: "上次成功的備份",
         empty: "還沒有成功的備份。",
         unavailable: "備份記錄無法使用。",
+        loginMissing: "備份需要此資料庫的登入憑證",
+        loginMissingBody: "請選擇包含此資料庫直連的已儲存密鑰。備份和編輯都會使用它。",
         savedLoginMismatch: "備份無法使用已儲存的登入憑證",
         savedLoginMismatchBody: "已儲存的登入憑證與此資料庫不符。請重新綁定連線後再試。",
         rebind: "重新綁定",

@@ -1202,6 +1202,8 @@ const deploymentSettingsTranslations = {
         action: "Dernière sauvegarde réussie",
         empty: "Aucune sauvegarde réussie pour l’instant.",
         unavailable: "L’historique des sauvegardes n’est pas disponible.",
+        loginMissing: "Les sauvegardes ont besoin des identifiants de cette base de données",
+        loginMissingBody: "Choisissez le secret enregistré qui contient la connexion directe à cette base de données. Les sauvegardes et les modifications l’utilisent.",
         savedLoginMismatch: "La sauvegarde n’a pas pu utiliser les identifiants enregistrés",
         savedLoginMismatchBody: "Les identifiants enregistrés ne correspondent pas à cette base de données. Associez de nouveau la connexion avant de réessayer.",
         rebind: "Associer de nouveau",

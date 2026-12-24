@@ -1167,6 +1167,8 @@ const deploymentSettingsTranslations = {
         action: "上次成功的备份",
         empty: "还没有成功的备份。",
         unavailable: "备份历史不可用。",
+        loginMissing: "备份需要此数据库的登录凭据",
+        loginMissingBody: "请选择包含此数据库直连的已保存密钥。备份和编辑都会使用它。",
         savedLoginMismatch: "备份无法使用已保存的登录凭据",
         savedLoginMismatchBody: "已保存的登录凭据与此数据库不匹配。请重新绑定连接后再试。",
         rebind: "重新绑定",

@@ -3438,13 +3438,14 @@ it.each([
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'setup' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'configured' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'writer-mismatch' },
+  { engine: 'postgres', title: 'PostgreSQL 17', backup: 'writer-missing' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'target-mismatch' },
   { engine: 'mysql', title: 'MySQL 8', backup: 'provider' },
   { engine: 'redis', title: 'Redis 7', backup: 'provider' },
 ])('shows the backup options for a linked database (engine=$engine, backup=$backup)', async ({ engine, title, backup }) => {
   const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
   const { PageHeader } = await import('@/components/ui/layout/PageHeader');
-  const configured = backup === 'configured' || backup === 'writer-mismatch' || backup === 'target-mismatch';
+  const configured = backup === 'configured' || backup === 'writer-mismatch' || backup === 'writer-missing' || backup === 'target-mismatch';
   const openRecovery = vi.fn();
   const refused = 'project-deployments.outcome.refused.other';
   const serverIdentityId = `srv_managed_backup_${engine}_${backup}`;
@@ -3490,6 +3491,8 @@ it.each([
     body: { ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) },
   });
   const run = vi.fn();
+  // Without a saved login the refusal names that itself; a login for another database is a target mismatch.
+  const refusal = backup === 'writer-missing' ? 'write_connection_setup_required' : 'target_mismatch';
   if (configured) {
     await account.createArtifactDocument({ artifactId: runtimeLink.contentArtifactId,
       header: { kind: 'deployment-target-link.v1', title: 'Unrelated app' }, body: '{}' });
@@ -3499,10 +3502,10 @@ it.each([
     await answerExternalActionAccountForHome(homes, serverId, {
       machineId: controllerMachineId, installationId, actionId: 'deployments.backups.run', tokenEpoch: 0,
       failure: () => backup === 'configured' ? null : {
-        errorCode: 'target_mismatch', error: 'target_mismatch',
-        details: { step: 'native', code: 'target_mismatch' },
+        errorCode: refusal, error: refusal,
+        details: { step: 'native', code: refusal },
         failureCause: { phase: 'deployment.backup.native', errorClass: 'Error',
-          errorCode: backup === 'writer-mismatch' ? 'write_connection_setup_required' : 'target_mismatch', httpStatus: null },
+          errorCode: backup === 'target-mismatch' ? 'target_mismatch' : 'write_connection_setup_required', httpStatus: null },
       },
       execute: operand => {
         run(DeploymentBackupActionInputSchemasV1['deployments.backups.run'].parse(operand));
@@ -3527,16 +3530,16 @@ it.each([
           expectedRevision: header.revision, configRevision: 1, machineId: controllerMachineId, installationId, targetLinkId: targetLink.id });
       });
     }
-    if (backup === 'writer-mismatch' || backup === 'target-mismatch') {
+    if (backup === 'writer-mismatch' || backup === 'writer-missing' || backup === 'target-mismatch') {
       await waitForHomeGovernance(() => expect(screen.findByTestId(`${refused}.details`)).not.toBeNull());
       await screen.pressByTestIdAsync(`${refused}.details`);
-      expect(screen.getTextContent()).toContain('target_mismatch');
+      expect(screen.getTextContent()).toContain(refusal);
       expect(screen.findByTestId(`${page}.result`)).toBeNull();
       // The modal test boundary mounts content without the platform sheet frame.
       const picker = 'saved-secret-picker';
       expect(screen.findByTestId(picker)).toBeNull();
       await screen.pressByTestIdAsync(`${refused}.action`);
-      if (backup === 'writer-mismatch') {
+      if (backup !== 'target-mismatch') {
         expect(openRecovery).not.toHaveBeenCalled();
         await waitForHomeGovernance(() => expect(screen.findByTestId(picker)).not.toBeNull());
         expect(run).toHaveBeenCalledTimes(1);

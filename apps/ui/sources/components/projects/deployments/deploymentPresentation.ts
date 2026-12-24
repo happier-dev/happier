@@ -770,8 +770,10 @@ export function deploymentActorIsViewer(actor: ActionActorV1 | null | undefined,
 }
 
 export function readManagedDatabaseBackupRebind(code: string, cause: ActionFailureCauseV1 | undefined) {
-  if (code !== 'target_mismatch' || cause?.errorCode !== 'write_connection_setup_required') return null;
   const copy = 'projects.deployments.settingsSections.databaseAccess.backup';
+  if (code === 'write_connection_setup_required') return { title: t(`${copy}.loginMissing`), remedy: t(`${copy}.loginMissingBody`),
+    label: t('projects.deployments.settingsSections.databaseAccess.setup.chooseSecret') };
+  if (code !== 'target_mismatch' || cause?.errorCode !== 'write_connection_setup_required') return null;
   return { title: t(`${copy}.savedLoginMismatch`), remedy: t(`${copy}.savedLoginMismatchBody`), label: t(`${copy}.rebind`) };
 }
 

@@ -13,6 +13,8 @@ const databaseAccessCopy = {
     action: 'Last successful backup',
     empty: 'No successful backup yet.',
     unavailable: 'Backup history is unavailable.',
+    loginMissing: 'Backups need this database’s login',
+    loginMissingBody: 'Choose the Saved Secret that holds this database’s direct connection. Backups and edits use it.',
     savedLoginMismatch: 'Backup could not use the saved login',
     savedLoginMismatchBody: 'The saved login does not match this database. Rebind the connection before trying again.',
     rebind: 'Rebind',

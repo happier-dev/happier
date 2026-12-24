@@ -1182,6 +1182,8 @@ const deploymentSettingsTranslations = {
         action: "Darrera còpia correcta",
         empty: "Encara no hi ha cap còpia correcta.",
         unavailable: "L’historial de còpies no està disponible.",
+        loginMissing: "Les còpies de seguretat necessiten les credencials d’aquesta base de dades",
+        loginMissingBody: "Tria el secret desat que conté la connexió directa a aquesta base de dades. L’utilitzen les còpies de seguretat i els canvis.",
         savedLoginMismatch: "La còpia de seguretat no ha pogut fer servir les credencials desades",
         savedLoginMismatchBody: "Les credencials desades no corresponen a aquesta base de dades. Torna a vincular la connexió abans de tornar-ho a provar.",
         rebind: "Torna a vincular",

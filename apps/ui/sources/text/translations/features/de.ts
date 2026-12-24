@@ -1178,6 +1178,8 @@ const deploymentSettingsTranslations = {
         action: "Letzte erfolgreiche Sicherung",
         empty: "Noch keine erfolgreiche Sicherung.",
         unavailable: "Der Sicherungsverlauf ist nicht verfügbar.",
+        loginMissing: "Sicherungen brauchen die Anmeldedaten dieser Datenbank",
+        loginMissingBody: "Wähle das gespeicherte Geheimnis mit der direkten Verbindung zu dieser Datenbank. Sicherungen und Änderungen verwenden es.",
         savedLoginMismatch: "Die Sicherung konnte die gespeicherten Anmeldedaten nicht verwenden",
         savedLoginMismatchBody: "Die gespeicherten Anmeldedaten passen nicht zu dieser Datenbank. Verknüpfe die Verbindung erneut und versuche es noch einmal.",
         rebind: "Neu verknüpfen",

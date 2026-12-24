@@ -1175,6 +1175,8 @@ const deploymentSettingsTranslations = {
         action: "最後に成功したバックアップ",
         empty: "成功したバックアップはまだありません。",
         unavailable: "バックアップ履歴を利用できません。",
+        loginMissing: "バックアップにはこのデータベースの認証情報が必要です",
+        loginMissingBody: "このデータベースへの直接接続を含む保存済みシークレットを選んでください。バックアップと編集に使われます。",
         savedLoginMismatch: "バックアップに保存済みの認証情報を使用できませんでした",
         savedLoginMismatchBody: "保存済みの認証情報がこのデータベースと一致しません。接続を再リンクしてからもう一度お試しください。",
         rebind: "再リンク",
