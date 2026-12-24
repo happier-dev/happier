@@ -413,6 +413,11 @@ export async function coordinateTrackedSessionHandoff(
     }
   }
 
+  // The target can't run the Session before the launch, so a lost answer settles like a refusal.
+  const readLostAnswer = (error: unknown): Failure => {
+    input.signal.throwIfAborted();
+    return readThrownFailure(error, 'session_handoff_prepare_failed');
+  };
   const preparedRaw = await input.prepareTarget({
     handoffId,
     ...(input.input.stateTransfer ? { stateTransfer: input.input.stateTransfer } : {}),
@@ -437,11 +442,7 @@ export async function coordinateTrackedSessionHandoff(
       : {}),
     ...(started.data.handoffMetadataV2 ? { handoffMetadataV2: started.data.handoffMetadataV2 } : {}),
     ...(workspaceSyncAction ? { workspaceAction: workspaceSyncAction } : {}),
-  }, input.signal).catch((error: unknown) => {
-    const refusal = readThrownFailure(error, 'session_handoff_prepare_failed');
-    if (refusal.effectAttempted === false) return refusal;
-    throw error;
-  });
+  }, input.signal).catch(readLostAnswer);
   publishTargetStatusProgress(input.publishOwnerUpdate, preparedRaw);
   const prepareFailure = readFailure(preparedRaw, 'session_handoff_prepare_failed');
   if (prepareFailure && !isPrepareObservationPending(prepareFailure.errorCode)) {
@@ -462,7 +463,7 @@ export async function coordinateTrackedSessionHandoff(
             : { phase: 'preparing_target', label: status.phase },
         });
       }
-    });
+    }).catch(readLostAnswer);
     const resultFailure = readFailure(resultRaw, 'session_handoff_prepare_failed');
     if (resultFailure) return await settleFailedCutover(resultFailure);
     const result = SessionHandoffPrepareTargetResultGetSuccessResponseSchema.safeParse(resultRaw);

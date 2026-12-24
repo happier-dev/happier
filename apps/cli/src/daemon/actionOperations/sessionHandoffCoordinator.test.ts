@@ -544,6 +544,25 @@ describe('tracked session handoff coordinator', () => {
     expect(deps.abort).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'source-machine' }));
   });
 
+  it.each(['prepareTarget', 'observePreparedTarget'] as const)('lets both computers go when the answer to %s is lost before the launch', async (lost) => {
+    const { deps } = createDeps({
+      prepareTarget: vi.fn(async () => ({ handoffId: 'handoff-1', status: status('staging_target') })),
+      [lost]: vi.fn(async () => {
+        throw Object.assign(new Error('Machine RPC timed out'), { code: 'MACHINE_RPC_TIMEOUT' });
+      }),
+    });
+
+    await expect(coordinateTrackedSessionHandoff({
+      input: { sessionId: 'session-1', targetMachineId: 'target-machine' },
+      signal: new AbortController().signal,
+      ...deps,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'MACHINE_RPC_TIMEOUT' });
+
+    expect(deps.abort).toHaveBeenCalledWith({ machineId: 'source-machine', handoffId: 'handoff-1', reason: 'MACHINE_RPC_TIMEOUT' });
+    expect(deps.abort).toHaveBeenCalledWith({ machineId: 'target-machine', handoffId: 'handoff-1', reason: 'MACHINE_RPC_TIMEOUT' });
+    expect(deps.resumeTarget).not.toHaveBeenCalled();
+  });
+
   it('compensates a durably published relationship when target commit fails', async () => {
     const workspaceSyncAdapter = {
       prepare: vi.fn(async (input: { operationId: string; action: { kind: 'create_relationship' } }) => ({
