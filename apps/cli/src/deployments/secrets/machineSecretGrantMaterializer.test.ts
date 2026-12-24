@@ -77,6 +77,20 @@ describe('exact installation grant materialization through Saved Secrets', () =>
         prepared.dispose();
     });
 
+    it('recognizes unchanged mounted files on one installation without a fingerprint another reader can reproduce', async () => {
+        const fingerprint = async (installationXWingSeed: Uint8Array, content: string) => {
+            const prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'environment',
+                machineId: installation.machineId, installationId: installation.installationId, installationXWingSeed,
+                phase: 'runtime', bindings: [], grants: [], assertCurrent });
+            try { return prepared.fingerprintMountedFiles(content); } finally { prepared.dispose(); }
+        };
+        const own = new Uint8Array(32).fill(1);
+        const first = await fingerprint(own, 'password');
+        expect(await fingerprint(own, 'password')).toBe(first);
+        expect(await fingerprint(own, 'renewed')).not.toBe(first);
+        expect(await fingerprint(new Uint8Array(32).fill(2), 'password')).not.toBe(first);
+    });
+
     it('names unavailable bound secrets without disclosing their references or values', async () => {
         const emptyGrant = await custody.sealMachineSecretGrant({ issuer, subject: { v: 1, kind: 'secret', environmentId: 'environment',
             machineId: installation.machineId, installationId: installation.installationId, resourceId: 'credential', resourceRevision: 3 },

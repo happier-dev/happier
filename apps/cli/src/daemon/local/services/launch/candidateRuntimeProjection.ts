@@ -43,6 +43,30 @@ const nativeJson = (value: string): unknown => {
     catch (error) { return unavailable('native_json', error); }
 };
 
+/** Compose's own service hash ignores the content of configs and secrets, so
+ * `up` keeps a container whose mounted file changed. A label that follows the
+ * content lets Compose replace exactly the services that mount it. A `file:`
+ * is mounted from its release folder, so its path identifies it.
+ */
+function labelMountedFiles(resolved: Record<string, unknown>, fingerprint: ((content: string) => string) | undefined): boolean {
+    let labelled = false;
+    for (const service of Object.values(record(resolved.services) ? resolved.services : {})) {
+        if (!record(service)) continue;
+        const mounted = (['configs', 'secrets'] as const).flatMap(kind => {
+            const resources = resolved[kind];
+            return !Array.isArray(service[kind]) || !record(resources) ? [] : service[kind].flatMap(use => {
+                const key = typeof use === 'string' ? use : record(use) && typeof use.source === 'string' ? use.source : undefined;
+                return key !== undefined && record(resources[key]) ? [[kind, key, resources[key]]] : [];
+            });
+        });
+        if (!mounted.length) continue;
+        service.labels = { ...(record(service.labels) ? service.labels : {}),
+            'happier.mounted-files': (fingerprint ?? unavailable('mounted_files'))(JSON.stringify(mounted)) };
+        labelled = true;
+    }
+    return labelled;
+}
+
 /** Actual normalized P41 phase model, source and command are closed over by its
  * candidate owner. No caller model/env/selector enters this callback.
  */
@@ -354,7 +378,8 @@ export function createNativeRuntimeProjectionForHost(input: Readonly<{
                     if (slot.kind === 'configs') delete target.environment;
                 }
             }
-            const effect = slots.length ? Buffer.from(JSON.stringify(resolved)) : normalized;
+            const labelled = input.kind === 'runtime' && labelMountedFiles(resolved, runtime.fingerprintMountedFiles);
+            const effect = slots.length || labelled ? Buffer.from(JSON.stringify(resolved)) : normalized;
             if (effect !== normalized) runtime.retainBytes(effect);
             // Native config already escaped normal fields for a reload.
             return { args: [...input.composeArguments, '--env-file', files.emptyEnvironmentFile,

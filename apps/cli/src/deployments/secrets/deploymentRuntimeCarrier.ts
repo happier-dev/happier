@@ -59,6 +59,7 @@ export type HostDeploymentRuntimeProjectionV1 = Readonly<{
          * application names/values or a second persisted environment store. */
         emptyValueAlias(occupiedNames: readonly string[]): Promise<string>;
         environmentNames: readonly string[];
+        fingerprintMountedFiles?(content: string): string;
         telemetryEnvironmentNames: readonly string[];
         redaction: ProviderRedactionLease;
         signal?: AbortSignal;
@@ -112,6 +113,7 @@ function encodeNativeInterpolationInputs(environment: Readonly<Record<string, st
 export function createAttachmentRuntimeCarrierForHost(input: Readonly<{
     source: DeploymentSourceMaterializationV1;
     environment: Readonly<Record<string, string>>;
+    fingerprintMountedFiles?(content: string): string;
     telemetryEnvironmentNames?: readonly string[];
     resolveSelectedEnvironment?(names: readonly string[]): Promise<void>;
     redaction: ProviderRedactionLease;
@@ -266,6 +268,7 @@ export function createAttachmentRuntimeCarrierForHost(input: Readonly<{
                 const projected = await projection.prepare({ host, files: allocateFiles, emptyEnvironmentFile: allocateEmptyEnvironmentFile,
                     emptyValueAlias, admitNormalization,
                     environmentNames: Object.freeze([...new Set([...Object.keys(input.environment), ...(input.telemetryEnvironmentNames ?? [])])]),
+                    fingerprintMountedFiles: input.fingerprintMountedFiles,
                     redaction: input.redaction,
                     telemetryEnvironmentNames: input.telemetryEnvironmentNames ?? [],
                     retainBytes, assertCurrent: input.assertCurrent, ...(signal ? { signal } : {}) });

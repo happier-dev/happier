@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
+import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodeTelemetryAuthorizationHeaderV1 } from '@happier-dev/deployments/telemetry';
 import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -147,6 +148,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     const referenceAddresses: DeploymentReferenceAddressV1[] = [];
     const refs = new Map<string, { resourceId: string; resourceRevision: number }>();
     const env: Record<string, string> = Object.create(null);
+    const mountedFilesKey = deriveKey(input.installationXWingSeed, 'Happier Environment mounted files', [input.environmentId]);
     const operationalValues = new Map<string, string>();
     const secretValues: string[] = [];
     const redactedValues = new Set<string>();
@@ -175,6 +177,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             if (!phaseCustody) custody.dispose();
             definitions.clear();
             operationalValues.clear();
+            mountedFilesKey.fill(0);
         }
     };
     const materialize = async (selectedBindings: readonly EnvironmentSecretBindingV1[]) => {
@@ -316,6 +319,10 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     }
     return {
         env, operationalValues, secretValues, referenceAddresses, telemetryEnvironmentNames,
+        fingerprintMountedFiles(content: string) {
+            if (disposed) return missing();
+            return createHmac('sha256', mountedFilesKey).update(content).digest('hex');
+        },
         get refs() { return [...refs.values()]; },
         get telemetryTokenHash() { return telemetryTokenHash; },
         async resolveTelemetry(names: readonly string[]) {

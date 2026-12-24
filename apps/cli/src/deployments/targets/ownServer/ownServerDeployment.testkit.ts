@@ -647,7 +647,9 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         return Array.from({ length: definition.deploy?.replicas ?? 1 }, (_, replica) => {
             const volumeIdentity = (definition.volumes || []).filter(mount => mount.type === 'volume')
                 .map(mount => model.volumes[mount.source].name).join('/');
-            const id = hash(project + '/' + service + '/' + definition.image + (replica ? '/'+replica : '') + volumeIdentity + incarnation);
+            const id = hash(project + '/' + service + '/' + definition.image + (replica ? '/'+replica : '') + volumeIdentity
+                // Real Compose hashes labels, not the content of configs or secrets.
+                + (definition.labels ? JSON.stringify(definition.labels) : '') + incarnation);
             const previous = state.containers.find(row => row.Id === id);
             const replaced = state.containers.find(row => row.Config.Labels['com.docker.compose.project'] === project
                 && row.Config.Labels['com.docker.compose.service'] === service

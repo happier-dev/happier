@@ -156,6 +156,7 @@ describe('P42 PgBouncer protected auth_file materialization (P45-R37)', () => {
                     // Collision test: user already bound the default placeholder name.
                     HAPPIER_PGBOUNCER_AUTH_FILE: 'user-owned-value',
                 },
+                fingerprintMountedFiles: content => `fingerprint-${content.length}`,
                 redaction,
                 assertCurrent: async () => {},
             });

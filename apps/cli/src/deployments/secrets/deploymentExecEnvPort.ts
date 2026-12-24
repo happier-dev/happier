@@ -17,6 +17,9 @@ export type { HostDeploymentRuntimeProjectionV1, HostRuntimeDockerTuple, HostRun
 
 export type DeploymentExecEnvironmentMaterialForHost = Readonly<{
     env: Readonly<Record<string, string>>;
+    /** Keyed with this installation's private seed, so the result can stand on a
+     * container without letting anyone who reads it test guesses of the content. */
+    fingerprintMountedFiles?(content: string): string;
     secretValues: readonly string[];
     refs: readonly Readonly<{ resourceId: string; resourceRevision: number }>[];
     referenceAddresses?: Awaited<ReturnType<typeof prepareEnvironmentSecretBindingsForLaunch>>['referenceAddresses'];
@@ -291,7 +294,7 @@ export function createDeploymentExecEnvPortForHost(input: Readonly<{
                                         if (sourceInput?.phase !== 'runtime' || projection.source !== sourceInput.source) refuse();
                                         await recheck();
                                         runtimeCarrier ??= createAttachmentRuntimeCarrierForHost({ source: sourceInput.source,
-                                            environment: env, telemetryEnvironmentNames, resolveSelectedEnvironment: resolveTelemetry,
+                                            environment: env, fingerprintMountedFiles: material?.fingerprintMountedFiles, telemetryEnvironmentNames, resolveSelectedEnvironment: resolveTelemetry,
                                             redaction: redaction!, assertCurrent: recheck });
                                         return await runtimeCarrier.project(projection, host, admit, signal);
                                     },
