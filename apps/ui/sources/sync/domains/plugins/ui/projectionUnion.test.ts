@@ -100,6 +100,25 @@ it('preserves the current Machine supplier of a Settings page when its daemon ad
     expect(readSupplies(mergeInstalledPluginUiProjections([declaration], runtime.projection))).toMatchObject(expectedSupplies);
 });
 
+it.each(['bundled_first_party', 'development'] as const)('keeps a bundled page usable when the Machine that runs it declares other texts (%s)', custody => {
+    const pluginId = 'acme.page-texts';
+    const id = `surfacePlacement:${pluginId}:page`;
+    const entry = placementEntry({ pluginId, localId: 'page', container: 'appPage' });
+    const declaration = normalizePluginInstalledUiDeclarations({ [id]: { ...entry, occurrenceId: undefined, executionOrigin: undefined } }, 'web',
+        { id: pluginId, displayName: 'Page', enabled: true, source: { kind: 'bundled', locator: `app-bundle:${pluginId}` } });
+    const machineId = 'older-machine';
+    const origin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId: 'srv_test', sourceRef: { machineId, pluginId,
+        sourceCustody: custody === 'development' ? { kind: custody, registeredRootId: 'page-root' }
+            : { kind: custody, packagedRuntime: { kind: 'source_declaration', packageName: '@happier-dev/plugins-page' } } } });
+    const older = { ...entry, display: { title: 'Older title' }, occurrenceId: 'older-occurrence', executionOrigin: origin };
+    const runtime = member({ machineId, generation: 1, producerOriginsByPluginId: { [pluginId]: origin }, entriesById: { [id]: older } });
+    const union = unionPluginUiProjections([{ ...runtime, serverIdentityId: origin.serverIdentityId }], selectedOrigins(origin)).pluginUiProjection;
+    const merged = mergeInstalledPluginUiProjections([declaration], union, undefined, custody === 'development' ? selectedOrigins(origin) : undefined);
+    expect(readPluginUiContributionSupplies(merged?.surfacePlacementsById[id])).toMatchObject([
+        { machineId, executionOrigin: origin, occurrenceId: 'older-occurrence', phase: 'current', interactionEnabled: true },
+    ]);
+});
+
 it('retains current Account authentication descriptors through AppShell composition and withdraws retired selections', () => {
     const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: 'happier.fixture', version: '1.0.0',
         displayName: 'Fixture', runtime: { apiVersion: 1 }, contributes: { connectedAccountDescriptors: [{

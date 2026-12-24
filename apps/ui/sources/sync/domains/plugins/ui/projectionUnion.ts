@@ -359,6 +359,16 @@ function deriveInstalledPluginUiProjection(
                     assignOwnEntry(declared, key, entry);
                     continue;
                 }
+                // App and Machine update apart, so their copies of a bundled plugin may declare different texts.
+                // A page or tile the Machine runs follows that Machine's copy; the App's own could not reach it.
+                if (hostDeclarations && declaration && pluginId && hostBundledPluginIds.has(pluginId)
+                    && !readPluginUiAccountExecutableOrigin(declaration)
+                    && readPluginUiContributionSupplies(entry).some(supply => supply.phase === 'current' && supply.interactionEnabled
+                        && supply.executionOrigin && 'sourceRef' in supply.executionOrigin
+                        && supply.executionOrigin.sourceRef.sourceCustody.kind === 'bundled_first_party')) {
+                    assignOwnEntry(declared, key, entry);
+                    continue;
+                }
                 if (declaration && Array.isArray(declaration.hostSupplies)
                     && (!declaration.occurrenceId || declaration.hostAccountOrigin)) {
                     assignOwnEntry(declared, key, Object.freeze(Object.assign({}, declared[key], {
