@@ -3,7 +3,6 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { createDeferred, createSessionFixture, renderHook, renderScreen } from '@/dev/testkit';
 import { MetadataSchema } from '@happier-dev/session-core/state';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MemoryDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
@@ -11,6 +10,7 @@ import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 // Home HTTP, device credentials and the disconnected socket are boundaries;
@@ -186,22 +186,20 @@ describe('reviewed Session context through the default UI Action host', () => {
             expect(projected?.ownerMetadataView?.work).toEqual(row.ownerMetadata.v.work);
             expect(homes.requests.some(request => request.path.includes('/machines/'))).toBe(false);
 
-            // Approval replay must retain the original caller basis, even though
-            // the human decides after another client has changed the Session.
+            // The person's own Ask is answered in place. It must keep the original caller basis, even though
+            // they decide after another client has changed the Session.
             const actionId = field === 'memory' ? 'session.memory.set' : field === 'context' ? 'session.context.update'
                 : field === 'instructions' ? 'session.instructions.set' : 'session.voice.preference.set';
             await homes.requireUiApproval(serverId, actionId);
             target.expectedMetadataRevision = row.metadataVersion;
-            const proposed = await execute();
-            expect(proposed).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-            if (!proposed.ok) throw new Error('Expected an approval request');
-            const approval = ActionApprovalRequestCreatedResultSchema.parse(proposed.result);
+            const confirmation = holdNativeConfirmation();
+            const proposed = execute();
+            await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
             row = { ...row, metadataVersion: row.metadataVersion + 1,
                 ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, work: initialWork }) };
             const beforeReplay = row.ownerMetadata;
-            const decided = await executor.execute('approval.request.decide', { artifactId: approval.artifactId, decision: 'approve' },
-                { surface: 'ui', authority: 'present_user', serverId });
-            expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'conflict' } } });
+            confirmation.settle(true);
+            expect(await proposed).toMatchObject({ ok: false, errorCode: 'conflict' });
             expect(row.ownerMetadata).toEqual(beforeReplay);
             expect(commits).toBe(1);
         },
@@ -220,15 +218,11 @@ describe('reviewed Session context through the default UI Action host', () => {
             effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: createSessionAccessFixture().capabilities } });
         homes.answer(serverId, '/v1/account/encryption/currentness', { body: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } });
         const path = `/v2/sessions/${sessionId}`;
-        let conflictOnPatch = false;
+        let refusePatch = false;
         for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET ${path}${suffix}`, { select: () => ({ body: { session: row } }) });
         homes.answer(serverId, `PATCH ${path}`, { select: input => {
             const patch = SessionMetadataOwnerPatchV1Schema.parse(input);
-            if (conflictOnPatch) {
-                row = { ...row, metadataVersion: row.metadataVersion + 1 };
-                return { status: 409, body: SessionMetadataVersionConflictV1Schema.parse({ code: 'session_metadata_version_conflict',
-                    metadataLayoutVersion: 1, sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } }) };
-            }
+            if (refusePatch) return { status: 403, body: { error: 'forbidden' } };
             expect(patch.sharedMetadata.expectedVersion).toBe(row.metadataVersion);
             expect(patch.expectedOwnerMetadata).toEqual(row.ownerMetadata);
             row = { ...row, metadata: patch.sharedMetadata.ciphertext, metadataVersion: row.metadataVersion + 1,
@@ -265,9 +259,10 @@ describe('reviewed Session context through the default UI Action host', () => {
         }
         await act(async () => { expect(await hook.getCurrent().setItem('skill', skillId, 'on')).toMatchObject({ ok: true }); });
         const beforeFailedUndo = hook.getCurrent().selection;
-        conflictOnPatch = true; // Another client wins each tuple CAS, including the owner's retries.
-        await act(async () => { expect(await hook.getCurrent().undoLast()).toMatchObject({ ok: false, message: 'conflict' }); });
-        conflictOnPatch = false;
+        // A conflict is rebased for as long as other clients keep writing, so only a refusal ends an Undo without its change.
+        refusePatch = true;
+        await act(async () => { expect(await hook.getCurrent().undoLast()).toMatchObject({ ok: false, message: 'action_failed' }); });
+        refusePatch = false;
         expect(hook.getCurrent().selection).toEqual(beforeFailedUndo);
         expect(metadata()).toMatchObject({ skillSelectionV1: { forceIncludeSkillIds: [skillId], forceExcludeSkillIds: [] } });
         await act(async () => { expect(await hook.getCurrent().undoLast()).toMatchObject({ ok: true }); });
@@ -353,10 +348,11 @@ describe('reviewed Session context through the default UI Action host', () => {
         expect(homes.requests.slice(requestStart).some(request => /\/sessions\/|\/machines\//u.test(request.path))).toBe(false);
         await homes.requireUiApproval(serverId, 'prompt_doc.create');
         const pendingDraft = { title: 'Pending draft', markdown: 'Preserve this until accepted' };
-        expect(await sessionInstructionsActions.create(serverId, pendingDraft)).toMatchObject({
-            createdRef: null, draft: pendingDraft,
-            result: { ok: true, result: { kind: 'approval_request_created', actionId: 'prompt_doc.create' } },
-        });
+        const confirmation = holdNativeConfirmation();
+        const pending = sessionInstructionsActions.create(serverId, pendingDraft);
+        await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+        confirmation.settle(false);
+        expect(await pending).toMatchObject({ createdRef: null, draft: pendingDraft, result: { ok: false } });
     });
 
     it('retires accepted display when the attachment Home Account changes while the Session Home stays current', async () => {
@@ -485,9 +481,12 @@ describe('reviewed Session context through the default UI Action host', () => {
         ] } } });
         await homes.requireUiApproval(serverId, 'prompt_doc.create');
         const pendingDraft = { title: 'Await human decision', markdown: 'Keep until accepted' };
-        const pendingCreate = await sessionInstructionsActions.createAndAttach({ ...clearTarget, expectedMetadataRevision: 8 }, pendingDraft);
-        expect(pendingCreate).toMatchObject({ createdRef: null, draft: pendingDraft,
-            result: { ok: true, result: { kind: 'approval_request_created', actionId: 'prompt_doc.create' } } });
+        const confirmation = holdNativeConfirmation();
+        const pendingCreate = sessionInstructionsActions.createAndAttach({ ...clearTarget, expectedMetadataRevision: 8 }, pendingDraft);
+        await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+        expect(row.metadataVersion).toBe(9);
+        confirmation.settle(false);
+        expect(await pendingCreate).toMatchObject({ createdRef: null, draft: pendingDraft, result: { ok: false } });
         expect(row.metadataVersion).toBe(9);
         expect(new Set(homes.requestsFor(path).filter(request => request.input && typeof request.input === 'object' && 'mode' in request.input)
             .map(request => request.token))).toEqual(new Set([createAccountTokenForTests('context-owner')]));

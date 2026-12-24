@@ -38,7 +38,7 @@ const entries: readonly {
 
 // The pointer is the browser boundary that says whether a hardware keyboard is likely present.
 function setPointer(pointer: 'fine' | 'coarse') {
-  vi.stubGlobal('window', { matchMedia: (query: string) => ({ matches: query === '(pointer: fine)' && pointer === 'fine' }) });
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { matchMedia: (query: string) => ({ matches: query === '(pointer: fine)' && pointer === 'fine' }) }));
   vi.stubGlobal('navigator', { ...globalThis.navigator, maxTouchPoints: pointer === 'fine' ? 0 : 5 });
 }
 

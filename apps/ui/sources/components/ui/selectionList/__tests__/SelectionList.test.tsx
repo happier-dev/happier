@@ -115,7 +115,7 @@ describe('SelectionList (orchestrator)', () => {
     beforeEach(() => {
         // A hover-capable fine pointer. The reduced-motion preference is watched once per realm from the
         // first query, so a blanket `matches: true` would turn reduced motion on for every later case.
-        vi.stubGlobal('window', { matchMedia: (query: string) => ({ matches: query !== '(prefers-reduced-motion: reduce)' }) });
+        vi.stubGlobal('window', Object.assign(new EventTarget(), { matchMedia: (query: string) => ({ matches: query !== '(prefers-reduced-motion: reduce)' }) }));
         vi.stubGlobal('navigator', { maxTouchPoints: 0 });
     });
 
@@ -124,7 +124,7 @@ describe('SelectionList (orchestrator)', () => {
     });
 
     it('suppresses authored keyboard hints on touch even when the caller enables hints', async () => {
-        vi.stubGlobal('window', { matchMedia: () => ({ matches: false }) });
+        vi.stubGlobal('window', Object.assign(new EventTarget(), { matchMedia: () => ({ matches: false }) }));
         vi.stubGlobal('navigator', { maxTouchPoints: 1 });
         const { SelectionList } = await import('../SelectionList');
         const onSelect = vi.fn();

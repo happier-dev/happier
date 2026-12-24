@@ -45,7 +45,7 @@ describe('TerminalConnectScreen approval render', () => {
     beforeEach(() => {
         vi.resetModules();
         routeHash = undefined;
-        globalWindow.window = {
+        globalWindow.window = Object.assign(new EventTarget(), {
             location: {
                 hash: '#key=dMuCgNDDm6evwo2KsBdJoLTGlW62vwlDxkDKsZAg00I&server=http%3A%2F%2F127.0.0.1%3A29785',
                 pathname: '/terminal/connect',
@@ -55,7 +55,7 @@ describe('TerminalConnectScreen approval render', () => {
             history: {
                 replaceState: vi.fn(),
             },
-        } as unknown as Window & typeof globalThis;
+        }) as unknown as Window & typeof globalThis;
     });
 
     afterEach(() => {

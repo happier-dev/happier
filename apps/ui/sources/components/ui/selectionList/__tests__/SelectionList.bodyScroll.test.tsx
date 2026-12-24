@@ -86,7 +86,7 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
         rowRects.clear();
         // A caller enabling hints does not invent a keyboard on a touch device. Supply
         // the browser capability boundary so the real detector admits the footer.
-        vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
+        vi.stubGlobal('window', Object.assign(new EventTarget(), { matchMedia: () => ({ matches: true }) }));
         vi.stubGlobal('navigator', { maxTouchPoints: 0 });
     });
 

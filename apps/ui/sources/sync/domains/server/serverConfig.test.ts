@@ -22,7 +22,7 @@ function stubWebRuntime(origin: string) {
             return '';
         }
     })();
-    vi.stubGlobal('window', { location: { origin, hostname } });
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { location: { origin, hostname } }));
     vi.stubGlobal('document', {});
     const lockTails = new Map<string, Promise<void>>();
     vi.stubGlobal('navigator', {
@@ -91,10 +91,10 @@ describe('getServerUrl', () => {
     it('prefers injected web runtime config serverUrl over window.location.origin when env is empty', async () => {
         process.env.EXPO_PUBLIC_HAPPY_SERVER_URL = '';
         stubWebRuntime('https://stack.example.test');
-        vi.stubGlobal('window', {
+        vi.stubGlobal('window', Object.assign(new EventTarget(), {
             location: { origin: 'https://stack.example.test', hostname: 'stack.example.test' },
             __HAPPIER_WEB_RUNTIME_CONFIG__: { serverUrl: 'https://server-override.example.test' },
-        });
+        }));
 
         expect(getServerUrl()).toBe('https://server-override.example.test');
     });

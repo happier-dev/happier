@@ -59,7 +59,7 @@ function defaultProps(overrides: Partial<SelectionListProps> = {}): SelectionLis
 
 describe('SelectionList — Shift+Tab back hint (RUX-13)', () => {
     beforeEach(() => {
-        vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
+        vi.stubGlobal('window', Object.assign(new EventTarget(), { matchMedia: () => ({ matches: true }) }));
         vi.stubGlobal('navigator', { maxTouchPoints: 0 });
     });
     afterEach(() => vi.unstubAllGlobals());
