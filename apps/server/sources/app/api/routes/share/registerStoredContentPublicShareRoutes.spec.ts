@@ -5,24 +5,14 @@ import { deriveSessionSystemRecordAddressKeys } from '@/app/session/systemRecord
 import { encodeSessionSystemRecordRevision } from '@/app/session/systemRecords/sessionSystemRecordRevision';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealSessionDataKeyBundleV0, sealPublicShareDataKeyV1 } from '@happier-dev/protocol';
-import { createDbMocks, createDbTransactionMock, installDbModuleMock, inTxPostgresControlStatementMock } from '../../testkit/dbMocks';
-import { homeConfigSnapshotPostgresQueryMock } from '@/app/home/settings/homeConfigSnapshot.testkit';
+import { createDbMocks, createDbTransactionMock, createPortableTransactionFixture, installDbModuleMock, posePortableDbProvider } from '../../testkit/dbMocks';
 
 // Database transport is the only substitute. Route parsing, transaction handling,
 // Account mode, stored-content opening, kind policy and publication owner are real.
 const mocks = createDbMocks({ artifact: ['findFirst', 'findMany'], publicSessionShare: ['findUnique', 'create', 'update'], session: ['findUnique'], sessionMessage: ['findFirst'], sessionSystemRecord: ['findFirst'], homeSettings: ['findUnique'], homeGovernancePolicy: ['findUnique'] } as const);
-const transactions = createDbTransactionMock(() => ({
-    ...inTxPostgresControlStatementMock, ...mocks.db,
-    async $queryRawUnsafe(this: ThisParameterType<typeof homeConfigSnapshotPostgresQueryMock.$queryRawUnsafe>, query: string, id: unknown) {
-        // Persistence locks return the selected fixture identity; domain admission stays real.
-        if ((query === 'SELECT "id" FROM "Account" WHERE "id" = $1 FOR KEY SHARE'
-            || query === 'SELECT "id" FROM "Artifact" WHERE "id" = $1 FOR NO KEY UPDATE') && typeof id === 'string') {
-            return [{ id }];
-        }
-        return homeConfigSnapshotPostgresQueryMock.$queryRawUnsafe.call(this, query, id);
-    },
-}));
-installDbModuleMock(() => ({ db: transactions.wrapDb({ ...mocks.db, ...homeConfigSnapshotPostgresQueryMock }) }));
+posePortableDbProvider();
+const transactions = createDbTransactionMock(() => createPortableTransactionFixture(mocks.db));
+installDbModuleMock(() => ({ db: transactions.wrapDb(mocks.db) }));
 // Replace the SQLite connection boundary as well as the Prisma write transport.
 vi.doMock('@/storage/prisma', async importOriginal => ({
     ...await importOriginal<typeof import('@/storage/prisma')>(),
@@ -38,7 +28,7 @@ describe('Artifact public-share kind admission through the HTTP owner', () => {
     const lookupId = '22222222-2222-4222-8222-222222222222';
     const share = { id: '33333333-3333-4333-8333-333333333333', sessionId: null, artifactId,
         tokenHash: createHash('sha256').update(lookupId).digest(), encryptedDataKey: null,
-        keyDerivation: 'fragment_v1', expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false,
+        keyDerivation: 'fragment_v1', commentMode: 'off', commentVisibility: 'own_and_replies', expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false,
         createdAt: new Date(1), updatedAt: new Date(1), createdByUserId: 'owner' };
     beforeEach(() => {
         mocks.reset();
@@ -47,8 +37,9 @@ describe('Artifact public-share kind admission through the HTTP owner', () => {
         mocks.db.homeSettings.findUnique.mockResolvedValue(null);
         mocks.db.homeGovernancePolicy.findUnique.mockResolvedValue(null);
         mocks.db.publicSessionShare.findUnique.mockResolvedValue(share);
+        posePortableDbProvider();
         vi.stubEnv('HAPPIER_PUBLIC_SERVER_URL', 'https://home.example.test');
-        vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN', 'preview.example.test');
+        vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN', 'preview.other.test');
         vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER', '1');
     });
     afterEach(() => vi.unstubAllEnvs());
@@ -120,7 +111,7 @@ describe('Artifact public-share kind admission through the HTTP owner', () => {
                 source: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Published visual' } } } } } });
         const token = createPublicShareMessagesAccessToken({ secret: 'public-visual-test-secret', publicShareId: share.id, sessionId: 'session', tokenHashHex: Buffer.from(share.tokenHash).toString('hex') });
         await withAuthenticatedTestApp(registerStoredContentPublicShareRoutes, async app => {
-            const headers = { host: `share-${share.id}.preview.example.test`, 'x-public-share-messages-access-token': token };
+            const headers = { host: `share-${share.id}.preview.other.test`, 'x-public-share-messages-access-token': token };
             // Resolve the actual existing isolation owner, not a reconstructed hostname.
             const { resolveStoredContentPublicShareSubjectOrigin } = await import('@/app/share/storedContentPublicShareOrigin');
             headers.host = new URL(resolveStoredContentPublicShareSubjectOrigin(sessionShare)!).host;
