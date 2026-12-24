@@ -4,7 +4,9 @@ import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/co
 import { readSessionSetupConnectedResourceIdsV1, usesRequesterSessionSetupConnectedAccountsV1, type SessionSetupConnectedAccountsV1,
   type SessionStartConnectedServiceFactsV1, type SessionStartConnectedServiceOverridesV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { createAccountServerActionDeps, type AccountServerActionFixedHome } from '@/api/accountServerActionDeps';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
+import { resolveTokenStartContext } from '@/session/actions/tokenStartContext';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readSessionTeamCredentialResourceCatalog } from '@/session/services/sessionTeamCredentialCatalog';
 import { readTeamCredentialLaunchFailureCode } from '@/session/services/sessionTeamCredentialLaunchError';
@@ -12,7 +14,7 @@ import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncr
 import { canReadPrivateSessionDefaults } from './cliManagedSessionDefaultsContext';
 import { ConnectedServicesDefaultUnavailableError, readAgentPurposeDefaults, withSessionSpawnConnectedServicesDefaultContext } from '@/session/services/spawnConnectedServicesDefaults';
 
-export async function readSessionStartConnectedServiceFacts(input: Readonly<{
+type Input = Readonly<{
   choices: SessionSetupConnectedAccountsV1;
   overrides?: SessionStartConnectedServiceOverridesV1;
   agentId: string;
@@ -22,24 +24,45 @@ export async function readSessionStartConnectedServiceFacts(input: Readonly<{
   context: ActionExecutorContext;
   executionMachineId?: string;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
-  'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'> & AccountServerActionFixedHome):
-Promise<SessionStartConnectedServiceFactsV1> {
+  'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'> & AccountServerActionFixedHome;
+
+/** The start as the token's owner, or null when this start's API token doesn't stand for the owner of this computer. */
+async function readTokenOwnerContext(input: Input): Promise<ActionExecutorContext | null> {
+  const { context, executionMachineId, externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: privateKey } = input;
+  if (!executionMachineId) return null;
+  const carried = await resolveTokenStartContext(context, { machineId: executionMachineId, credentials: input.credentials,
+    installation: installationId && privateKey ? { installationId, privateKey } : undefined,
+    serverHttpBaseUrl: input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), ...(context.signal ? { signal: context.signal } : {}),
+  }).catch(() => {
+    context.signal?.throwIfAborted();
+    // Home couldn't say whether the token is still valid, so nothing starts.
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'resource_unavailable', error: 'resource_unavailable', effectAttempted: false });
+  });
+  if (!carried.ok) throw createActionExecuteFailureError(carried);
+  return carried.context === context ? null : carried.context;
+}
+
+export async function readSessionStartConnectedServiceFacts(input: Input): Promise<SessionStartConnectedServiceFactsV1> {
   const { choices, agentId } = input;
   const signal = input.context.signal;
   // A start from a Session carries its person's own Account transport. The accounts are read as
   // that person, never as the Machine's Account; a start that carries nobody's custody reads nothing.
   const requester = canReadPrivateSessionDefaults(input.credentials, input.context) ? undefined
     : readRequesterAccountActionTransportContext(input.context.externalActionExecutionAuthorization);
-  // Their own saved default is in their private Settings, which only some Sessions hold.
-  if (requester === null || requester && !requester.readAccountSettings
+  // A full API token stands for its owner on their own computer, whose sign-in then reads the named accounts.
+  const tokenOwner = requester === null ? await readTokenOwnerContext(input) : null;
+  // Their own saved default is in their private Settings, which only some Sessions hold, and no token.
+  if (requester === null && !tokenOwner || requester !== undefined && !requester?.readAccountSettings
     && usesRequesterSessionSetupConnectedAccountsV1(choices, readAgentPurposeDefaults({ agentId }), input.overrides)) {
     throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable',
-      error: 'target_unavailable', details: { reason: 'requester_account_unavailable' }, effectAttempted: false });
+      error: tokenOwner ? "An API token can't use your saved default account. Name the account in the Preset or in the start."
+        : 'target_unavailable',
+      details: { reason: 'requester_account_unavailable' }, effectAttempted: false });
   }
   const { externalActionExecutionAuthorization: _root, externalActionTarget: _target, ...ownContext } = input.context;
   const { credentials, operationContext, context, serverHttpBaseUrl } = requester
     ? { credentials: requester.credentials, operationContext: undefined, context: ownContext, serverHttpBaseUrl: requester.serverHttpBaseUrl }
-    : input;
+    : tokenOwner ? { ...input, context: tokenOwner } : input;
   const purposes = await (async () => {
     const declared = readAgentPurposeDefaults({ agentId });
     if (!usesRequesterSessionSetupConnectedAccountsV1(choices, declared, input.overrides)) return declared;

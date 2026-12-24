@@ -93,6 +93,12 @@ each start. Revoking the token stops later starts; work that has already started
 finishes. Encrypted accounts aren't supported yet: the start returns
 `credential_scope_denied` with reason `encrypted_account_not_supported`.
 
+A Session you start this way on your own computer can use the connected accounts
+that the start or its Preset names, including Team accounts you may use. A token
+can't use **your saved default** account: that start returns `target_unavailable`
+with reason `requester_account_unavailable`. Name the account instead. A limited
+token can't start with a Preset that names an account.
+
 In 0.3 development builds, a full-access token can also start a Review on your own
 computer or in one of your Sessions, and its findings are saved with the Review it
 created. It can't read or change Review comments, or accept or dismiss a finding: you

@@ -3,11 +3,13 @@ import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createPrepareSessionSpawnInput } from '@/session/creation/prepareSessionSpawnInput';
 import { readAgentPurposeDefaults } from '@/session/services/spawnConnectedServicesDefaults';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 
 // Home HTTP is the boundary. The Session issuer's carrier, custody choice and catalog read stay real.
@@ -39,14 +41,18 @@ async function agentStart(custody: 'carried' | 'missing'): Promise<ActionExecuto
     externalActionExecutionAuthorization: authorization, externalActionTarget: machine };
 }
 
-function crewRowFacts(context: ActionExecutorContext, account: 'team' | 'own' = 'team') {
+const custodian = { token: 'custodian-token', encryption: null };
+
+function crewRowFacts(context: ActionExecutorContext, account: 'team' | 'own' | 'personal' = 'team', credentials = custodian) {
   const [purpose] = readAgentPurposeDefaults({ agentId: 'muse' });
   if (!purpose) throw new Error('The Muse Agent declares no account purpose');
-  const deps = createCliActionDeps({ credentials: { token: 'custodian-token', encryption: null }, token: 'custodian-token',
+  const deps = createCliActionDeps({ credentials, token: credentials.token,
     mode: 'plain', sessionId: 'lead', ctx: null, ...home, serverIdentityId: home.serverId,
     externalActionMachineInstallationId: 'installed', externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey });
   return deps.readCrewRunSetupConnectedServiceFacts!({ agentTarget, machineId: machine.machineId, context,
-    choices: [{ purpose: purpose.purpose, choice: account === 'own' ? { account } : { account, resourceId: 'shared' } }] });
+    choices: [{ purpose: purpose.purpose, choice: account === 'own' ? { account }
+      : account === 'team' ? { account, resourceId: 'shared' }
+        : { account, target: { kind: 'account', account: { service: purpose.service, accountId: 'work' } } } }] });
 }
 
 const shared = { id: 'shared', teamId: 'team', displayName: { content: { t: 'plain', v: 'Shared' }, recipientEnvelope: null }, resourceRevision: 1,
@@ -118,5 +124,80 @@ it('reads the accounts a saved Preset names as the person whose Agent starts it'
       createdAt: 1, updatedAt: 1, connectedAccounts: [{ purpose: purpose.purpose, choice: { account: 'team', resourceId: 'shared' } }] } });
     expect(JSON.stringify(prepared.input.connectedServices)).toContain('"resourceId":"shared"');
     expect(reads).toEqual(['Bearer requester-token']);
+  });
+});
+
+/** A start through the API: the root Home signed for an API token of the person whose computer this is. */
+const owner = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
+function tokenStart(options: Readonly<{ limited?: boolean; person?: string }> = {}): ActionExecutorContext {
+  const person = options.person ?? 'owner';
+  const token = { accountId: person, principalId: person, credentialId: 'token', grant: options.limited
+    ? { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.spawn_new' as const] }, approve: false } : API_TOKEN_FULL_GRANT_V1 };
+  const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-token-root', binding: { ...token,
+    custodianAccountId: 'owner', serverIdentityId: home.serverId, machineId: machine.machineId, installationId: 'installed',
+    target: machine, actionId: 'session.spawn_new', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), admittedMachineRole: 'manage' } });
+  return { surface: 'api', authority: 'account_automation', serverId: home.serverId, externalActionCredential: token,
+    externalActionExecutionAuthorization: root, externalActionTarget: machine };
+}
+
+/** Home answers for the computer's own sign-in, and says whether the token is still valid. */
+async function withOwnersHome(options: Readonly<{ entitled?: boolean; mode?: 'e2ee'; revoked?: boolean }>, use: (reads: string[]) => Promise<void>) {
+  const reads: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (!String(url).endsWith('/currentness')) throw new Error(`Unexpected Home request ${String(url)}`);
+    return { status: 200, data: createAccountEncryptionCurrentnessFixture(options.mode ? { mode: options.mode } : {}) };
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async () => options.revoked
+    ? { status: 401, data: { error: 'invalid_token' } } : { status: 200, data: { ok: true } });
+  vi.spyOn(axios, 'request').mockImplementation(async config => {
+    if (!String(config.url).endsWith(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)) throw new Error(`Unexpected Home request ${config.url}`);
+    reads.push(`${JSON.stringify(config.headers)} ${JSON.stringify(config.data)}`);
+    return options.entitled === false
+      ? { status: 200, data: { resources: [], nextCursor: null, failures: [{ teamId: 'team', error: 'not_found_or_not_visible' }] } }
+      : { status: 200, data: { resources: [shared], nextCursor: null, failures: [] } };
+  });
+  await use(reads);
+}
+
+it('reads the Team account a full token\'s start names as the owner of this computer', async () => {
+  await withOwnersHome({}, async reads => {
+    await expect(crewRowFacts(tokenStart(), 'team', owner)).resolves.toMatchObject({ resources: [{ id: 'shared' }] });
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toContain(`Bearer ${owner.token}`);
+    expect(reads[0]).toContain('shared');
+    expect(reads[0]).not.toContain('signed-token-root');
+  });
+});
+
+it('lets a full token\'s start name one of its owner\'s own accounts', async () => {
+  await withOwnersHome({}, async reads => {
+    await expect(crewRowFacts(tokenStart(), 'personal', owner)).resolves.toMatchObject({ purposes: expect.any(Array) });
+    expect(reads).toEqual([]);
+  });
+});
+
+it('says that a token cannot use the saved default account', async () => {
+  await withOwnersHome({}, async reads => {
+    await expect(crewRowFacts(tokenStart(), 'own', owner)).rejects.toMatchObject({ errorCode: 'target_unavailable',
+      error: "An API token can't use your saved default account. Name the account in the Preset or in the start.",
+      details: { reason: 'requester_account_unavailable' } });
+    expect(reads).toEqual([]);
+  });
+});
+
+it.each([
+  { name: 'a Team account its owner may no longer use', home: { entitled: false }, start: {}, reads: 1, refusal: { errorCode: 'access_removed' } },
+  { name: 'a revoked token', home: { revoked: true }, start: {}, reads: 0,
+    refusal: { errorCode: 'credential_scope_denied', details: { reason: 'credential_not_current' } } },
+  { name: 'an encrypted Account', home: { mode: 'e2ee' as const }, start: {}, reads: 0,
+    refusal: { errorCode: 'credential_scope_denied', details: { reason: 'encrypted_account_not_supported' } } },
+  { name: 'a limited token', home: {}, start: { limited: true }, reads: 0,
+    refusal: { errorCode: 'target_unavailable', details: { reason: 'requester_account_unavailable' } } },
+  { name: 'somebody else\'s token on this computer', home: {}, start: { person: 'guest' }, reads: 0,
+    refusal: { errorCode: 'target_unavailable', details: { reason: 'requester_account_unavailable' } } },
+])('refuses a token\'s start with a named Team account for $name', async ({ home: answers, start, reads: expected, refusal }) => {
+  await withOwnersHome(answers, async reads => {
+    await expect(crewRowFacts(tokenStart(start), 'team', owner)).rejects.toMatchObject(refusal);
+    expect(reads).toHaveLength(expected);
   });
 });
