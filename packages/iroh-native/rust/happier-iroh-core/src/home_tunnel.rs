@@ -599,10 +599,11 @@ mod acquisition_tests {
         // The real CLI/daemon carrier owns cancellation. Exercise it across
         // the actual Node -> TCP -> native acquisition handoff, before credit
         // recovery; a test-only task completion counter observes socket release.
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../../apps/cli/src/daemon/peer/iroh/homeCarrierAbandonment.fixture.mjs");
+        // The CLI's source needs the repository's source loader.
         let mut caller = std::process::Command::new("node")
-            .arg(fixture).arg(tunnel.local_origin().unwrap())
+            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/cli"))
+            .args(["--conditions=happier-source", "--import", "../../packages/cli-common/registerSourceRuntime.mjs"])
+            .arg("src/daemon/peer/iroh/homeCarrierAbandonment.fixture.mjs").arg(tunnel.local_origin().unwrap())
             .stdin(std::process::Stdio::piped())
             .spawn().unwrap();
         let queued = tokio::time::timeout(Duration::from_secs(5), async {
