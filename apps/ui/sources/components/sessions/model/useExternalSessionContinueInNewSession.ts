@@ -8,6 +8,10 @@ import {
     presentExternalSessionOperationProgress,
     resolveExternalSessionOperationStatusSummaryKey,
 } from '@/components/sessions/external/progress/externalSessionOperationProgressPresentation';
+import {
+    showExternalSessionTakeoverDialog,
+    type ExternalSessionTakeoverSourceIdentity,
+} from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import type { ExternalSessionRuntimeStatus } from '@/components/sessions/model/useExternalSessionRuntime';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -48,10 +52,10 @@ function showImportOutcome(bodyKey: Parameters<typeof t>[0]): void {
 }
 
 /**
- * "Continue in a new session" for an opened external session nobody can take over: one press imports
- * the transcript when it is not imported yet (the existing materialize owner) and then opens the existing
- * replay fork flow (the fork strategy modal, submitting Replay itself). It only sequences those two
- * owners; neither the import nor the fork is re-implemented here.
+ * "Continue in a new session" for an opened external session nobody can take over. When the transcript is
+ * not imported yet, the import sheet first says that the history is copied into Happier; on that choice
+ * the existing materialize owner imports it. Then the existing replay fork flow opens (the fork strategy
+ * modal, submitting Replay itself). It only sequences those owners and re-implements none of them.
  *
  * The import is a machine operation that outlives its start request, so Continue follows the exact
  * operation the start reply names. It forks once the transcript's snapshot is published, and leaves busy
@@ -68,6 +72,8 @@ export function useExternalSessionContinueInNewSession(params: Readonly<{
     importPublished: boolean;
     /** The pushed presentation of the Session's current external-session operation, if any. */
     operation: Readonly<{ operationId: string; status: ExternalSessionOperationStatusV1 }> | null;
+    /** Names the conversation in the import sheet. */
+    sourceIdentity?: ExternalSessionTakeoverSourceIdentity;
     requestMaterialize: () => Promise<ExternalSessionOperationProgressV1 | null>;
     openReplayFork: () => void;
 }>): UseExternalSessionContinueInNewSessionResult {
@@ -98,6 +104,17 @@ export function useExternalSessionContinueInNewSession(params: Readonly<{
             return;
         }
         applyPhase({ kind: 'starting_import' });
+        const { action } = await showExternalSessionTakeoverDialog({
+            canTakeOverDirect: false,
+            canTakeOverPersist: false,
+            canImportOnly: true,
+            ...(params.sourceIdentity ? { sourceIdentity: params.sourceIdentity } : {}),
+        });
+        if (readPhase().kind !== 'starting_import') return;
+        if (action !== 'import') {
+            applyPhase(IDLE);
+            return;
+        }
         // The import owner reports its own refusals (offline, permission, daemon error) visibly.
         const started = await requestMaterialize();
         // Read the phase again after the await: a dismiss or remount may have replaced it.
@@ -116,7 +133,7 @@ export function useExternalSessionContinueInNewSession(params: Readonly<{
             return;
         }
         applyPhase({ kind: 'importing', operationId: started.operationId });
-    }, [applyPhase, available, openReplayFork, params.materializeNeeded, readPhase, requestMaterialize]);
+    }, [applyPhase, available, openReplayFork, params.materializeNeeded, params.sourceIdentity, readPhase, requestMaterialize]);
 
     const operationId = params.operation?.operationId ?? null;
     const operationStatus = params.operation?.status ?? null;

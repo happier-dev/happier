@@ -104,7 +104,7 @@ request links in the Happier transcript.
 
 Happier leaves the CLI and editor files unchanged. You can open an app conversation and follow it while the editor keeps writing to it.
 
-Cursor's CLI cannot resume a conversation that started in the app, so Happier never offers to take one over. Instead, an opened app conversation offers **Continue in a new session**. It imports the conversation into Happier if it isn't imported yet, then starts a replay fork: a new Cursor session that begins from this conversation. **Import into Happier** stays available on its own, for keeping or sharing the transcript without continuing it. Continue needs **Enable replay resume** (on by default, in the session resume settings); with it off, only **Import into Happier** is offered.
+Cursor's CLI cannot resume a conversation that started in the app, so Happier never offers to take one over. Instead, an opened app conversation offers **Continue in a new session**. If the conversation isn't imported yet, Happier first tells you that it copies the history and waits for **Import into Happier**; cancel and nothing is copied. Then it starts a replay fork: a new Cursor session that begins from this conversation. **Import into Happier** stays available on its own, for keeping or sharing the transcript without continuing it. Continue needs **Enable replay resume** (on by default, in the session resume settings); with it off, only **Import into Happier** is offered.
 
 Cursor does not document these storage formats, and they change between versions; the reader was built against Cursor app 3.27.22. If a Cursor update changes the format, Browse shows "format not supported" instead of an empty list.
 

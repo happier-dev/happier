@@ -141,6 +141,7 @@ export function useSessionViewExternalControlFooter(
       materializeNeeded,
       importPublished: params.importPublished,
       operation: params.externalSessionOperationPresentation,
+      sourceIdentity: params.takeoverSourceIdentity,
       requestMaterialize: requestExternalSessionMaterialize,
       openReplayFork: openExternalSessionReplayFork,
     });

@@ -9,9 +9,21 @@ import {
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const modalAlertSpy = vi.hoisted(() => vi.fn());
+const importSheet = vi.hoisted(() => ({
+    answer: 'import' as 'import' | null,
+    shown: [] as { canImportOnly?: boolean; canTakeOverDirect: boolean; canTakeOverPersist: boolean }[],
+}));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ spies: { alert: modalAlertSpy } }).module;
+    return createModalModuleMock({ spies: {
+        alert: modalAlertSpy,
+        show: ({ props }: { props?: object }) => {
+            const sheet = props as typeof importSheet.shown[number] & { onResolve(result: { action: 'import' | null }): void };
+            importSheet.shown.push(sheet);
+            sheet.onResolve({ action: importSheet.answer });
+            return 'import-sheet';
+        },
+    } }).module;
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -72,6 +84,26 @@ async function renderContinue(params: Params) {
 describe('useExternalSessionContinueInNewSession', () => {
     beforeEach(() => {
         modalAlertSpy.mockReset();
+        importSheet.answer = 'import';
+        importSheet.shown.length = 0;
+    });
+
+    it('says that the conversation will be copied and starts nothing when the person cancels', async () => {
+        importSheet.answer = null;
+        const params = createParams();
+        const harness = await renderContinue(params);
+
+        await act(async () => {
+            await harness.getCurrent().requestContinue();
+        });
+
+        expect(importSheet.shown).toEqual([expect.objectContaining({
+            canImportOnly: true, canTakeOverDirect: false, canTakeOverPersist: false,
+        })]);
+        expect(params.requestMaterialize).not.toHaveBeenCalled();
+        expect(params.openReplayFork).not.toHaveBeenCalled();
+        expect(harness.getCurrent().inFlight).toBe(false);
+        await harness.unmount();
     });
 
     it('opens the replay fork directly when the session is already imported', async () => {
@@ -83,6 +115,7 @@ describe('useExternalSessionContinueInNewSession', () => {
             await harness.getCurrent().requestContinue();
         });
 
+        expect(importSheet.shown).toEqual([]);
         expect(params.requestMaterialize).not.toHaveBeenCalled();
         expect(params.openReplayFork).toHaveBeenCalledTimes(1);
         expect(harness.getCurrent().inFlight).toBe(false);
