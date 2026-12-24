@@ -758,7 +758,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     const executor = createActionExecutor(deps());
     const read = await executor.execute('artifact.get', { artifactId }, { surface: 'cli' });
-    expect(read).toEqual({ ok: true, result: { artifact: { artifactId, ownerAccountId: 'owner', access: 'edit',
+    expect(read).toEqual({ ok: true, result: { artifact: { artifactId, ownerAccountId: 'owner', ownerDisplayName: 'Document owner', access: 'edit',
       publicAudience: 'none', header, body: 'Shared passage', revision: { headerVersion: 2, bodyVersion: 3 },
       seq: 4, createdAt: 1, updatedAt: 5 } } });
     if (!read.ok) throw new Error('Expected Artifact document');
