@@ -366,7 +366,7 @@ describe('SessionTurn backfill, SessionOrganization migration & TeamInvitation p
             invitationId: invitationIds[1]!,
             replacementRecipientEmailNormalized: null,
             requestKey: reissueKey,
-            emailDeliveryAvailable: true,
+            emailDeliveryAvailable: true, linkDeliveryAvailable: true,
         }));
         expect(reissued.ok).toBe(true);
 
@@ -376,7 +376,7 @@ describe('SessionTurn backfill, SessionOrganization migration & TeamInvitation p
             invitationId: invitationIds[1]!,
             replacementRecipientEmailNormalized: null,
             requestKey: reissueKey,
-            emailDeliveryAvailable: true,
+            emailDeliveryAvailable: true, linkDeliveryAvailable: true,
         }));
         expect(replayed.ok).toBe(true);
         if (replayed.ok) expect(replayed.value.token).toBeNull();

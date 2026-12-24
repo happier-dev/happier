@@ -50,7 +50,8 @@ describe('resolveTeamInvitationPresentation', () => {
         expect(stale.state).toBe('expired');
         // Offering to revoke something already dead would be a false control.
         expect(stale.canRevoke).toBe(false);
-        expect(stale.canReissue).toBe(true);
+        // The Home makes no new link from an expired one: a new invitation does.
+        expect(stale.canReissue).toBe(false);
     });
 
     it('never recomputes a terminal answer the Home already gave', () => {

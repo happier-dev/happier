@@ -35,10 +35,7 @@ export type TeamInvitationPresentation = Readonly<{
     finishedAt: number | null;
     /** Only a live invitation can be revoked. */
     canRevoke: boolean;
-    /**
-     * A replacement is useful for anything that is no longer usable, and also
-     * for a live one whose link was lost — the bearer is never recoverable.
-     */
+    /** A live invitation whose link was lost: the bearer is never recoverable. */
     canReissue: boolean;
     /**
      * Which replacement intents this row actually has.
@@ -98,12 +95,9 @@ export function resolveTeamInvitationPresentation(
             ? t('teams.invitations.deliverySent')
             : t('teams.invitations.deliveryFailed');
 
-    // Expiry is passive: offering a fresh replacement is the useful recovery.
-    // Revocation is an explicit manager decision and acceptance is already
-    // fulfilled, so both retained rows remain provenance-only. This mirrors the
-    // canonical reissue writer, which refuses both terminal transitions instead
-    // of silently minting access again from either one.
-    const canReissue = state === 'active' || state === 'expired';
+    // The Home makes a new link only from a live invitation. After expiry the way on is a new
+    // invitation; a revoked or accepted one is only history.
+    const canReissue = state === 'active';
     const person = state === 'accepted' && row.acceptedByAccountId
         ? resolveAccountDisplayName({ profile: row.finishedByAccount, accountId: row.acceptedByAccountId, viewerAccountId })
         : null;

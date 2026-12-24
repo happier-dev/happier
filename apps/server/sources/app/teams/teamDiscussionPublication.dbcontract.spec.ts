@@ -220,7 +220,7 @@ describe.skipIf(provider === 'mysql')(`Team Discussion publication costs (${prov
         if (!created.ok) throw new Error(created.error);
         const reissued = await quiet('invitation reissue', () => inTx(tx => reissueTeamInvitationForActorInTx(tx, {
             ...common, invitationId: created.value.invitation.id, replacementRecipientEmailNormalized: 'invitee@example.com',
-            requestKey: randomUUID(), emailDeliveryAvailable: true,
+            requestKey: randomUUID(), emailDeliveryAvailable: true, linkDeliveryAvailable: true,
         })));
         if (!reissued.ok) throw new Error(reissued.error);
         const invitationId = reissued.value.replacement.id;

@@ -152,7 +152,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
             ? createTeamGroupForActorInTx(tx, groupInput)
             : initialInvitation?.ok
                 ? reissueTeamInvitationForActorInTx(tx, { ...input, invitationId: initialInvitation.value.invitation.id,
-                    replacementRecipientEmailNormalized: null, emailDeliveryAvailable: true })
+                    replacementRecipientEmailNormalized: null, emailDeliveryAvailable: true, linkDeliveryAvailable: true })
                 : createTeamInvitationForActorInTx(tx, { ...input, role: "member", historyAccess: "from_membership",
                     recipientEmailNormalized: null, emailDeliveryAvailable: true }), { isolationLevel: "ReadCommitted" });
 

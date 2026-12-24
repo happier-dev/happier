@@ -260,6 +260,8 @@ const TeamEntryUnavailableReasonV1Schema = z.enum([
   'directory_delayed',
   /** The invitation itself is expired, revoked or already used. */
   'invitation_unavailable',
+  /** The signed-in person is a member whose access an admin has paused. */
+  'membership_suspended',
 ]);
 export type TeamEntryUnavailableReasonV1 = z.infer<typeof TeamEntryUnavailableReasonV1Schema>;
 

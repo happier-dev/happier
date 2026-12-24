@@ -107,6 +107,7 @@ const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSn
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 // Load the real graph after transport installation, before a case owns an act scope.
 const { TeamInvitationsScreen } = await import('./TeamInvitationsScreen');
+const { Modal } = await import('@/modal');
 const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
 const { createNavigationPropMock } = await import('@/dev/testkit/mocks/reactNavigation');
 
@@ -887,6 +888,22 @@ describe('TeamInvitationsScreen', () => {
         expect(screen.findHostByTestId('team-invitations-row:invitation-1')?.props.onPress).toBeUndefined();
         expect(harness.requestsFor(INVITATION_REISSUE_PATH)).toHaveLength(0);
         expect(harness.requestsFor(INVITATION_REVOKE_PATH)).toHaveLength(0);
+    });
+
+    it('invites again from an expired invitation instead of offering a new link the Home refuses', async () => {
+        const serverId = await addManagedHome();
+        harness.answer(serverId, INVITATIONS_LIST_PATH, {
+            body: {
+                items: [teamInvitationRowFixture({ state: 'expired', expiresAt: 1 })],
+                nextCursor: null, emailDelivery: 'available', linkDelivery: 'available',
+            },
+        });
+        const screen = await renderInvitations(serverId);
+        await waitForTestId(screen, 'team-invitations-invite-again:invitation-1');
+        await screen.pressByTestIdAsync('team-invitations-invite-again:invitation-1');
+        expect(modalBoundary.calls).toBe(0);
+        expect(harness.requestsFor(INVITATION_REISSUE_PATH)).toHaveLength(0);
+        expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props).toMatchObject({ serverId, teamId: 'team-1' });
     });
 
     it('explains a viewer without invitation authority and reads no invitations', async () => {

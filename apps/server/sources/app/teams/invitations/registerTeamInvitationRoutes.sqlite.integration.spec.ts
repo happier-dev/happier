@@ -360,6 +360,38 @@ describe("Team invitation routes (SQLite integration)", () => {
         } finally { await app.close(); }
     });
 
+    it("keeps the working link when this Home can make no new one", async () => {
+        const f = await teamWithOwner();
+        const app = createApp();
+        await app.ready();
+        try {
+            const created = await post(app, "/v1/teams/invitations/create", createBody(f.team.id, null), f.actor.id);
+            const reissue = (invitationId: string, requestKey: string) => post(app, "/v1/teams/invitations/reissue", {
+                v: 1, teamId: f.team.id, invitationId, recipientEmail: null, requestKey,
+            }, f.actor.id);
+            const target = homeTarget;
+            for (const [origin, home] of [[null, target], ["https://app.example.test", null]] as const) {
+                applicationOrigin = origin;
+                homeTarget = home;
+                const refused = await reissue(created.json().invitation.id, randomUUID());
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(refused.json()).toEqual({ error: "invitation_link_unavailable" });
+            }
+            expect(await db.teamInvitation.findMany({ select: { id: true, revokedAt: true } }))
+                .toEqual([{ id: created.json().invitation.id, revokedAt: null }]);
+
+            // A reissue that already happened still answers, whatever the Home can do now.
+            homeTarget = target;
+            const requestKey = randomUUID();
+            const replaced = await reissue(created.json().invitation.id, requestKey);
+            expect(replaced.json().joinUrl).toEqual(expect.any(String));
+            homeTarget = null;
+            const replayed = await reissue(created.json().invitation.id, requestKey);
+            expect(replayed.statusCode, replayed.body).toBe(200);
+            expect(replayed.json().replacement.id).toBe(replaced.json().replacement.id);
+        } finally { await app.close(); }
+    });
+
     it("publishes mail readiness on the manager page from the same two facts create enforces", async () => {
         const f = await teamWithOwner();
         const app = createApp();

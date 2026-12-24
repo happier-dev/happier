@@ -57,6 +57,7 @@ const TEAM_INVITATION_ERROR_CODE: Record<TeamInvitationAnyError, TeamErrorCodeV1
     // client error the Team and Group create owners already publish.
     request_conflict: "team_conflict",
     email_delivery_unavailable: "invitation_email_unavailable",
+    link_delivery_unavailable: "invitation_link_unavailable",
     team_authentication_required: "team_authentication_required",
     team_authentication_unavailable: "team_authentication_unavailable",
     invalid_team_cursor: "invalid_team_cursor",
@@ -123,6 +124,12 @@ export type TeamInvitationRouteDeps = Readonly<{
     email: TeamInvitationEmailDeps & Readonly<{ isDeliveryReady: () => boolean | Promise<boolean> }>;
 }>;
 
+type JoinLinkTarget = Awaited<ReturnType<TeamInvitationRouteDeps["resolveJoinLinkTarget"]>>;
+
+function canRenderJoinUrl(target: JoinLinkTarget): target is Readonly<{ applicationOrigin: string; homeTarget: string }> {
+    return target.applicationOrigin !== null && Boolean(target.homeTarget?.trim());
+}
+
 export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationRouteDeps) {
     const teamsApp = createTeamRouteApp(app);
 
@@ -133,8 +140,8 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
      * carrier returns `null`, which the UI presents as unavailable rather than a link
      * that only works on devices which already know this Home.
      */
-    function renderJoinUrl(token: string, target: Awaited<ReturnType<TeamInvitationRouteDeps["resolveJoinLinkTarget"]>>): string | null {
-        if (target.applicationOrigin === null || !target.homeTarget?.trim()) return null;
+    function renderJoinUrl(token: string, target: JoinLinkTarget): string | null {
+        if (!canRenderJoinUrl(target)) return null;
         return buildTeamJoinUrl({
             applicationOrigin: target.applicationOrigin,
             token,
@@ -147,14 +154,14 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
      * the address the link is rendered at. Neither is invented, and `null` means
      * this Home can render no link at all, so there is nothing to mail.
      */
-    async function resolveInvitationHomeName(target: Awaited<ReturnType<TeamInvitationRouteDeps["resolveJoinLinkTarget"]>>): Promise<string | null> {
-        if (target.applicationOrigin === null || !target.homeTarget?.trim()) return null;
+    async function resolveInvitationHomeName(target: JoinLinkTarget): Promise<string | null> {
+        if (!canRenderJoinUrl(target)) return null;
         const home = await deps.resolveJoinScreenHomeIdentity();
         return home.displayName ?? new URL(target.applicationOrigin).host;
     }
 
     /** The name is also the admitted fact that this Home can send a portable invitation. */
-    async function resolveDeliverableInvitationHomeName(target: Awaited<ReturnType<TeamInvitationRouteDeps["resolveJoinLinkTarget"]>>): Promise<string | null> {
+    async function resolveDeliverableInvitationHomeName(target: JoinLinkTarget): Promise<string | null> {
         if (!await deps.email.isDeliveryReady()) return null;
         return resolveInvitationHomeName(target);
     }
@@ -327,6 +334,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
         const joinLinkTarget = await deps.resolveJoinLinkTarget();
         const homeName = await resolveDeliverableInvitationHomeName(joinLinkTarget);
         const emailDeliveryAvailable = homeName !== null;
+        const linkDeliveryAvailable = canRenderJoinUrl(joinLinkTarget);
 
         const result = await inTx(async (tx) => reissueTeamInvitationForActorInTx(tx, {
             teamId: request.body.teamId,
@@ -335,6 +343,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
             replacementRecipientEmailNormalized: replacementRecipient?.normalizedEmail ?? null,
             requestKey: request.body.requestKey,
             emailDeliveryAvailable,
+            linkDeliveryAvailable,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }), { isolationLevel: "ReadCommitted" /* Team admission precedes current authority; conditional old-row retirement rolls back a losing replacement. */ });
         if (!result.ok) return sendServiceError(reply, result.error);

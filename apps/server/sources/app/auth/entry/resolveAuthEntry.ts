@@ -95,9 +95,10 @@ type HomeActionRequestContext = Readonly<{
  * methods, while a `non_member` of a directory-provisioned Team can be admitted
  * only by proving the Team provider identity its directory person is bound by.
  */
-type TeamMembershipAdmissionState = 'admitted' | 'member_unqualified' | 'non_member';
+type TeamMembershipAdmissionState = 'admitted' | 'member_unqualified' | 'suspended' | 'non_member';
 
-async function resolveEffectiveTeamMemberInTx(
+/** The member behind the request, or that an admin has paused their access. */
+async function resolveTeamMemberInTx(
     tx: Parameters<typeof resolveTeamActorContextInTx>[0],
     input: Readonly<{
         teamId: string;
@@ -109,12 +110,14 @@ async function resolveEffectiveTeamMemberInTx(
         teamId: input.teamId,
         actorAccountId: input.principal.accountId,
     });
-    if (!actor?.membership || !isEffectiveTeamMembership({
+    if (!actor?.membership) return null;
+    const { status } = actor.membership;
+    if (!isEffectiveTeamMembership({
         accountStatus: actor.accountStatus,
-        membershipStatus: actor.membership.status,
+        membershipStatus: 'active',
         teamArchivedAt: actor.team.archivedAt,
     })) return null;
-    return actor;
+    return status === 'active' ? actor : status === 'suspended' ? 'suspended' : null;
 }
 
 async function resolveTeamMembershipAdmissionInTx(
@@ -125,8 +128,9 @@ async function resolveTeamMembershipAdmissionInTx(
         principal: AuthEntryPrincipal | null;
     }>,
 ): Promise<TeamMembershipAdmissionState> {
-    const actor = await resolveEffectiveTeamMemberInTx(tx, input);
+    const actor = await resolveTeamMemberInTx(tx, input);
     if (!actor || !input.principal) return 'non_member';
+    if (actor === 'suspended') return 'suspended';
     const qualification = await qualifyTeamOperationAuthenticationInTx(tx, {
         context: actor,
         env: input.env,
@@ -596,6 +600,7 @@ async function resolveTeamAuthEntry(
                 autoRedirect: null,
             });
         }
+        if (admission === 'suspended') return unavailableTeamProjection('membership_suspended');
         // A `provisioned` Team's roster comes from its directory. A signed-in
         // Account that is not yet a member may still be the directory person who
         // was imported before it existed: proving the Team provider identity
@@ -677,10 +682,9 @@ async function resolveInvitationAuthEntryInTx(
     });
     const account = await resolveAuthenticatedAccountPresentationInTx(tx, principal, env);
 
-    if (await resolveEffectiveTeamMemberInTx(tx, {
-        teamId: invitation.team.teamId,
-        principal,
-    })) {
+    const member = await resolveTeamMemberInTx(tx, { teamId: invitation.team.teamId, principal });
+    if (member === 'suspended') return unavailableInvitationProjection('membership_suspended');
+    if (member) {
         return AuthEntryProjectionV1Schema.parse({
             v: 1,
             state: 'already_member',
@@ -766,7 +770,7 @@ async function resolveInvitationAuthEntry(
         const spent = !invitation && principal && 'token' in scope
             ? await resolveSpentTeamInvitationAuthEntryContextInTx(tx, { token: scope.token })
             : null;
-        const memberEntry = spent && await resolveEffectiveTeamMemberInTx(tx, { teamId: spent.team.teamId, principal })
+        const memberEntry = spent && await resolveTeamMemberInTx(tx, { teamId: spent.team.teamId, principal })
             ? spent
             : null;
         const entry = invitation ?? memberEntry;

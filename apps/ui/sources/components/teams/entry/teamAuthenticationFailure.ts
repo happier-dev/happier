@@ -107,6 +107,13 @@ export function presentTeamEntryUnavailableReason(
                 body: t('teams.entry.wrongAccountBody'),
                 glyph: 'users',
             };
+        case 'membership_suspended':
+            return {
+                kind: 'unavailable',
+                title: t('teams.overview.suspendedTitle'),
+                body: t('teams.overview.suspendedBody'),
+                glyph: 'lock',
+            };
         case 'directory_delayed':
             // Access is expected to arrive from an upstream directory, so this
             // is a wait-and-retry state rather than a refusal.

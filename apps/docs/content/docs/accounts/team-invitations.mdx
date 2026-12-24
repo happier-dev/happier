@@ -51,8 +51,9 @@ The full link is revealed only when it is issued or reissued. The invitation
 list keeps status and masked delivery details, not the bearer. It shows the
 invitations still **Waiting** apart from the **Finished** ones (accepted, revoked
 or expired); an email that didn't arrive says so on its row with **Send again**. Reissuing retires
-the old link before presenting a replacement; revoking makes an outstanding
-link unusable.
+the old link before presenting a replacement; when the Home can't make a new link,
+the old one keeps working. Revoking makes an outstanding link unusable. An expired
+invitation offers **Invite people** to start a new one.
 
 ## Join through a Team sign-in page
 
@@ -89,6 +90,8 @@ Check the Team and Home on the invitation screen, then choose the **Join** butto
 
 - An invalid, expired, revoked, or already-used link cannot admit an Account.
   Ask a Team manager to reissue it when appropriate.
+- If an admin suspended your membership, the link says **Your access is paused**.
+  An admin of the Team can restore it.
 - If Happier could not confirm whether you joined, choose **Try again**. Trying
   again may complete the join.
 - If Happier cannot identify the Home from the link, nothing is sent to a

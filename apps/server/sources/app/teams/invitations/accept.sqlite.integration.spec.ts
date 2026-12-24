@@ -207,7 +207,7 @@ describe("Team invitation acceptance (SQLite integration)", () => {
                 invitationId: f.invitation.id,
                 replacementRecipientEmailNormalized: null,
                 requestKey: crypto.randomUUID(),
-                emailDeliveryAvailable: true,
+                emailDeliveryAvailable: true, linkDeliveryAvailable: true,
             })),
         ]);
 

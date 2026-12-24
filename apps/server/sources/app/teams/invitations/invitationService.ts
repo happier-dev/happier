@@ -438,6 +438,7 @@ export type ReissueTeamInvitationResultValue = Readonly<{
 export type ReissueTeamInvitationError =
     | TeamInvitationServiceError
     | "request_conflict"
+    | "link_delivery_unavailable"
     | "email_delivery_unavailable";
 
 /**
@@ -468,6 +469,8 @@ export async function reissueTeamInvitationForActorInTx(
          * replacement.
          */
         emailDeliveryAvailable: boolean;
+        /** Whether this Home can make a join link now; without one the working link stays. */
+        linkDeliveryAvailable: boolean;
         authentication?: TeamOperationAuthenticationContext;
     }>,
 ): Promise<TeamInvitationServiceResult<ReissueTeamInvitationResultValue, ReissueTeamInvitationError>> {
@@ -518,6 +521,7 @@ export async function reissueTeamInvitationForActorInTx(
     if (recipientEmailNormalized !== null && !input.emailDeliveryAvailable) {
         return denied("email_delivery_unavailable");
     }
+    if (recipientEmailNormalized === null && !input.linkDeliveryAvailable) return denied("link_delivery_unavailable");
 
     const token = mintTeamInvitationToken();
     const outcome = await reissueTeamInvitationInTx(tx, {

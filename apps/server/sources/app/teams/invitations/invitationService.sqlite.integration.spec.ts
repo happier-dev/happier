@@ -241,7 +241,7 @@ describe("Team invitation service authority (SQLite integration)", () => {
                 invitationId: created.value.invitation.id,
                 replacementRecipientEmailNormalized: recipientEmail,
                 requestKey,
-                emailDeliveryAvailable: true,
+                emailDeliveryAvailable: true, linkDeliveryAvailable: true,
             }));
             const first = await invoke("person@example.test");
             const replay = await invoke("person@example.test");
@@ -408,7 +408,7 @@ describe("Team invitation service authority (SQLite integration)", () => {
             invitationId: created.value.invitation.id,
             replacementRecipientEmailNormalized: "other@example.test",
             requestKey: crypto.randomUUID(),
-            emailDeliveryAvailable: true,
+            emailDeliveryAvailable: true, linkDeliveryAvailable: true,
         }));
         if (!reissued.ok) throw new Error(`expected success, got ${reissued.error}`);
         expect(reissued.value.replacement.role).toBe("guest");
@@ -423,7 +423,7 @@ describe("Team invitation service authority (SQLite integration)", () => {
             invitationId: created.value.invitation.id,
             replacementRecipientEmailNormalized: null,
             requestKey: crypto.randomUUID(),
-            emailDeliveryAvailable: true,
+            emailDeliveryAvailable: true, linkDeliveryAvailable: true,
         }));
         expect(again).toEqual({ ok: false, error: "invitation_not_active" });
     });

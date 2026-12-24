@@ -280,6 +280,7 @@ things depending on which path produced it:
 | `team_archived` | 409 | the Team withdraws mutations |
 | `invitation_not_active` | 409 | already accepted, revoked, or expired |
 | `invitation_email_unavailable` | 409 | this Home cannot send mail or render a link |
+| `invitation_link_unavailable` | 409 | a reissue would replace a working link with one this Home cannot render; the old link stays |
 | `invalid_team_input` | 400 | the address the normalization owner refused |
 
 `registerApiRoutes` composes the family with four injected owners: the join-link target,

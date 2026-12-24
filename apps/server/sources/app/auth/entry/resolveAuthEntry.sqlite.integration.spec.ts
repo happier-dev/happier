@@ -697,7 +697,6 @@ describe('resolveAuthEntry', () => {
         const nonMember = await db.account.create({
             data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' },
         });
-        const suspended = await member(team.id, { status: 'suspended' });
         const disabled = await member(team.id, { accountStatus: 'disabled' });
         const otherTeamMember = await member(otherTeam.id);
 
@@ -712,7 +711,7 @@ describe('resolveAuthEntry', () => {
             },
         );
 
-        for (const accountId of [nonMember.id, suspended.id, disabled.id, otherTeamMember.id]) {
+        for (const accountId of [nonMember.id, disabled.id, otherTeamMember.id]) {
             await expect(entryFor(accountId).then((projection) => projection.state))
                 .resolves.toBe('admission_required');
         }
@@ -936,9 +935,25 @@ describe('resolveAuthEntry', () => {
         );
 
         expect(await read(account.id)).toMatchObject({ state: 'already_member', team: { teamId: team.id } });
-        for (const projection of [await read(stranger.id), await read(suspended.id), await read()]) {
+        for (const projection of [await read(stranger.id), await read()]) {
             expect(projection).toMatchObject({ state: 'unavailable', reason: 'invitation_unavailable' });
             expect(JSON.stringify(projection)).not.toContain('Acme');
+        }
+        expect(await read(suspended.id)).toMatchObject({ state: 'unavailable', reason: 'membership_suspended' });
+    });
+
+    it('tells a suspended member so on a working invitation and on the Team sign-in page', async () => {
+        const team = await activeInvitation();
+        const suspended = await member(team.id, { status: 'suspended' });
+        const context = {
+            env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1' },
+            principal: { accountId: suspended.id },
+        };
+        for (const scope of [{ kind: 'invitation', token: INVITATION_TOKEN }, { kind: 'team', teamId: team.id }] as const) {
+            expect(await resolveAuthEntry({ v: 1, scope }, context)).toMatchObject({
+                state: 'unavailable', scope: { kind: scope.kind }, reason: 'membership_suspended',
+            });
+            expect(await resolveAuthEntry({ v: 1, scope }, { env: context.env })).not.toMatchObject({ reason: 'membership_suspended' });
         }
     });
 

@@ -37,6 +37,8 @@ export const TeamErrorCodeV1Schema = lazyZodSchema(() => z.enum([
    * with no way to reach anyone. The transferable link stays available.
    */
   'invitation_email_unavailable',
+  /** This Home can make no join link now, so the invitation keeps the link it has. */
+  'invitation_link_unavailable',
   /**
    * The addressed membership lifetime does not exist in this Team. Like
    * `team_not_found` it does not distinguish absent from unreadable, so a
@@ -197,6 +199,7 @@ export function teamErrorHttpStatusV1(code: TeamErrorCodeV1): 400 | 403 | 404 | 
     case 'team_authentication_policy_unavailable':
     case 'invitation_not_active':
     case 'invitation_email_unavailable':
+    case 'invitation_link_unavailable':
     case 'group_archived':
     case 'group_name_taken':
     case 'management_conflict':

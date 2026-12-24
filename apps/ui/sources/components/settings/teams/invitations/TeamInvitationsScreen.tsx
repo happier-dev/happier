@@ -70,6 +70,7 @@ const InvitationRow = React.memo(function InvitationRow(props: Readonly<{
     language: string;
     busy: boolean;
     onAction: InvitationRowAction;
+    onInvite: () => void;
 }>) {
     const { theme } = useUnistyles();
     const { row, waiting } = props;
@@ -81,6 +82,7 @@ const InvitationRow = React.memo(function InvitationRow(props: Readonly<{
     const target = { id: row.id, title: presentation.title, canRevoke, canReissue, canChangeEmail };
     const actionable = canRevoke || canReissue;
     const sendAgain = waiting && presentation.emailUndelivered && canReissue;
+    const inviteAgain = presentation.state === 'expired' && props.canMutate;
     const date = (at: number) => formatCalendarDate(at, props.language);
     return <Item
         testID={`team-invitations-row:${row.id}`}
@@ -92,8 +94,8 @@ const InvitationRow = React.memo(function InvitationRow(props: Readonly<{
         subtitleLines={0}
         detail={presentation.finishedAt === null ? undefined : date(presentation.finishedAt)}
         subtitleLeading={waiting && presentation.emailUndelivered ? <StatusDot size={6} color={theme.colors.state.warning.foreground} /> : undefined}
-        accessoryLayout={sendAgain ? 'adaptive' : undefined}
-        rightElementOutsidePressable={sendAgain}
+        accessoryLayout={sendAgain || inviteAgain ? 'adaptive' : undefined}
+        rightElementOutsidePressable={sendAgain || inviteAgain}
         rightElement={sendAgain ? <RoundButton
             testID={`team-invitations-send-again:${row.id}`}
             size="small"
@@ -101,6 +103,12 @@ const InvitationRow = React.memo(function InvitationRow(props: Readonly<{
             title={t('teams.invitations.sendAgain')}
             disabled={props.busy}
             onPress={() => void props.onAction(target, 'retry')}
+        /> : inviteAgain ? <RoundButton
+            testID={`team-invitations-invite-again:${row.id}`}
+            size="small"
+            display="secondary"
+            title={t('homeGovernance.invite.action')}
+            onPress={props.onInvite}
         /> : undefined}
         disabled={actionable && props.busy}
         mode={actionable ? 'interactive' : 'info'}
@@ -374,6 +382,11 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
         }
     }, [context.scope, context.address, context.requestApproval, invitations.reload, publishNotice, settleReissue, settleRevoke]);
 
+    const invitePeople = React.useCallback(() => presentHomeInvitePeople({
+        serverId: context.address.serverId,
+        teamId: context.address.teamId,
+    }), [context.address]);
+
     const language = usePreferredLanguage();
     const firstSegmentKey = invitationSegments[0]?.key ?? null;
 
@@ -449,10 +462,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                             action={context.canMutate ? {
                                 label: t('homeGovernance.invite.action'),
                                 testID: 'team-invitations-create',
-                                onPress: () => { presentHomeInvitePeople({
-                                    serverId: context.address.serverId,
-                                    teamId: context.address.teamId,
-                                }); },
+                                onPress: invitePeople,
                             } : undefined}
                         />
                     ) : null}
@@ -482,6 +492,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                             language={language}
                             busy={busy}
                             onAction={act}
+                            onInvite={invitePeople}
                         />
                     ))}
                     </CollectionRows>
