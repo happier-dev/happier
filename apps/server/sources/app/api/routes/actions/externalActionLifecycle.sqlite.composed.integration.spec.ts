@@ -25,6 +25,9 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { createV2SessionListServerTiming } from '@/app/session/listing/timing';
+import { listSessionsForAccount } from '@/app/session/listing/service';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -36,6 +39,10 @@ describe('installed Session signed lifecycle scope', () => {
             env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '' } });
     }, 300_000);
     afterAll(async () => { await harness?.close(); });
+
+    const observationQuery = (underSessionId?: string) => SessionListQueryV1Schema.parse({
+        v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, ...(underSessionId ? { underSessionId } : {}),
+    });
 
     async function fixture(actionId: 'session.stop' | 'session.archive' | 'session.unarchive' | 'session.open' | 'discussion.second_opinion.start' | 'review.start' | 'review.new_round' | 'review.prepare_round' | 'review.settle_round' | 'usage.recap.compose' | 'usage.recap.export' | 'usage.recap.deliver' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.apply' | 'usage.coach.undo' | 'artifact.get' | 'action.operations.cancel' | 'scm.commit.create', installed = true, sessionTarget = false, projectDirectory?: string, guest = false) {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
@@ -104,9 +111,7 @@ describe('installed Session signed lifecycle scope', () => {
         };
         const verify = (sessionId: string, method = 'GET', body?: unknown, suffix = '', effectActionId = actionId) =>
             verifyRequest(method, `/v2/sessions/${encodeURIComponent(sessionId)}${suffix}`, body, sessionId, effectActionId);
-        const observe = (underSessionId?: string) => verifyRequest('POST', '/v2/sessions/query', SessionListQueryV1Schema.parse({
-            v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, ...(underSessionId ? { underSessionId } : {}),
-        }));
+        const observe = (underSessionId?: string) => verifyRequest('POST', '/v2/sessions/query', observationQuery(underSessionId));
         const verifyStopRpc = (effectActionId: 'session.stop' | 'session.archive' = 'session.stop') => {
             const method = `${machine.id}:${RPC_METHODS.STOP_SESSION}`;
             const requestId = crypto.randomUUID();
@@ -120,7 +125,8 @@ describe('installed Session signed lifecycle scope', () => {
         };
         return { account, machine, root, child, grandchild, otherRoot, createSession, attach, verify, observe, verifyRequest, verifyStopRpc, authorization, keys,
             requesterAccountId: requester.id, resolveCurrentSessionMachine,
-            retirePublisher: () => { publisherCurrent = false; } };
+            withdrawCallerSession: async () => { publisherCurrent = false;
+                await db.accessKey.deleteMany({ where: { machineId: machine.id, sessionId: root.id } }); } };
     }
 
     it.each(['usage.recap.compose', 'usage.recap.export', 'usage.recap.deliver',
@@ -158,37 +164,41 @@ describe('installed Session signed lifecycle scope', () => {
     });
 
     it.each(['session.stop', 'session.archive', 'session.unarchive'] as const)(
-        'admits a recursive descendant for %s and rejects removed or reparented membership', async actionId => {
+        'admits the requester\'s own Sessions for %s with or without a leading Session, and not another Account\'s', async actionId => {
             const f = await fixture(actionId);
-            const mutation = () => actionId === 'session.stop'
-                ? f.verify(f.grandchild.id, 'PATCH', SessionMetadataTuplePatchV1Schema.parse({ mode: 'owner', metadataLayoutVersion: 1,
+            const mutation = (sessionId = f.grandchild.id) => actionId === 'session.stop'
+                ? f.verify(sessionId, 'PATCH', SessionMetadataTuplePatchV1Schema.parse({ mode: 'owner', metadataLayoutVersion: 1,
                     expectedOwnerMetadata: { t: 'plain', v: { v: 1 } }, ownerMetadata: { t: 'plain', v: { v: 1 } },
                     sharedMetadata: { ciphertext: '{}', expectedVersion: 0 }, agentState: { ciphertext: null, expectedVersion: 0 } }))
-                : f.verify(f.grandchild.id, 'POST', {}, actionId === 'session.archive' ? '/archive' : '/unarchive');
+                : f.verify(sessionId, 'POST', {}, actionId === 'session.archive' ? '/archive' : '/unarchive');
             expect(await f.verify(f.grandchild.id)).not.toBeNull();
             expect(await mutation()).not.toBeNull();
             expect(await f.verify(f.root.id)).not.toBeNull();
-            expect(await f.verify(f.otherRoot.id)).toBeNull();
+            expect(await f.verify(f.otherRoot.id)).not.toBeNull();
+            expect(await mutation(f.otherRoot.id)).not.toBeNull();
             expect(await f.verify(f.grandchild.id, 'GET', undefined, '?unexpected=1')).toBeNull();
 
-            // Losing an intermediate edge revokes the entire branch, even
-            // though the grandchild's immediate manager is unchanged.
+            // The manager tree organizes Sessions of one Account; it grants and withdraws no access.
             await db.sessionFollowEdge.deleteMany({ where: { sourceSessionId: f.child.id, relation: 'manager' } });
             await f.attach(f.child.id, f.otherRoot.id);
-            expect(await f.verify(f.grandchild.id)).toBeNull();
-            expect(await mutation()).toBeNull();
+            expect(await mutation()).not.toBeNull();
             await db.sessionFollowEdge.deleteMany({ where: { sourceSessionId: f.child.id, relation: 'manager' } });
-            expect(await f.verify(f.grandchild.id)).toBeNull();
-            expect(await mutation()).toBeNull();
-            await f.attach(f.child.id, f.root.id);
-            expect(await f.verify(f.grandchild.id)).not.toBeNull();
+            expect(await mutation()).not.toBeNull();
 
             const foreignAccount = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
             const foreign = await f.createSession(foreignAccount.id);
             await f.attach(foreign.id, f.root.id);
-            expect(await f.verify(foreign.id)).toBeNull();
-            f.retirePublisher();
+            // Stop settles through this verifier, so it refuses here, even under a full share. Archive and
+            // Unarchive are refused by their route: sessionArchiveActionAuthorization.sqlite.integration.spec.ts.
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: foreign.id, createdByAccountId: foreignAccount.id,
+                accountId: f.requesterAccountId, accessLevel: 'admin' } });
+            if (actionId === 'session.stop') {
+                expect(await f.verify(foreign.id)).toBeNull();
+                expect(await mutation(foreign.id)).toBeNull();
+            }
+            await f.withdrawCallerSession();
             expect(await f.verify(f.grandchild.id)).toBeNull();
+            expect(await mutation()).toBeNull();
         });
 
     it('keeps signed Session Open bound to the caller even while the child remains led', async () => {
@@ -198,29 +208,29 @@ describe('installed Session signed lifecycle scope', () => {
         expect(await f.observe(f.root.id)).not.toBeNull();
     });
 
-    it('admits lifecycle observation under a nested selected lead only while it remains in the readable subtree', async () => {
+    it('admits lifecycle observation only under a named root, and lists nothing under one the requester cannot read', async () => {
         const f = await fixture('session.archive');
         // Keep cross-Account isolation observable even if a later subtree assertion fails.
         const foreignAccount = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const foreign = await f.createSession(foreignAccount.id);
         await f.attach(foreign.id, f.root.id);
-        expect(await f.observe(foreign.id)).toBeNull();
-        expect(await f.observe(f.root.id)).not.toBeNull();
-        expect(await f.observe(f.child.id)).not.toBeNull();
-        expect.soft(await f.observe(f.otherRoot.id)).toBeNull();
-        expect.soft(await f.observe()).toBeNull();
-        expect.soft(await f.verifyRequest('POST', '/v2/sessions/read-batch', {
-            sessionIds: [f.otherRoot.id], underSessionId: f.otherRoot.id,
-            includeSnapshot: true, includeTurns: false, includeMessages: false,
-        })).toBeNull();
+        // The signature admits the read; the listing it reaches decides access for the admitted principal.
+        const listed = async (underSessionId: string) => {
+            const verified = await f.observe(underSessionId);
+            if (!verified) throw new Error('Expected an admitted observation');
+            const page = await listSessionsForAccount({ userId: verified.principal.accountId,
+                authentication: createPresentUserSessionAccessAuthentication({ env: {} }),
+                source: { kind: 'query', query: observationQuery(underSessionId) },
+                rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}) });
+            return page?.sessions.map(session => session.id).sort();
+        };
+        expect(await listed(foreign.id)).toEqual([]);
+        expect(await listed(f.root.id)).toEqual([f.root.id, f.child.id, f.grandchild.id].sort());
+        expect(await listed(f.otherRoot.id)).toEqual([f.otherRoot.id]);
+        expect(await f.observe()).toBeNull();
         await db.sessionFollowEdge.deleteMany({ where: { sourceSessionId: f.child.id, relation: 'manager' } });
-        await f.attach(f.child.id, f.otherRoot.id);
-        expect(await f.observe(f.child.id)).toBeNull();
-        await db.sessionFollowEdge.deleteMany({ where: { sourceSessionId: f.child.id, relation: 'manager' } });
-        expect(await f.observe(f.child.id)).toBeNull();
-        await f.attach(f.child.id, f.root.id);
-        expect(await f.observe(f.child.id)).not.toBeNull();
-        f.retirePublisher();
+        expect(await listed(f.root.id)).toEqual([f.root.id]);
+        await f.withdrawCallerSession();
         expect(await f.observe(f.child.id)).toBeNull();
     });
 
@@ -275,7 +285,7 @@ describe('installed Session signed lifecycle scope', () => {
         })).toBeNull();
     });
 
-    it.each(['review.start', 'review.new_round', 'review.prepare_round', 'review.settle_round'] as const)(
+    it.each(['review.start', 'review.new_round', 'review.prepare_round'] as const)(
         'admits %s requester Review records without granting unrelated Artifact mutations', async actionId => {
         const f = await fixture(actionId, false, true);
         const id = crypto.randomUUID();
@@ -308,6 +318,11 @@ describe('installed Session signed lifecycle scope', () => {
         expect(await f.verifyRequest('POST', `${path}/revisions/0/restore`, update)).toBeNull();
         expect(await f.verifyRequest('POST', path, update, undefined,
             actionId === 'review.start' ? 'review.new_round' : 'review.start')).toBeNull();
+    });
+
+    it('refuses Review settlement as a signed root, because only an admitted Workflow step settles', async () => {
+        const f = await fixture('review.settle_round', false, true);
+        expect(await f.verifyRequest('GET', `/v1/artifacts/${crypto.randomUUID()}`)).toBeNull();
     });
 
     it.each([
@@ -439,7 +454,7 @@ describe('installed Session signed lifecycle scope', () => {
         } finally { post.mockRestore(); installation.mockRestore(); }
     });
 
-    it('retains the Archive root while admitting only its led Stop preparation effect', async () => {
+    it('retains the Archive root while admitting only its Stop preparation effect', async () => {
         const f = await fixture('session.archive');
         const effect = 'session.stop';
         expect(await f.verify(f.grandchild.id, 'GET', undefined, '', effect)).toMatchObject({
@@ -451,11 +466,13 @@ describe('installed Session signed lifecycle scope', () => {
         expect(await f.verify(f.grandchild.id, 'PATCH', patch, '', effect)).not.toBeNull();
         expect(await f.verifyRequest('GET', '/v1/account/encryption/currentness', undefined, undefined, effect)).not.toBeNull();
         expect(await f.verifyRequest('GET', `/v1/machines/${f.machine.id}`, undefined, undefined, effect)).not.toBeNull();
-        expect(await f.verify(f.otherRoot.id, 'GET', undefined, '', effect)).toBeNull();
+        expect(await f.verify(f.otherRoot.id, 'GET', undefined, '', effect)).not.toBeNull();
         expect(await f.verify(f.grandchild.id, 'POST', {}, '/unarchive', 'session.unarchive')).toBeNull();
-        await db.sessionFollowEdge.deleteMany({ where: { sourceSessionId: f.child.id, relation: 'manager' } });
-        expect(await f.verify(f.grandchild.id, 'GET', undefined, '', effect)).toBeNull();
-        expect(await f.verify(f.grandchild.id, 'PATCH', patch, '', effect)).toBeNull();
+        const foreignAccount = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const foreign = await f.createSession(foreignAccount.id);
+        await f.attach(foreign.id, f.root.id);
+        expect(await f.verify(foreign.id, 'GET', undefined, '', effect)).toBeNull();
+        expect(await f.verify(foreign.id, 'PATCH', patch, '', effect)).toBeNull();
     });
 
     it.each(['session.stop', 'session.open'] as const)('preserves owned %s preparation for a present user without an installed origin', async actionId => {

@@ -393,6 +393,28 @@ it.each([
         expect(viewOnly.json()).toMatchObject({ error: 'Forbidden' });
         await expect(db.session.findUniqueOrThrow({ where: { id: outsiderSession.id },
             select: { archivedAt: true } })).resolves.toEqual({ archivedAt: outsiderSession.archivedAt });
+        await db.sessionGrant.deleteMany({ where: { sessionId: outsiderSession.id } });
+        const team = await db.team.create({ data: { name: crypto.randomUUID() } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: fixture.account.id, role: 'member' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: outsider.id, role: 'owner' } });
+        const share = { sessionId: outsiderSession.id, createdByAccountId: outsider.id, accessLevel: 'admin' as const };
+        // Whoever may Archive through a share or a Team may no longer once that share or membership is gone.
+        for (const { via, grant, withdraw } of [
+            { via: 'share', grant: { ...share, principalKind: 'account' as const, accountId: fixture.account.id },
+                withdraw: () => db.sessionGrant.deleteMany({ where: { sessionId: outsiderSession.id } }) },
+            { via: 'Team', grant: { ...share, principalKind: 'team' as const, teamId: team.id, effectiveAt: new Date() },
+                withdraw: () => db.teamMembership.delete({ where: { id: membership.id } }) },
+        ]) {
+            await db.sessionGrant.create({ data: grant });
+            const admitted = await invoke(operation, outsiderSession.id);
+            expect(admitted.statusCode, `${via}: ${admitted.body}`).toBe(200);
+            const reset = { archivedAt: outsiderSession.archivedAt };
+            await db.session.update({ where: { id: outsiderSession.id }, data: reset });
+            await withdraw();
+            expect((await invoke(operation, outsiderSession.id)).statusCode, `removed ${via}`).toBe(403);
+            await expect(db.session.findUniqueOrThrow({ where: { id: outsiderSession.id },
+                select: { archivedAt: true } })).resolves.toEqual(reset);
+        }
         if (actionId === 'session.archive') {
             await db.session.update({ where: { id: child.id }, data: { active: true, archivedAt: null } });
             expect((await invoke(operation)).statusCode).toBe(409);
