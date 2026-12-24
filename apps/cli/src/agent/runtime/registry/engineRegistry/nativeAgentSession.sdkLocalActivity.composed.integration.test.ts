@@ -12,7 +12,7 @@ import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/acco
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
-import { createNativeAgentRuntimeSessionPlanFixture, createExternalContributionFixtures } from './nativeAgentSession.composed.testkit';
+import { createNativeAgentLaunchPreparationFixture, createNativeAgentRuntimeSessionPlanFixture, createExternalContributionFixtures } from './nativeAgentSession.composed.testkit';
 import type { NativeAgentRuntimeSessionFixtureParams } from './nativeAgentSession.composed.testkit';
 import { createNativeAgentSessionHostServiceOwners } from './nativeAgentSessionHostServiceOwners';
 import { resolveBackendExecutionSurfacesFromNativeAgentRuntime } from '../backendEngineSurfaceBindings';
@@ -26,6 +26,7 @@ import type { PermissionModeQueuedPrompt, PermissionModeQueuedPromptMode } from 
 import { writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { buildTerminalMetadataFromHostHandle } from '@/terminal/runtime/terminalMetadata';
 import { createStablePluginSettingsHost, createAccountSettingsBackedSettingsRecordStore } from '@/plugins/runtime/invocation/services/settings';
+import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
 import { createStablePluginStorageService } from '@/plugins/runtime/context/storage';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
@@ -119,29 +120,32 @@ if(process.argv.includes('--input-format')){
 fs.appendFileSync(${JSON.stringify(sdkRecord)},JSON.stringify({pid:process.pid,sessionId:${JSON.stringify(nativeSessionId)},taskId:${JSON.stringify(taskId)}})+'\\n');
 const sdkHooks=JSON.parse(fs.readFileSync(require('node:path').join(process.argv[process.argv.indexOf('--plugin-dir')+1],'hooks/hooks.json'),'utf8')).hooks;
 const emitHook=(name,payload)=>require('node:child_process').execSync(sdkHooks[name][0].hooks[0].command,{input:JSON.stringify({hook_event_name:name,session_id:${JSON.stringify(nativeSessionId)},...payload})});
-const send=row=>process.stdout.write(JSON.stringify(row)+'\\n');let pending='';
+const send=row=>process.stdout.write(JSON.stringify(row)+'\\n');let pending='';let callbacks={};let afterHook=()=>{};
 process.stdin.setEncoding('utf8');process.stdin.on('data',chunk=>{pending+=chunk;let end;while((end=pending.indexOf('\\n'))!==-1){const line=pending.slice(0,end);pending=pending.slice(end+1);if(!line.trim())continue;const request=JSON.parse(line);
-if(request.type==='control_request'){send({type:'control_response',response:{subtype:'success',request_id:request.request_id,response:{}}});}
+if(request.type==='control_request'){if(request.request.hooks)callbacks=request.request.hooks;send({type:'control_response',response:{subtype:'success',request_id:request.request_id,response:{}}});}
+else if(request.type==='control_response'){afterHook();}
 else if(request.type==='user'){
 const content=request.message.content;const prompt=typeof content==='string'?content:content.filter(part=>part.type==='text').map(part=>part.text).join('');
+send({type:'command_lifecycle',command_uuid:request.uuid,state:'started',session_id:${JSON.stringify(nativeSessionId)}});
 emitHook('SessionStart',{source:'resume',transcript_path:${JSON.stringify(sessionFilePath)}});
-emitHook('UserPromptSubmit',{prompt});
-fs.appendFileSync(${JSON.stringify(sessionFilePath)},JSON.stringify({type:'user',uuid:'accepted-sdk-user',sessionId:${JSON.stringify(nativeSessionId)},timestamp:new Date().toISOString(),message:{role:'user',content:prompt}})+'\\n');
-send({type:'system',subtype:'init',session_id:${JSON.stringify(nativeSessionId)}});send({type:'system',subtype:'task_started',session_id:${JSON.stringify(nativeSessionId)},task_id:${JSON.stringify(taskId)},task_type:'local_agent',is_backgrounded:true});send({type:'result',subtype:'success',is_error:false,session_id:${JSON.stringify(nativeSessionId)},result:'Foreground finished',queued_turn_count:0,usage:{},modelUsage:{}});}
+// After startup the CLI reports hooks over the control channel and waits for the answer.
+send({type:'control_request',request_id:'submit-hook',request:{subtype:'hook_callback',callback_id:callbacks.UserPromptSubmit[0].hookCallbackIds[0],input:{hook_event_name:'UserPromptSubmit',session_id:${JSON.stringify(nativeSessionId)},transcript_path:${JSON.stringify(sessionFilePath)},prompt}}});
+afterHook=()=>{fs.appendFileSync(${JSON.stringify(sessionFilePath)},JSON.stringify({type:'user',uuid:'accepted-sdk-user',sessionId:${JSON.stringify(nativeSessionId)},timestamp:new Date().toISOString(),message:{role:'user',content:prompt}})+'\\n');
+send({type:'system',subtype:'init',session_id:${JSON.stringify(nativeSessionId)}});send({type:'system',subtype:'task_started',session_id:${JSON.stringify(nativeSessionId)},task_id:${JSON.stringify(taskId)},task_type:'local_agent',is_backgrounded:true});send({type:'result',subtype:'success',is_error:false,session_id:${JSON.stringify(nativeSessionId)},result:'Foreground finished',user_message_uuid:request.uuid,queued_turn_count:0,usage:{},modelUsage:{}});};}
 }});setInterval(()=>{},1000);
 }else{
 const i=process.argv.indexOf('--plugin-dir');const hooks=JSON.parse(fs.readFileSync(require('node:path').join(process.argv[i+1],'hooks/hooks.json'),'utf8'));
 require('node:child_process').execSync(hooks.hooks.SubagentStart[0].hooks[0].command,{input:JSON.stringify({hook_event_name:'SubagentStart',session_id:process.argv[process.argv.indexOf('--resume')+1],agent_id:${JSON.stringify(taskId)}})});
 fs.appendFileSync(${JSON.stringify(nativeRecord)},JSON.stringify({pid:process.pid,argv:process.argv.slice(2),sessionId:process.argv[process.argv.indexOf('--resume')+1],taskId:${JSON.stringify(taskId)},hookCompleted:true})+'\\n');setInterval(()=>{},1000);}\n`, { mode: 0o755 });
             await writeFile(herdrPath, `#!${process.execPath}\nif(process.argv.includes('--version'))console.log('herdr 0.9.3');else console.log(${JSON.stringify(JSON.stringify({ sessions: [{ name: 'activity-test', socket_path: api.socketPath, running: true }] }))});\n`, { mode: 0o755 });
-            const env = { HAPPIER_CLAUDE_PATH: nativePath, HERDR_BIN_PATH: herdrPath, CLAUDE_CONFIG_DIR: configDir,
+            const env = { HAPPIER_CLAUDE_PATH: nativePath, HERDR_BIN_PATH: herdrPath, CLAUDE_CONFIG_DIR: configDir, HAPPIER_CLAUDE_CONFIG_DIR: configDir,
                 HAPPIER_FEATURE_AGENTS_CLAUDE_UNIFIED_TERMINAL__ENABLED: '1', HAPPIER_FEATURE_SESSIONS_DIRECT__ENABLED: '1' };
             const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
             Object.assign(process.env, env);
             network.readCredentials.mockResolvedValue(credentials);
-            network.fetchAccountProfile.mockResolvedValue({ id: 'fixture-account', timestamp: 0, firstName: null,
+            network.fetchAccountProfile.mockImplementation(async ({ token }: { token: string }) => ({ id: token === credentials.token ? 'fixture-account' : 'requester', timestamp: 0, firstName: null,
                 lastName: null, username: null, avatar: null, linkedProviders: [], connectedServices: [],
-                connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [], connectedAccountsV4: [], connectedAccountGroupsV4: [] });
+                connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [], connectedAccountsV4: [], connectedAccountGroupsV4: [] }));
             network.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
             const generation = new AbortController();
             const developmentRoots = createDaemonPluginDevelopmentRootsOwner({ happyHomeDir: directory,
@@ -237,16 +241,31 @@ fs.appendFileSync(${JSON.stringify(nativeRecord)},JSON.stringify({pid:process.pi
                 const metadata = { ...baseMetadata, runtimeDescriptorV1: selected.runtimeDescriptorV1 };
                 session.__setMetadata(metadata);
                 const executionSurfaces = {
-                    ...resolveBackendExecutionSurfacesFromNativeAgentRuntime({ backend, runtime, agentId: 'claude', isCurrent: lease.isCurrent, declaredAgentSurfaceFamilies: new Set(['terminalRuntime']), diagnostics: [] }),
+                    ...resolveBackendExecutionSurfacesFromNativeAgentRuntime({ backend, runtime, agentId: 'claude', isCurrent: lease.isCurrent, declaredAgentSurfaceFamilies: new Set(['terminalRuntime']), diagnostics: [],
+                        createAgentRuntimeSurfaceInvocationContext: async request => {
+                            const invocation = await lease.createAgentRuntimeSurfaceInvocationContext(request);
+                            return { ...invocation, services: { ...invocation.services, settings } };
+                        },
+                        terminalPresentationFeatures: owners.features }),
                     externalSession,
                 };
                 const binding = buildPluginSessionBindingInput({ credentials, directory, startedBy: 'terminal', startingMode: 'remote', resume: nativeSessionId, environmentVariables: env, backendTarget: { kind: 'backend', backendId: 'claude' } });
                 const bindExternalSession = (id: string) => externalOwner.bind({ pluginId, agentId: 'claude', occurrenceId: lease.occurrenceId, sessionId: id, machineId, readAccountRevision: () => resolveActiveAccountConfiguredExternalSessionSourceRevision(getActiveAccountSettingsSnapshot()), sessionSignal: generation.signal, occurrenceRetirementSignal: lease.retirementSignal, isOccurrenceCurrent: lease.isCurrent, agentContribution: agent });
+                const launchPreparation = await createNativeAgentLaunchPreparationFixture();
+                const exec = createStablePluginExecService({ signal: generation.signal, isOccurrenceCurrent: lease.isCurrent,
+                    requesterIdentity: launchPreparation.requesterIdentity,
+                    resolveExecutable: async () => ({ command: nativePath }),
+                    // The installed CLI is the simulated boundary; finding it on this computer isn't under test.
+                    systemTools: { resolve: async request => ({ grantId: 'claude-fixture', toolId: request.toolId, displayName: 'Claude fixture',
+                        source: 'system', executablePath: nativePath, providerExitOwnership: 'direct', launch: { kind: 'binary', executablePath: nativePath } }) },
+                    resolvePath: async () => directory,
+                    prepareAgentNativeLaunch: launchPreparation.prepare(directory, generation.signal),
+                });
                 const plan = await createNativeAgentRuntimeSessionPlanFixture({ runtime, lease, backend, agent, sessionInput: { ...binding, bootstrap: { ...binding.bootstrap, runtimeDescriptorV1: selected.runtimeDescriptorV1 } }, executionSurfaces, generationSignal: generation.signal,
                     externalSessionHostOperations: { bindSession: bindExternalSession },
                     createInvocationServices: async () => {
                         const invocation = await lease.createAgentRuntimeSurfaceInvocationContext({ cwd: directory, happierSessionId: sessionId });
-                        return { ...invocation.services, settings, storage, logger: invocationLogger };
+                        return { ...invocation.services, settings, storage, logger: invocationLogger, exec };
                     }, createSessionHostServiceOwners: () => owners });
                 const params: NativeAgentRuntimeSessionFixtureParams = { directory, metadata, currentTerminalMetadata: metadata, machineId, agentTargetKey: 'backend:claude', session, transcriptSession: session, messageQueue: new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(mode => mode.permissionMode), messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler, getPermissionMode: () => 'default', memoryRecallGuidanceEnabled: false, runnerProcessIdentity: null, startupModelSelection: null,
                     async runWithTerminalModelSelection(effect) { return { status: 'completed', value: await effect(null, async localEffect => ({ status: 'completed', value: await localEffect() })) }; } };
