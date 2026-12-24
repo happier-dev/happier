@@ -43,7 +43,8 @@ type TemporaryThrottleRecoveryLike = NonNullable<
   Parameters<typeof handleConnectedServiceRuntimeAuthFailure>[0]['temporaryThrottleRecovery']
 >;
 type RuntimeAuthSwitchContinuation = (input: Readonly<{
-  tracked: TrackedSession;
+  /** Null when the Session's process has ended. */
+  tracked: TrackedSession | null;
   sessionId: string;
   attemptId: string;
   normalizedBindings: ConnectedServiceBindingsV2;
@@ -232,6 +233,8 @@ type RuntimeAuthFailureSourceInput = Readonly<{
   recoveryInvocationSource?: RuntimeAuthRecoveryInvocationSource;
   sessionId: string;
   classification: ConnectedServiceRuntimeFailureClassification | null;
+  /** The Session's owner asks for another account, which blames none: an ended or reattached process is no obstacle. */
+  requestedSwitch?: true;
   nowMs?: () => number;
 }> & OrdinaryRuntimeAuthSourceResolvers;
 
@@ -289,6 +292,7 @@ async function authorizeOrdinaryRuntimeAuthFailureSource(
 ): Promise<RuntimeAuthFailureSourceAuthorization> {
   const inactive = tracked ? null : await input.resolveInactiveSession?.({ sessionId: input.sessionId }) ?? null;
   if (!tracked && !inactive) return { status: 'session_not_found' };
+  if (input.requestedSwitch && inactive) return { status: 'authorized', tracked, inactive };
   let classification = input.classification;
   let providerQualifiedSourceBinding: RuntimeAuthFailureSourceBinding | null = null;
   if (
@@ -392,7 +396,7 @@ async function authorizeOrdinaryRuntimeAuthFailureSource(
   // A complete modern report identifies the credential actually used by the provider
   // operation. Hot apply can make that identity newer than immutable spawn metadata.
   // Reattached/untracked and quota reports additionally require exact current authority.
-  const requiresCurrentSource = classification !== null
+  const requiresCurrentSource = !input.requestedSwitch && classification !== null
     && classification.groupId !== null
     && (
       completeReportedBinding
@@ -712,9 +716,11 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
   failedProfileId: string | null;
   failedCredentialRevision: string | null;
   result: ConnectedServiceAuthGroupSwitchResult;
+  requestedSwitch?: true;
   continueAfterRuntimeAuthSwitch?: RuntimeAuthSwitchContinuation | null;
 }>): Promise<void> {
-  if (!input.tracked) return;
+  // The message its owner's request sends starts an ended Session; a late failure report doesn't.
+  if (!input.tracked && !input.requestedSwitch) return;
   if (!input.continueAfterRuntimeAuthSwitch) return;
   const observedUsableReplacement = input.result.status === 'observed_generation'
     && (
@@ -1280,7 +1286,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       });
       result = { ...result, result: settledRuntimeGroupRecoveryResult(result.result, adopted) };
     }
-    const unqualifiedInactiveFailure = !sourceAuthorization.sourceBinding
+    const unqualifiedInactiveFailure = !input.requestedSwitch && !sourceAuthorization.sourceBinding
       && isRuntimeFailureForInactiveProfile({ selection, classification });
     if (!unqualifiedInactiveFailure) {
       await maybeRestartAfterRuntimeGroupSwitch({
@@ -1297,6 +1303,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       failedProfileId: normalizeNullableProfileId(observedProfileId),
       failedCredentialRevision: classification.expectedCredentialRevision ?? null,
       result: result.result,
+      ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
       // An unqualified inactive-profile report never restarts the runner, so it must not arm a
       // continuation that assumes the runner moved.
       continueAfterRuntimeAuthSwitch: unqualifiedInactiveFailure

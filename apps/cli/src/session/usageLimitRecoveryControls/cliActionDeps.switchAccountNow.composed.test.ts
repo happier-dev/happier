@@ -9,7 +9,7 @@ import { registerMachineSessionGoalRpcHandlers } from '@/api/machine/rpcHandlers
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
   type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
-import { handleConnectedServiceRuntimeAuthFailureForSession } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import { authorizeConnectedServiceRuntimeAuthFailureSource, handleConnectedServiceRuntimeAuthFailureForSession } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import * as controlHttp from '@/daemon/controlHttp';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -88,13 +88,18 @@ describe('Switch account now', () => {
       throw new Error(`Unexpected HTTP read: ${url}`);
     });
     const tracked = { trackingKey: legacyPidSessionTrackingKey(112), startedBy: 'daemon' as const, pid: 112, happySessionId: sessionId };
-    const app = createDaemonControlApp({ getChildren: () => [tracked], machineId, controlToken: 'token', requestShutdown: () => {},
+    // A stopped Session has no process; only its saved accounts are left.
+    const running = active ? [tracked] : [];
+    const app = createDaemonControlApp({ getChildren: () => running, machineId, controlToken: 'token', requestShutdown: () => {},
       onHappySessionWebhook: () => {}, stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => { throw new Error('A switch starts no Session'); },
-      authorizeConnectedServiceRuntimeAuthFailure: async () => ({ status: 'authorized', tracked, inactive: null,
-        sourceBinding: { serviceId, groupId, profileId: 'first', generation: 1, credentialRevision: null } }),
+      authorizeConnectedServiceRuntimeAuthFailure: async report => await authorizeConnectedServiceRuntimeAuthFailureSource({ ...report,
+        getChildren: () => running,
+        resolveInactiveSession: async () => ({ connectedServices: { v: 2, bindingsByServiceId: {
+          [serviceId]: { source: 'connected', selection: 'group', groupId, profileId: 'first' } } } }),
+        resolveRegisteredRuntimeAuthFailureSource: async () => ({ serviceId, groupId, profileId: 'first', generation: 1, credentialRevision: 'revision' }) }),
       handleConnectedServiceRuntimeAuthFailure: async report => await handleConnectedServiceRuntimeAuthFailureForSession({ ...report,
-        getChildren: () => [tracked], switchCoordinator: pool.coordinator, continueAfterRuntimeAuthSwitch: continued }) });
+        getChildren: () => running, switchCoordinator: pool.coordinator, continueAfterRuntimeAuthSwitch: continued }) });
     vi.spyOn(controlHttp, 'daemonPost').mockImplementation(async (url, payload) =>
       (await app.inject({ method: 'POST', url, headers: { 'x-happier-daemon-token': 'token' }, payload: payload as object })).json());
     const runner = createRegistrar();

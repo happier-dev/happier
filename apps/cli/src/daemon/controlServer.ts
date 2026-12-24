@@ -926,6 +926,7 @@ export function createDaemonControlApp({
   authorizeConnectedServiceRuntimeAuthFailure?: (input: Readonly<{
     sessionId: string;
     classification: ConnectedServiceRuntimeFailureClassification;
+    requestedSwitch?: true;
   }>) => Promise<RuntimeAuthFailureSourceAuthorization>;
   resolveConnectedServiceRuntimeAuthResumePromptMode?: (input: Readonly<{
     sessionId: string;
@@ -2496,7 +2497,8 @@ export function createDaemonControlApp({
       typeof authorizeConnectedServiceRuntimeAuthFailure
     >>> | undefined;
     try {
-      sourceAuthorization = await authorizeConnectedServiceRuntimeAuthFailure?.({ sessionId, classification });
+      sourceAuthorization = await authorizeConnectedServiceRuntimeAuthFailure?.({ sessionId, classification,
+        ...(body.requestedSwitch ? { requestedSwitch: true as const } : {}) });
     } catch (error) {
       logger.warn('[CONTROL SERVER] Connected-service runtime auth source verification unavailable', {
         sessionId,
@@ -4997,6 +4999,7 @@ export function startDaemonControlServer({
   authorizeConnectedServiceRuntimeAuthFailure?: (input: Readonly<{
     sessionId: string;
     classification: ConnectedServiceRuntimeFailureClassification;
+    requestedSwitch?: true;
   }>) => Promise<RuntimeAuthFailureSourceAuthorization>;
   resolveConnectedServiceRuntimeAuthResumePromptMode?: (input: Readonly<{
     sessionId: string;

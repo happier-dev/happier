@@ -8283,7 +8283,9 @@ describe('startDaemonSessionControlRuntime', () => {
         readWait: () => string | undefined;
         retryAfterDaemonRestart: () => Promise<unknown>;
         /** The owner asks for another account by the App, the CLI or an Action. */
-        switchAccountNow: () => Promise<unknown>;
+        switchAccountNow: (failed?: Readonly<{ accountId: string | null }>) => Promise<unknown>;
+        /** The Session's process ended; only its saved state is left. */
+        endRunner: () => void;
         /** The Agent reports a limit without saying whose it is; the daemon waits for its reset. */
         reportLimitOfUnknownScope: (resetsAtMs: number) => Promise<unknown>;
         /** The reset arrives. */
@@ -8445,19 +8447,25 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(response.statusCode).toBe(200);
                 return response.json().result;
             };
-            const reportLimit = async (request: Readonly<{ requestedSwitch?: true; resetsAtMs: number | null }>) => {
+            const reportLimit = async (request: Readonly<{ requestedSwitch?: true; resetsAtMs: number | null; accountId?: string | null }>) => {
                 const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
                     headers: { 'x-happier-daemon-token': 'control' },
                     payload: { reportId: `switch-${turn += 1}`, sessionId: 'pool-session', switchesThisTurn: 0,
                         ...(request.requestedSwitch ? { requestedSwitch: true } : {}), classification: { kind: 'usage_limit',
-                        serviceId: 'acme.accounts/keys', profileId: active, groupId: 'two-keys', resetsAtMs: request.resetsAtMs,
+                        serviceId: 'acme.accounts/keys', profileId: request.accountId === undefined ? active : request.accountId, groupId: 'two-keys', resetsAtMs: request.resetsAtMs,
                         planType: null, rateLimits: null, limitCategory: 'usage_limit', quotaScope: 'unknown', source: 'provider_runtime_marker' } } });
                 expect(response.statusCode).toBe(200);
                 return response.json().result;
             };
             try {
                 await run({ staged, readActive: () => active, refuseCurrentAccount, reportFailedTurn, sendRequest,
-                    switchAccountNow: async () => await reportLimit({ requestedSwitch: true, resetsAtMs: null }),
+                    switchAccountNow: async failed => await reportLimit({ requestedSwitch: true, resetsAtMs: null, ...failed }),
+                    endRunner: () => {
+                        trackedSessionsByKey.delete(tracked.trackingKey);
+                        fetchSessionByIdCompatMock.mockImplementation((async () => ({ id: 'pool-session', active: false, metadataVersion: 1, encryptionMode: 'plain',
+                            metadata: JSON.stringify({ path: '/repo', host: 'computer', machineId: 'machine-1', flavor: 'opencode', connectedServices: { v: 2, bindingsByServiceId: {
+                                'acme.accounts/keys': { source: 'connected', selection: 'group', groupId: 'two-keys', profileId: 'first' } } } }) })) as never);
+                    },
                     reportLimitOfUnknownScope: async resetsAtMs => await reportLimit({ resetsAtMs }),
                     reachReset: async () => await runtime.retryTemporaryThrottleNow({ sessionId: 'pool-session' }),
                     // A new daemon finds the running Session and the saved recovery, not what it saw refused.
@@ -8574,6 +8582,21 @@ describe('startDaemonSessionControlRuntime', () => {
                 await switchAccountNow();
                 expect(readActive()).toBe('second');
                 expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+            }, false);
+        });
+
+        it.each([
+            ['a known account', 'no_eligible_member', undefined],
+            // Nobody blamed the first account, so it stays usable.
+            ['an account nobody named', 'switched', { accountId: null }],
+        ] as const)('switches a Session whose process ended on %s when its owner asks, and starts it once', async (_name, next, failed) => {
+            await withSessionsOnPool('direct', true, async pool => {
+                pool.endRunner();
+                expect(await pool.switchAccountNow(failed)).toMatchObject({ status: 'switch_attempted', result: { status: 'switched' } });
+                expect(pool.readActive()).toBe('second');
+                expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ idOrPrefix: 'pool-session' }));
+                expect(await pool.switchAccountNow({ accountId: 'second' })).toMatchObject({ status: 'switch_attempted', result: { status: next } });
+                expect(sendSessionMessageMock).toHaveBeenCalledTimes(next === 'switched' ? 2 : 1);
             }, false);
         });
 
@@ -17536,7 +17559,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 sessionId: 'session_startup_private',
             })),
             dispatchPageCommand: vi.fn(async () => ({})),
-            dispatchBrowserCommand: vi.fn(async () => ({})),
+            // This browser doesn't close by itself; the daemon then ends its process.
+            dispatchBrowserCommand: vi.fn(async (command: { method: string }) => {
+                if (command.method === 'Browser.close') throw new Error('fixture_refused');
+                return {};
+            }),
         };
         let connect: () => void = () => {};
         const connection = new Promise<void>(resolve => { connect = resolve; });

@@ -485,6 +485,20 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         expect(result.status).toBe('recovery_superseded');
     });
 
+    it.each([[true, 'authorized'], [undefined, 'recovery_superseded']] as const)(
+        'lets the owner ask for another account after a daemon restart, but blames none on an incomplete report (requested: %s)', async (requestedSwitch, status) => {
+            await expect(authorizeConnectedServiceRuntimeAuthFailureSource({
+                getChildren: () => [{ trackingKey: legacyPidSessionTrackingKey(111), startedBy: 'daemon', pid: 111, happySessionId: 'sess_reattached',
+                    reattachedFromDiskMarker: true, spawnOptions: { directory: '/tmp/project', environmentVariables: {} } }],
+                sessionId: 'sess_reattached',
+                ...(requestedSwitch ? { requestedSwitch } : {}),
+                classification: { kind: 'usage_limit', serviceId: 'happier.agent.codex/openai-codex', profileId: 'primary', groupId: 'main',
+                    resetsAtMs: null, planType: null, rateLimits: null, source: 'provider_runtime_marker' },
+                resolveRegisteredRuntimeAuthFailureSource: async () => ({ serviceId: 'happier.agent.codex/openai-codex', groupId: 'main',
+                    profileId: 'primary', generation: 7, credentialRevision: 'csr_abcdefghijklmnopqrstuv' }),
+            })).resolves.toMatchObject({ status });
+        });
+
     it('authorizes an exact quota report from a reattached live runtime when spawn selections are absent', async () => {
         const result = await authorizeConnectedServiceRuntimeAuthFailureSource({
             getChildren: () => [{

@@ -16839,11 +16839,12 @@ export async function startDaemonSessionControlRuntime(
         refusal.reported = true;
         return { ...refusal.classification, runtimeIssueFingerprint };
       },
-      authorizeConnectedServiceRuntimeAuthFailure: ({ sessionId, classification }) =>
+      authorizeConnectedServiceRuntimeAuthFailure: ({ sessionId, classification, requestedSwitch }) =>
         authorizeConnectedServiceRuntimeAuthFailureSource({
           getChildren: () => Array.from(params.trackedSessionsByKey.values()),
           sessionId,
           classification,
+          ...(requestedSwitch ? { requestedSwitch } : {}),
           withOrdinarySourceResolvers: authorize =>
             withSessionAccountContext(sessionId, accountContext =>
               withSessionAccountHome(accountContext, () => authorize({
