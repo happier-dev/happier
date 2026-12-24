@@ -55,6 +55,25 @@ describe('Machine isolation metadata policy', () => {
     expect(b.writes).toEqual([{ host: 'laptop', rolesV1: { active: ['sessions'] }, isolationPolicyV1: policy }]);
   });
 
+  it('changes where work runs without asking again about sandboxes it already has', async () => {
+    const local = { provisioner: { pluginId: 'acme.sandbox', localId: 'local' }, presetId: 'archived' };
+    const defaults = machineIsolationMetadataFieldV1.defaultValue();
+    const expectedPolicy = { ...defaults, configuredSandboxes: { local }, workKinds: { ...defaults.workKinds,
+      sessions: { kind: 'sandbox' as const, configuredSandboxId: 'local', lifecycle: 'fresh' as const } } };
+    const refused = { validateConfiguredSandboxes: async () => 'unavailable' as const };
+    const directly = { ...expectedPolicy, workKinds: defaults.workKinds };
+    expect(await mutateMachineIsolationV1({ expectedMetadataVersion: 3, expectedPolicy, policy: directly },
+      boundary({ isolationPolicyV1: expectedPolicy }).port, refused)).toMatchObject({ status: 'applied', policy: directly });
+
+    const added = { ...local, presetId: 'new' };
+    const validated: unknown[] = [];
+    await mutateMachineIsolationV1({ expectedMetadataVersion: 3, expectedPolicy,
+      policy: { ...expectedPolicy, configuredSandboxes: { local, added } } },
+    boundary({ isolationPolicyV1: expectedPolicy }).port,
+    { validateConfiguredSandboxes: async entries => { validated.push(entries); return 'valid'; } });
+    expect(validated).toEqual([{ added }]);
+  });
+
   it('rejects dangling choices and non-admitted or remote preset entries before writing', async () => {
     const b = boundary();
     const expectedPolicy = machineIsolationMetadataFieldV1.defaultValue();

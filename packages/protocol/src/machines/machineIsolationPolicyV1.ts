@@ -76,8 +76,11 @@ export async function mutateMachineIsolationV1(input: unknown, port: MachineMeta
   if (Object.values(policy.workKinds).some(choice => choice.kind === 'sandbox'
     && !Object.hasOwn(policy.configuredSandboxes, choice.configuredSandboxId))) return { status: 'invalid' };
   if (options.signal?.aborted) return { status: 'cancelled' };
-  if (Object.keys(policy.configuredSandboxes).length > 0) {
-    const status = await options.validateConfiguredSandboxes(policy.configuredSandboxes);
+  // The field CAS holds expectedPolicy, so sandboxes it already lists were admitted when they were added.
+  const added = Object.fromEntries(Object.entries(policy.configuredSandboxes)
+    .filter(([id, sandbox]) => !sameStrictJsonValue(sandbox, parsed.data.expectedPolicy.configuredSandboxes[id])));
+  if (Object.keys(added).length > 0) {
+    const status = await options.validateConfiguredSandboxes(added);
     if (status !== 'valid') return { status };
   }
   return mutateMachineMetadataFieldV1({ ...parsed.data, comparison: 'field' }, port, machineIsolationMetadataFieldV1, options);
