@@ -597,7 +597,7 @@ export const bundledContentPl = {
             description: "Recenzje kodu przez jednego lub kilku recenzentów na wybranej maszynie.",
             text: {
                 panel: "Panel",
-                chooseOneRunnerPerReviewRosterEntry: "Wybierz jedno narzędzie dla każdego wpisu na liście recenzentów, aby użyć wybranych kont. Panel zdefiniowany w repozytorium używa jednego wspólnego środowiska logowania.",
+                chooseOneRunnerPerReviewRosterEntry: "Nazwa panelu, który to repozytorium definiuje dla roborev. Jego recenzenci korzystają z jednego logowania. Aby wybrać konto dla każdego recenzenta, dodaj członków panelu.",
                 runASingleReviewerOrARepository: "Uruchom pojedynczego recenzenta albo panel skonfigurowany w repozytorium.",
                 reviewType: "Typ przeglądu",
                 roborevExecutable: "Plik wykonywalny roborev",

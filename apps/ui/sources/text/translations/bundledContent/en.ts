@@ -601,7 +601,7 @@ export const bundledContentEn = {
             description: "Native single and panel code reviews on the selected Machine.",
             text: {
                 panel: "Panel",
-                chooseOneRunnerPerReviewRosterEntry: "Choose one runner per Review roster entry to use selected accounts. A repository-defined native panel shares one login environment.",
+                chooseOneRunnerPerReviewRosterEntry: "The name of a panel this repository defines for roborev. Its reviewers share one sign-in. To choose an account for each reviewer, add panel members instead.",
                 runASingleReviewerOrARepository: "Run a single reviewer or a repository-configured native panel.",
                 reviewType: "Review type",
                 roborevExecutable: "roborev executable",

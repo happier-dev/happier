@@ -597,7 +597,7 @@ export const bundledContentZhHant = {
             description: "在所選機器上由一位或多位審查者進行程式碼審查。",
             text: {
                 panel: "規劃小組",
-                chooseOneRunnerPerReviewRosterEntry: "為每個審查名單項目選擇一個執行器，以使用所選帳戶。儲存庫中定義的原生審查小組共用同一個登入環境。",
+                chooseOneRunnerPerReviewRosterEntry: "此儲存庫為 roborev 定義的審查小組名稱。其審查者共用一個登入。若要為每個審查者選擇帳戶，請改為新增小組成員。",
                 runASingleReviewerOrARepository: "執行單一審查者，或儲存庫中設定的原生審查小組。",
                 reviewType: "審查類型",
                 roborevExecutable: "roborev 可執行檔",

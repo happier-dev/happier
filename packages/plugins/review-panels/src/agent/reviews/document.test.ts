@@ -33,13 +33,16 @@ describe('selected native panel document', () => {
     // Captured from native panel enqueue/wait/show with a stub model process;
     // prompt, machine identity and transient repository paths are removed.
     const captured: unknown = JSON.parse(readFileSync(new URL('./fixtures/selected-review.json', import.meta.url), 'utf8'));
-    expect(normalizeRoborevReview(captured, 3)).toMatchObject({
+    const result = normalizeRoborevReview(captured, 3);
+    expect(result).toMatchObject({
       outcome: 'complete', verdict: 'fail', findings: [{
         filePath: 'index.js', startLine: 1, endLine: 1, suggestion: 'Return the selected value.',
       }],
       members: [{ name: 'first', verdict: 'F' }, { name: 'second', verdict: 'F' }],
       findingEvidence: [{ sources: [1], sourceLabels: ['codex (exhaustive)', 'codex (exhaustive)'] }],
     });
+    // The finding's own place says it already.
+    expect(result.findings[0]).not.toHaveProperty('evidence');
   });
 
   it('keeps substantive findings and member attribution when a panel member fails', () => {

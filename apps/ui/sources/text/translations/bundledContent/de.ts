@@ -597,7 +597,7 @@ export const bundledContentDe = {
             description: "Code-Reviews mit einem oder mehreren Prüfern auf dem ausgewählten Rechner.",
             text: {
                 panel: "Gremium",
-                chooseOneRunnerPerReviewRosterEntry: "Wähle je Eintrag der Review-Liste einen Runner, um ausgewählte Konten zu verwenden. Ein im Repository definiertes Panel nutzt eine gemeinsame Anmeldeumgebung.",
+                chooseOneRunnerPerReviewRosterEntry: "Der Name eines Panels, das dieses Repository für roborev festlegt. Seine Reviewer teilen sich eine Anmeldung. Um für jeden Reviewer ein Konto zu wählen, füge stattdessen Panelmitglieder hinzu.",
                 runASingleReviewerOrARepository: "Führt einen einzelnen Prüfer oder ein im Repository eingerichtetes Panel aus.",
                 reviewType: "Review-Art",
                 roborevExecutable: "roborev-Programm",

@@ -9,7 +9,7 @@ export const ROBOREV_PANEL_OPTION_HINT = {
   path: 'panel',
   title: { key: 'bundledPlugins.reviewPanels.text.panel', fallback: 'Panel' },
   widget: 'text',
-  description: { key: 'bundledPlugins.reviewPanels.text.chooseOneRunnerPerReviewRosterEntry', fallback: 'Choose one runner per Review roster entry to use selected accounts. A repository-defined native panel shares one login environment.' },
+  description: { key: 'bundledPlugins.reviewPanels.text.chooseOneRunnerPerReviewRosterEntry', fallback: 'The name of a panel this repository defines for roborev. Its reviewers share one sign-in. To choose an account for each reviewer, add panel members instead.' },
   disabledWhen: { op: 'truthy', path: 'reviewRunnerSelected' },
 } satisfies NonNullable<PluginActionDeclaration['inputHints']>['fields'][number];
 

@@ -597,7 +597,7 @@ export const bundledContentFr = {
             description: "Revues de code par un ou plusieurs relecteurs sur la machine sélectionnée.",
             text: {
                 panel: "Panel",
-                chooseOneRunnerPerReviewRosterEntry: "Choisis un exécuteur par entrée de la liste de revue pour utiliser les comptes sélectionnés. Un panel défini dans le dépôt partage un même environnement de connexion.",
+                chooseOneRunnerPerReviewRosterEntry: "Le nom d’un panel que ce dépôt définit pour roborev. Ses relecteurs partagent une seule connexion. Pour choisir un compte par relecteur, ajoute plutôt des membres au panel.",
                 runASingleReviewerOrARepository: "Lance un seul relecteur ou un panel configuré dans le dépôt.",
                 reviewType: "Type de revue",
                 roborevExecutable: "Exécutable roborev",

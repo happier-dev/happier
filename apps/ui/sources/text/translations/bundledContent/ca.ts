@@ -597,7 +597,7 @@ export const bundledContentCa = {
             description: "Revisions de codi amb un o més revisors a la màquina seleccionada.",
             text: {
                 panel: "Panell",
-                chooseOneRunnerPerReviewRosterEntry: "Tria un executor per cada entrada de la llista de revisió per fer servir els comptes seleccionats. Un panell natiu definit al repositori comparteix un únic entorn d’inici de sessió.",
+                chooseOneRunnerPerReviewRosterEntry: "El nom d’un panell que aquest repositori defineix per a roborev. Els seus revisors comparteixen un sol inici de sessió. Per triar un compte per a cada revisor, afegeix membres al panell.",
                 runASingleReviewerOrARepository: "Executa un sol revisor o un panell natiu definit al repositori.",
                 reviewType: "Tipus de revisió",
                 roborevExecutable: "Executable de roborev",

@@ -119,7 +119,7 @@ export function normalizeRoborevReview(value: unknown, expectedJobId?: number): 
       category: topic === null ? 'correctness' : categories[topic as keyof typeof categories],
       ...(file === null ? {} : { filePath: file }),
       ...(start === null || end === null ? {} : { startLine: start, endLine: end }),
-      ...(location === null ? {} : { evidence: location }),
+      ...(location === null || file !== null ? {} : { evidence: location }),
       ...(fix === null ? {} : { suggestion: fix }),
       ...(typeof finding.confidence === 'number' ? { confidence: finding.confidence } : {}),
     };

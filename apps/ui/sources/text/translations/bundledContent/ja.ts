@@ -597,7 +597,7 @@ export const bundledContentJa = {
             description: "選んだマシンで、1 人または複数のレビュアーによるコードレビューを行います。",
             text: {
                 panel: "パネル",
-                chooseOneRunnerPerReviewRosterEntry: "レビューの担当者ごとに実行手段を1つ選び、選択したアカウントを使います。リポジトリで定義されたネイティブパネルは、1つのログイン環境を共有します。",
+                chooseOneRunnerPerReviewRosterEntry: "このリポジトリが roborev 用に定義しているパネルの名前です。レビュー担当者は1つのサインインを共有します。担当者ごとにアカウントを選ぶには、代わりにパネルメンバーを追加してください。",
                 runASingleReviewerOrARepository: "レビュアー1人、またはリポジトリで設定されたネイティブパネルを実行します。",
                 reviewType: "レビューの種類",
                 roborevExecutable: "roborev実行ファイル",

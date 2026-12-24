@@ -597,7 +597,7 @@ export const bundledContentZhHans = {
             description: "在所选机器上由一个或多个审查者进行代码审查。",
             text: {
                 panel: "规划小组",
-                chooseOneRunnerPerReviewRosterEntry: "为每个审查名单条目选择一个运行器，以使用所选账户。仓库中定义的原生审查小组共用同一个登录环境。",
+                chooseOneRunnerPerReviewRosterEntry: "此仓库为 roborev 定义的审查小组名称。其审查者共用一个登录。要为每个审查者选择账户，请改为添加小组成员。",
                 runASingleReviewerOrARepository: "运行单个审查者，或仓库中配置的原生审查小组。",
                 reviewType: "评审类型",
                 roborevExecutable: "roborev 可执行文件",

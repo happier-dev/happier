@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { Text } from '@/components/ui/text/Text';
 import type { PluginUiReviewContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { useAppShellPluginUiPageProjection, useAppShellPluginUiProjection, useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -20,7 +20,6 @@ import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
-const CodeView = React.lazy(() => import('@/components/ui/media/CodeView').then(module => ({ default: module.CodeView })));
 const PluginPageContent = React.lazy(() => import('@/components/plugins/pages/PluginPageContent')
   .then(module => ({ default: module.PluginPageContent })));
 
@@ -153,10 +152,10 @@ function ReviewPluginSurfaceBinding(props: Readonly<{
       <PluginInlineSurfaceHost key={placement.id} placement={placement} inlineMount={{ role, presentation: 'content' }} {...host} />)}</>;
 }
 
+/** What the tool noted for itself: kept for whoever looks for it, never part of the finding a person reads. */
 function ReviewFindingExtensionFallback({ review }: Readonly<{ review: FindingContext }>) {
-  const code = React.useMemo(() => JSON.stringify(review.extension, null, 2), [review.extension]);
-  return <View testID={`review-finding-extension-fallback:${review.namespace}`}>
-    <Text variant="meta" selectable>{review.namespace}</Text>
-    <React.Suspense fallback={<Text>{t('common.loading')}</Text>}><CodeView code={code} language="json" wrap /></React.Suspense>
-  </View>;
+  const lines = React.useMemo(() => [{ label: review.namespace, value: JSON.stringify(review.extension, null, 2) }],
+    [review.extension, review.namespace]);
+  return <TechnicalDetailsDisclosure testID={`review-finding-extension-fallback:${review.namespace}`}
+    title={t('approvals.technicalDetails')} lines={lines} />;
 }

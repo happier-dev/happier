@@ -597,7 +597,7 @@ export const bundledContentIt = {
             description: "Revisioni del codice con uno o più revisori sulla macchina selezionata.",
             text: {
                 panel: "Panel",
-                chooseOneRunnerPerReviewRosterEntry: "Scegli un esecutore per ogni voce dell’elenco di revisione per usare gli account selezionati. Un panel definito nel repository condivide un unico ambiente di accesso.",
+                chooseOneRunnerPerReviewRosterEntry: "Il nome di un panel che questo repository definisce per roborev. I suoi revisori condividono un solo accesso. Per scegliere un account per ogni revisore, aggiungi invece membri al panel.",
                 runASingleReviewerOrARepository: "Esegue un singolo revisore o un panel configurato nel repository.",
                 reviewType: "Tipo di revisione",
                 roborevExecutable: "Eseguibile roborev",
