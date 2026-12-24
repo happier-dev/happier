@@ -816,6 +816,7 @@ describe('Social native surfaces', () => {
 
   it('presents the typed Send reply refusal and keeps the Published reply draft editable', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
+    const reported = vi.spyOn(console, 'error');
     const networkPost = { id: 'release-note', url: 'https://x.com/alice/status/release-note' };
     const parentComment = { id: 'launch-comment', author: 'Morgan', text: 'Looking forward to this' };
     const row = { id: 'published-release', account: nativeAccount, scheduledAt: NOW,
@@ -841,6 +842,9 @@ describe('Social native surfaces', () => {
     await page.press(await page.getByRole('tab', { name: 'Published' }));
     await page.press(await buttonNamed(page, 'Published release'));
     await page.press(await page.getByRole('button', { name: 'Reply' }));
+    // Counts and replies of one post stand side by side; React drops one of two that share a key.
+    expect(reported.mock.calls.filter(([text]) => String(text).includes('same key'))).toEqual([]);
+    reported.mockRestore();
     await enterText('Your reply', 'Thanks for trying it');
     await page.press(await page.getByRole('button', { name: 'Send reply' }));
 

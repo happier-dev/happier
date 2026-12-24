@@ -525,7 +525,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       verifyOnProfile: post => post.attention?.kind === 'notConfirmed' && post.attention.profileUrl && hostApi.openExternalLink(post.attention.profileUrl),
       openLink: url => hostApi.openExternalLink(url),
       replyWithAgent: (reply, post) => openAgent(`Draft a reply to ${reply.id} on post ${reply.postId} for my review.`, { id: post.recordId }),
-      renderPublishedMetrics: (post, narrow) => <PublishedMetrics key={`${post.account.network}:${post.account.id}:${post.id}`}
+      renderPublishedMetrics: (post, narrow) => <PublishedMetrics key={`metrics:${post.account.network}:${post.account.id}:${post.id}`}
         host={hostApi} post={post} clock={clock} narrow={narrow}
         {...(analytics === 'available' ? {} : { onAddAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.') })} />,
       addAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.'),
@@ -545,7 +545,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         if (result.status === 'success' || result.status === 'error') reloadHistory();
       },
       rewordEvergreen: post => openAgent('Reword this evergreen post so it reads fresh, then repost it with evergreen-queue and revisedParts.', { id: post.recordId }),
-      renderPublishedReplies: post => <PublishedReplies key={`${post.account.network}:${post.account.id}:${post.id}`} host={hostApi} post={post} />,
+      renderPublishedReplies: post => <PublishedReplies key={`replies:${post.account.network}:${post.account.id}:${post.id}`} host={hostApi} post={post} />,
       openSettings: () => hostApi.openSurface(socialRef(SOCIAL_SETTINGS_PAGE)),
     }}
   />;
