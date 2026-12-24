@@ -8,6 +8,7 @@
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 import {
@@ -75,7 +76,19 @@ export type SessionRunnerRespawnTerminalReason =
   | 'startup_operation_failed'
   | 'startup_instructions_cold_resume_unproven'
   | 'terminal_follow_admission_failed'
-  | 'stop_requested';
+  | 'stop_requested'
+  | 'usage_limit';
+
+/** Node fires a longer timer at once. */
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
+/** When the first account of a used-up pool can be used again. Null for every other refusal, or when no account names a time. */
+function readUsedUpPoolResetAtMs(result: unknown): number | null {
+  const detail = SessionSpawnLaunchErrorV1Schema.safeParse((result as { errorDetail?: unknown } | null | undefined)?.errorDetail).data;
+  if (detail?.code !== 'usage_limit') return null;
+  const times = (detail.connectedAccountPool?.excluded ?? []).flatMap(member => member.retryAtMs ?? []);
+  return times.length > 0 ? Math.min(...times) : null;
+}
 
 function normalizeSessionId(raw: unknown): string {
   return typeof raw === 'string' ? raw.trim() : '';
@@ -232,6 +245,8 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
     reason: SessionRunnerRespawnTerminalReason;
     detail?: string;
   }>) => void | Promise<void>;
+  /** The replacement waits for the pool's reset: whoever awaits this restart must not wait along. */
+  onRespawnWaiting?: (input: Readonly<{ sessionId: string; previousPid: number; reason: 'usage_limit' }>) => void;
   onStopRequested?: (sessionId: string) => void;
   onTerminalSettlementChanged?: () => void;
   random: () => number;
@@ -557,6 +572,15 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
             }
 
             params.logDebug(`[DAEMON RUN] Respawn attempt returned non-success for session ${sessionId}`, result);
+            const usedUpForMs = (readUsedUpPoolResetAtMs(result) ?? 0) - Date.now();
+            if (usedUpForMs > 0) {
+              // Every earlier attempt gets the same answer, so this is no crash to count or to repeat.
+              existing.intended = false;
+              params.onRespawnWaiting?.({ sessionId, previousPid, reason: 'usage_limit' });
+              scheduleSpawn(sessionId, retrySpawnOptions, retrySpawnOptions, vendorResumeId, Math.min(usedUpForMs, LONGEST_TIMER_MS), attempt,
+                { type: 'spawn_error', errorName: 'Error', errorMessage: 'respawn_waits:usage_limit' }, trackedSession);
+              return;
+            }
             const retryEvent: TerminationEvent = {
               type: 'spawn_error',
               errorName: 'Error',

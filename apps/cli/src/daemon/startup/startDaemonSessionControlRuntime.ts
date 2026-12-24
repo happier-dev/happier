@@ -6106,6 +6106,9 @@ export async function startDaemonSessionControlRuntime(
         buildVersionRuntimeRefreshTerminalCompletion(reason, detail),
       );
     },
+    onRespawnWaiting: ({ sessionId, previousPid, reason }) => settleVersionRuntimeRefreshCompletion(
+      sessionId, previousPid, buildVersionRuntimeRefreshTerminalCompletion(reason, reason),
+    ),
     onStopRequested: sessionId => versionRuntimeRefreshAttemptHandoff.settleSession(
       sessionId, buildVersionRuntimeRefreshTerminalCompletion('stop_requested'),
     ),

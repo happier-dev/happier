@@ -109,6 +109,41 @@ describe('createSessionRunnerRespawnManager', () => {
     }
   });
 
+  it('starts a Session on a used-up pool when its first account comes back, and lets a waiting account change go on at once', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    try {
+      const resetsAtMs = 1_000 + 3 * 60 * 60_000;
+      const usedUp = { type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'no_eligible_member',
+        errorDetail: { kind: 'launch_error' as const, code: 'usage_limit', message: 'The selected pool has reached its usage limits.',
+          connectedAccountPool: { serviceId: 'acme.accounts/keys', excluded: [
+            { profileId: 'first', reason: 'quota_exhausted' as const, retryAtMs: resetsAtMs + 60_000 },
+            { profileId: 'second', reason: 'quota_exhausted' as const, retryAtMs: resetsAtMs },
+            { profileId: 'signed-out', reason: 'auth_invalid' as const },
+          ] } } };
+      const spawnSession = vi.fn(async (): Promise<unknown> => Date.now() < resetsAtMs ? usedUp : { type: 'success', sessionId: 'used-up' });
+      const waiting = vi.fn();
+      const terminal = vi.fn();
+      const respawned = vi.fn();
+      const manager = createSessionRunnerRespawnManager({ enabled: true, maxRestarts: 10,
+        baseDelayMs: 1_000, maxDelayMs: 60_000, jitterMs: 0, random: () => 0,
+        isSessionAlreadyRunning: () => false, spawnSession, onRespawnWaiting: waiting, onRespawnTerminal: terminal, onRespawnSuccess: respawned,
+        logDebug: () => {}, logWarn: () => {} });
+      const tracked: TrackedSession = { startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111, happySessionId: 'used-up',
+        vendorResumeId: 'native', spawnOptions: { directory: '/repo' } };
+      expect(manager.handleUnexpectedExit(tracked, { reason: 'process-exit', code: 0, signal: null }, { forceRestart: true })).toBe('scheduled');
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(spawnSession).toHaveBeenCalledTimes(1);
+      expect(waiting).toHaveBeenCalledExactlyOnceWith({ sessionId: 'used-up', previousPid: 111, reason: 'usage_limit' });
+      expect(manager.hasPendingIntendedRestarts()).toBe(false);
+      expect(manager.hasPendingRespawn('used-up')).toBe(true);
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+      expect(spawnSession).toHaveBeenCalledTimes(2);
+      expect(respawned).toHaveBeenCalledTimes(1);
+      expect(terminal).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['held_by_person', 'archived'] as const)('stops automatic respawn after one deterministic resume-admission refusal (%s)', async code => {
     vi.useFakeTimers();
     try {
