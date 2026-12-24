@@ -3809,6 +3809,33 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             ? { ok: true } : { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
     });
 
+    it.each([
+        { who: "a guest who may not approve", method: RPC_METHODS.SESSION_PERMISSION_RESPOND, accessLevel: "edit", reason: "session_approval_not_allowed" },
+        { who: "a guest who may only read", method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, accessLevel: "view", reason: "session_input_not_allowed" },
+        // Nothing may tell a stranger that this Session exists.
+        { who: "a stranger", method: RPC_METHODS.SESSION_PERMISSION_RESPOND, accessLevel: null, reason: null },
+    ] as const)("tells $who why $method was refused", async ({ method, accessLevel, reason }) => {
+        sessionShareFindUniqueMock.mockResolvedValue(accessLevel === null ? null : sessionDirectGrantProjectionFixture({
+            id: "share-1", accountId: "shared-user", accessLevel, canApprovePermissions: false,
+        }));
+        const effect = vi.fn(async () => ({ ok: true }));
+        const target = { id: "session-daemon", data: { clientType: "session-scoped" }, timeout: () => ({ emitWithAck: effect }) };
+        const { io } = createTargetRoutingIo({ [`rpc:session-owner:sess_1:${method}`]: [target], [target.id]: [target] });
+        const socket = createFakeSocket({ data: { clientType: "user-scoped", userId: "shared-user" } });
+        registerSocketRpcHandlers({ userId: "shared-user", socket: socket as unknown as Socket, io });
+        const callback = vi.fn();
+
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+            method: `sess_1:${method}`, params: { id: "request-1", approved: true },
+        }, callback);
+
+        expect(effect).not.toHaveBeenCalled();
+        const refusal = callback.mock.calls[0]![0];
+        expect(refusal).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        expect(refusal.failureCause?.errorCode ?? null).toBe(reason);
+        expect(/owner/i.test(refusal.error)).toBe(reason !== null);
+    });
+
     it.each([RPC_METHODS.SESSION_PERMISSION_RESPOND, RPC_METHODS.SESSION_USER_ACTION_ANSWER,
         SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1, 'approval.request.decide'])("forwards only the server-stamped actor for %s", async (decisionMethod) => {
         sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({

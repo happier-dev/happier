@@ -27,7 +27,7 @@ import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/o
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol';
 import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
 import { isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
-import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, parseSocketRpcAuthorizationContext, isAttachedRunObservationSessionRpc, isSocketRpcSessionAuthorizationNamespace, resolveSocketRpcSessionAuthorization, type SocketRpcAuthorizationContext, type SocketRpcCurrentSessionPresentationOriginAuthorizationContext, type SessionPermissionDecisionAuthenticationV1 } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, parseSocketRpcAuthorizationContext, isAttachedRunObservationSessionRpc, isSocketRpcSessionAuthorizationNamespace, resolveSocketRpcSessionAuthorization, type SocketRpcAuthorizationContext, type SocketRpcSessionWriteClassificationV1, type SocketRpcCurrentSessionPresentationOriginAuthorizationContext, type SessionPermissionDecisionAuthenticationV1 } from '@happier-dev/protocol/socketRpc';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '@happier-dev/protocol/auth/authToken';
 import { AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/automations/event';
 import { CURRENT_SESSION_PRESENTATION_BIND_RPC_METHOD, CURRENT_SESSION_PRESENTATION_UNBIND_RPC_METHOD } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
@@ -788,6 +788,14 @@ function buildMachineReachRpcRefusal(details: MachineReachDenialDetailsV1) {
         errorCode: RPC_ERROR_CODES.MACHINE_REACH_DENIED, details, effectAttempted: false as const };
 }
 
+/** What a guest who can read the Session is told about the right their share leaves out. */
+const MISSING_SESSION_RIGHTS: Partial<Record<SocketRpcSessionWriteClassificationV1["authority"], Readonly<{ code: string; error: string }>>> = {
+    approveRuntimePermissions: { code: "session_approval_not_allowed",
+        error: "Your access to this Session doesn't let you answer its permission requests or change its permission mode. The Session's owner can allow it in the Session's sharing settings." },
+    submitAgentInput: { code: "session_input_not_allowed",
+        error: "Your access to this Session lets you read it, not write to its Agent. The Session's owner can allow it in the Session's sharing settings." },
+};
+
 /**
  * The one RPC refusal envelope for a Session access decision.
  *
@@ -801,6 +809,7 @@ function buildMachineReachRpcRefusal(details: MachineReachDenialDetailsV1) {
 function buildSessionAccessRpcRefusal(
     status: Exclude<SessionAccessOperationDecision["status"], "allowed">,
     forbiddenPhase?: string,
+    right?: SocketRpcSessionWriteClassificationV1["authority"],
 ): Readonly<{ ok: false; error: string; errorCode: string; failureCause?: ActionFailureCauseV1; effectAttempted?: false }> {
     if (status === "authentication_required") {
         return {
@@ -819,7 +828,10 @@ function buildSessionAccessRpcRefusal(
     if (status === "team_seat_required") {
         return { ...buildForbiddenRpcResponse(status, forbiddenPhase), errorCode: status };
     }
-    return buildForbiddenRpcResponse(undefined, forbiddenPhase);
+    const missing = status === "forbidden" && right ? MISSING_SESSION_RIGHTS[right] : undefined;
+    return missing
+        ? { ...buildForbiddenRpcResponse(missing.code, forbiddenPhase ?? "rpc.admission.session_access"), error: missing.error }
+        : buildForbiddenRpcResponse(undefined, forbiddenPhase);
 }
 
 async function isMachineScopedRpcMethodAvailable(params: Readonly<{
@@ -2086,7 +2098,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         : 'refusal' in decision
                         ? buildForbiddenRpcResponse(decision.refusal, "rpc.admission.session_credential")
                         : buildSessionAccessRpcRefusal(decision.status, sessionAuthorization.method === RPC_METHODS.STOP_SESSION
-                            ? "rpc.admission.session_access" : undefined));
+                            ? "rpc.admission.session_access" : undefined, sessionAuthorization.authority));
                     return;
                 }
                 if (decision.homeCloudRefreshPlacement) {

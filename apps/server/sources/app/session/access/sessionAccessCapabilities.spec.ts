@@ -42,7 +42,7 @@ describe('Session capability bundle admission', () => {
         facts.grants.find(grant => grant.principalKind === 'group')!.teamGroup!.memberships[0]!.sessionAccessStartsAt = new Date(2);
         const results = await resolveSessionAccessCapabilityDecisions({} as Tx, { ...actor, row: facts }, requests,
             new Map([['team', { status: 'authentication_required' as const, accepted: [] }]]));
-        expect(results.map(result => result.status)).toEqual(['allowed', 'allowed', 'unavailable', 'unavailable', 'unavailable', 'unavailable']);
+        expect(results.map(result => result.status)).toEqual(['allowed', 'allowed', 'unavailable', 'forbidden', 'unavailable', 'unavailable']);
     });
     it('matches Team and explicit Group guests through the shared principal policy', async () => {
         const facts = row();

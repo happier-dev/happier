@@ -955,12 +955,12 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
     const cappedCollective = access ? cap(access) : null;
     let seatRestrictedCapabilities: EffectiveSessionAccess['capabilities'] | undefined;
     const destinationSessionId = actor.authentication.contentDisclosureSessionId;
-    // A Send refusal can disclose only the read access already established by this pass.
+    // A refusal to send or approve can disclose only the read access already established by this pass.
     const missingCapability = (request: SessionAccessCapabilityRequest, resolved: EffectiveSessionAccess | null,
         projected: EffectiveSessionAccess | null): SessionAccessOperationDecision => ({
-        status: request.capability === 'submitAgentInput'
+        status: (request.capability === 'submitAgentInput' || request.capability === 'approveRuntimePermissions')
             && projected?.capabilities.readTranscript === true
-            && resolved?.capabilities.submitAgentInput === false
+            && resolved?.capabilities[request.capability] === false
             && (!destinationSessionId || destinationSessionId === actor.sessionId)
             ? 'forbidden' : 'unavailable',
     });
