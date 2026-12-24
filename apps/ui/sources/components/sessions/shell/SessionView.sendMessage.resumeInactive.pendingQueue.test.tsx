@@ -274,6 +274,7 @@ let heldResetQuotaRead: Readonly<{ entered(): void; release: Promise<void> }> | 
 let managedInspectAskFirst = false;
 let managedWakeMachine: ManagedMachineV1 | null = null;
 let managedRecoveryCreatesAsk = false;
+let homeKeepsMessageQueued = false;
 let pendingReadOverride: (() => Response | Promise<Response>) | null = null;
 let inventoryReadOverride: (() => Promise<Response>) | null = null;
 let managedReadGate: Promise<void> | null = null;
@@ -470,7 +471,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
                     await createManagedStartAsk('fresh-wake-request');
                 }
                 // The route acknowledges the stored action it accepted, as the canonical result schema requires.
-                return Response.json({ ok: true, didUpdate: true, requestedAction: write.body.requestedAction });
+                return Response.json({ ok: true, didUpdate: !homeKeepsMessageQueued, requestedAction: write.body.requestedAction });
             }
         }
         return null;
@@ -683,6 +684,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         managedInspectAskFirst = false;
         managedWakeMachine = null;
         managedRecoveryCreatesAsk = false;
+        homeKeepsMessageQueued = false;
         pendingReadOverride = null;
         inventoryReadOverride = null;
         managedReadGate = null;
@@ -2150,6 +2152,24 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         expect(actionWrites()[0]?.body).toMatchObject({ requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true });
         expect(resumeCalls()).toHaveLength(0);
         await screen.unmount();
+    });
+
+    it('says that the message stays queued when the Home cannot start the Session for it', async () => {
+        homeKeepsMessageQueued = true;
+        setMachineOnline(false);
+        const row = durablePendingRow('queued-row', 'enqueue');
+        pendingReadOverride = () => Response.json({ pending: [{ localId: row.localId, messageRole: 'user',
+            requestedAction: row.pendingRequestedAction, content: { t: 'plain', v: row.rawRecord },
+            status: 'queued', deliveryStatus: { status: 'queued' }, position: 0, createdAt: row.createdAt, updatedAt: row.updatedAt }] });
+        const screen = await renderSessionView();
+        try {
+            await publishDurablePendingState(row);
+            await pressQueueLineAction(screen, 'session.pendingActivation.actions.process_when_online');
+            await vi.waitFor(() => expect(actionWrites()).toHaveLength(1));
+            await vi.waitFor(() => expect(modalMockState.current?.spies.alert)
+                .toHaveBeenCalledWith('session.pendingActivation.queued.title', 'session.pendingActivation.queued.body'));
+            await vi.waitFor(() => expect(queueLine(screen)?.text).toBe('session.pendingActivation.queued_offline.title'));
+        } finally { await screen.unmount(); }
     });
 
     it.each(['resume', 'process_when_online', 'refused', 'stale-start'] as const)(

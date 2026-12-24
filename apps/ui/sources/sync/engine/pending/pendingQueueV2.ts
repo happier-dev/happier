@@ -3592,7 +3592,8 @@ export async function updatePendingRequestedActionV2(params: {
         storage.getState().upsertPendingMessage(params.sessionId, {
             ...projection,
             updatedAt: nowServerMs(),
-            deliveryStatus: 'accepted',
+            // A row the Home left as it was keeps its state, and with it the actions it offers.
+            ...(receipt.data.didUpdate || projection.source !== 'server_pending' ? { deliveryStatus: 'accepted' as const } : {}),
             sendState: undefined,
             pendingOutboxOperation: undefined,
             pendingRequestedAction: receipt.data.requestedAction,

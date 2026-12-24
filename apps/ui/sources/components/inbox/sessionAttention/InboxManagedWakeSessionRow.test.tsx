@@ -189,6 +189,19 @@ describe('Inbox row for a failed managed wake', () => {
             ? 'errors.permissionDenied' : 'session.pendingMessages.errors.sendFailed'));
     });
 
+    it('says that the message stays queued when the Home cannot start the Session for it', async () => {
+        reachability.reachable = false;
+        const screen = await renderRow(null, false, false, { ...runningGuest, desired: 'stop', wakeOnAcceptedMessage: true,
+            observation: { ...runningGuest.observation, power: 'stopped' } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('inbox.session.s1.wake_retry')).toBeTruthy());
+        execute.mockResolvedValueOnce({ ok: true, result: { didUpdate: false, requestedAction: { v: 1, kind: 'enqueue' } } });
+        const button = screen.tree.root.findAll(node => node.props.testID === 'inbox.session.s1.wake_retry'
+            && typeof node.props.action === 'function')[0]!;
+        await act(async () => { await button.props.action(); });
+        const { Modal } = await import('@/modal');
+        expect(Modal.alert).toHaveBeenLastCalledWith(t('session.pendingActivation.queued.title'), t('session.pendingActivation.queued.body'));
+    });
+
     it('keeps the generic Resume message for an unclassified Action failure', async () => {
         const screen = await renderRow(null);
         await vi.waitFor(() => expect(screen.findHostByTestId('inbox.session.s1.wake_retry')).toBeTruthy());

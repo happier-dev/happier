@@ -1975,6 +1975,9 @@ describe("pendingMessageService (shared sessions)", () => {
                 const rearmed = await setResume(true);
                 expect(rearmed.statusCode, rearmed.body).toBe(200);
                 expect(rearmed.json()).toMatchObject({ didUpdate: true, requestedAction });
+                // The App says "stays queued until you resume" on `didUpdate: false`; a repeated press is still armed.
+                const pressedAgain = await setResume(true);
+                expect(pressedAgain.json(), pressedAgain.body).toMatchObject({ didUpdate: true, requestedAction });
                 expect(await readState()).toMatchObject({ pendingActivationRequestId: localId, pendingActivationStatus: "waiting" });
                 const other = await send(otherLocalId);
                 expect(other.statusCode, other.body).toBe(200);

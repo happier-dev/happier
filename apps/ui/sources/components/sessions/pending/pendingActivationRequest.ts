@@ -3,11 +3,15 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
+import { SessionPendingActionSetResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { Modal } from '@/modal';
+import { t } from '@/text';
 
 /**
  * Re-arms (Process when online) or keeps queued the exact held input through the existing
  * `session.pending.action.set`. The composer's banner and the Inbox's wake Retry both call it.
- * Returns false when the Account changed before the answer; failures throw for the caller to present.
+ * Returns false when the Account changed before the answer, or when the Home could not promise a start for this message
+ * (one stored by 0.2, for example) and the person is told so. Failures throw for the caller to present.
  */
 export async function submitPendingActivationRequest(input: Readonly<{
     actionExecutor: Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
@@ -29,7 +33,13 @@ export async function submitPendingActivationRequest(input: Readonly<{
         serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId, signal: input.signal,
     });
     if (!lifetime.isCurrent()) return false;
-    requireActionSuccess(await resumeActionExecutionResult({ result: initial, actionId: 'session.pending.action.set',
-        actionInput, scope: lifetime.scope, signal: input.signal, onApprovalPending: input.onApprovalPending }));
-    return lifetime.isCurrent();
+    const result = await resumeActionExecutionResult({ result: initial, actionId: 'session.pending.action.set',
+        actionInput, scope: lifetime.scope, signal: input.signal, onApprovalPending: input.onApprovalPending });
+    requireActionSuccess(result);
+    if (!lifetime.isCurrent()) return false;
+    if (action === 'process_when_online' && SessionPendingActionSetResultV1Schema.safeParse(result.result).data?.didUpdate === false) {
+        Modal.alert(t('session.pendingActivation.queued.title'), t('session.pendingActivation.queued.body'));
+        return false;
+    }
+    return true;
 }
