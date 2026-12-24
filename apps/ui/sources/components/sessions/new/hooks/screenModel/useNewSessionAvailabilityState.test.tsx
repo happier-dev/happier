@@ -175,8 +175,8 @@ describe('machine launch readiness', () => {
             const { buildNewSessionAgentPickerOptions } = await import('./buildNewSessionAgentPickerOptions');
             const { applyNewSessionDraftAgentIntent } = await import('./useNewSessionAgentPickerEngineSelectionState');
             const draftPlacements = new Map<string, 'machine' | 'cloud'>();
-            const picker = buildNewSessionAgentPickerOptions({
-                projectionCurrent: true, resolvedBackendEntries: entries,
+            const buildPicker = (availability: ReturnType<typeof useNewSessionAvailabilityState>) => buildNewSessionAgentPickerOptions({
+                projectionCurrent: true, resolvedBackendEntries: entries, machineAgentsStatus: machineAgents.status,
                 selectedProfileId: null, profileMap: new Map(), selectedMachineId: machine.id, capabilityServerId: home.id,
                 selectedPath: null, selectedBackendTargetKey: 'none', selectedModelId: 'default',
                 getCompatibleProfileBackendEntries: availability.getCompatibleProfileBackendEntries,
@@ -195,6 +195,7 @@ describe('machine launch readiness', () => {
                 }),
                 selectEngineSelection: () => {},
             });
+            const picker = buildPicker(availability);
             for (const entry of entries) {
                 const option = picker.agentPickerOptions?.find(candidate => candidate.id === entry.backendTargetKey);
                 option?.onSelectImmediate?.();
@@ -209,6 +210,21 @@ describe('machine launch readiness', () => {
             for (const entry of entries.filter(candidate => !selectable.includes(candidate.agentId))) {
                 expect(picker.agentPickerOptions?.find(option => option.id === entry.backendTargetKey)?.sectionId).toBe('notOnMachine');
             }
+
+            const namedInPlace = () => buildPicker(hook.getCurrent()).agentPickerOptions
+                ?.filter(option => option.placementPending !== true)
+                .map(option => [option.id, option.sectionId]) ?? [];
+            // Reopened, the picker first shows what this device last knew, while the machine is asked again.
+            const settledMachineAgents = machineAgents;
+            machineAgents = { ...machineAgents, status: 'loading',
+                agents: machineAgents.agents.map(agent => ({ ...agent, stale: true })) };
+            await hook.rerender();
+            expect(namedInPlace()).toEqual(picker.agentPickerOptions?.map(option => [option.id, option.sectionId]));
+
+            // The first time, an Agent whose place depends on the answer waits instead of leading the list.
+            machineAgents = { ...settledMachineAgents, status: 'loading', agents: [] };
+            await hook.rerender();
+            expect(namedInPlace()).toEqual([]);
 
             machineAgents = { agents: [], status: 'loading', lastCheckedAt: null };
             await hook.rerender();

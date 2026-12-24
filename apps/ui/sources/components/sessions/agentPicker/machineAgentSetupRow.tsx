@@ -64,9 +64,9 @@ export function presentMachineAgentPlacementGroup(placement: MachineAgentPickerP
 
 /**
  * The rail group of an Agent on the picker's Machine, from the one placement owner, for every picker that groups by
- * Machine. An Agent that can run in Cloud is pickable whatever the Machine says, so it is never held or grouped as not
- * here. The chosen Agent is always placed (it shows by name while the others wait), and a picker that has started no
- * read of the Machine (no status) has nothing to wait on.
+ * Machine. An Agent that runs in Cloud whatever the Machine says is never held or grouped as not here; one that only
+ * falls back to Cloud until the Machine answers waits like the others. The chosen Agent is always placed (it shows by
+ * name while the others wait), and a picker that has started no read of the Machine (no status) has nothing to wait on.
  */
 export function resolveMachineAgentRailGroup(params: Readonly<{
     agent: MachineAgent | null | undefined;

@@ -218,15 +218,19 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         // Cloud stands in for a missing Agent only when it could start with what the person already connected.
         // Otherwise picking the Agent offers its setup here; Cloud stays a choice under Where.
         const knownMissing = machineAgent && !machineAgent.installed && !machineAgent.stale && !machineAgent.unavailableReason;
-        const startsInCloud = !knownMissing || (machineAgent.signIn.connectedServices.some(service => service.connected)
-            && resolveAgentUiBehavior(entry.agentId, params.selectedMachineId).cloud?.readiness.kind !== 'native');
+        const connectedForCloud = machineAgent?.signIn.connectedServices.some(service => service.connected) === true
+            && resolveAgentUiBehavior(entry.agentId, params.selectedMachineId).cloud?.readiness.kind !== 'native';
+        const startsInCloud = !knownMissing || connectedForCloud;
         const cloudPlacementAllowed = startsInCloud && params.offersCloudPlacement?.(entry)
             && resolvePluginProjectScopeRefusalV1(projectScope, null) === null;
         if (cloudPlacementAllowed) {
             // An unanswered native probe should not send a Cloud-capable Agent into local setup.
             // An Agent last seen installed stays here when one later answer is missed.
             const knownLocal = entry.kind === 'configuredBackend' || machineAgent?.installed;
-            if (machineRefusal !== null || !knownLocal) return { preferred: 'cloud', reason: null } as const;
+            // Without a connected account, the Machine's answer can still turn this into setup here.
+            if (machineRefusal !== null || !knownLocal) {
+                return { preferred: 'cloud', reason: null, ...(connectedForCloud ? {} : { provisional: true as const }) } as const;
+            }
         }
         if (machineRefusal === null) return { preferred: 'machine', reason: null } as const;
         return { preferred: null, reason: machineRefusal } as const;

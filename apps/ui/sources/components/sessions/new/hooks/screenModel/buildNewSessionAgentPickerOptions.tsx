@@ -223,11 +223,12 @@ export function buildNewSessionAgentPickerOptions(
             favoriteBackendTargetKeys: params.favoriteBackendTargetKeys ?? [],
             leadingOptions: favoriteOption ? [favoriteOption] : [],
             resolvePresentation: (entry) => {
+                const placement = params.getBackendEntryPlacementAvailability?.(entry);
                 const group = params.getBackendEntryMachineAgent ? resolveMachineAgentRailGroup({
                     agent: params.getBackendEntryMachineAgent(entry),
                     inventoryStatus: params.machineAgentsStatus,
                     selected: entry.backendTargetKey === params.selectedBackendTargetKey,
-                    cloudPreferred: params.getBackendEntryPlacementAvailability?.(entry).preferred === 'cloud',
+                    cloudPreferred: placement?.preferred === 'cloud' && placement.provisional !== true,
                 }) : null;
                 if (group?.placementPending) return { disabled: true, ...group };
                 const setup = resolveMachineAgentSetupOption(params, entry);
