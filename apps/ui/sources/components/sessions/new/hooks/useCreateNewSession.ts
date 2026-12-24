@@ -158,7 +158,8 @@ import {
     selectsHomeCloudSession,
 } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { buildNewSessionConfigurationDraft } from '@/components/sessions/authoring/draft/sessionConfigurationSeed';
-import type { ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
+import { bindManagedAgentStartV1, type ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { seedAndOpenNewSession } from '@/components/sessions/new/newSessionSeedComposer';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import type { NewSessionConnectedServicesResult } from '../modules/useNewSessionConnectedServices';
@@ -892,6 +893,7 @@ export function useCreateNewSession(params: Readonly<{
         const poolSuppliesLaunchRoute = current.poolLaunchSelection?.suppliesLaunchRoute === true;
         const poolSuppliesAgent = poolSuppliesLaunchRoute && !current.authoringDraft?.agentTarget;
         let managedCreation: SessionManagedCreationV1 | undefined;
+        let managedProjectFiles: SessionProjectFilesV1 | undefined;
         let managedChildSessionId: string | undefined;
         /** The Start asked for again is older than the draft: the edits since stay with the person. */
         let keepsEditedDraft = false;
@@ -1174,7 +1176,9 @@ export function useCreateNewSession(params: Readonly<{
                     agentInstallConsent = lastSent.agentStart.agentInstallConsent;
                 }
                 const preparesStart = !cancels && !createsMachineOnly && !acquisition.managedId && !asksAgain;
-                if (preparesStart && (!await collectAgentInstallConsent({ kind: 'newMachine', name: readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine') }) || !isCurrent())) {
+                // Installed again without the first request, the computer still has no Agent, so this press asks for it.
+                const asksInstallConsent = preparesStart || installsAgain && !createsMachineOnly;
+                if (asksInstallConsent && (!await collectAgentInstallConsent({ kind: 'newMachine', name: readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine') }) || !isCurrent())) {
                     progress({ kind: 'idle' });
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
@@ -1274,6 +1278,7 @@ export function useCreateNewSession(params: Readonly<{
                 }
                 managedCreation = { homeId: result.machine.homeId, managedId: result.machine.id,
                     controller: result.machine.controller };
+                managedProjectFiles = result.projectFiles;
                 managedAgentUpdate = result.agentUpdate;
                 managedChildSessionId = result.childSessionId;
                 if (createsMachineOnly) {
@@ -2428,7 +2433,11 @@ export function useCreateNewSession(params: Readonly<{
                 const birthOrigin = current.authoringOrigin && supportsMachineOperationProtocolCapabilityV1(
                     current.selectedMachine?.operationProtocolCapabilities, 'sessionSpawnAuthoringOrigin',
                 ) ? current.authoringOrigin : undefined;
-                const spawnInput = { ...authoredSpawnInput, ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}),
+                // The same Start the controller sends to a computer it has just made.
+                const boundSpawnInput = managedCreation ? { ...authoredSpawnInput, ...bindManagedAgentStartV1(authoredSpawnInput, {
+                    executionTarget: authoredSpawnInput.executionTarget, managedCreation, projectFiles: managedProjectFiles,
+                }) } : authoredSpawnInput;
+                const spawnInput = { ...boundSpawnInput, ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}),
                     ...(opts?.useOwnAccountForPurpose ? { useOwnAccountForPurpose: opts.useOwnAccountForPurpose } : {}) };
                 authoredFirstInput = spawnInput.initialInput;
                 // Readiness and strict input construction may refuse before dispatch.

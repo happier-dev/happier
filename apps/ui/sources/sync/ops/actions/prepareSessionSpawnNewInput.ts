@@ -67,37 +67,38 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             });
         // A submitted Agent is the one its model and connected services were chosen for, so every
         // later defaults decision (here and on the receiving Machine) keys by it.
+        // A computer already made for this Session is its placement: the choice that made it is used up.
+        const acquiredTarget = input.managedCreation && (input.executionTarget ?? unavailable('machine_target_unavailable'));
         const authoredChoices = {
-            ...(captured?.authoredChoices ?? {
+            ...(acquiredTarget ? { executionTarget: acquiredTarget } : captured?.authoredChoices ?? {
                 ...(input.executionTarget ? { executionTarget: input.executionTarget } : {}),
                 ...(input.sessionPlacement ? { sessionPlacement: input.sessionPlacement } : {}),
             }),
             ...(input.agentTarget ? { agentTarget: input.agentTarget } : {}),
         };
-        const authoredPlacement = authoredChoices.sessionPlacement;
-        const acquiredCreation = input.managedCreation !== undefined;
-        const acquiredPlacement = acquiredCreation && input.sessionPlacement?.kind === 'managed' ? input.sessionPlacement : null;
-        if (acquiredCreation && !input.executionTarget) return unavailable('machine_target_unavailable');
+        const authoredPlacement = 'sessionPlacement' in authoredChoices ? authoredChoices.sessionPlacement : undefined;
         const selected = prepareSessionSpawnStartV1({
             ...input,
+            ...(acquiredTarget ? { sessionPlacement: undefined } : {}),
             ...(authoredPlacement ? { sessionPlacement: authoredPlacement } : {}),
             ...(authoredChoices.executionTarget ? { executionTarget: authoredChoices.executionTarget } : {}),
         }, { documents, managed: defaultsContext, routingFor: () => undefined, deferredRouting: true });
         if (!selected.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selected.refusal.code,
             error: selected.refusal.code, details: selected.refusal, effectAttempted: false });
+        const placement = acquiredTarget ? { kind: 'machine' as const, target: acquiredTarget } : selected.placement.value;
         let executionTarget = input.executionTarget;
-        let managedPresetAcquisition = captured?.managedPresetAcquisition;
-        let managedPresetControllerAccess = captured?.managedPresetControllerAccess;
-        if (selected.placement.value?.kind === 'machine') executionTarget = selected.placement.value.target;
-        else if (selected.placement.value?.kind === 'preset') {
+        let managedPresetAcquisition = acquiredTarget ? undefined : captured?.managedPresetAcquisition;
+        let managedPresetControllerAccess = acquiredTarget ? undefined : captured?.managedPresetControllerAccess;
+        if (placement?.kind === 'machine') executionTarget = placement.target;
+        else if (placement?.kind === 'preset') {
             if (!managedPresetAcquisition) {
-                const bound = ports.bindPreset ? await ports.bindPreset(selected.placement.value, context)
+                const bound = ports.bindPreset ? await ports.bindPreset(placement, context)
                     : unavailable('controller_unavailable');
                 managedPresetAcquisition = bound.input;
                 managedPresetControllerAccess = bound.controllerAccess;
             }
             if (!isManagedPresetAcquireInputV1(managedPresetAcquisition) || !managedPresetAcquisition.controller) return unavailable('controller_unavailable');
-            executionTarget = { serverId: selected.placement.value.homeId, machineId: managedPresetAcquisition.controller.machineId };
+            executionTarget = { serverId: placement.homeId, machineId: managedPresetAcquisition.controller.machineId };
         }
         if (!executionTarget) return unavailable('machine_target_unavailable');
         if (settings) defaultsContext = buildManagedSessionDefaultsContext({ context: defaultsContext,
@@ -111,10 +112,9 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             ...(managedPresetControllerAccess ? { managedPresetControllerAccess } : {}) };
         const prepared = { ...input, executionTarget,
             ...(input.primaryTeamId == null && defaultsContext.primaryTeamId ? { primaryTeamId: defaultsContext.primaryTeamId } : {}),
-            ...(acquiredPlacement ? { sessionPlacement: acquiredPlacement }
-                : acquiredCreation && selected.placement.source === 'explicit' && selected.placement.value ? { sessionPlacement: selected.placement.value }
-                    : selected.placement.source === 'explicit' && authoredPlacement ? { sessionPlacement: authoredPlacement }
-                    : selected.placement.value ? { sessionPlacement: selected.placement.value } : {}),
+            ...(acquiredTarget && input.sessionPlacement?.kind === 'managed' ? { sessionPlacement: input.sessionPlacement }
+                : !acquiredTarget && selected.placement.source === 'explicit' && authoredPlacement ? { sessionPlacement: authoredPlacement }
+                    : placement ? { sessionPlacement: placement } : {}),
         };
         // The receiving Machine admits the actual Agent, model and account from this definition.
         if (multiProviderPool) {
@@ -127,7 +127,7 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         }
 
         const agentTarget = selected.agentTarget
-            ?? await ports.resolveDefaultAgentTarget?.(selected.placement.value?.kind === 'preset' ? null : executionTarget, context);
+            ?? await ports.resolveDefaultAgentTarget?.(placement?.kind === 'preset' ? null : executionTarget, context);
         if (!agentTarget) return unavailable('agent_contribution_unavailable');
         const target = { target: agentTarget, key: buildBackendTargetKeyV2(agentTarget) };
         const choices = readSessionStartSetupConnectedAccountsV1(input, documents);

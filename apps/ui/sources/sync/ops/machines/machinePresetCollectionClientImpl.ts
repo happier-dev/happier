@@ -98,6 +98,7 @@ type ManagedMachinePresetReadSnapshotBasisV1 = Readonly<{
     originalRead: ManagedOpaquePresetReadV1;
     resizeBasis?: ManagedMachinePresetResizeProjectionBasisV1;
     imageRevision?: number;
+    projectFiles?: ManagedMachinePresetContentV1['projectFiles'];
     includedHours?: true;
 }>;
 const managedMachinePresetReadSnapshotBasisV1: unique symbol = Symbol('managedMachinePresetReadSnapshotBasisV1');
@@ -297,6 +298,11 @@ export function readManagedMachinePresetImageRevision(machine: ManagedMachineRea
     return readManagedMachineReadSnapshotBasis(machine)?.imageRevision;
 }
 
+/** The Project files its Preset brings to a Session that names none itself. */
+export function readManagedMachinePresetProjectFiles(machine: ManagedMachineReadSnapshotV1): ManagedMachinePresetContentV1['projectFiles'] {
+    return readManagedMachineReadSnapshotBasis(machine)?.projectFiles;
+}
+
 /** Whether the plan's included hours pay for this Machine, instead of an account at its provider. */
 export function readsManagedMachineIncludedHours(machine: ManagedMachineReadSnapshotV1): boolean {
     return readManagedMachineReadSnapshotBasis(machine)?.includedHours === true;
@@ -334,6 +340,7 @@ async function openManagedMachineReadSnapshot(read: ManagedMachineReadV1,
         ...(hydrated && content ? { resizeBasis: { presetId: machine.preset.id, contentEncryptionMode: mode,
             recipientProjection: presetContent, resize: content.resize } } : {}),
         ...(imageRevision === undefined ? {} : { imageRevision }),
+        ...(content?.projectFiles ? { projectFiles: content.projectFiles } : {}),
         // The Home runs only included-hours Machines itself; for any other, the sealed funding says who pays.
         ...(machine.homeStop === true || content?.funding?.kind === 'happierCredits' ? { includedHours: true } : {}),
     });

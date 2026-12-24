@@ -13,6 +13,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { SessionAgentUpdateNoticeV1, SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { approveManagedMachineEnrollment } from '@happier-dev/protocol/machines/managed/installationResponse';
@@ -26,7 +27,7 @@ import {
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { openManagedMachineReadSnapshots } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { openManagedMachineReadSnapshots, readManagedMachinePresetProjectFiles } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -92,7 +93,9 @@ export function managedCreationThrownFailure(error: unknown): Extract<ManagedMac
 }
 
 export type ManagedMachineCreationResult =
-    | Readonly<{ kind: 'enrolled'; machine: ManagedMachineReadSnapshotV1 & { enrolledMachineId: string }; childSessionId?: string; agentUpdate?: SessionAgentUpdateNoticeV1 }>
+    | Readonly<{ kind: 'enrolled'; machine: ManagedMachineReadSnapshotV1 & { enrolledMachineId: string }; childSessionId?: string; agentUpdate?: SessionAgentUpdateNoticeV1;
+        /** Files the Preset supplies when the Start names none itself. */
+        projectFiles?: SessionProjectFilesV1 }>
     | Readonly<{ kind: 'pending'; managedId: string }>
     /** Without an id, Home holds no computer for the request. */
     | Readonly<{ kind: 'delete_requested'; managedId?: string }>
@@ -713,6 +716,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         if (source?.kind === 'session') childSessionId = source.sessionId;
     }
     input.onProgress({ kind: 'ready', managedId: machine.id, machineId: enrolledMachineId });
-    return { kind: 'enrolled', machine: { ...machine, enrolledMachineId },
+    const projectFiles = readManagedMachinePresetProjectFiles(machine);
+    return { kind: 'enrolled', machine: { ...machine, enrolledMachineId }, ...(projectFiles ? { projectFiles } : {}),
         ...(childSessionId ? { childSessionId } : {}), ...(agentUpdate ? { agentUpdate } : {}) };
 }

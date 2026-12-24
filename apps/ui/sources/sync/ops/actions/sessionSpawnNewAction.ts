@@ -246,7 +246,8 @@ export async function executeSessionSpawnNewAction(
     const onCommitted = observation?.onCommitted;
     const observeCommit = onCommitted !== undefined
         && supportsMachineSessionSpawnProtocolVersionV1(observation?.operationProtocolCapabilities, 3);
-    const dispatch = input.isolationOverride === 'directly' ? execute.confirmed : execute;
+    // On a computer made for this Session, the Send or Retry already confirmed the whole creation, its Start included.
+    const dispatch = input.isolationOverride === 'directly' || input.managedCreation ? execute.confirmed : execute;
     const result = await dispatch('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2({
         ...terminalInput, ...(observeCommit ? { observeSessionCommit: true } : {}),
     }), context);

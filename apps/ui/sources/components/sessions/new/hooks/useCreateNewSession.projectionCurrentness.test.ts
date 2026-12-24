@@ -77,6 +77,10 @@ let instructionsCreateGate: ReturnType<typeof createDeferred<void>> | null = nul
 let instructionsCreateReached: ReturnType<typeof createDeferred<void>> | null = null;
 let restoreActionExecutorModuleLoader: (() => void) | undefined;
 let managedMachine: ManagedMachineV1 | null = null;
+/** The sealed Preset content Home returns beside an opaque row. */
+let managedPresetContent: unknown = null;
+/** What each Session request says the person already confirmed. */
+const spawnConfirmations: unknown[] = [];
 let managedOperationSettled = false;
 let managedOperationWait: Promise<void> | null = null;
 /** The controller's operation runs until it is asked to stop; `settled` is when it has. */
@@ -110,6 +114,8 @@ beforeEach(async () => {
     purposeRowForbidden = false;
     sharedGuestMachine = false;
     managedMachine = null;
+    managedPresetContent = null;
+    spawnConfirmations.length = 0;
     managedOperationSettled = false;
     managedOperationWait = null;
     managedStop = null;
@@ -218,7 +224,8 @@ const runtime = installSessionPaneRuntimeTestHarness({
             return Response.json({ machine: managedMachine });
         }
         if (new URL(String(url)).pathname === managedMachineActionEndpointPathV1('machines.managed.get')) {
-            return managedMachine ? Response.json(managedMachine) : Response.json({ code: 'managed_not_found' }, { status: 404 });
+            if (!managedMachine) return Response.json({ code: 'managed_not_found' }, { status: 404 });
+            return Response.json(managedPresetContent ? { machine: managedMachine, presetContent: managedPresetContent } : managedMachine);
         }
         if (new URL(String(url)).pathname === '/v2/account/settings') {
             if (managedDeleteSettings) return Response.json({ content: { t: 'plain', v: { actionsSettingsV1: managedDeleteSettings } }, version: 1 });
@@ -388,8 +395,9 @@ async function serveOwnMachineSpawnAdmission() {
     managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
         serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'm1',
         actionId: 'session.spawn_new', tokenEpoch: 0, requesterInvocation: 'required',
-        execute: async input => {
+        execute: async (input, { invocation }) => {
             spawnRequests.push(admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse(input)));
+            spawnConfirmations.push(invocation.presentUserConfirmation);
             // The Action wire carries the public sectionId projection; the UI owner reads it back to folderId.
             return projectSessionSpawnNewActionResultV1(await spawnResult.promise);
         },
@@ -2122,6 +2130,75 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(managedAcquireRequests).toEqual([]);
             expect(acquisition).toMatchObject({ requestId: 'failed-send', managedId: failed.id, operation: { operationId: 'install-again' } });
             expect(spawnRequests[0]).toMatchObject({ executionTarget: { machineId: 'm1' }, initialInput: { text: 'Edited after the failure' } });
+        } finally {
+            spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
+            await act(async () => { await started; });
+            await hook.unmount();
+        }
+    });
+
+    it('starts the Session on the computer it installed again from a Preset after a reload, as the first Send would have', async () => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockResolvedValue(true);
+        const { projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetLaunchNameV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+        const { createManagedMachineSelectionDraft } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+        const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const { buildManagedSessionDefaultsContext } = await import('@happier-dev/protocol/teams/managedDefaults');
+        const { receipt } = await createManagedDraft();
+        const homeId = runtime.serverIdentityId;
+        const selection = createManagedMachineSelectionDraft({ selection: { kind: 'preset', homeId, id: 'preset', revision: 1 }, receipt });
+        // The row Home keeps for a Preset says nothing of the computer until this App opens its content.
+        const content = replaceManagedMachinePresetLaunchNameV1({ presetId: 'preset', mode: 'plain', launchName: 'Guest',
+            content: { t: 'plain', v: { v: 1, name: 'Work computer', launch: receipt.launch, projectFiles: { kind: 'copy_once' } } },
+            nativeResult: { kind: 'bound', resource: { contributionRef: receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'retained-native' } } } });
+        managedPresetContent = projectManagedMachinePresetForRecipientV1({ content, recipients: [], recipientAccountId: 'account-a' });
+        managedMachine = { id: 'half-installed', homeId, custodianAccountId: 'account-a', controller: receipt.controller,
+            preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, allocation: 'bound', creationState: 'active',
+            desired: 'start', desiredWhen: 'now', intentRevision: 3, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        managedFailedOperationId = 'bot-install';
+        const retries: unknown[] = [];
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: homeId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.bootstrap.retry', tokenEpoch: 0,
+            execute: input => {
+                retries.push(input);
+                managedOperationSettled = true;
+                return { managedId: 'half-installed', operation: { operationId: 'install-again' } };
+            },
+        });
+        const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+        const placement = { kind: 'preset', homeId, presetId: 'preset' } as const;
+        const authoringDraft = buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Written after the reload',
+            agentTarget: claude, sessionPlacement: placement, executionTarget: { kind: 'machine', target: { serverId: runtime.serverId, machineId: 'm1' } },
+            permissionMode: 'default', connectedServices: null });
+        // Mounting it with the stored creation only is the reopened App: nothing of the first request is in memory.
+        const hook = await mount(await readCurrentProjection(), false, {
+            managedMachineSelection: selection, authoringDraft,
+            managedMachineAcquisition: { requestId: 'failed-send', selection: selection.selection, managedId: 'half-installed', operation: { operationId: 'bot-install' } },
+            agentType: 'claude', staticAgentId: 'claude', runtimeCarrierAgentId: 'claude', backendTarget: claude, spawnBackendTarget: claude,
+            managedDefaultsContext: buildManagedSessionDefaultsContext({}), managedDefaultsAuthoredChoices: { sessionPlacement: placement },
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => { managedActionHttp = null; await serveOwnMachineSpawnAdmission(); },
+        });
+        let started: Promise<void> | undefined;
+        try {
+            hook.params.promptStore.setPrompt('Written after the reload');
+            // Two quick presses are one Retry.
+            await act(async () => { started = startCreation(hook, {}); void hook.getCurrent().handleCreateSession(); });
+            await vi.waitFor(() => expect(spawnRequests, JSON.stringify({ retries, progress: hook.getCurrent().managedMachineCreationProgress,
+                alerts: vi.mocked(Modal.alert).mock.calls })).toHaveLength(1));
+            expect(retries).toEqual([{ homeId, managedId: 'half-installed', expectedIntentRevision: 3 }]);
+            expect(managedAcquireRequests).toEqual([]);
+            expect(spawnRequests).toEqual([expect.objectContaining({
+                executionTarget: { serverId: runtime.serverId, machineId: 'm1' },
+                managedCreation: { homeId, managedId: 'half-installed', controller: receipt.controller },
+                sessionPlacement: { kind: 'managed', projectFiles: { kind: 'copy_once' } },
+                initialInput: expect.objectContaining({ text: 'Written after the reload' }),
+                agentInstallConsent: { vendorRecipe: true },
+            })]);
+            // The Agent's own installer is the one question of the first Send too. The start is the reviewed one going
+            // on, so the computer is told the person confirmed it and asks for no second review.
+            expect(Modal.confirm).toHaveBeenCalledOnce();
+            expect(spawnConfirmations).toEqual([expect.objectContaining({ actionId: 'session.spawn_new', inputDigest: expect.any(String) })]);
         } finally {
             spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
             await act(async () => { await started; });
