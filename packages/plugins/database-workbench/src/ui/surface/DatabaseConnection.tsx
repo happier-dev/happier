@@ -251,6 +251,7 @@ function SQLiteFileConnection({ scope, onOpened, onCancel }: Readonly<{ scope: W
     <ConnectActions onCancel={onCancel}>
     <Action.Control
       action={describeAction}
+      variant="primary"
       title={t('plugins.database.connect.openFile', 'Open SQLite file')}
       disabled={!path.trim() || execution.status === 'pending'}
       controller={{
