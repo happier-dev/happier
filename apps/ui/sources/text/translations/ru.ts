@@ -8935,7 +8935,6 @@ export const ru: TranslationStructure = {
     /** An empty composer opened from an item names it. */
     seededInputPlaceholder: ({ subject }: { subject: string }) => `Спросите о «${subject}» или скажите, что сделать…`,
     recipeComposerTitle: "Где запустить?",
-    recipeComposerSubmit: "Использовать эту настройку",
     recipeComposerMachineNotReady: "Сейчас офлайн или не настроена для сессий. Рецепт сохраняет эту машину.",
     recipeComposerNoEligibleAgents: "На этой машине нет подходящих агентов.",
     recipeComposerFolderRetained: "Сохранено как было. Эту папку сейчас нельзя загрузить здесь.",
@@ -10587,6 +10586,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         installation_mismatch: "Happier на этой машине переустановлен после того, как вы её выбрали. Выберите её заново и попробуйте снова.",
         setup_manage_required: "Для настройки этой машины нужен доступ на управление. Попросите его у владельца и попробуйте снова.",
         execution_run_target_unavailable: "Машина, выбранная для этого запуска, была недоступна. Проверьте, что она в сети, и попробуйте снова.",
+        invalid_output: "Ответ агента не удалось прочитать как результат. Попробуйте снова или выберите другую модель.",
         controller_workspace_agent_unavailable: "Этот агент пока не может работать в рабочей среде со своего контроллера. Выберите «В рабочей среде» под сообщением и отправьте его снова.",
         execution_run_protocol_unsupported: "Машине, выбранной для этого запуска, нужна более новая версия Happier. Обновите Happier на машине и попробуйте снова.",
         controller_unavailable: "Управляющая машина недоступна. Проверьте её подключение перед повторной попыткой.",

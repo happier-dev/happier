@@ -9502,7 +9502,6 @@ localTailscale: {
     /** An empty composer opened from an item names it. */
     seededInputPlaceholder: ({ subject }: { subject: string }) => `「${subject}」について質問、または指示を入力…`,
     recipeComposerTitle: "どこで実行しますか？",
-    recipeComposerSubmit: "この設定を使用",
     recipeComposerMachineNotReady: "現在オフラインか、セッション用に設定されていません。レシピはこのマシンを保持します。",
     recipeComposerNoEligibleAgents: "このマシンで実行できるエージェントはありません。",
     recipeComposerFolderRetained: "保存されたまま保持されます。このフォルダーは現在ここで読み込めません。",
@@ -10354,6 +10353,7 @@ localTailscale: {
         installation_mismatch: "選んだ後にこのマシンの Happier が再インストールされました。もう一度選び直してから、お試しください。",
         setup_manage_required: "このマシンのセットアップには管理アクセスが必要です。所有者に依頼してから、もう一度お試しください。",
         execution_run_target_unavailable: "この実行に選ばれたマシンは利用できませんでした。オンラインか確認してから、もう一度お試しください。",
+        invalid_output: "エージェントの回答を結果として読み取れませんでした。もう一度試すか、別のモデルを選んでください。",
         controller_workspace_agent_unavailable: "このエージェントはまだコントローラーからワークスペースで作業できません。メッセージの下で「ワークスペース内」を選んで、もう一度送信してください。",
         execution_run_protocol_unsupported: "この実行に選ばれたマシンには新しい Happier が必要です。マシン上の Happier を更新してから、もう一度お試しください。",
         controller_unavailable: "制御マシンを利用できません。再試行する前に接続を確認してください。",

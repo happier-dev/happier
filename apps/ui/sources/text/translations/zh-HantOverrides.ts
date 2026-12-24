@@ -8443,6 +8443,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               installation_mismatch: "選擇這台機器後，其上的 Happier 已重新安裝。請重新選擇它，然後重試。",
               setup_manage_required: "設定這台機器需要管理權限。請向其擁有者申請，然後重試。",
               execution_run_target_unavailable: "為此執行選擇的機器無法使用。請確認它在線上，然後重試。",
+              invalid_output: "無法將代理的回答讀取為結果。請重試，或選擇其他模型。",
               controller_workspace_agent_unavailable: "此代理暫時無法從其控制器在工作區中工作。請在訊息下方選擇「在工作區中」，然後重新傳送。",
               execution_run_protocol_unsupported: "為此執行選擇的機器需要較新版本的 Happier。請更新機器上的 Happier，然後重試。",
               controller_unavailable: "控制機器無法使用。請在重試前檢查其連線。",

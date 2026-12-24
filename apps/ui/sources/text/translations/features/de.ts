@@ -4148,9 +4148,6 @@ const de: typeof en = {
     },
     reportToSession: 'An diese Session berichten',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} Reviews starten beim Senden` : 'Startet beim Senden',
-    selector: {
-        nothingStarts: 'Nichts startet, bis das Plugin es ausführt',
-    },
     thisFolder: 'diesem Ordner',
     offline: ({ machine }) => `${machine} ist offline. Der Agent startet dort; dein Entwurf bleibt hier, bis es wieder da ist.`,
     menu: {

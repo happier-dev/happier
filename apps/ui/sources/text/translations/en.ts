@@ -9618,7 +9618,6 @@ const enNewSession = {
   /** An empty composer opened from an item names it. */
   seededInputPlaceholder: ({ subject }: { subject: string }) => `Ask about “${subject}”, or say what to do…`,
   recipeComposerTitle: "Where should it run?",
-  recipeComposerSubmit: "Use this setup",
   recipeComposerMachineNotReady: "Offline or not set up for sessions right now. The recipe keeps this Machine.",
   recipeComposerNoEligibleAgents: "No eligible agents can run on this Machine.",
   recipeComposerFolderRetained: "Kept as saved. This folder can't be loaded here right now.",
@@ -10745,6 +10744,7 @@ const enSession = {
       installation_mismatch: "Happier on this Machine was reinstalled after you picked it. Pick the Machine again, then try again.",
       setup_manage_required: "Setting up this Machine needs Manage access. Ask its owner for Manage access, then try again.",
       execution_run_target_unavailable: "The Machine picked for this run wasn’t available. Check that it’s online, then try again.",
+      invalid_output: "The agent’s answer couldn’t be read as a result. Try again, or choose another model.",
       controller_workspace_agent_unavailable: "This agent can’t work in a workspace from its controller yet. Choose “In the workspace” under your message and send again.",
       execution_run_protocol_unsupported: "The Machine picked for this run needs a newer Happier. Update Happier on the Machine, then try again.",
       controller_unavailable: "The control machine is unavailable. Check its connection before retrying.",

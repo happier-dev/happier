@@ -105,7 +105,6 @@ import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRout
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { NavigationChromeTitle } from '@/components/ui/layout/navigationTitleChrome';
-import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { ReviewPagePluginContent } from '../plugins/ReviewPluginContent';
 import type { PluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
@@ -806,8 +805,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       // What it read: a branch Review by its refs ("04996b5 vs main", U8 R5 L1), a PR or repository by its subject word.
       ...(subjectFact ? [{ key: 'subject', ...subjectFact }] : []),
       ...(record.rounds.length > 0 ? [{ key: 'round', text: t('reviewWalkthrough.detail.round', { round: lastOrdinal }) }] : []),
-      ...(record.rounds[0] ? [{ key: 'started', text: t('reviewWalkthrough.detail.startedAt', {
-        time: formatShortRelativeTime(record.rounds[0].startedAt) }) }] : []),
+      ...(record.rounds[0] ? [{ key: 'started', startedAt: record.rounds[0].startedAt }] : []),
       ...(requesterByline === null ? [] : [{ key: 'requester', text: requesterByline }]),
       // Who it reaches, once it reaches anyone (the Artifact audience owner's words); a private Review says nothing.
       ...(audience?.shared ? [{ key: 'audience', icon: 'users' as const, text: audience.team
@@ -1122,6 +1120,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       menu={headerMenu}
       detailPending={personPending}
       glance={glance!}
+      glanceAction={round?.state === 'failed' ? <FailedReviewRunLink round={round} scope={scope}
+        workflowRunId={detail.data?.review.workflowRunId ?? null} /> : null}
       quality={roundQuality.quality}
       qualityRange={round ? readReviewRoundRangeV1(round) : undefined}
       qualityUnavailableReason={roundQuality.unavailableReason}
@@ -1241,6 +1241,21 @@ const REVIEWERS_READ_KEYS = {
  */
 function reviewRoundWorkflowRunId(round: ReviewArtifactV1['rounds'][number], originalWorkflowRunId?: string | null): string | null {
   return round.runs.find(run => run.kind === 'workflow')?.runId ?? (round.ordinal === 1 ? originalWorkflowRunId ?? null : null);
+}
+
+/** The way from a failed round's verdict to the run that failed: its Workflow run, else its reviewer's own run. */
+function FailedReviewRunLink(props: Readonly<{ round: ReviewRecordRound; scope: ServerAccountScope | null; workflowRunId: string | null }>) {
+  const router = useRouter();
+  const openRunDetails = useOpenExecutionRunDetails();
+  const { round, scope } = props;
+  const workflowRunId = reviewRoundWorkflowRunId(round, props.workflowRunId);
+  const run = round.runs.find(item => item.kind === 'execution');
+  if (!scope || (!workflowRunId && run?.kind !== 'execution')) return null;
+  return <TextLinkButton size="meta" testID="review-detail:failed-run" label={t('runs.openRun')} onPress={() => {
+    if (workflowRunId) router.push(createWorkflowRunRoute(workflowRunId, scope.serverId));
+    else if (run?.kind === 'execution') void openRunDetails({ sessionId: run.sessionId ?? null, serverId: scope.serverId,
+      machineId: run.machineId, runId: run.runId });
+  }} />;
 }
 
 export function ReviewRoundRuns(props: Readonly<{

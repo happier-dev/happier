@@ -36,6 +36,7 @@ async function renderReview(
     requestedBy?: ActionActorV1;
     onPrincipalResolve?: (body: unknown) => void;
     metadataResponse?: () => Response;
+    round?: Readonly<Record<string, unknown>>;
   }>,
 ) {
   fixture = await createSessionFilesViewFixture({
@@ -79,6 +80,7 @@ async function renderReview(
           finishedAt: 2,
           reviewerIds: ['step-1-reviewer-1'],
           runs: [],
+          ...params.round,
         },
       ],
     }),
@@ -220,6 +222,31 @@ it('lets a failed round\'s verdict own its outcome, with no "no findings" line b
   } finally {
     await screen.unmount();
   }
+});
+
+it('says in words why a round without a usable result failed, and leads to its run', async () => {
+  const { router } = await import('expo-router');
+  const { createWorkflowRunRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
+  const screen = await renderReview({ reviewId: 'failed-invalid-output', state: 'failed', comments: [], round: {
+    runs: [{ kind: 'workflow', runId: 'review-workflow-run' }],
+    reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'failed',
+      reason: { run: 'failed', errorCode: 'invalid_output' } }],
+  } });
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.startFailure.cause.invalid_output')));
+    expect(screen.getTextContent()).not.toContain('invalid_output');
+    await screen.pressByTestIdAsync('review-detail:failed-run');
+    expect(vi.mocked(router.push)).toHaveBeenCalledWith(
+      createWorkflowRunRoute('review-workflow-run', fixture!.scope.serverId));
+  } finally { await screen.unmount(); }
+});
+
+it('says how long ago the Review started in full words', async () => {
+  const screen = await renderReview({ reviewId: 'started-ago', state: 'completed', comments: [],
+    round: { startedAt: Date.now() - 5 * 60_000 - 5_000, finishedAt: Date.now() } });
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Started 5 minutes ago'));
+  } finally { await screen.unmount(); }
 });
 
 it('names a finding it cannot show by its place and says why, with its own words and the way to see it', async () => {

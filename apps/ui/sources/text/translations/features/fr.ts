@@ -4171,9 +4171,6 @@ const fr: typeof en = {
     },
     reportToSession: 'Rendre compte à cette session',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} relectures démarrent à l’envoi` : 'Démarre à l’envoi',
-    selector: {
-        nothingStarts: 'Rien ne démarre tant que le plugin ne l’exécute pas',
-    },
     thisFolder: 'ce dossier',
     offline: ({ machine }) => `${machine} est hors ligne. L’agent démarre là-bas ; ton brouillon reste ici jusqu’à son retour.`,
     menu: {

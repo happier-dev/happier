@@ -1463,7 +1463,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 label={t('workflows.run.saveAsWorkflow')} disabled={!editable} onPress={saveMountedReviewAsWorkflow} /></View>}
             {/* A host selection settles through the same composer submission; it returns the input and starts nothing. */}
             <RoundButton testID={selectingReviewInput ? 'review-start-footer-use-selection' : 'review-start-footer-start'}
-                title={selectingReviewInput && props.sessionId === null ? t('newSession.recipeComposerSubmit') : t('runPage.launcher.start.review', { count: 1 })}
+                title={selectingReviewInput && props.sessionId === null ? t('common.continue') : t('runPage.launcher.start.review', { count: 1 })}
                 disabled={footerStartDisabled} loading={phase === 'starting'} onPress={startFromFooter} />
         </ModalCardFooterActions>);
     }, [sheetFooterChange, sheetCancel, footerMachine, phoneSheet, selectingReviewInput, editable,
@@ -1570,10 +1570,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 whoContent={intent === 'review' && credentialSelectionOnly ? reviewOptions.modelChoice : null}
                 question={startQuestion} />}
 
-            {sheetHosted && !selectingReviewInput ? null : <Text testID="execution-run-start-foot" style={styles.foot}>
-                {/* Choosing here returns a selection to the plugin; it starts nothing itself. */}
-                {selectingReviewInput ? t('agentStart.selector.nothingStarts') : startFoot}
-            </Text>}
+            {sheetHosted || selectingReviewInput ? null : <Text testID="execution-run-start-foot" style={styles.foot}>{startFoot}</Text>}
             {intent !== 'review' || credentialSelectionOnly ? reviewOptions.controls : null}
             {phase === 'starting' || phase === 'reconciling' ? (
                 <Text testID="execution-run-conversation-phase" style={{ color: theme.colors.text.secondary }}>

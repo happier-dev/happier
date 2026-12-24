@@ -4031,9 +4031,6 @@ const es: typeof en = {
     },
     reportToSession: 'Informar a esta sesión',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} revisiones empiezan al enviar` : 'Empieza al enviar',
-    selector: {
-        nothingStarts: 'Nada empieza hasta que el plugin lo ejecute',
-    },
     thisFolder: 'esta carpeta',
     offline: ({ machine }) => `${machine} está sin conexión. El agente empieza allí; tu borrador se queda aquí hasta que vuelva.`,
     menu: {

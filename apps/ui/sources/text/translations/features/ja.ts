@@ -4095,9 +4095,6 @@ const ja: typeof en = {
     },
     reportToSession: 'このセッションに報告',
     startsWhenYouSend: ({ count }) => count > 1 ? `送信すると ${count} 件のレビューが始まります` : '送信すると始まります',
-    selector: {
-        nothingStarts: 'プラグインが実行するまで何も開始されません',
-    },
     thisFolder: 'このフォルダ',
     offline: ({ machine }) => `${machine} はオフラインです。エージェントはそこで始まります。戻るまで下書きはここに残ります。`,
     menu: {

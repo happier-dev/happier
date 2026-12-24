@@ -4148,9 +4148,6 @@ const ru: typeof en = {
     },
     reportToSession: 'Сообщить этой сессии',
     startsWhenYouSend: ({ count }) => count > 1 ? `Проверок начнётся при отправке: ${count}` : 'Начнётся при отправке',
-    selector: {
-        nothingStarts: 'Ничего не запустится, пока плагин этого не сделает',
-    },
     thisFolder: 'этой папке',
     offline: ({ machine }) => `${machine} не в сети. Агент запускается там; черновик останется здесь, пока машина не вернётся.`,
     menu: {

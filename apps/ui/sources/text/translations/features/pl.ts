@@ -4149,9 +4149,6 @@ const pl: typeof en = {
     },
     reportToSession: 'Zgłoś do tej sesji',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} recenzji zacznie się po wysłaniu` : 'Zacznie się po wysłaniu',
-    selector: {
-        nothingStarts: 'Nic się nie uruchomi, dopóki wtyczka tego nie zrobi',
-    },
     thisFolder: 'tym folderze',
     offline: ({ machine }) => `${machine} jest offline. Agent startuje tam; szkic zostaje tutaj, aż wróci.`,
     menu: {

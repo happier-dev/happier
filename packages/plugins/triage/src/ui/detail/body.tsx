@@ -142,6 +142,9 @@ function SourceDetailInstance(props: Readonly<{
     <TriageDetailPanelNavigationProvider navigation={navigation}>
     <TriageDetailPageScrollProvider pageScroll={pageScroll || scrollOwner === 'scrollArea'}>
     <ScrollArea
+      // A section whose rows reach past the column (the host's Workflow runs) must not give the panel a sideways range:
+      // focus moving into it would then shift the whole Overview and cut its left edge.
+      clipContentOverflow
       style={FILL_STYLE}
       scrollEnabled={props.panel !== null && !ownsScroller}
       contentContainerStyle={ownsScroller ? FILL_STYLE : undefined}
@@ -335,7 +338,7 @@ export function TriageDetailTabbedBody(props: Readonly<{
                 ))}
               </Tabs.Item>
               <Tabs.Item value="none" title="">
-                <ScrollArea style={FILL_STYLE}>
+                <ScrollArea clipContentOverflow style={FILL_STYLE}>
                   <Stack gap="large">{props.pushed === true && slot === 'none' ? <Tabs.Lead /> : null}{props.overviewLead}{props.overviewTail}</Stack>
                 </ScrollArea>
               </Tabs.Item>

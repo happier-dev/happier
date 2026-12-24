@@ -137,7 +137,7 @@ describe('committed Review source admission', () => {
     expect(snapshotReads).toBe(baseSelection === 'explicit' ? 0 : 1);
     const admitted = starts.mock.calls[0]?.[0];
     if (!admitted) throw new Error('Expected admitted Review');
-    expect((await records.read(admitted.reviewId))?.title).toBe('review-topic');
+    expect((await records.read(admitted.reviewId))?.title).toBe('review-topic · review-repo');
     expect((await records.read(admitted.reviewId))?.rounds[0]).toMatchObject({ comparisonId: capturedId,
       comparisonCapture: { input: { source } } });
   });

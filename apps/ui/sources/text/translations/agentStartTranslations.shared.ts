@@ -20,9 +20,6 @@ export const en = {
     },
     reportToSession: 'Report to this session',
     startsWhenYouSend: ({ count }: { count: number }) => count > 1 ? `${count} reviews start when you send` : 'Starts when you send',
-    selector: {
-        nothingStarts: 'Nothing starts until the plugin runs it',
-    },
     thisFolder: 'this folder',
     offline: ({ machine }: { machine: string }) => `${machine} is offline. The agent starts there; your draft stays here until it’s back.`,
     menu: {

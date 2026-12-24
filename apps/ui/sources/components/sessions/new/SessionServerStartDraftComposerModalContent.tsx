@@ -30,8 +30,8 @@ export function SessionServerStartDraftComposerModalContent(
         props.onClose();
     }, [model.resolveDraft, props]);
     const footer = React.useMemo(() => (
-        <ModalCardFooterActions cancel={{ onPress: dismiss }} note={t('agentStart.selector.nothingStarts')}>
-            <RoundButton title={t('newSession.recipeComposerSubmit')} onPress={submit} disabled={!model.canSubmit} />
+        <ModalCardFooterActions cancel={{ onPress: dismiss }}>
+            <RoundButton title={t('common.continue')} onPress={submit} disabled={!model.canSubmit} />
         </ModalCardFooterActions>
     ), [model.canSubmit, dismiss, submit]);
     useModalCardChrome(props.setChrome, {

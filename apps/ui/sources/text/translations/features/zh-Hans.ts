@@ -4040,9 +4040,6 @@ const zhHans: typeof en = {
     },
     reportToSession: '向此会话汇报',
     startsWhenYouSend: ({ count }) => count > 1 ? `发送后开始 ${count} 项审查` : '发送后开始',
-    selector: {
-        nothingStarts: '插件运行之前不会启动任何内容',
-    },
     thisFolder: '此文件夹',
     offline: ({ machine }) => `${machine} 离线。代理会在那里启动；草稿会保留在这里，直到它恢复。`,
     menu: {

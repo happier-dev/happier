@@ -60,7 +60,9 @@ export function bindReviewWorkflowPreparedScopeV1(definition: WorkflowDefinition
 
 /** One admitted pass; the Review record and aggregate owners decide coverage and attention. */
 export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, reviewRound: ReviewRoundBindingV1,
-  comparison?: ScmComparison, comparisonCapture?: ScmComparisonCaptureInput, transcriptInput?: string): Readonly<{ definition: WorkflowDefinitionV1; inputs: Record<string, JsonValue> }> {
+  comparison?: ScmComparison, comparisonCapture?: ScmComparisonCaptureInput, transcriptInput?: string,
+  /** What the Review reads; a reviewer Session is titled after it, beside the person's other Sessions. */
+  title?: string): Readonly<{ definition: WorkflowDefinitionV1; inputs: Record<string, JsonValue> }> {
   const inputs: Record<string, JsonValue> = {
     reviewInput: StrictJsonValueSchema.parse(reviewInput), reviewRound,
     previousRoundContext: null,
@@ -130,7 +132,7 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
         inputs[participantName] = StrictJsonValueSchema.parse(reviewer.kind === 'model'
           ? { ...participant, launch: { ...reviewer.launch, permissionMode: 'read-only' } } : participant);
         declarations.push({ name: participantName, valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } });
-        return [{ id: `branch-${reviewerId}`, blocks: [{ kind: 'step' as const, id: reviewerId, name: 'Review with the selected participant', onlyWhen,
+        return [{ id: `branch-${reviewerId}`, blocks: [{ kind: 'step' as const, id: reviewerId, name: title ? `Review: ${title}` : 'Review', onlyWhen,
           ...verification,
           document: document(instructions), execution: { participant: { kind: 'input' as const, name: participantName }, permissionMode: 'read-only' as const },
           input: [prepared, literal({ kind: 'review_session.v1', reviewerId }), ...previous, ...transcript], result: { kind: 'json' as const, schema: reviewTerminalSchema() },

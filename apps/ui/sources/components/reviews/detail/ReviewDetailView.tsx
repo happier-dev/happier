@@ -43,6 +43,7 @@ import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 
 export type ReviewDetailTabId = 'findings' | 'changes' | 'runs' | 'activity';
 
@@ -93,11 +94,14 @@ export type ReviewDetailTab = Readonly<{
   count?: number | null;
 }>;
 
+/** When the Review started; the header says its age ("Started 5 minutes ago") and keeps it current. */
+export type ReviewStartedFact = Readonly<{ key: string; startedAt: number }>;
+
 export type ReviewDetailViewProps = Readonly<{
   title: string;
   subjectIcon?: IconName;
   /** The header's facts: what was reviewed, the round, when it started. */
-  meta: readonly PageHeaderMetaFact[];
+  meta: readonly (PageHeaderMetaFact | ReviewStartedFact)[];
   /** The one primary for this view (Submit review when it is asked of you, else New round once settled). */
   primaryAction?: PageHeaderPrimaryAction | null;
   /** Selection updates only the header that presents its accepted count. */
@@ -110,6 +114,8 @@ export type ReviewDetailViewProps = Readonly<{
   }>;
   menu: readonly PageHeaderMenuAction[];
   glance: ReviewDetailGlance | null;
+  /** The way on from the verdict (a failed round's run), under its facts. */
+  glanceAction?: React.ReactNode;
   /**
    * The Review owner's read is still on its way (FINALISE B2). What the record draws stays (title, score line,
    * reviewers) and the findings show at once; the glance and the People row hold their lines, so the tabs never move.
@@ -190,7 +196,7 @@ export function ReviewDetailView(
           // The glance stands on the section titles' text edge (J5 P4); the notice line brings its own edge.
           <View style={styles.lead}>
             {props.glance || props.detailPending || showsQuality ? <View style={styles.leadInset}>
-              {props.detailPending ? <ReviewGlancePending /> : props.glance ? <ReviewGlanceLine glance={props.glance} /> : null}
+              {props.detailPending ? <ReviewGlancePending /> : props.glance ? <><ReviewGlanceLine glance={props.glance} />{props.glanceAction}</> : null}
               {showsQuality ? <ReviewQualityLines quality={props.quality ?? null} range={props.qualityRange}
                 reviewers={qualityReviewers} total={props.qualityReviewerCount} action={props.qualityAction} /> : null}
             </View> : null}
@@ -264,7 +270,12 @@ function ReviewDetailHeader(props: Readonly<{
   const selectedHeader = props.selection?.present(selected);
   const primaryAction = selectedHeader ? selectedHeader.primaryAction : props.primaryAction;
   const menu = selectedHeader?.menu ?? props.menu;
-  return <PageHeader title={props.title} meta={props.meta} reserveNarrowMetaLines={2}
+  // The clock wakes this header alone, at the label's next change.
+  const startedAt = props.meta.find((fact): fact is ReviewStartedFact => 'startedAt' in fact)?.startedAt;
+  const age = useRelativeTime(startedAt ?? 0);
+  const meta = props.meta.map(fact => 'startedAt' in fact
+    ? { key: fact.key, text: t('reviewWalkthrough.detail.startedAt', { time: age }) } : fact);
+  return <PageHeader title={props.title} meta={meta} reserveNarrowMetaLines={2}
     leading={props.subjectIcon ? <PageHeaderMarkIcon name={props.subjectIcon} /> : undefined} markSpan="title"
     pagePrimaryAction={props.submitting ? undefined : primaryAction
       ?? (props.pending ? { title: t('reviewWalkthrough.detail.submitReview'), pending: true } : undefined)}

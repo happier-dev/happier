@@ -8906,7 +8906,6 @@ export const zhHans: TranslationStructure = {
     /** An empty composer opened from an item names it. */
     seededInputPlaceholder: ({ subject }: { subject: string }) => `询问“${subject}”，或说明要做什么…`,
     recipeComposerTitle: "在哪里运行？",
-    recipeComposerSubmit: "使用此设置",
     recipeComposerMachineNotReady: "当前离线或尚未设置用于会话。配方会保留这台机器。",
     recipeComposerNoEligibleAgents: "没有符合条件的代理可在这台机器上运行。",
     recipeComposerFolderRetained: "按已保存的内容保留。此文件夹当前无法在这里加载。",
@@ -9734,6 +9733,7 @@ export const zhHans: TranslationStructure = {
         installation_mismatch: "选择这台机器后，其上的 Happier 已重新安装。请重新选择它，然后重试。",
         setup_manage_required: "设置这台机器需要管理权限。请向其所有者申请，然后重试。",
         execution_run_target_unavailable: "为此运行选择的机器不可用。请确认它在线，然后重试。",
+        invalid_output: "无法将代理的回答读取为结果。请重试，或选择其他模型。",
         controller_workspace_agent_unavailable: "此代理暂时无法从其控制器在工作区中工作。请在消息下方选择“在工作区中”，然后重新发送。",
         execution_run_protocol_unsupported: "为此运行选择的机器需要更新版本的 Happier。请更新机器上的 Happier，然后重试。",
         controller_unavailable: "控制机器不可用。请在重试前检查其连接。",

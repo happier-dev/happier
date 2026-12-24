@@ -114,7 +114,7 @@ async function submitSessionRecipe(screen: Awaited<ReturnType<typeof renderAccou
     expect(screen.findAllByType(SessionAuthoringControls).length, screen.getTextContent()).toBeGreaterThan(0);
   });
   await act(async () => { screen.findAllByType(SessionAuthoringControls)[0]!.props.onChangeFields(selectedRecipe); });
-  const submit = () => screen.findAllByType(RoundButton).find(button => button.props.title === t('newSession.recipeComposerSubmit'));
+  const submit = () => screen.findAllByType(RoundButton).find(button => button.props.title === t('common.continue'));
   await waitForTestEvent(screen.subscribe, () => { expect(submit()?.props.disabled).toBe(false); });
   await act(async () => { submit()!.props.onPress(); });
 }

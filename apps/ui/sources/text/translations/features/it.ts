@@ -4144,9 +4144,6 @@ const it: typeof en = {
     },
     reportToSession: 'Riferisci a questa sessione',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} revisioni partono all’invio` : 'Parte all’invio',
-    selector: {
-        nothingStarts: 'Non parte nulla finché il plugin non lo esegue',
-    },
     thisFolder: 'questa cartella',
     offline: ({ machine }) => `${machine} è offline. L’agente parte lì; la bozza resta qui finché non torna.`,
     menu: {

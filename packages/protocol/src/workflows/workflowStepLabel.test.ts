@@ -7,6 +7,9 @@ import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV
 import type { WorkflowBlock } from './workflowV1.js';
 import { createDeepWorkflowDefinition } from './workflowDefinition.testkit.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
+import { walkWorkflowBlocks } from './workflowV1.js';
+import { buildReviewStepsWorkflowV1 } from './builtins/reviewAndConverge.js';
+import { ReviewStartInputSchema } from '../reviews/reviewStart.js';
 
 const step: WorkflowStep = {
   kind: 'step', id: 'work', document: { text: '', references: [], attachments: [] },
@@ -80,6 +83,15 @@ describe('workflow step label', () => {
     expect(formatWorkflowStepSessionTitle({ step: unnamed, stepOrdinal: '1', item: { value: 'alpha', position: 1 } }))
       .toBe('1 · Inspect the parser · alpha');
     expect(formatWorkflowStepSessionTitle({ step, stepOrdinal: '1' })).toBeNull();
+  });
+
+  it('titles a reviewer Session after what it reviews, not after the step that started it', () => {
+    const { definition } = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({ cwd: '/repo', instructions: 'Review it.',
+      reviewers: [{ kind: 'session', session: { serverId: 'home', sessionId: 'reviewer' } }] }),
+    { reviewId: 'review', roundOrdinal: 1 }, undefined, undefined, undefined, 'Fix totals · acme/reviews #1');
+    const reviewer = [...walkWorkflowBlocks(definition.blocks, 'execution')].find(block => block.kind === 'step');
+    if (reviewer?.kind !== 'step') throw new Error('reviewer_step_required');
+    expect(formatWorkflowStepSessionTitle({ step: reviewer, stepOrdinal: '2' })).toBe('2 · Review: Fix totals · acme/reviews #1');
   });
 
   it('labels per-item Sessions from scalar values or the canonical occurrence position', () => {

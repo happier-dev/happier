@@ -46,24 +46,29 @@ describe('preparedReviewTitleV1', () => {
     [
       'a commit by its short id',
       { kind: 'commit', commit: oid('3') },
-      '3333333',
+      '3333333 · reviews',
+    ],
+    [
+      'the working tree in words',
+      { kind: 'workingTree', area: 'pending' },
+      'Working tree changes · reviews',
     ],
     [
       'a detached branch head by its short id',
       { kind: 'branch', head: oid('3'), base: 'main' },
-      '3333333',
+      '3333333 · reviews',
     ],
     [
       'a named branch by its name',
       { kind: 'branch', head: 'review-topic', base: 'main' },
-      'review-topic',
+      'review-topic · reviews',
     ],
     [
       'a revision range by its short ids',
       { kind: 'revisionRange', baseOid: oid('1'), headOid: oid('2') },
-      '1111111 → 2222222',
+      '1111111 → 2222222 · reviews',
     ],
-  ])('names %s', (_case, source, title) => {
+  ])('names %s and the project it is in', (_case, source, title) => {
     expect(
       preparedReviewTitleV1(
         start({ cwd: '/home/alice/work/reviews' }),
@@ -114,7 +119,7 @@ describe('preparedReviewTitleV1', () => {
   ])('names %s from the captured comparison, never the symbolic ref', (_case, source, title) => {
     const comparison: ScmComparison = { id: 'c'.repeat(64), source, repository: { rootPath: '/repo' },
       endpoints: { before: oid('1'), after: `4f2a91c${'0'.repeat(33)}` }, inventory: { state: 'complete', files: [], reasons: [] } };
-    expect(preparedReviewTitleV1(start({ cwd: '/repo' }), comparison)).toBe(title);
+    expect(preparedReviewTitleV1(start({ cwd: '/repo' }), comparison)).toBe(`${title} · repo`);
   });
 
   it('shortens a head ref that is a full commit id', () => {

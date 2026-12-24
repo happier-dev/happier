@@ -4136,9 +4136,6 @@ const ca: typeof en = {
     },
     reportToSession: 'Informa aquesta sessió',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} revisions comencen quan envies` : 'Comença quan envies',
-    selector: {
-        nothingStarts: 'No s’inicia res fins que el connector ho executi',
-    },
     thisFolder: 'aquesta carpeta',
     offline: ({ machine }) => `${machine} està fora de línia. L’agent hi comença; el teu esborrany es queda aquí fins que torni.`,
     menu: {

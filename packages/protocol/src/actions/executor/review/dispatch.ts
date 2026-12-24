@@ -544,7 +544,9 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               reviewedFingerprint: null, results: [] } };
           }
           const { buildReviewStepsWorkflowV1 } = await import('../../../workflows/builtins/reviewAndConverge.js');
-          const built = buildReviewStepsWorkflowV1(reviewInput, reviewRound, initialComparison, comparisonCapture?.input, transcript?.ok ? transcript.instructions : undefined);
+          const title = preparedReviewTitleV1(reviewInput, initialComparison, comparisonCapture?.input.source, comparisonCwd);
+          const built = buildReviewStepsWorkflowV1(reviewInput, reviewRound, initialComparison, comparisonCapture?.input,
+            transcript?.ok ? transcript.instructions : undefined, title);
           // The child Workflow consumes the same resolved Machine/workspace as
           // this Review; retain the original signed target for every effect.
           const workflowContext = { ...ctx,
@@ -559,7 +561,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             parent: { actionId, input: parsed.data as JsonObject }, context: workflowContext,
             child: { action: 'workflow.run.start', role: 'workflow.run.start', input: {
               runId: composedRunId, source: { kind: 'inline', definition: built.definition }, inputs: built.inputs,
-              metadata: { title: preparedReviewTitleV1(reviewInput, initialComparison, comparisonCapture?.input.source, comparisonCwd) },
+              metadata: { title },
             } as JsonObject },
             execute: (input, context, childId) => {
               workflowLaunchAttempted = true;

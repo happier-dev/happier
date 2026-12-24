@@ -4130,9 +4130,6 @@ const pt: typeof en = {
     },
     reportToSession: 'Reportar a esta sessão',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} revisões começam ao enviar` : 'Começa ao enviar',
-    selector: {
-        nothingStarts: 'Nada começa até o plugin executar',
-    },
     thisFolder: 'esta pasta',
     offline: ({ machine }) => `${machine} está offline. O agente começa lá; seu rascunho fica aqui até ela voltar.`,
     menu: {

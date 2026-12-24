@@ -216,24 +216,26 @@ export function preparedReviewTitleV1(input: ReviewStartInput, comparison?: ScmC
     return title ? `${title} · ${address}` : address;
   }
   if (explicitTitle) return explicitTitle;
+  // A change without a pull request is named within its project: "4173af4" alone doesn't say where it is.
+  const folder = reviewFolderNameV1(input.cwd ?? comparison?.repository.rootPath ?? admittedCwd);
+  const inProject = (title: string) => folder ? `${title} · ${folder}` : title;
   // A symbolic ref ("HEAD", "main") names the commit the capture resolved, so commit Reviews stay distinguishable.
   const resolved = comparison?.endpoints.after;
   switch (source?.kind) {
-    case 'branch': return resolved && HEAD_RELATIVE_REF.test(source.head) ? shortReviewRefV1(resolved) : shortReviewRefV1(source.head);
-    case 'commit': return !resolved || FULL_OID.test(source.commit) ? shortReviewRefV1(source.commit)
+    case 'branch': return inProject(resolved && HEAD_RELATIVE_REF.test(source.head) ? shortReviewRefV1(resolved) : shortReviewRefV1(source.head));
+    case 'commit': return inProject(!resolved || FULL_OID.test(source.commit) ? shortReviewRefV1(source.commit)
       : HEAD_RELATIVE_REF.test(source.commit) || resolved.toLowerCase().startsWith(source.commit.toLowerCase())
-        ? shortReviewRefV1(resolved) : `${source.commit} @ ${shortReviewRefV1(resolved)}`;
-    case 'revisionRange': return `${shortReviewRefV1(source.baseOid)} → ${shortReviewRefV1(source.headOid)}`;
-    case 'workingTree': return 'Working tree changes';
-    case 'session': return 'Session changes';
-    case 'turnCheckpoint': return 'Turn changes';
+        ? shortReviewRefV1(resolved) : `${source.commit} @ ${shortReviewRefV1(resolved)}`);
+    case 'revisionRange': return inProject(`${shortReviewRefV1(source.baseOid)} → ${shortReviewRefV1(source.headOid)}`);
+    case 'workingTree': return inProject('Working tree changes');
+    case 'session': return inProject('Session changes');
+    case 'turnCheckpoint': return inProject('Turn changes');
   }
   const reference = readRecord(pullRequest);
   if (typeof reference.number === 'number') return `Pull request #${reference.number}`;
   if (typeof reference.headBranch === 'string') return reference.headBranch;
   if (input.headRef) return shortReviewRefV1(input.headRef);
-  return reviewFolderNameV1(input.cwd ?? comparison?.repository.rootPath ?? admittedCwd)
-    ?? (input.scope === 'repository' ? 'Whole repository' : 'Changes');
+  return folder ?? (input.scope === 'repository' ? 'Whole repository' : 'Changes');
 }
 
 /** One initial admission and round/comparison preparation owner for every reviewer path. */

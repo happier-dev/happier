@@ -419,7 +419,7 @@ describe('mounted Session server-start recipe composer', () => {
             if (chrome?.kind !== 'card') throw new Error('Missing card');
             const footer = chrome.footer as React.ReactElement<{ children: React.ReactNode }>;
             const button = React.Children.toArray(footer.props.children).find(child =>
-                React.isValidElement<{ title: string }>(child) && child.type === RoundButton && child.props.title === 'newSession.recipeComposerSubmit');
+                React.isValidElement<{ title: string }>(child) && child.type === RoundButton && child.props.title === 'common.continue');
             if (!React.isValidElement<{ disabled: boolean }>(button)) throw new Error('Missing submit');
             return button;
         }
@@ -429,7 +429,7 @@ describe('mounted Session server-start recipe composer', () => {
             });
             if (chrome?.kind !== 'card') throw new Error('Missing card');
             const footer = await renderScreen(<>{chrome.footer}</>);
-            await act(async () => { footer.findAllByType(RoundButton).find(node => node.props.title === 'newSession.recipeComposerSubmit')!.props.onPress(); });
+            await act(async () => { footer.findAllByType(RoundButton).find(node => node.props.title === 'common.continue')!.props.onPress(); });
             await footer.unmount();
             expect(onResolve).toHaveBeenCalledTimes(1);
             return SessionServerStartSpawnDraftV1Schema.parse(onResolve.mock.calls[0]![0]);
@@ -683,7 +683,7 @@ describe('mounted Session server-start recipe composer', () => {
                 if (chrome.current?.kind !== 'card') throw new Error('Missing composer card');
                 const footer = await renderScreen(<>{chrome.current.footer}</>);
                 try {
-                    const submit = footer.findAllByType(RoundButton).find(node => node.props.title === 'newSession.recipeComposerSubmit')!;
+                    const submit = footer.findAllByType(RoundButton).find(node => node.props.title === 'common.continue')!;
                     expect(submit.props.disabled).toBe(false);
                     await act(async () => { submit.props.onPress(); });
                 } finally { await footer.unmount(); }

@@ -4061,9 +4061,6 @@ const zhHant: typeof en = {
     },
     reportToSession: '向此工作階段回報',
     startsWhenYouSend: ({ count }) => count > 1 ? `傳送後開始 ${count} 項審查` : '傳送後開始',
-    selector: {
-        nothingStarts: '外掛執行之前不會啟動任何內容',
-    },
     thisFolder: '此資料夾',
     offline: ({ machine }) => `${machine} 離線。代理會在那裡啟動；草稿會保留在這裡，直到它恢復。`,
     menu: {
