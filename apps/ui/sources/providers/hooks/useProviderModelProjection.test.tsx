@@ -126,7 +126,7 @@ describe('useProviderModelProjection', () => {
         await account.reset();
         const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
             access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
-                role: 'use', resourceMode: 'plain', accessState: 'ready' }, installationPublicKey: encodeBase64(nacl.box.keyPair().publicKey) });
+                role: 'use', resourceMode: 'plain', accessState: 'ready' }, installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey) });
         rpc.state.machines.splice(0, rpc.state.machines.length, shared);
         const connectionId = ProviderConnectionIdSchema.parse('pc_mine');
         const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'), name: 'Mine',
