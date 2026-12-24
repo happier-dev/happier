@@ -33,6 +33,7 @@ export type {
     ConversationProviderFailureV1,
 } from './diagnostics.js';
 export * from './text.js';
+export { normalizeConversationPairingToken, readConversationPairingCommand } from './pairingCode.js';
 export {
     ConversationAuthenticatedObservationShellV1JsonSchema,
     ConversationAuthenticatedObservationShellV1Schema,

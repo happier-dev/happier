@@ -59,6 +59,17 @@ describe('mounted operation Stop approval', () => {
   });
 });
 
+describe('mounted webhook setup approval', () => {
+  it.each(['plugin.webhook.endpoint.ensure', 'plugin.webhook.endpoint.routingPolicy.update'] as const)(
+    'takes the press in the open page for %s, and still asks for any other plugin call', actionId => {
+      const request = { actionId, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS, input: {} };
+      const context = { surface: 'plugin', authority: 'account_automation',
+        actionCaller: { kind: 'plugin', pluginId: 'happier.channels' } } as const;
+      expect(resolveActionApprovalRouting({ ...request, context: { ...context, mountedHostedUiEffect: true } }).required).toBe(false);
+      expect(resolveActionApprovalRouting({ ...request, context }).required).toBe(true);
+    });
+});
+
 describe('mounted Design Discussion approval', () => {
   const creation = prepareCanvasDiscussionMutationV1({
     target: { v: 1, ref: { serverId: 'home', artifactId: 'design' },

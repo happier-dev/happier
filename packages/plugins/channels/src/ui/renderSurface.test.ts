@@ -4036,6 +4036,147 @@ describe('Channels mounted binding creation', () => {
     }
   });
 
+  it('links a private Telegram chat over webhooks without a number, and lets only this person replace a wrong sender', async () => {
+    const codes = ['ABCDEFGH', 'JKMNPQRS'];
+    const digests = ['digest-one', 'digest-two'];
+    const webhookEndpointId = 'whe_channels_pairing';
+    const challenge = (index: number) => ({
+      expiresAt: Date.now() + 600_000, destinationLabel: 'Project bot', manualToken: codes[index]!,
+      deepLinkUrl: `https://example.test/pair?token=${codes[index]}`,
+      webhookPairing: { webhookEndpointId, codeDigest: digests[index]! },
+    });
+    let created = 0;
+    let sender: string | null = null;
+    let homeReachable = false;
+    let home: Record<string, JsonValue> = { kind: 'telegramSenderPairingV1' };
+    let revision = 1;
+    let asked = false;
+    let askedStep: Record<string, JsonValue> | undefined;
+    const steps: JsonValue[] = [];
+    const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      switch (action) {
+        case 'session.list':
+          return createSessionCandidatePageFixture({ sessions: [{ id: 'session-pairing', title: 'Pairing Session' }], nextCursor: null });
+        case 'plugin.webhook.endpoint.routingPolicy.update': {
+          if (!homeReachable) throw new PluginError({ code: 'unavailable', message: 'The Home did not answer.' });
+          const { pairing } = input as { pairing: Record<string, JsonValue> };
+          steps.push(pairing);
+          if (asked) {
+            // This person's settings ask first: the Home learns the step only once they approved it.
+            askedStep = pairing;
+            return { kind: 'approval_request_created', artifactId: 'confirm-approval', actionId: action };
+          }
+          if (pairing.kind === 'confirm') home = { kind: 'telegramSenderAllowListV1', chatId: pairing.chatId!, messageThreadId: null, allowedSenderIds: [pairing.chatId!] };
+          else if (!('pairedChatId' in home) || pairing.replacePairedSender === true) home = { kind: 'telegramSenderPairingV1' };
+          revision += 1;
+          return { webhookEndpointId, revision, routingPolicy: home };
+        }
+        case CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate:
+          created += 1;
+          sender = null;
+          return { kind: 'created', generationId: 'pairing-generation', challengeId: `challenge-${created}`, ...challenge(created - 1) };
+        case CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCancel:
+          steps.push(input as JsonValue);
+          sender = null;
+          return { kind: 'cancelled' };
+        case CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingFinalize:
+          steps.push('finalize');
+          return { kind: 'expired' };
+        default:
+          throw new Error(`Unexpected mounted Action: ${String(action)}`);
+      }
+    });
+    const connections = JSON.parse(new TextDecoder().decode(connectionsResourceForTransport('durablePush').bytes)) as {
+      connections: Record<string, JsonValue>[];
+    };
+    connections.connections[0]!.privateChatPairing = 'required';
+    let reads = 0;
+    let approvals = 0;
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-instance-webhook-pairing', mountNonce: 'fixture-mount-webhook-pairing' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      adapter: createChannelsSemanticAdapter(emptyDataClient),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        executeAction,
+        readResource: async ({ resource }) => {
+          if (typeof resource === 'object' && 'hostRead' in resource) {
+            expect(resource).toEqual({ hostRead: 'approval.result',
+              input: { artifactId: 'confirm-approval', actionId: 'plugin.webhook.endpoint.routingPolicy.update' } });
+            approvals += 1;
+            // The first request is declined, the second one approved.
+            return jsonResource(approvals === 1
+              ? { settled: true, result: { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' } }
+              : { settled: true, result: { ok: true, result: { webhookEndpointId, revision: revision + 1, routingPolicy: {
+                kind: 'telegramSenderAllowListV1', chatId: askedStep!.chatId!, messageThreadId: null, allowedSenderIds: [askedStep!.chatId!] } } } },
+            approvals.toString());
+          }
+          const localId = resourceFixtureLocalId(resource);
+          if (localId === BINDINGS_RESOURCE.localId) return bindingsResource;
+          if (localId === CONNECTIONS_RESOURCE.localId) return jsonResource(connections, 'd');
+          if (localId !== PAIRING_RESOURCE.localId) throw new Error(`Unexpected Resource: ${localId}`);
+          reads += 1;
+          return jsonResource({
+            generationId: 'pairing-generation', observedAt: Date.now(),
+            challenges: created === 0 || sender !== null ? [] : [{
+              challengeId: `challenge-${created}`, connectionId: 'connection-1', pairingRequestId: 'request', ...challenge(created - 1),
+            }],
+            proposals: sender === null ? [] : [{
+              challengeId: `challenge-${created}`, proposalId: `proposal-${created}`, connectionId: 'connection-1',
+              expiresAt: Date.now() + 600_000, endpointLabel: 'Sender', principalId: sender, state: 'proposed',
+              proofEndpoint: { kind: 'direct', audience: 'direct', id: sender, label: 'Sender' },
+            }],
+          }, (reads % 10).toString());
+        },
+      },
+    });
+    const receiveFrom = async (chatId: string) => {
+      sender = chatId;
+      home = { kind: 'telegramSenderPairingV1', pairedChatId: chatId };
+      revision += 1;
+      await fixture.press((await fixture.getAllByRole('button', { name: 'Refresh pairing status' }))[0]!);
+      await expect(fixture.getByText(`Sender (${chatId})`)).resolves.toBeDefined();
+    };
+    try {
+      await fixture.press(await fixture.getByRole('button', { name: 'Add binding' }));
+      expect(document.querySelector('[data-testid="channels-binding-create-endpoint-query"]')).toBeNull();
+      await pressByTestId('channels-binding-create-private-chat');
+      await fixture.press(await fixture.getByRole('button', { name: 'Pairing Session' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Review binding' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Create pairing challenge' }));
+
+      // The Home drops every message until it knows the code, so the code is not shown before.
+      await expect(fixture.getByText('The code isn’t ready yet')).resolves.toBeDefined();
+      expect(document.body.textContent).not.toContain('ABCDEFGH');
+      const createCall = executeAction.mock.calls.find(([call]) => call.action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate)![0];
+      expect(createCall.input).not.toHaveProperty('endpointSelection');
+      homeReachable = true;
+      await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
+      await expect(fixture.getByText('ABCDEFGH')).resolves.toBeDefined();
+      expect(steps).toEqual([{ kind: 'offerCode', codeDigest: 'digest-one', expiresAtMs: expect.any(Number) }]);
+
+      await receiveFrom('666');
+      await fixture.press(await fixture.getByRole('button', { name: 'Not this person, new code' }));
+      await expect(fixture.getByText('JKMNPQRS')).resolves.toBeDefined();
+      expect(steps.slice(1)).toEqual([
+        { generationId: 'pairing-generation', proposalId: 'proposal-1' },
+        { kind: 'offerCode', codeDigest: 'digest-two', expiresAtMs: expect.any(Number), replacePairedSender: true },
+      ]);
+
+      await receiveFrom('77');
+      asked = true;
+      await fixture.press(await fixture.getByRole('button', { name: 'Finalize pairing' }));
+      await expect(fixture.getByText('Nothing was linked. Finalize again.')).resolves.toBeDefined();
+      expect(steps.slice(3)).toEqual([{ kind: 'confirm', chatId: '77' }]);
+      await fixture.press(await fixture.getByRole('button', { name: 'Finalize pairing' }));
+      await vi.waitFor(() => expect(steps.slice(4)).toEqual([{ kind: 'confirm', chatId: '77' }, 'finalize']));
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('recovers an unknown pairing create only through the exact request id it sent', async () => {
     let bindingsReads = 0;
     let pairingReads = 0;

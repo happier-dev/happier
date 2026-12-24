@@ -963,5 +963,17 @@
   "plugins.channels.surface.bindingApprovalProfileChoose": "Tria un perfil d’aprovació",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Conversa vinculada i activada.",
   "plugins.channels.surface.bindingCreatePairingReview": "Revisa la conversa",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedTitle": "No s’ha pogut confirmar aquesta persona",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedDescription": "No s’ha vinculat res. Torna a finalitzar.",
+  "plugins.channels.surface.bindingCreatePairingOffering": "S’està preparant el codi",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedTitle": "El codi encara no està a punt",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedDescription": "El teu Home no coneix aquest codi i ignora els missatges a aquest bot. Torna-ho a provar.",
+  "plugins.channels.surface.bindingCreatePairingNewCode": "No és aquesta persona, codi nou",
+  "plugins.channels.surface.bindingCreatePairingChatKnownTitle": "Només el xat {chat} pot fer servir aquest codi",
+  "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription": "Aquest bot ja pertany a aquell xat privat. Per a un altre xat, suprimeix el bot aquí i torna’l a connectar.",
+  "plugins.channels.surface.bindingCreatePairingChatKnownDescription": "Algú hi va enviar un codi anterior i encara no l’ha confirmat ningú.",
+  "plugins.channels.surface.bindingCreatePrivateChatOnly": "Amb webhooks, aquest bot llegeix un sol xat privat i cap grup.",
+  "plugins.channels.surface.bindingCreatePrivateChat": "Xat privat",
+  "plugins.channels.surface.bindingCreatePrivateChatSubtitle": "Envies un codi al bot i després confirmes que eres tu",
   "plugin.channels.description": "Connecta converses externes amb sessions i fluxos de treball de Happier."
 }

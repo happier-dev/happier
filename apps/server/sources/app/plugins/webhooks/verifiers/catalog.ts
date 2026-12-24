@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readTelegramWebhookRouting } from '@happier-dev/plugins-channel-telegram/hosted';
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookSignedVerifierKindV1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { computePluginWebhookPairingCodeDigestV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { z } from 'zod';
 import { slackProviderInstallationIdV1 } from "../routingKind";
 
@@ -14,7 +15,8 @@ export type PluginWebhookStreamingSignatureVerifierV1 = Readonly<{
 type SignatureRequest = Readonly<{ headers: Readonly<Record<string, unknown>>; now: Date }>;
 
 export type VerifiedPluginWebhookSenderV1 =
-    | (Readonly<{ kind: 'telegramSenderAllowListV1' }> & NonNullable<ReturnType<typeof readTelegramWebhookRouting>>['sender'])
+    | (Readonly<{ kind: 'telegramSenderAllowListV1'; pairingCodeDigest?: string }>
+        & Omit<NonNullable<ReturnType<typeof readTelegramWebhookRouting>>['sender'], 'pairingCode'>)
     | Readonly<{ kind: 'slackSenderAllowListV1' | 'discordSenderAllowListV1' | 'emailSenderAllowListV1' | 'linearActorAllowListV1'; senderId: string }>;
 export type VerifiedWebhookBody =
     | Readonly<{
@@ -44,6 +46,14 @@ export type PluginWebhookSignedVerifierV1 = Readonly<{
     deliveryIdHeader?: string;
     readVerifiedBody?(rawBody: Uint8Array, now: Date): VerifiedWebhookBody | null;
 }>;
+
+/** From here on a pairing code is only its fingerprint. */
+function projectTelegramSender(
+    { pairingCode, ...sender }: NonNullable<ReturnType<typeof readTelegramWebhookRouting>>['sender'],
+): VerifiedPluginWebhookSenderV1 {
+    return { kind: 'telegramSenderAllowListV1', ...sender,
+        ...(pairingCode ? { pairingCodeDigest: computePluginWebhookPairingCodeDigestV1(pairingCode) } : {}) };
+}
 
 const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
 const ZERO_SHA256_DIGEST = Buffer.alloc(32);
@@ -301,7 +311,7 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
             const routing = readTelegramWebhookRouting(update);
             return {
                 providerDeliveryId: String(id),
-                ...(routing ? { sender: { kind: 'telegramSenderAllowListV1', ...routing.sender } } : {}),
+                ...(routing ? { sender: projectTelegramSender(routing.sender) } : {}),
                 ...(routing?.statusNoticeChatId ? { telegramStatusNoticeChatId: routing.statusNoticeChatId } : {}),
             };
         },

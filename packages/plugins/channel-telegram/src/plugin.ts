@@ -245,23 +245,16 @@ function createTelegramPluginDefinition() {
           {
             path: 'transport',
             title: { key: 'channels.telegram.setup.transport', fallback: 'Receive messages' },
+            description: {
+              key: 'channels.telegram.setup.transport.description',
+              fallback: 'Webhooks can wake a computer that is asleep. They work for one private chat, which you link with a code later. Polling also works for groups, but messages do not wake the computer.',
+            },
             widget: 'select',
             defaultValue: 'checkpointedPull',
             options: [
               { value: 'checkpointedPull', label: { key: 'channels.telegram.setup.transport.poll', fallback: 'Poll Telegram' } },
               { value: 'durablePush', label: { key: 'channels.telegram.setup.transport.webhooks', fallback: 'Receive webhooks' } },
             ],
-          },
-          {
-            path: 'directChatId',
-            title: { key: 'channels.telegram.setup.directChat', fallback: 'Private Telegram chat ID' },
-            description: {
-              key: 'channels.telegram.setup.directChat.description',
-              fallback: 'Open your bot’s private chat, send /start, then enter the numeric ID of that chat.',
-            },
-            widget: 'text',
-            visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
-            requiredWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
           },
           {
             // Webhooks reach the Home while your machine may be off. The Home reads this one saved token, with the

@@ -65,6 +65,8 @@ export const ConversationConnectionManagementRowV1Schema = defineProtocolObject(
     connectionId: ConversationConnectionIdV1Schema, revision, providerPluginId: text, selectedMachineId: text,
     selectedTransport: values(['checkpointedPull', 'socket', 'durablePush']), integrationPrincipalLabel: defineProtocolString().optional(),
     sharedEndpointInputModes: defineProtocolArray(values(['directMentionsOnly', 'addressedMessages', 'allAllowedMessages'])).optional(),
+    /** A pairing code can link a private chat; `required` when this connection receives nothing else. */
+    privateChatPairing: values(['available', 'required']).optional(),
     authorityEpoch: integer, enabled: boolean, deletionState: values(['none', 'finalizingDelete']),
     recommendedRecovery,
     attention: defineProtocolObject({

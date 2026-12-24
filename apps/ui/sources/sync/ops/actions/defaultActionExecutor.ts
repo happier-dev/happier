@@ -4928,7 +4928,7 @@ function deferActionPort<T>(create: () => T): () => T {
       }
     },
     ephemeralRunnerAction: createUiEphemeralRunnerAction(accountContext, readAccountSettingsSnapshot),
-    pluginWebhookAction: async ({ actionId, input, signal }) => {
+    pluginWebhookAction: async ({ actionId, input, signal, authorityCeiling }) => {
       if (!Object.hasOwn(PluginWebhookActionHttpPathsV1, actionId)) {
         return {
           ok: false,
@@ -4937,9 +4937,7 @@ function deferActionPort<T>(create: () => T): () => T {
         } as const;
       }
       const publicEndpointActionId = actionId as PluginWebhookPresentUserActionIdV1;
-      return signal
-        ? await executePluginWebhookAction(publicEndpointActionId, input, { signal })
-        : await executePluginWebhookAction(publicEndpointActionId, input);
+      return await executePluginWebhookAction(publicEndpointActionId, input, { signal, authorityCeiling });
     },
     formatAgentReadinessDescription: formatMachineAgentExecutionState,
     agentsBackendsList: readAgentCatalogInventory,

@@ -963,5 +963,17 @@
   "plugins.channels.surface.bindingApprovalProfileChoose": "选择审批配置",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "对话已配对并启用。",
   "plugins.channels.surface.bindingCreatePairingReview": "检查对话",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedTitle": "无法确认此人",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedDescription": "没有关联任何内容。请再次完成配对。",
+  "plugins.channels.surface.bindingCreatePairingOffering": "正在准备配对码",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedTitle": "配对码尚未就绪",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedDescription": "你的 Home 还不知道此配对码，因此会忽略发给此机器人的消息。请重试。",
+  "plugins.channels.surface.bindingCreatePairingNewCode": "不是此人，换新配对码",
+  "plugins.channels.surface.bindingCreatePairingChatKnownTitle": "只有聊天 {chat} 可以使用此配对码",
+  "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription": "此机器人已属于该私聊。要使用其他聊天，请在此删除机器人后重新连接。",
+  "plugins.channels.surface.bindingCreatePairingChatKnownDescription": "那里有人发送过之前的配对码，但尚未得到确认。",
+  "plugins.channels.surface.bindingCreatePrivateChatOnly": "使用 Webhook 时，此机器人只读取一个私聊，不读取群组。",
+  "plugins.channels.surface.bindingCreatePrivateChat": "私聊",
+  "plugins.channels.surface.bindingCreatePrivateChatSubtitle": "你向机器人发送配对码，然后确认是你本人",
   "plugin.channels.description": "将外部对话连接到 Happier 的会话和工作流。"
 }

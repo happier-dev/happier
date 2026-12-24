@@ -329,6 +329,13 @@ rather than at the first silent failure:
   `can_read_all_group_messages` fact, and every later connection test restates
   its current value so a narrower capability becomes visible instead of
   silently promising messages Telegram will withhold.
+
+  In 0.3 development source, **Receive messages** decides whether messages can
+  wake a computer. Webhooks can: the Home receives the message and starts a
+  sleeping computer that it runs. They are selected for you on such a computer
+  when the Home has a public address and webhooks on, and they work for one
+  private chat. **Poll Telegram** is selected everywhere else. It also works in
+  groups, but the computer itself asks for messages, so none can wake it.
 - **GitHub** verifies the selected repository against the credential and then
   exercises the exact issue-comment collection the channel polls, so a token
   with repository access but without the **Issues** permission is refused at
@@ -372,6 +379,23 @@ talk to the conversation and what it sends back, then turn it on.
 In 0.3 development source, changing a display label or message-freshness setting,
 or recording a history notice, preserves an unfinished pairing proof. Changing
 the connection's credentials, principal or route still invalidates that proof.
+
+### Pairing a Telegram bot that uses webhooks (unreleased development contract)
+
+You never enter a chat number: the pairing message gives it. Until you link the
+bot, the Home ignores everything sent to it, and nothing is stored or started.
+
+1. In **Channels**, link a conversation, choose the bot, then **Private chat**.
+2. Open the link or scan the QR code, and send the code from your own private
+   chat. A code works once and for 10 minutes. Groups, bots, forwarded and
+   edited messages can't use it.
+3. The page shows who sent it. **Finalize pairing** links that chat; messages
+   from any other chat stay ignored.
+
+If it was somebody else, choose **Not this person, new code**. Only you can do
+this in the app, and only before you finalize. To move a linked bot to another
+chat, delete the bot in Channels and connect it again. The computer has to be on
+while you pair; it can sleep afterwards.
 
 ### Shared proof (unreleased development contract)
 

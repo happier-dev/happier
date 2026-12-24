@@ -157,11 +157,10 @@ describe('Channels V1 pairing cancellation management contract', () => {
         });
     });
 
-    it('requires pairing creation to name the conversation the binding will address and one opaque request key', () => {
-        // The `/pair` proof arrives in a private message. Without a selected
-        // destination there is nothing else for the binding to address, so the
-        // private message becomes the binding — which is never what the person
-        // chose when they picked a group. The client-generated request key is
+    it('takes the conversation the person chose, or none when the code itself brings the private chat, and one opaque request key', () => {
+        // A chosen destination is what the binding addresses, wherever the code
+        // arrives. Without one the binding is the private chat the code comes
+        // from, for a bot whose chat nobody can look up yet. The request key is
         // what makes a response-loss retry rejoin its own challenge instead of
         // adopting another device's superseding one.
         const createInput = {
@@ -202,7 +201,7 @@ describe('Channels V1 pairing cancellation management contract', () => {
         }).success).toBe(false);
 
         const { endpointSelection: _omitted, ...withoutDestination } = createInput;
-        expect(ConversationPairingCreateInputV1Schema.safeParse(withoutDestination).success).toBe(false);
+        expect(ConversationPairingCreateInputV1Schema.parse(withoutDestination)).toEqual(withoutDestination);
         const { pairingRequestId: _omittedRequestId, ...withoutRequestKey } = createInput;
         expect(ConversationPairingCreateInputV1Schema.safeParse(withoutRequestKey).success).toBe(false);
         expect(ConversationPairingCreateInputV1Schema.safeParse({
@@ -221,7 +220,6 @@ describe('Channels V1 pairing cancellation management contract', () => {
                 'connectionId',
                 'expectedConnectionRevision',
                 'pairingRequestId',
-                'endpointSelection',
                 'target',
             ],
         });

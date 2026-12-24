@@ -1,4 +1,4 @@
-import { rethrowConversationProviderLifecycleFailureV1, type ConversationProviderFailureV1 } from '@happier-dev/channels-protocol/v1';
+import { readConversationPairingCommand, rethrowConversationProviderLifecycleFailureV1, type ConversationProviderFailureV1 } from '@happier-dev/channels-protocol/v1';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
@@ -389,9 +389,19 @@ function readTelegramUpdateId(value: unknown): number | null {
   return updateId !== null && updateId >= 0 && updateId <= TELEGRAM_MAX_UPDATE_ID ? updateId : null;
 }
 
-/** Project sender authorization and the notice address without retaining message content. */
+function isForwardedMessage(value: JsonRecord): boolean {
+  return 'forward_origin' in value
+    || 'forward_from' in value
+    || 'forward_date' in value
+    || value.is_automatic_forward === true;
+}
+
+/**
+ * Project sender authorization and the notice address without retaining message content. A pairing code is reported
+ * only for a new text message its private chat's own person typed: nothing edited, forwarded or sent through a bot.
+ */
 export function readTelegramWebhookRouting(value: unknown): Readonly<{
-  sender: Readonly<{ chatId: string; messageThreadId: string | null; senderId: string }>;
+  sender: Readonly<{ chatId: string; messageThreadId: string | null; senderId: string; pairingCode?: string }>;
   statusNoticeChatId?: string;
 }> | null {
   if (!isRecord(value)) return null;
@@ -404,11 +414,17 @@ export function readTelegramWebhookRouting(value: unknown): Readonly<{
   const newDirectMessage = value.message === message && identity.chatType === 'private'
     && identity.sender.id === identity.chatId && readTelegramUpdateId(value.update_id) !== null
     && readIncomingMessageText(message) !== null;
+  const text = readString(message.text);
+  const pairingCode = newDirectMessage && identity.messageThreadId === null && text !== null
+    && !isForwardedMessage(message) && !('via_bot' in message) && !('edit_date' in message)
+    ? readConversationPairingCommand(text)?.token
+    : null;
   return {
     sender: {
       chatId,
       messageThreadId: identity.messageThreadId === null ? null : String(identity.messageThreadId),
       senderId: String(identity.sender.id),
+      ...(pairingCode ? { pairingCode } : {}),
     },
     ...(newDirectMessage ? { statusNoticeChatId: chatId } : {}),
   };
@@ -457,10 +473,7 @@ function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
     attachments: parseIncomingAttachments(value, String(messageId)),
     replyToMessageId: replyToMessageId === null ? null : String(replyToMessageId),
     replyToSenderId: replyToSenderId === null ? null : String(replyToSenderId),
-    forwarded: 'forward_origin' in value
-      || 'forward_from' in value
-      || 'forward_date' in value
-      || value.is_automatic_forward === true,
+    forwarded: isForwardedMessage(value),
     viaBotId: viaBotId === null ? null : String(viaBotId),
     sentAtMs: dateSeconds * 1_000,
     editedAtMs: editDateSeconds === null ? null : editDateSeconds * 1_000,

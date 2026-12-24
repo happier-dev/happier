@@ -963,5 +963,17 @@
   "plugins.channels.surface.bindingApprovalProfileChoose": "Elige un perfil de aprobación",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Conversación vinculada y habilitada.",
   "plugins.channels.surface.bindingCreatePairingReview": "Revisar conversación",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedTitle": "No se pudo confirmar a esta persona",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedDescription": "No se vinculó nada. Finaliza de nuevo.",
+  "plugins.channels.surface.bindingCreatePairingOffering": "Preparando tu código",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedTitle": "El código aún no está listo",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedDescription": "Tu Home no conoce este código, así que ignora los mensajes a este bot. Inténtalo de nuevo.",
+  "plugins.channels.surface.bindingCreatePairingNewCode": "No es esta persona, código nuevo",
+  "plugins.channels.surface.bindingCreatePairingChatKnownTitle": "Solo el chat {chat} puede usar este código",
+  "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription": "Este bot ya pertenece a ese chat privado. Para usar otro chat, elimina el bot aquí y vuelve a conectarlo.",
+  "plugins.channels.surface.bindingCreatePairingChatKnownDescription": "Alguien envió desde allí un código anterior y nadie lo ha confirmado todavía.",
+  "plugins.channels.surface.bindingCreatePrivateChatOnly": "Con webhooks, este bot lee un solo chat privado y ningún grupo.",
+  "plugins.channels.surface.bindingCreatePrivateChat": "Chat privado",
+  "plugins.channels.surface.bindingCreatePrivateChatSubtitle": "Envías un código al bot y luego confirmas que fuiste tú",
   "plugin.channels.description": "Conecta conversaciones externas con sesiones y flujos de trabajo de Happier."
 }

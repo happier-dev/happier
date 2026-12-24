@@ -11,6 +11,7 @@ import {
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
+import { useControllableManagedMachine } from '@/components/settings/machines/managed/useControllableManagedMachine';
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -30,6 +31,8 @@ type Progress = PluginUiHomeChannelApps['progress'];
 
 const { slack: SLACK, discord: DISCORD } = HOME_CHANNEL_APP_PLUGIN_IDS_V1;
 const PLACE_PLUGIN_IDS: readonly string[] = Object.freeze([DISCORD]);
+/** The channel plugins whose setup asks whether messages arrive by webhook. */
+const WEBHOOK_CHOICE_PLUGIN_IDS: readonly string[] = Object.freeze(['happier.channel.telegram']);
 /** What Discord's own "Copy link" gives for a channel, or for a message in it. */
 const DISCORD_CHANNEL_LINK = /^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/channels\/([1-9]\d*)\/([1-9]\d*)(?:\/\d*)?$/u;
 const IDLE: Progress = Object.freeze({ kind: 'idle' });
@@ -95,7 +98,11 @@ const readPlaceLink: PluginUiHomeChannelApps['readPlaceLink'] = (link) => {
  */
 export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, machineId: string | null): PluginUiHomeChannelApps {
     const features = useServerFeaturesSnapshotForServerId(lifetime?.scope.serverId ?? null, { enabled: lifetime !== null });
-    const offered = features.status === 'ready' ? features.features.capabilities.plugins?.homeChannelApps : undefined;
+    const capabilities = features.status === 'ready' ? features.features.capabilities.plugins : undefined;
+    const offered = capabilities?.homeChannelApps;
+    // A computer the Home runs can sleep, and only a webhook wakes it: polling is the computer asking for itself.
+    const canSleep = useControllableManagedMachine(lifetime?.scope.serverId ?? null,
+        capabilities?.publicWebhooks ? machineId : null).target !== null;
     const pathname = usePathname();
     const [progress, setProgress] = React.useState<Progress>(IDLE);
     const attempt = React.useRef(0);
@@ -144,6 +151,7 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
     return React.useMemo(() => ({
         // Without a computer or cloud computer there is nowhere to keep the account yet.
         pluginIds: machineId && offered ? offered.filter(id => id === SLACK || id === DISCORD) : NONE,
-        placePluginIds: PLACE_PLUGIN_IDS, progress, add, readPlaceLink, reset,
-    }), [add, machineId, offered, progress, reset]);
+        placePluginIds: PLACE_PLUGIN_IDS, webhookFirstPluginIds: canSleep ? WEBHOOK_CHOICE_PLUGIN_IDS : NONE,
+        progress, add, readPlaceLink, reset,
+    }), [add, canSleep, machineId, offered, progress, reset]);
 }

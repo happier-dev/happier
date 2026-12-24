@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createPrivateWebhookSigningInputV1, HOME_PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, SignedPrivateWebhookCredentialV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
@@ -693,8 +694,8 @@ describe("plugin webhook durable delivery admission", () => {
             } });
             expect(await post("unauthenticated", "ignored")).toEqual({ status: 401, body: "" });
             if (notice === "delivered") {
-                expect(await post(secret, "wrong-chat", 88, 88)).toEqual({ status: 401, body: "" });
-                expect(await post(secret, "wrong-sender", 88)).toEqual({ status: 401, body: "" });
+                expect(await post(secret, "wrong-chat", 88, 88)).toEqual({ status: 202, body: "" });
+                expect(await post(secret, "wrong-sender", 88)).toEqual({ status: 202, body: "" });
                 await expectNoEffects();
             }
             expect(await post(secret, "original")).toEqual({ status: 202, body: "" });
@@ -768,6 +769,138 @@ describe("plugin webhook durable delivery admission", () => {
             await app.close();
             requestTelegram.mockRestore();
         }
+    });
+
+    it("lets only the private message with the offered code choose a waiting Telegram endpoint's chat", async () => {
+        const { account, route, endpoint } = await seedCurrentTarget("telegram_secret_token_v1");
+        const { managed } = await seedStoppedWakeTarget(account.id);
+        await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { currentCredentialId: null } });
+        const secret = "telegram-pairing-token";
+        await createInitialPluginWebhookCredentialV1({ routeId: route.id, credentialVersionId: "telegram-credential", secret });
+        await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id }, data: {
+            routingPolicy: { kind: "telegramSenderPairingV1" },
+        } });
+        Object.assign(process.env, { HAPPIER_PUBLIC_SERVER_URL: "https://happier.example",
+            HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "20" });
+        const start = async () => {
+            const app = createAuthenticatedTestApp();
+            registerPluginWebhookEndpointRoutes(app, undefined, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" });
+            registerPluginWebhookIngressRoute(app, {
+                env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" },
+                distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+            });
+            return { app, baseUrl: await app.listen({ host: "127.0.0.1", port: 0 }) };
+        };
+        let home = await start();
+        const digest = (code: string) => computeCanonicalDomainSeparatedDigest("happier.webhook.pairingCode.v1", [code]);
+        const read = async () => {
+            const response = await fetch(`${home.baseUrl}${PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.read"]}`, {
+                method: "POST", headers: { "x-test-user-id": account.id, "content-type": "application/json" },
+                body: JSON.stringify({ webhookEndpointId: endpoint.id }),
+            });
+            return await response.json() as { revision: number; routingPolicy: unknown };
+        };
+        const update = async (pairing: object, options: { headers?: Record<string, string> } = {}) => {
+            const response = await fetch(`${home.baseUrl}${PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.routingPolicy.update"]}`, {
+                method: "POST",
+                headers: { "x-test-user-id": account.id, "content-type": "application/json", ...options.headers },
+                body: JSON.stringify({ webhookEndpointId: endpoint.id, pairing }),
+            });
+            return response.status;
+        };
+        const offer = (code: string, extra: object = {}) => ({
+            kind: "offerCode", codeDigest: digest(code), expiresAtMs: Date.now() + 600_000, ...extra,
+        });
+        let updateId = 5000;
+        const message = (text: string, sender = 77, extra: object = {}) => ({
+            message_id: 9, date: 1796320000, text, from: { id: sender, is_bot: false, first_name: "Sender" },
+            chat: { id: sender, type: "private" }, ...extra,
+        });
+        const post = async (update: object, token = secret) => (await fetch(`${home.baseUrl}/v1/plugins/webhooks/${route.opaqueRouteId}`, {
+            method: "POST", headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": token },
+            body: JSON.stringify({ update_id: updateId++, ...update }),
+        })).status;
+        const deliveries = () => db.pluginWebhookDelivery.count({ where: { endpointId: endpoint.id } });
+        const dropped = async (update: object) => {
+            const before = await deliveries();
+            expect(await post(update)).toBe(202);
+            expect(await deliveries()).toBe(before);
+        };
+        try {
+            // Waiting: nothing is stored, charged or woken, and only the bot's own secret is answered with success.
+            await dropped({ message: message("hello") });
+            await dropped({ message: message("/start ABCD1234") });
+            expect(await post({ message: message("/start ABCD1234") }, "wrong-secret")).toBe(401);
+            await expectHostedDeliveryEffects(account.id, managed.id, 0);
+
+            // Only the person offers a code; an agent's token cannot.
+            expect(await update(offer("ABCD1234"), { headers: { "x-test-auth-token-kind": "terminal" } })).toBe(403);
+            expect(await update(offer("ABCD1234", { expiresAtMs: Date.now() - 1 }))).toBe(200);
+            await dropped({ message: message("/start ABCD1234") });
+            expect(await update(offer("ABCD1234"))).toBe(200);
+            expect(await update(offer("WXYZ5678"))).toBe(200);
+            expect((await read()).routingPolicy).toEqual({ kind: "telegramSenderPairingV1" });
+            await dropped({ message: message("/start ABCD1234") });
+            for (const refused of [
+                { message: message("WXYZ5678") },
+                { message: message("/start WXYZ5678 now") },
+                { edited_message: message("/start WXYZ5678") },
+                { message: message("/start WXYZ5678", 77, { forward_origin: { type: "user" } }) },
+                { message: message("/start WXYZ5678", 77, { via_bot: { id: 5, is_bot: true, first_name: "Bot" } }) },
+                { message: message("/start WXYZ5678", 77, { from: { id: 77, is_bot: true, first_name: "Bot" } }) },
+                { message: message("/start WXYZ5678", 77, { chat: { id: 88, type: "private" } }) },
+                { message: message("/start WXYZ5678", 77, { chat: { id: -100123, type: "supergroup", title: "Group" } }) },
+                { message: message("/start WXYZ5678", 77, { message_thread_id: 3 }) },
+                { message: { ...message("x"), text: undefined, caption: "/start WXYZ5678" } },
+            ]) await dropped(refused);
+            await expectHostedDeliveryEffects(account.id, managed.id, 0);
+
+            // The offered code survives a Home restart, and of two calls with it exactly one chooses the chat.
+            await home.app.close();
+            home = await start();
+            const raced = await Promise.all([77, 88].map(async (sender) => ({
+                sender, status: await post({ message: message("/start WXYZ5678", sender) }),
+            })));
+            expect(await deliveries()).toBe(1);
+            const paired = await read();
+            const pairedChatId = (paired.routingPolicy as { pairedChatId: string }).pairedChatId;
+            expect(paired.routingPolicy).toEqual({ kind: "telegramSenderPairingV1", pairedChatId });
+            const winner = Number(pairedChatId);
+            const loser = winner === 77 ? 88 : 77;
+            expect(raced.find(({ sender }) => sender === winner)?.status).toBe(202);
+            const first = await db.pluginWebhookDelivery.findFirstOrThrow({ where: { endpointId: endpoint.id } });
+            expect(first.endpointRevision).toBe(paired.revision);
+            await expectHostedDeliveryEffects(account.id, managed.id, 1);
+
+            // Another chat stays refused with a success answer, so the paired chat's next message is not held back.
+            await dropped({ message: message("/start WXYZ5678", loser) });
+            expect(await post({ message: message("next", winner) })).toBe(202);
+            expect(await deliveries()).toBe(2);
+
+            // A wrong first person is dropped only by the person's explicit press.
+            expect(await update(offer("NEWC0DE1"))).toBe(200);
+            expect((await read()).routingPolicy).toEqual({ kind: "telegramSenderPairingV1", pairedChatId });
+            expect(await update(offer("NEWC0DE1", { replacePairedSender: true }), { headers: { "x-test-auth-token-kind": "terminal" } })).toBe(403);
+            expect(await update({ kind: "confirm", chatId: String(loser) })).toBe(409);
+            expect((await read()).routingPolicy).toEqual({ kind: "telegramSenderPairingV1", pairedChatId });
+            expect(await update(offer("NEWC0DE1", { replacePairedSender: true }))).toBe(200);
+            await dropped({ message: message("still me", winner) });
+            // Codes are read the way people type them.
+            expect(await post({ message: message("/pair newcodel", loser) })).toBe(202);
+            expect((await read()).routingPolicy).toEqual({ kind: "telegramSenderPairingV1", pairedChatId: String(loser) });
+
+            // Once confirmed, the chat can no longer be replaced this way.
+            expect(await update({ kind: "confirm", chatId: String(loser) })).toBe(200);
+            const confirmed = { kind: "telegramSenderAllowListV1", chatId: String(loser), messageThreadId: null, allowedSenderIds: [String(loser)] };
+            expect((await read()).routingPolicy).toEqual(confirmed);
+            expect(await update({ kind: "confirm", chatId: String(loser) })).toBe(200);
+            expect(await update({ kind: "confirm", chatId: String(winner) })).toBe(409);
+            expect(await update(offer("NEWC0DE2"))).toBe(200);
+            expect(await update(offer("NEWC0DE2", { replacePairedSender: true }))).toBe(409);
+            expect((await read()).routingPolicy).toEqual(confirmed);
+            await dropped({ message: message("/start NEWC0DE2", winner) });
+            expect(await post({ message: message("linked", loser) })).toBe(202);
+        } finally { await home.app.close(); }
     });
 
     it("reads, updates, and enforces a Linear sender policy over HTTP on fresh SQLite", async () => {

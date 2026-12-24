@@ -146,7 +146,6 @@ export const TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA = defineProtocolObject(tel
 export const TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA = defineProtocolObject({
   ...telegramCredentialRefInput,
   transport: defineProtocolUnion([defineProtocolLiteral('checkpointedPull'), defineProtocolLiteral('durablePush')]).optional(),
-  directChatId: defineProtocolString({ pattern: '^[1-9][0-9]*$(?![\\s\\S])' }).optional(),
   telegramStatusNoticeSecret: PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
 
@@ -666,36 +665,13 @@ export const TELEGRAM_SETUP_GUIDANCE: NonNullable<ConversationProviderSetupResul
   ],
 };
 
-async function verifyTelegramDurablePushChat(
-  api: TelegramBotApi,
-  chatId: string,
-  signal: AbortSignal,
-): Promise<string> {
-  const chat = await api.getChat({ chatId }, { signal });
-  signal.throwIfAborted();
-  if ('kind' in chat) {
-    const failure = readFailure(chat);
-    throw new PluginError({
-      code: `telegram_bot_${failure.reason}`,
-      message: failure.diagnostic ?? 'The selected Telegram bot could not look up the chat.',
-    });
-  }
-  if (chat.type !== 'private' || chat.id !== chatId) {
-    throw new PluginError({
-      code: 'telegram_durable_push_direct_chat_unverified',
-      message: 'Telegram did not verify the selected private chat for this bot.',
-    });
-  }
-  return chat.id;
-}
-
 export async function setupTelegramChannels(
   input: unknown,
   context: PluginInvocationContext,
 ): Promise<ConversationProviderSetupOutcomeV1> {
   assertTelegramChannelsCoreCaller(context);
   const setupInput = TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.parse(input);
-  const { directChatId, telegramStatusNoticeSecret } = setupInput;
+  const { telegramStatusNoticeSecret } = setupInput;
   const transport = setupInput.transport ?? 'checkpointedPull';
   if (telegramStatusNoticeSecret && transport !== 'durablePush') {
     throw new PluginError({
@@ -709,12 +685,6 @@ export async function setupTelegramChannels(
       message: 'Telegram setup requires a Telegram bot Connected Account.',
     });
   }
-  if (transport === 'durablePush' && directChatId === undefined) {
-    throw new PluginError({
-      code: 'telegram_durable_push_direct_chat_required',
-      message: 'Enter the private Telegram chat ID that should be allowed to send messages to this connection.',
-    });
-  }
   const api = await createExactTelegramBotApi(context, setupInput.credentialRef);
   if ('kind' in api) {
     throw new PluginError({ code: `telegram_bot_${api.reason}`, message: api.diagnostic ?? 'Telegram is unavailable.' });
@@ -725,9 +695,6 @@ export async function setupTelegramChannels(
     const failure = readFailure(identity);
     throw new PluginError({ code: `telegram_bot_${failure.reason}`, message: failure.diagnostic ?? 'Telegram is unavailable.' });
   }
-  const verifiedDirectChatId = transport === 'durablePush' && directChatId !== undefined
-    ? await verifyTelegramDurablePushChat(api, directChatId, context.signal)
-    : undefined;
   if (transport === 'checkpointedPull') {
     const pollingPrerequisite = await inspectTelegramPollingPrerequisite(api, context.signal);
     if (pollingPrerequisite.kind === 'notReady') {
@@ -750,20 +717,15 @@ export async function setupTelegramChannels(
     integrationPrincipal: { id: identity.id, label: identity.displayName },
     supportedTransports: [transport],
     recommendedTransport: transport,
-    ...(verifiedDirectChatId !== undefined ? {
+    ...(transport === 'durablePush' ? {
       overlapSafety: 'safe',
       replayContinuity: 'none',
       webhookContributionRef: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_UPDATES_WEBHOOK_ID },
       webhookEndpointBinding: {
         kind: 'accountEndpointV1',
         credential: 'serverGenerated',
-        // In a private Telegram chat the authenticated human sender has the chat's ID.
-        routingPolicy: {
-          kind: 'telegramSenderAllowListV1',
-          chatId: verifiedDirectChatId,
-          messageThreadId: null,
-          allowedSenderIds: [verifiedDirectChatId],
-        },
+        // The private message that carries the person's pairing code chooses the one chat this endpoint admits.
+        routingPolicy: { kind: 'telegramSenderPairingV1' },
         ...(telegramStatusNoticeSecret
           ? { telegramStatusNoticeBinding: { ...telegramStatusNoticeSecret, botId: identity.id } }
           : {}),

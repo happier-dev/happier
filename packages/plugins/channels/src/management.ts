@@ -1202,6 +1202,8 @@ function readPairingConnectionFacts(current: ConversationConnectionUpdateRow): R
   executionOrigin: PluginMachineExecutionRoutingV1;
   destinationLabel: string;
   pairingDeepLinkTemplate?: string;
+  /** Only the provider's own link into a private chat pairs through a Home endpoint. */
+  webhookEndpointId?: string;
 }> {
   const integrationPrincipal = own(current.payload, 'integrationPrincipal');
   const pairingDeepLinkTemplate = own(current.payload, 'pairingDeepLinkTemplate');
@@ -1213,10 +1215,15 @@ function readPairingConnectionFacts(current: ConversationConnectionUpdateRow): R
     throw pluginError('channels_pairing_connection_corrupt', 'Pairing connection is missing authenticated provider facts.');
   }
   const label = own(integrationPrincipal, 'label');
+  const transport = own(current.payload, 'transport');
+  const webhookEndpointId = isJsonRecord(transport) ? own(transport, 'webhookEndpointId') : undefined;
   return {
     executionOrigin: getConversationConnectionExecutionRouting(current.transportOrigin, current.providerPluginId),
     destinationLabel: typeof label === 'string' ? label : integrationPrincipalId,
-    ...(pairingDeepLinkTemplate === undefined ? {} : { pairingDeepLinkTemplate }),
+    ...(pairingDeepLinkTemplate === undefined ? {} : {
+      pairingDeepLinkTemplate,
+      ...(typeof webhookEndpointId === 'string' ? { webhookEndpointId } : {}),
+    }),
   };
 }
 
@@ -1650,21 +1657,26 @@ export function createConversationPairingManagementHandlers(pairing: Conversatio
       // The destination is proven through the same resolver every other
       // persisting owner uses, so the challenge freezes a provider-
       // authenticated endpoint instead of a caller-asserted identity.
-      const destination = await resolveBindingEndpointSelection({
+      // Without one, the private chat the code comes from is the destination;
+      // a router and a shared proof both need a chosen place.
+      const destination = createInput.endpointSelection === undefined ? undefined : await resolveBindingEndpointSelection({
         connectionId: createInput.connectionId,
         expectedConnectionRevision: createInput.expectedConnectionRevision,
         endpointSelection: createInput.endpointSelection,
         context,
       });
-      if (destination.kind !== 'endpointSelected') {
+      if (destination === undefined
+        ? createInput.target.kind === 'threadRouter' || createInput.proofEndpointSelection !== undefined
+        : destination.kind !== 'endpointSelected') {
         throw pluginError(
           'channels_pairing_endpoint_unavailable',
           'The selected conversation is not a current provider destination for this connection.',
-          destination.kind === 'notReady',
+          destination?.kind === 'notReady',
         );
       }
+      const destinationEndpoint = destination?.kind === 'endpointSelected' ? destination.endpoint : undefined;
       let proofEndpoint: ConversationResolvedEndpointV1 | undefined;
-      if (createInput.proofEndpointSelection !== undefined) {
+      if (destinationEndpoint !== undefined && createInput.proofEndpointSelection !== undefined) {
         const proof = await resolveBindingEndpointSelection({
           connectionId: createInput.connectionId,
           expectedConnectionRevision: createInput.expectedConnectionRevision,
@@ -1678,11 +1690,11 @@ export function createConversationPairingManagementHandlers(pairing: Conversatio
             true,
           );
         }
-        if (destination.endpoint.audience !== 'shared' || proof.endpoint.audience !== 'shared'
-          || (!areConversationEndpointIdentitiesEqual(destination.endpoint, proof.endpoint)
+        if (destinationEndpoint.audience !== 'shared' || proof.endpoint.audience !== 'shared'
+          || (!areConversationEndpointIdentitiesEqual(destinationEndpoint, proof.endpoint)
             && !(createInput.target.kind === 'threadRouter'
               && proof.endpoint.kind === 'thread'
-              && proof.endpoint.parentId === destination.endpoint.id))) {
+              && proof.endpoint.parentId === destinationEndpoint.id))) {
           throw pluginError(
             'channels_pairing_proof_endpoint_mismatch',
             'Shared proof must use the selected destination or, for a router, one authenticated child thread.',
@@ -1700,7 +1712,8 @@ export function createConversationPairingManagementHandlers(pairing: Conversatio
         ...(facts.pairingDeepLinkTemplate === undefined
           ? {}
           : { pairingDeepLinkTemplate: facts.pairingDeepLinkTemplate }),
-        endpoint: destination.endpoint,
+        ...(facts.webhookEndpointId === undefined ? {} : { webhookEndpointId: facts.webhookEndpointId }),
+        ...(destinationEndpoint === undefined ? {} : { endpoint: destinationEndpoint }),
         ...(proofEndpoint === undefined ? {} : { proofEndpoint }),
         target: createInput.target,
       });

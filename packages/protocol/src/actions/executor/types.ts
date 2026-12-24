@@ -598,6 +598,8 @@ export type PluginWebhookActionArgs = Readonly<{
     | PluginWebhookEndpointCredentialRotateInputV1
     | PluginWebhookEndpointCredentialFinishRotationInputV1;
   caller: NonNullable<ActionExecutorContext['actionCaller']>;
+  /** Sent with a person-only operation that no present person started, so the Home can refuse it. */
+  authorityCeiling?: 'account_automation';
   signal?: AbortSignal;
 }>;
 

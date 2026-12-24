@@ -81,6 +81,11 @@ const conversationPairingChallengePresentationV1 = {
         maxUtf8Bytes: MAX_CONVERSATION_PAIRING_DEEP_LINK_TEMPLATE_UTF8_BYTES,
         minLength: 1,
     }).nullable(),
+    /** The Home endpoint this connection receives through, and the code fingerprint it compares while it waits. */
+    webhookPairing: defineProtocolObject({
+        webhookEndpointId: pairingIdentifier,
+        codeDigest: pairingIdentifier,
+    }, { policy: 'closed' }).optional(),
 } as const;
 
 const conversationPairingCreateResultV1 = defineProtocolUnion([
@@ -141,7 +146,8 @@ const conversationPairingResourceV1 = defineProtocolObject({
  * selected shared proof endpoint, but the
  * conversation it binds is the one the owner selected. The two are separate
  * facts, so the selected destination travels with the challenge instead of
- * being inferred from wherever the proof happened to arrive.
+ * being inferred from wherever the proof happened to arrive. Without one, the
+ * person links the private chat the code comes from.
  *
  * `pairingRequestId` is one client-generated opaque correlation key. A
  * response-loss retry repeats the exact same key and rejoins the challenge
@@ -154,7 +160,7 @@ export const ConversationPairingCreateInputV1ProtocolSchema = defineProtocolObje
     connectionId: ConversationConnectionIdV1ProtocolSchema,
     expectedConnectionRevision: collectionRowRevision,
     pairingRequestId: pairingIdentifier,
-    endpointSelection: ConversationBindingEndpointSelectionV1ProtocolSchema,
+    endpointSelection: ConversationBindingEndpointSelectionV1ProtocolSchema.optional(),
     proofEndpointSelection: ConversationBindingEndpointSelectionV1ProtocolSchema.optional(),
     target: ConversationBindingTargetV1ProtocolSchema,
 }, { policy: 'closed' });

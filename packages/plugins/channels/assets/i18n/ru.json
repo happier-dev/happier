@@ -963,5 +963,17 @@
   "plugins.channels.surface.bindingApprovalProfileChoose": "Выбрать профиль подтверждения",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Беседа привязана и включена.",
   "plugins.channels.surface.bindingCreatePairingReview": "Проверить беседу",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedTitle": "Не удалось подтвердить этого человека",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedDescription": "Ничего не привязано. Завершите ещё раз.",
+  "plugins.channels.surface.bindingCreatePairingOffering": "Код готовится",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedTitle": "Код ещё не готов",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedDescription": "Ваш Home не знает этот код и поэтому игнорирует сообщения этому боту. Повторите попытку.",
+  "plugins.channels.surface.bindingCreatePairingNewCode": "Не этот человек, новый код",
+  "plugins.channels.surface.bindingCreatePairingChatKnownTitle": "Этот код может использовать только чат {chat}",
+  "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription": "Этот бот уже принадлежит этому личному чату. Для другого чата удалите бота здесь и подключите его снова.",
+  "plugins.channels.surface.bindingCreatePairingChatKnownDescription": "Кто-то отправил оттуда прежний код, и его пока никто не подтвердил.",
+  "plugins.channels.surface.bindingCreatePrivateChatOnly": "С вебхуками этот бот читает один личный чат и не читает группы.",
+  "plugins.channels.surface.bindingCreatePrivateChat": "Личный чат",
+  "plugins.channels.surface.bindingCreatePrivateChatSubtitle": "Вы отправляете боту код, затем подтверждаете, что это были вы",
   "plugin.channels.description": "Связывает внешние беседы с сессиями и рабочими процессами Happier."
 }

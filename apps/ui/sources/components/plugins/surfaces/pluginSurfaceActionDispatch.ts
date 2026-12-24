@@ -2756,7 +2756,7 @@ async function executeHostAction(
     let context: ActionExecutorContext & AdmittedAccountActionRequester = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
     // The Machine gives a pressed Action's own host effects the same answer.
     if (input.actionAccountLifetime?.isCurrent() && (input[ownMountedActionEffect]
-        || caller && input.activeHostedWebUi && isDirectActiveMountedUi(input, binding.context))
+        || caller && isDirectActiveMountedUi(input, binding.context))
         && getActionSpec(actionId).approvalPolicy?.mountedHostedUiDirect) {
         context = { ...context, mountedHostedUiEffect: true };
     }

@@ -201,7 +201,14 @@ export function readPublicWebhookRoutingPolicyV1(
     pluginId: string | null, localId: string | null, stored: unknown,
 ): unknown {
     return isSep3415WebhookContributionV1(pluginId, localId) && readStoredSep3415SubscriptionMetadata(stored)
-        ? null : stored;
+        ? null : withoutPairingCode(stored);
+}
+
+/** An offered pairing code is the Home's own check; a reader only learns that the endpoint waits. */
+function withoutPairingCode(stored: unknown): unknown {
+    if (typeof stored !== "object" || stored === null || !("kind" in stored) || stored.kind !== "telegramSenderPairingV1") return stored;
+    const { code: _code, ...rest } = stored as Readonly<{ kind: string; code?: unknown }>;
+    return rest;
 }
 
 export type Sep3415StoredSubscriptionMetadataV1 = Readonly<{

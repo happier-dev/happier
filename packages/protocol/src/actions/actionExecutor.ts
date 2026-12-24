@@ -151,6 +151,7 @@ import { applyDiscussionProfileSelectionV1, projectDiscussionProfileSelectionV1,
 import { hasPendingDeploymentBindingSelectionV1 } from '../deployments/deploymentBindingSelectionNarrowing.js';
 import { withoutClientActionInput } from './clientActionInput.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readInitiatingActionCallerV1, resolveHostStampedAuthority } from './invocationAuthority.js';
+import { isPluginWebhookPersonOnlyActionIdV1 } from '../plugins/webhooks/endpointActionIdsV1.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_CONTRIBUTION_IDS_V1, GITHUB_STAR_PLUGIN_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1 } from '../plans/githubStarV1.js';
 import { ReviewFindingsApplyInputV1Schema } from '../reviews/reviewApplyV1.js';
 import type { ReviewCommentV1 } from '../reviews/comments/v1.js';
@@ -7996,6 +7997,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           actionId: webhookActionId,
           input: (parsed.data as z.infer<(typeof PluginWebhookActionInputSchemasV1)[typeof webhookActionId]>),
           caller: ctx.actionCaller ?? { kind: 'host' },
+          // A press in the App's own mounted page is the person; the page itself stays an automated caller.
+          ...(isPluginWebhookPersonOnlyActionIdV1(webhookActionId) && ctx.mountedHostedUiEffect !== true
+            && resolveHostStampedAuthority(ctx) !== 'present_user' ? { authorityCeiling: 'account_automation' as const } : {}),
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         });
         const failure = readActionFailureEnvelope(result);

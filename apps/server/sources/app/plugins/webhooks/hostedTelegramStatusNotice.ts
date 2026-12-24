@@ -11,6 +11,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 
 import { markPluginWebhookAccountChangedInTxV1 } from './accountChange';
+import { readTelegramAdmittedChatV1 } from './routingKind';
 
 export type PluginWebhookHostedStatusNoticeJob = Readonly<{
     deliveryId: string;
@@ -57,11 +58,12 @@ export async function publishHostedTelegramWakeFailure(input: Readonly<{
             || delivery.statusNoticeOutcome?.startsWith('wakeFailed:')) return;
         const binding = PluginWebhookTelegramStatusNoticeBindingV1Schema.safeParse(delivery.endpoint.telegramStatusNoticeBinding);
         const policy = PluginWebhookRoutingPolicyV1Schema.safeParse(delivery.endpoint.routingPolicy);
-        if (!binding.success || !policy.success || policy.data.kind !== 'telegramSenderAllowListV1') return;
+        const chat = policy.success ? readTelegramAdmittedChatV1(policy.data) : null;
+        if (!binding.success || !chat) return;
         await sendAndRecordHostedNotice({
             deliveryId: input.deliveryId, accountId: delivery.accountId, pluginId: delivery.targetPluginId,
             bindingId: input.endpointId, binding: binding.data,
-        }, { chatId: policy.data.chatId, messageThreadId: policy.data.messageThreadId ?? undefined },
+        }, { chatId: chat.chatId, messageThreadId: chat.messageThreadId ?? undefined },
         input.status, { expiresAt: delivery.metadataDeleteAt });
     } catch {
         logNoticeFailure(input.deliveryId);

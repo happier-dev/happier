@@ -6,6 +6,7 @@ import { SavedSecretResourceIdV1Schema } from '../../account/settings/savedSecre
 import { z } from '../../zodRuntimePolicy.js';
 
 import { encodeBase64 } from '../../crypto/base64.js';
+import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { isLoopbackHostname } from '../../server/urls/loopbackHostname.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 import { PluginMachineMaterializationMachineIdV1Schema, PluginMachineMaterializationRefV1Schema } from '../availability/materializationRefV1.js';
@@ -118,6 +119,25 @@ const telegramRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
   messageThreadId: defineProtocolString({ pattern: '^[1-9][0-9]*$(?![\\s\\S])' }).nullable(),
   allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[1-9][0-9]*$(?![\\s\\S])' }), { minItems: 1 }),
 }, { policy: 'closed' }));
+/**
+ * A Telegram endpoint whose chat is chosen by the pairing message instead of a typed number. Until then it admits
+ * nothing but that one message, which carries the code the person was offered; the Home keeps only its digest.
+ */
+const telegramPairingKindV1 = lazyDefinition(() => defineProtocolLiteral('telegramSenderPairingV1'));
+const pairingCodeDigestV1 = lazyDefinition(() => defineProtocolString({ pattern: '^[A-Za-z0-9_-]{43}$(?![\\s\\S])' }));
+const pairingCodeExpiryV1 = lazyDefinition(() => defineProtocolNumber({ integer: true, minimum: 1, maximum: Number.MAX_SAFE_INTEGER }));
+const telegramPrivateChatIdV1 = lazyDefinition(() => defineProtocolString({ pattern: '^[1-9][0-9]*$(?![\\s\\S])' }));
+/** Setup starts a pairing endpoint empty: only the person's later update offers a code. */
+const telegramPairingStartPolicyV1 = lazyDefinition(() => defineProtocolObject({ kind: telegramPairingKindV1 }, { policy: 'closed' }));
+const telegramPairingWaitingPolicyV1 = lazyDefinition(() => defineProtocolObject({
+  kind: telegramPairingKindV1,
+  code: defineProtocolObject({ digest: pairingCodeDigestV1, expiresAtMs: pairingCodeExpiryV1 }, { policy: 'closed' }).optional(),
+}, { policy: 'closed' }));
+/** The message chose this private chat; the person has not confirmed who it is yet. */
+const telegramPairedPolicyV1 = lazyDefinition(() => defineProtocolObject({
+  kind: telegramPairingKindV1,
+  pairedChatId: telegramPrivateChatIdV1,
+}, { policy: 'closed' }));
 const slackRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
   kind: defineProtocolLiteral('slackSenderAllowListV1'),
   allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[UW][A-Z0-9]+$(?![\\s\\S])' })),
@@ -135,7 +155,8 @@ const linearRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
   allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[0-9a-fA-F-]{36}$(?![\\s\\S])' })),
 }, { policy: 'closed' }));
 export const PluginWebhookRoutingPolicyV1Schema = lazyZodSchema(() => asProtocolZod(defineProtocolUnion([
-  telegramRoutingPolicyV1, slackRoutingPolicyV1, discordRoutingPolicyV1, emailRoutingPolicyV1, linearRoutingPolicyV1,
+  telegramRoutingPolicyV1, telegramPairingWaitingPolicyV1, telegramPairedPolicyV1,
+  slackRoutingPolicyV1, discordRoutingPolicyV1, emailRoutingPolicyV1, linearRoutingPolicyV1,
 ])));
 export type PluginWebhookRoutingPolicyV1 = z.infer<typeof PluginWebhookRoutingPolicyV1Schema>;
 export const PluginWebhookEditableRoutingPolicyV1Schema = lazyZodSchema(() => asProtocolZod(defineProtocolUnion([
@@ -145,7 +166,7 @@ export const PluginWebhookEditableRoutingPolicyV1Schema = lazyZodSchema(() => as
 const accountEndpointBindingFieldsV1 = lazyDefinition(() => ({
   ...accountEndpointSetupFieldsV1,
   telegramStatusNoticeBinding: telegramStatusNoticeBindingV1.optional(),
-  routingPolicy: defineProtocolUnion([telegramRoutingPolicyV1, emailRoutingPolicyV1, linearRoutingPolicyV1]).optional(),
+  routingPolicy: defineProtocolUnion([telegramRoutingPolicyV1, telegramPairingStartPolicyV1, emailRoutingPolicyV1, linearRoutingPolicyV1]).optional(),
 }));
 const accountEndpointBindingV1 = lazyDefinition(() => defineProtocolObject(accountEndpointBindingFieldsV1, { policy: 'closed' }));
 
@@ -366,15 +387,37 @@ export const PluginWebhookEndpointRetargetResultV1Schema = lazyZodSchema(() => z
   }),
 ]));
 
-export const PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
-  webhookEndpointId: PluginWebhookEndpointIdV1Schema,
-  expectedRevision: PluginWebhookRevisionV1Schema,
-  routingPolicy: PluginWebhookEditableRoutingPolicyV1Schema,
-}));
+/** The Home stores and compares this fingerprint of a pairing code, never the code itself. */
+export function computePluginWebhookPairingCodeDigestV1(code: string): string {
+  return computeCanonicalDomainSeparatedDigest('happier.webhook.pairingCode.v1', [code]);
+}
+/** What the person at the App may do with a pairing endpoint. `replacePairedSender` is their explicit "not this person". */
+export const PluginWebhookPairingUpdateV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    kind: z.literal('offerCode'),
+    codeDigest: asProtocolZod(pairingCodeDigestV1),
+    expiresAtMs: asProtocolZod(pairingCodeExpiryV1),
+    replacePairedSender: z.optional(z.literal(true)),
+  }),
+  z.strictObject({ kind: z.literal('confirm'), chatId: asProtocolZod(telegramPrivateChatIdV1) }),
+]));
+export type PluginWebhookPairingUpdateV1 = z.infer<typeof PluginWebhookPairingUpdateV1Schema>;
+export const PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    webhookEndpointId: PluginWebhookEndpointIdV1Schema,
+    expectedRevision: PluginWebhookRevisionV1Schema,
+    routingPolicy: PluginWebhookEditableRoutingPolicyV1Schema,
+  }),
+  z.strictObject({
+    // No revision: each step says itself what it needs the stored rule to be.
+    webhookEndpointId: PluginWebhookEndpointIdV1Schema,
+    pairing: PluginWebhookPairingUpdateV1Schema,
+  }),
+]));
 export const PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema = lazyZodSchema(() => z.strictObject({
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
   revision: PluginWebhookRevisionV1Schema,
-  routingPolicy: PluginWebhookEditableRoutingPolicyV1Schema,
+  routingPolicy: PluginWebhookRoutingPolicyV1Schema,
 }));
 
 export const PluginWebhookEndpointCheckCorrespondenceInputV1Schema = lazyZodSchema(() => z.strictObject({

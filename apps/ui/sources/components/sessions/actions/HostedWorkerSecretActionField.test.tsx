@@ -59,11 +59,13 @@ const DURABLE_PUSH = {
   path: 'transport',
   value: 'durablePush',
 } as const;
-// The Telegram Channels setup form: the transport, the private chat and the Home-readable status notice token.
+// The Telegram Channels setup form: the bot's account, the transport and the Home-readable status notice token.
 const SETUP_HINTS: ActionInputHints = {
   title: 'Set up Telegram Channels',
   submitLabel: 'Verify bot',
   fields: [
+    // The account picker is its own field; here only that the form needs it.
+    { path: 'credentialRef', title: 'Telegram bot account', widget: 'text', required: true },
     {
       path: 'transport',
       title: 'Receive messages',
@@ -73,13 +75,6 @@ const SETUP_HINTS: ActionInputHints = {
         { value: 'checkpointedPull', label: 'Poll Telegram' },
         { value: 'durablePush', label: 'Receive webhooks' },
       ],
-    },
-    {
-      path: 'directChatId',
-      title: 'Private Telegram chat ID',
-      widget: 'text',
-      visibleWhen: DURABLE_PUSH,
-      requiredWhen: DURABLE_PUSH,
     },
     {
       path: FIELD,
@@ -197,7 +192,7 @@ async function openSetup(
   return { screen, form, submitted, settle, pressSubmit, close };
 }
 
-const WEBHOOKS = { transport: 'durablePush', directChatId: '4242' } as const;
+const WEBHOOKS = { credentialRef: 'bot', transport: 'durablePush' } as const;
 
 it('sets up webhooks without a status notice token, and says what the token is for', async () => {
   const view = await openSetup(
@@ -363,7 +358,7 @@ it('sets up webhooks on an end-to-end encrypted Account and says why no token is
 });
 
 it('asks for no Home-readable token when Telegram is polled', async () => {
-  const view = await openSetup(() => [], { transport: 'checkpointedPull' });
+  const view = await openSetup(() => [], { credentialRef: 'bot', transport: 'checkpointedPull' });
   try {
     await view.settle(() =>
       expect(view.screen.getTextContent()).toContain('Receive messages'),
@@ -373,6 +368,7 @@ it('asks for no Home-readable token when Telegram is polled', async () => {
     await view.pressSubmit();
     await view.settle(() => expect(view.submitted).toHaveBeenCalledTimes(1));
     expect(view.submitted.mock.calls[0]![0]).toEqual({
+      credentialRef: 'bot',
       transport: 'checkpointedPull',
     });
   } finally {
@@ -383,7 +379,7 @@ it('asks for no Home-readable token when Telegram is polled', async () => {
 // A mixed form marks only its optional fields; the hosted-secret field carries its own mark when it asks for a new token.
 const optionalMark = (label: string) => new RegExp(`${label}\\s*optional`, 'i');
 
-it('marks the status notice token as optional and the chat as needed when the new token form is shown', async () => {
+it('marks the status notice token as optional and the account as needed when the new token form is shown', async () => {
   const view = await openSetup(() => [], WEBHOOKS);
   try {
     await view.settle(() =>
@@ -393,7 +389,7 @@ it('marks the status notice token as optional and the chat as needed when the ne
     );
     const text = view.screen.getTextContent();
     expect(text).toMatch(optionalMark('Telegram bot token'));
-    expect(text).not.toMatch(optionalMark('Private Telegram chat ID'));
+    expect(text).not.toMatch(optionalMark('Telegram bot account'));
   } finally {
     await view.close();
   }

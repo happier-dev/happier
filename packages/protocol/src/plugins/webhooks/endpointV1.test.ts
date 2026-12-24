@@ -100,13 +100,37 @@ describe('plugin webhook endpoint lifecycle wire contracts', () => {
     const identity = { webhookEndpointId: endpointId, expectedRevision: 1 };
     expect(PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema.parse({
       ...identity, routingPolicy: { kind, allowedSenderIds: [senderId] },
-    }).routingPolicy).toEqual({ kind, allowedSenderIds: [senderId] });
+    })).toEqual({ ...identity, routingPolicy: { kind, allowedSenderIds: [senderId] } });
     expect(PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema.parse({
       ...identity, routingPolicy: { kind, allowedSenderIds: [] },
-    }).routingPolicy).toEqual({ kind, allowedSenderIds: [] });
+    })).toEqual({ ...identity, routingPolicy: { kind, allowedSenderIds: [] } });
     expect(PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema.safeParse({
       ...identity, routingPolicy: { kind, allowedSenderIds: ['*'] },
     }).success).toBe(false);
+  });
+
+  it('lets setup only start a Telegram pairing, and gives each later step its own exact input', () => {
+    const setup = (routingPolicy: object) => PluginWebhookEndpointEnsureInputV1Schema.safeParse({
+      webhookContribution, targetMaterialization, sourceInstanceId: 'channel:telegram:primary', idempotencyKey: 'ensure-telegram-primary-0001',
+      setup: { kind: 'accountEndpointV1', credential: 'serverGenerated', routingPolicy },
+    }).success;
+    const digest = 'A'.repeat(43);
+    expect(setup({ kind: 'telegramSenderPairingV1' })).toBe(true);
+    // Neither a code nor the chat can come with the setup: a computer writes that input.
+    expect(setup({ kind: 'telegramSenderPairingV1', code: { digest, expiresAtMs: 1 } })).toBe(false);
+    expect(setup({ kind: 'telegramSenderPairingV1', pairedChatId: '42' })).toBe(false);
+
+    const step = (rest: object) => PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema.safeParse({
+      webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw', ...rest,
+    }).success;
+    const offer = { kind: 'offerCode', codeDigest: digest, expiresAtMs: 1 };
+    expect(step({ pairing: offer })).toBe(true);
+    expect(step({ pairing: { ...offer, codeDigest: 'ABCD2345' } })).toBe(false);
+    // A pairing step is no sender list, and a group has a negative number.
+    expect(step({ pairing: offer, routingPolicy: { kind: 'telegramSenderAllowListV1', chatId: '42', messageThreadId: null, allowedSenderIds: ['42'] } })).toBe(false);
+    expect(step({ expectedRevision: 1, routingPolicy: { kind: 'telegramSenderPairingV1' } })).toBe(false);
+    expect(step({ pairing: { kind: 'confirm', chatId: '42' } })).toBe(true);
+    expect(step({ pairing: { kind: 'confirm', chatId: '-42' } })).toBe(false);
   });
 
   it('preserves the saved health check identity through enrollment, receipt reads and hints', () => {

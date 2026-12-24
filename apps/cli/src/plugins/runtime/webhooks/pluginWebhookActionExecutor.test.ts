@@ -11,6 +11,7 @@ const transportMocks = vi.hoisted(() => ({
 vi.mock('axios', () => ({
   default: {
     defaults: {},
+    getUri: (config: { url: string }) => config.url,
     interceptors: { request: { use: vi.fn() } },
     request: transportMocks.request,
   },
@@ -53,6 +54,17 @@ describe('createPluginWebhookActionExecutor', () => {
       errorCode: 'resource_changed',
       failureCause: { errorCode: 'resource_changed', httpStatus: 409 },
     });
+  });
+
+  it.each([undefined, 'account_automation'] as const)('tells the Home when no person asked to change who may write (%s)', async authorityCeiling => {
+    const result = { webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw', revision: 2, routingPolicy: { kind: 'telegramSenderPairingV1' } };
+    transportMocks.request.mockReset().mockResolvedValueOnce({ status: 200, data: result });
+    await expect(createPluginWebhookActionExecutor({ credentials })({
+      actionId: 'plugin.webhook.endpoint.routingPolicy.update',
+      input: { webhookEndpointId: result.webhookEndpointId, pairing: { kind: 'confirm', chatId: '42' } },
+      caller: { kind: 'host' }, ...(authorityCeiling ? { authorityCeiling } : {}),
+    })).resolves.toEqual(result);
+    expect(transportMocks.request.mock.calls[0]![0].headers['x-happier-authority-ceiling']).toBe(authorityCeiling);
   });
 
   it('signs and sends the exact stamped caller materialization on the correspondence HTTP path', async () => {

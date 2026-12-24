@@ -5,8 +5,8 @@ import { MAX_CONVERSATION_APPROVAL_REQUEST_ID_UTF8_BYTES } from '@happier-dev/ch
 import {
   classifyConversationCommand,
   createConversationNewSessionCreationKey,
-  normalizeConversationPairingToken,
 } from './commands.js';
+import { normalizeConversationPairingToken } from '@happier-dev/channels-protocol/v1';
 
 describe('Channels command evidence', () => {
   it('classifies only the closed command grammar after Unicode whitespace normalization', () => {

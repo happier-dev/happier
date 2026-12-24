@@ -40,7 +40,11 @@ export function matchesPluginWebhookEndpointBindingV1(
         return storedPolicy == null || setup.kind === "slackSharedInstallationV1" || setup.kind === "discordSharedInstallationV1";
     }
     const policy = PluginWebhookRoutingPolicyV1Schema.safeParse(storedPolicy);
-    return policy.success && sameStrictJsonValue(policy.data, expectedPolicy);
+    if (!policy.success) return false;
+    // A setup that lets the pairing message choose the chat names no chat, so every later step of it still corresponds.
+    return expectedPolicy.kind === "telegramSenderPairingV1"
+        ? policy.data.kind === expectedPolicy.kind || policy.data.kind === "telegramSenderAllowListV1"
+        : sameStrictJsonValue(policy.data, expectedPolicy);
 }
 
 /**

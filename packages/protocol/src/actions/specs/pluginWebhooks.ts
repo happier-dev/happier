@@ -93,10 +93,14 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
     || actionId === 'plugin.webhook.delivery.discard' || actionId === 'plugin.webhook.delivery.movePending';
   return {
     id: actionId, approval: readOnly || actionId === 'plugin.webhook.endpoint.ensure'
+      || actionId === 'plugin.webhook.endpoint.routingPolicy.update'
       || automationDeliveryControl
       ? { result: 'required' } : { result: 'none' },
     ...(automationDeliveryControl
       ? { requiredAuthority: 'account_automation' as const, approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
+    // Creating the address and choosing who may write to it are the person's own steps in the page that sets it up.
+    ...(actionId === 'plugin.webhook.endpoint.ensure' || actionId === 'plugin.webhook.endpoint.routingPolicy.update'
+      ? { approvalPolicy: { mountedHostedUiDirect: true as const } } : {}),
     ...(actionId === 'plugin.webhook.endpoint.revoke' ? { irreversible: true as const } : {}),
     title: PLUGIN_WEBHOOK_ACTION_TITLES[actionId],
     description: 'Manage one Account-owned webhook endpoint through the canonical Webhook ingress owner.',

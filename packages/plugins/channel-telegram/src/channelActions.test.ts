@@ -115,52 +115,29 @@ function botIdentity() {
 }
 
 describe('Telegram Channel provider actions', () => {
-  it('prepares an explicit durable-push connection without taking over Telegram polling', async () => {
+  it('prepares a durable-push connection whose chat the pairing message will choose', async () => {
     const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
       if (input.url.endsWith('/getMe')) return response(botIdentity());
-      if (input.url.endsWith('/getChat')) {
-        expect(JSON.parse(new TextDecoder().decode(input.body))).toEqual({ chat_id: '77' });
-        return response({ ok: true, result: { id: 77, type: 'private', first_name: 'Sender' } });
-      }
       throw new Error('Preparing a push connection must not inspect or consume the polling queue');
     }) };
     const context = coreContext(http);
-    const prepared = await setupTelegramChannels({ credentialRef: telegramAccount, transport: 'durablePush', directChatId: '77' }, context);
+    const prepared = await setupTelegramChannels({ credentialRef: telegramAccount, transport: 'durablePush' }, context);
     expect(prepared).toMatchObject({
       supportedTransports: ['durablePush'], recommendedTransport: 'durablePush',
       webhookContributionRef: { pluginId: 'happier.channel.telegram' },
       webhookEndpointBinding: {
         kind: 'accountEndpointV1', credential: 'serverGenerated',
-        routingPolicy: { kind: 'telegramSenderAllowListV1', chatId: '77', messageThreadId: null, allowedSenderIds: ['77'] },
+        routingPolicy: { kind: 'telegramSenderPairingV1' },
       },
     });
     await expect(testTelegramConnection({ ...connection, selectedTransport: 'durablePush' }, context))
       .resolves.toMatchObject({ kind: 'ready', providerConnectionKey: connection.providerConnectionKey });
   });
 
-  it('refuses durable push when a direct chat is missing or Telegram cannot verify the selected peer', async () => {
-    let chat = { id: 77, type: 'supergroup' };
-    const context = coreContext({ request: async (input) => {
-      if (input.url.endsWith('/getMe')) return response(botIdentity());
-      if (input.url.endsWith('/getChat')) return response({ ok: true, result: chat });
-      throw new Error('Setup must finish before registering the webhook');
-    } });
-    const setup = { credentialRef: telegramAccount, transport: 'durablePush' };
-    await expect(setupTelegramChannels(setup, context))
-      .rejects.toMatchObject({ code: 'telegram_durable_push_direct_chat_required' });
-    await expect(setupTelegramChannels({ ...setup, directChatId: '77' }, context))
-      .rejects.toMatchObject({ code: 'telegram_durable_push_direct_chat_unverified' });
-    chat = { id: 88, type: 'private' };
-    await expect(setupTelegramChannels({ ...setup, directChatId: '77' }, context))
-      .rejects.toMatchObject({ code: 'telegram_durable_push_direct_chat_unverified' });
-  });
-
   it('pins an explicitly selected hosted status notice secret to the authenticated bot in durable-push setup', async () => {
-    const context = coreContext({ request: async (input) => input.url.endsWith('/getChat')
-      ? response({ ok: true, result: { id: 77, type: 'private', first_name: 'Sender' } })
-      : response(botIdentity()) });
+    const context = coreContext({ request: async () => response(botIdentity()) });
     const secret = { resourceId: 'saved-telegram-bot', resourceRevision: 7 };
-    await expect(setupTelegramChannels({ credentialRef: telegramAccount, transport: 'durablePush', directChatId: '77', telegramStatusNoticeSecret: secret }, context))
+    await expect(setupTelegramChannels({ credentialRef: telegramAccount, transport: 'durablePush', telegramStatusNoticeSecret: secret }, context))
       .resolves.toMatchObject({
         providerConnectionKey: connection.providerConnectionKey,
         webhookEndpointBinding: {

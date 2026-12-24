@@ -1,4 +1,3 @@
-import * as React from 'react';
 import type { PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -6,17 +5,13 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useOpenManagedMachineStartApprovalId } from '@/hooks/inbox/useOpenManagedMachineStartApprovalId';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
-import { canPresentManagedMachineControl, describeManagedCreation } from './managedCreationPresentation';
-import { useManagedMachineInventory } from './useManagedMachineInventory';
+import { describeManagedCreation } from './managedCreationPresentation';
+import { useControllableManagedMachine } from './useControllableManagedMachine';
 import { useManagedMachineStart } from './useManagedMachineStart';
-
-const NO_HOMES: readonly string[] = [];
 
 /**
  * The machine something on a page waits for while it can't be reached: its name, why it is still off when that is
@@ -27,15 +22,7 @@ export function useWaitingMachine(serverId: string | null, machineId: string | n
     const router = useRouter();
     const presence = useMachinePresenceSummary(serverId, serverId ? machineId : null);
     const off = serverId !== null && machineId !== null && presence.reachability === 'unreachable';
-    const inventory = useManagedMachineInventory(React.useMemo(() => off ? [serverId] : NO_HOMES, [off, serverId]),
-        undefined, undefined, false, off ? machineId : undefined);
-    const profileId = serverId ? resolveServerProfileScopeIdForIdentifier(serverId) || serverId : '';
-    const binding = inventory.bindings.get(profileId);
-    const managed = off && inventory.entries[profileId]?.status === 'ready'
-        ? inventory.machinesByServerId[serverId]?.find(machine => machine.enrolledMachineId === machineId) ?? null : null;
-    const controller = useServerScopedMachine(serverId, managed?.controller?.machineId ?? '');
-    const target = managed && binding?.isCurrent() && managed.archivedAt === undefined
-        && canPresentManagedMachineControl(binding.accountId, managed, controller) ? managed : null;
+    const { profileId, binding, managed, target } = useControllableManagedMachine(serverId, off ? machineId : null);
     const start = useManagedMachineStart({ serverId: serverId ?? '', target, binding,
         scopeKey: JSON.stringify([profileId, binding?.accountId, managed?.id, managed?.controller]) });
     const approvalId = useOpenManagedMachineStartApprovalId(managed ? { homeId: managed.homeId, managedId: managed.id } : null);

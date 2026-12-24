@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/plugin-sdk';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { arePluginMachineExecutionRoutingsEqual, type PluginActionResultById, type PluginMachineExecutionRoutingV1 } from '@happier-dev/plugin-sdk/actions';
+import { computePluginWebhookPairingCodeDigestV1 } from '@happier-dev/plugin-sdk/webhooks';
 
 import type { ConversationCommandClassification } from './commands.js';
 import { renderConversationPairingDeepLink } from './pairingLink.js';
@@ -32,14 +33,18 @@ function isSameChallengeRequest(
     expectedConnectionAuthorityEpoch: number;
     executionOrigin: PluginMachineExecutionRoutingV1;
     destinationLabel: string;
-    endpoint: ConversationResolvedEndpointV1;
+    webhookEndpointId?: string;
+    endpoint?: ConversationResolvedEndpointV1;
     proofEndpoint?: ConversationResolvedEndpointV1;
     target: ConversationBindingTargetV1;
   }>,
 ): boolean {
   return challenge.expectedConnectionAuthorityEpoch === input.expectedConnectionAuthorityEpoch
     && arePluginMachineExecutionRoutingsEqual(challenge.executionOrigin, input.executionOrigin)
-    && areConversationEndpointIdentitiesEqual(challenge.endpoint, input.endpoint)
+    && challenge.webhookEndpointId === input.webhookEndpointId
+    && (challenge.endpoint === undefined || input.endpoint === undefined
+      ? challenge.endpoint === input.endpoint
+      : areConversationEndpointIdentitiesEqual(challenge.endpoint, input.endpoint))
     && (challenge.proofEndpoint === undefined || input.proofEndpoint === undefined
       ? challenge.proofEndpoint === input.proofEndpoint
       : areConversationEndpointIdentitiesEqual(challenge.proofEndpoint, input.proofEndpoint))
@@ -91,13 +96,16 @@ type Challenge = Readonly<{
    * The conversation the owner chose to bind, resolved from the exact current
    * provider candidates before this challenge existed. It is deliberately not
    * necessarily the endpoint the proof arrives on: proof travels privately
-   * unless the owner explicitly selects a shared proof endpoint.
+   * unless the owner explicitly selects a shared proof endpoint. Absent when
+   * the owner links whichever private chat the code comes from.
    */
-  endpoint: ConversationResolvedEndpointV1;
+  endpoint?: ConversationResolvedEndpointV1;
   /** Explicit shared proof scope; absence retains the private human path. */
   proofEndpoint?: ConversationResolvedEndpointV1;
   target: ConversationBindingTargetV1;
   deepLinkUrl: string | null;
+  /** The Home endpoint whose sender rule waits for this code. */
+  webhookEndpointId?: string;
 }>;
 
 type Proposal = Readonly<{
@@ -107,7 +115,7 @@ type Proposal = Readonly<{
   bindingId: string;
   connectionId: string;
   executionOrigin: PluginMachineExecutionRoutingV1;
-  /** The owner-selected destination frozen by the challenge. */
+  /** The owner-selected destination frozen by the challenge, or the private chat its code came from. */
   endpoint: ConversationResolvedEndpointV1;
   /** The provider-authenticated conversation the `/pair` proof actually arrived on. */
   proofEndpoint: ConversationResolvedEndpointV1;
@@ -189,6 +197,24 @@ function isEligibleProofEndpoint(challenge: Challenge, endpoint: ConversationRes
   return challenge.proofEndpoint === undefined
     ? endpoint.audience === 'direct'
     : areConversationEndpointIdentitiesEqual(challenge.proofEndpoint, endpoint);
+}
+
+/** What the owner is shown of one live challenge, wherever it is read. */
+function presentChallenge(challenge: Challenge) {
+  return {
+    expiresAt: challenge.expiresAt,
+    destinationLabel: challenge.destinationLabel,
+    ...(challenge.proofEndpoint === undefined ? {} : { proofEndpoint: challenge.proofEndpoint }),
+    manualToken: challenge.token,
+    deepLinkUrl: challenge.deepLinkUrl,
+    // Shared proof is posted where the bot is already allowed to read.
+    ...(challenge.webhookEndpointId === undefined || challenge.proofEndpoint !== undefined ? {} : {
+      webhookPairing: {
+        webhookEndpointId: challenge.webhookEndpointId,
+        codeDigest: computePluginWebhookPairingCodeDigestV1(challenge.token),
+      },
+    }),
+  };
 }
 
 function encodePairingToken(bytes: Uint8Array): string {
@@ -376,7 +402,8 @@ export function createConversationPairingManager(dependencies: Readonly<{
       executionOrigin: PluginMachineExecutionRoutingV1;
       destinationLabel: string;
       pairingDeepLinkTemplate?: string;
-      endpoint: ConversationResolvedEndpointV1;
+      webhookEndpointId?: string;
+      endpoint?: ConversationResolvedEndpointV1;
       proofEndpoint?: ConversationResolvedEndpointV1;
       target: ConversationBindingTargetV1;
     }>) {
@@ -407,12 +434,7 @@ export function createConversationPairingManager(dependencies: Readonly<{
             kind: 'created',
             generationId: dependencies.generationId,
             challengeId: previousChallenge.challengeId,
-            expiresAt: previousChallenge.expiresAt,
-
-            destinationLabel: previousChallenge.destinationLabel,
-            ...(previousChallenge.proofEndpoint === undefined ? {} : { proofEndpoint: previousChallenge.proofEndpoint }),
-            manualToken: previousChallenge.token,
-            deepLinkUrl: previousChallenge.deepLinkUrl,
+            ...presentChallenge(previousChallenge),
           } as const;
         }
         // A different request intentionally supersedes the live challenge.
@@ -433,7 +455,8 @@ export function createConversationPairingManager(dependencies: Readonly<{
         executionOrigin: input.executionOrigin,
         destinationLabel: input.destinationLabel,
         expiresAt: now + CONVERSATION_PAIRING_EXPIRY_MS,
-        endpoint: input.endpoint,
+        ...(input.webhookEndpointId === undefined ? {} : { webhookEndpointId: input.webhookEndpointId }),
+        ...(input.endpoint === undefined ? {} : { endpoint: input.endpoint }),
         ...(input.proofEndpoint === undefined ? {} : { proofEndpoint: Object.freeze({ ...input.proofEndpoint }) }),
         target: input.target,
         deepLinkUrl: input.proofEndpoint !== undefined || input.pairingDeepLinkTemplate === undefined
@@ -455,12 +478,7 @@ export function createConversationPairingManager(dependencies: Readonly<{
         kind: 'created',
         generationId: dependencies.generationId,
         challengeId,
-        expiresAt: challenge.expiresAt,
-
-        destinationLabel: challenge.destinationLabel,
-        ...(challenge.proofEndpoint === undefined ? {} : { proofEndpoint: challenge.proofEndpoint }),
-        manualToken: token,
-        deepLinkUrl: challenge.deepLinkUrl,
+        ...presentChallenge(challenge),
       } as const;
     },
 
@@ -472,12 +490,7 @@ export function createConversationPairingManager(dependencies: Readonly<{
         return {
           kind: 'active',
           challengeId: challenge.challengeId,
-          expiresAt: challenge.expiresAt,
-
-          destinationLabel: challenge.destinationLabel,
-          ...(challenge.proofEndpoint === undefined ? {} : { proofEndpoint: challenge.proofEndpoint }),
-          manualToken: challenge.token,
-          deepLinkUrl: challenge.deepLinkUrl,
+          ...presentChallenge(challenge),
         } as const;
       }
       const terminalReason = terminalChallengeReasonById.get(input.challengeId);
@@ -643,7 +656,9 @@ export function createConversationPairingManager(dependencies: Readonly<{
       const proposalId = dependencies.createId('proposal');
       // Proof can supply a native name unavailable during endpoint lookup.
       // Keep selected names, and never rename a parent from its child proof.
-      const endpoint = challenge.endpoint.label === undefined
+      const endpoint = challenge.endpoint === undefined
+        ? reservation.endpoint
+        : challenge.endpoint.label === undefined
         && reservation.endpoint.label !== undefined
         && areConversationEndpointIdentitiesEqual(challenge.endpoint, reservation.endpoint)
         ? { ...challenge.endpoint, label: reservation.endpoint.label }
@@ -835,12 +850,7 @@ export function createConversationPairingManager(dependencies: Readonly<{
           connectionId: challenge.connectionId,
 
           pairingRequestId: challenge.pairingRequestId,
-          expiresAt: challenge.expiresAt,
-
-          destinationLabel: challenge.destinationLabel,
-          ...(challenge.proofEndpoint === undefined ? {} : { proofEndpoint: challenge.proofEndpoint }),
-          manualToken: challenge.token,
-          deepLinkUrl: challenge.deepLinkUrl,
+          ...presentChallenge(challenge),
         })),
         proposals: [...proposals.values()].filter((proposal) => (
           inPartition(proposal.connectionId) && (challengeId === undefined || proposal.challengeId === challengeId)

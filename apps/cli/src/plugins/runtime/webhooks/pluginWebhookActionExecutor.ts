@@ -2,6 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { PluginWebhookActionInputSchemasV1, PluginWebhookActionOutputSchemasV1, isPluginWebhookPluginSurfaceActionIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -23,6 +24,7 @@ export type PluginWebhookActionTransport = Readonly<{
     options?: Readonly<{
       signal?: AbortSignal;
       caller?: PluginMachineMaterializationRefV1;
+      authorityCeiling?: 'account_automation';
     }>,
   ): Promise<unknown>;
 }>;
@@ -65,6 +67,7 @@ function createDefaultTransport(credentials: StoredCredentials): PluginWebhookAc
           headers: {
             ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
             Authorization: `Bearer ${credentials.token}`,
+            ...(options.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling } : {}),
             ...(publisherHeader
               ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader }
               : {}),
@@ -134,6 +137,7 @@ export function createPluginWebhookActionExecutor(params: Readonly<{
       args.input,
       {
         ...(args.signal ? { signal: args.signal } : {}),
+        ...(args.authorityCeiling ? { authorityCeiling: args.authorityCeiling } : {}),
         ...(caller
           ? { caller }
           : {}),

@@ -14,7 +14,7 @@ import { registerPrivateWebhookCredentialRoute } from "./registerPrivateWebhookC
 import { PluginWebhookEndpointStoreError } from "@/app/plugins/webhooks/endpointStore";
 import { readPluginWebhookAccountStatusV1, readPluginWebhookDeliveryWakeV1 } from "@/app/plugins/webhooks/statusStore";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "../../../utils/enableAuthentication";
-import { PRESENT_USER_REQUIRED_ERROR, requirePresentUser } from "../../../utils/requirePresentUser";
+import { isVerifiedPresentPersonRequest, PRESENT_USER_REQUIRED_ERROR, requirePresentUser } from "../../../utils/requirePresentUser";
 import { homeDomainActionPathForMethod } from "../../actions/homeDomainActionRoute";
 import {
     discardPluginWebhookDeliveryV1,
@@ -53,6 +53,11 @@ async function requireWebhookUrlReveal(request: FastifyRequest, reply: FastifyRe
         return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
     }
     return requirePresentUser(request, reply);
+}
+
+/** Who may write to an endpoint is the person's own decision: an Agent, plugin or automation of theirs is refused. */
+async function requireVerifiedPerson(request: FastifyRequest, reply: FastifyReply): Promise<unknown> {
+    return isVerifiedPresentPersonRequest(request) ? undefined : reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
 }
 
 function endpointErrorStatus(error: PluginWebhookEndpointStoreError): number {
@@ -159,7 +164,7 @@ export function registerPluginWebhookEndpointRoutes(
     });
 
     app.post(PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.routingPolicy.update"], {
-        preHandler: authenticatedWebhookPreHandler,
+        preHandler: [app.authenticate, requireVerifiedPerson, featureGate],
         schema: {
             body: PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema,
             response: { 200: PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema },

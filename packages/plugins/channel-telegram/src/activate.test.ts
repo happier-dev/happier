@@ -242,12 +242,6 @@ describe('Telegram Channel plugin activation', () => {
             },
             { path: 'transport', widget: 'select', defaultValue: 'checkpointedPull' },
             {
-              path: 'directChatId',
-              widget: 'text',
-              visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
-              requiredWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
-            },
-            {
               path: 'telegramStatusNoticeSecret',
               inputType: { hostType: 'hostedWorkerSecret', consent: { service: 'always_on', purpose: 'channel_status_notice' } },
               visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
@@ -261,7 +255,7 @@ describe('Telegram Channel plugin activation', () => {
       const noticeField = resolveEffectiveInputFields({ inputHints: setupHints }, { transport: 'durablePush' })
         .find(({ path }) => path === 'telegramStatusNoticeSecret');
       expect(noticeField).toMatchObject({ visible: true, required: false });
-      expect(TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.parse({ ...telegramSetupInput, transport: 'durablePush', directChatId: '4242',
+      expect(TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.parse({ ...telegramSetupInput, transport: 'durablePush',
         telegramStatusNoticeSecret: { resourceId: 'notice-secret', resourceRevision: 3 } }))
         .toMatchObject({ telegramStatusNoticeSecret: { resourceId: 'notice-secret', resourceRevision: 3 } });
       expect(resolveEffectiveInputFields({ inputHints: setupHints }, { transport: 'checkpointedPull' })

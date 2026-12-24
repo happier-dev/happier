@@ -29,7 +29,7 @@ import {
 } from "./storedEnvelope";
 import { readPluginWebhookSignedVerifierV1, type VerifiedBodyInstallationV1, type VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
-import { isPluginWebhookSenderAllowedV1, requiresProviderInstallationIdV1 } from "./routingKind";
+import { decidePluginWebhookSenderV1, requiresProviderInstallationIdV1 } from "./routingKind";
 import { admitVerifiedSep3415WebhookEndpointV1 } from "./sep3415WebhookIngress";
 import { isSep3415WebhookContributionV1 } from "./sep3415SubscriptionMetadata";
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -316,7 +316,11 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
     if (afterEndpoint) return afterEndpoint;
     if (!endpoint) return { kind: "rejected", statusCode: 404, code: "not_found" };
 
-    if (!isPluginWebhookSenderAllowedV1(route.verifierKind, endpoint.routingPolicy, params.verification.sender)) {
+    const senderDecision = decidePluginWebhookSenderV1(route.verifierKind, endpoint.routingPolicy, params.verification.sender, now);
+    if (senderDecision.kind === "refused") {
+        // Telegram repeats every call that is not answered with success, so a message from someone else is dropped
+        // here instead of returning again and again: https://core.telegram.org/bots/api#setwebhook
+        if (route.verifierKind === "telegram_secret_token_v1") return { kind: "receiptAccepted" };
         return { kind: "rejected", statusCode: 401, code: "unauthorized" };
     }
 
@@ -420,6 +424,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                 ...(providerInstallationId ? { providerInstallationId } : {}),
             }),
             stored,
+            ...(senderDecision.kind === "pairs" ? { pairedPolicy: senderDecision.policy } : {}),
             now,
             ...(params.deadlineAtMs === undefined ? {} : { deadlineAtMs: params.deadlineAtMs }),
             ...(params.signal ? { signal: params.signal } : {}),

@@ -2,6 +2,7 @@ import { buildConversationConnectionWebhookEndpointEnsureInput } from '../connec
 import * as React from 'react';
 import { NotificationDestinationPicker } from './notificationDestinationPicker.js';
 import { BindingSelectionActions } from './bindingSelectionActions.js';
+import { useWebhookPairingOffer, type WebhookPairing } from './webhookPairingOffer.js';
 import { ConnectionWaitingBanner, useConnectionWaiting, useUntakenWebhookMessages, type UntakenWebhookMessages } from './connectionWaiting.js';
 import { HomeChannelAppPlaceSheet, HomeChannelAppProgress } from './homeChannelApp.js';
 import { useExplicitFreshRereadAfterUnknownOutcome } from './useExplicitFreshRereadAfterUnknownOutcome.js';
@@ -3704,6 +3705,7 @@ type BindingCreatePairingContext = Readonly<{
   generationId: string;
   challengeId: string;
   expiresAt: number;
+  webhookPairing?: WebhookPairing;
 }>;
 type BindingCreateProofThread = Readonly<{
   selection: BindingCreateEndpointSelection;
@@ -5176,6 +5178,7 @@ function BindingCreatePairingRecovery(props: Readonly<{
         generationId: pairing.generationId,
         challengeId: matchingChallenge.challengeId,
         expiresAt: matchingChallenge.expiresAt,
+        ...(matchingChallenge.webhookPairing === undefined ? {} : { webhookPairing: matchingChallenge.webhookPairing }),
       });
       return;
     }
@@ -5247,6 +5250,10 @@ function BindingCreatePairingRecovery(props: Readonly<{
  */
 function BindingCreatePairingHandoff(props: Readonly<{
   pairing: BindingCreatePairingContext;
+  /** What the Home does with the code, for a connection that receives through it. */
+  webhookOffer: ReturnType<typeof useWebhookPairingOffer>;
+  /** Starts over with a new code, after the current request was cancelled. */
+  onNewCode: () => void;
   signal: AbortSignal;
   onBindingsRefresh: () => void;
   /** Invoked with the finalize-returned binding id when review can continue. */
@@ -5264,8 +5271,10 @@ function BindingCreatePairingHandoff(props: Readonly<{
     | 'expired'
     | 'restarted'
     | 'unavailable'
+    | 'confirmFailed'
     | undefined
   >();
+  const [confirming, setConfirming] = React.useState(false);
   /**
    * The finalizer owns enablement; retain its result for completion copy and
    * review of exactly the created binding.
@@ -5287,6 +5296,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
   const outcomeUnknown = finalizeAction.execution.status === 'outcomeUnknown'
     || cancelAction.execution.status === 'outcomeUnknown';
   const actionLocked = outcomeUnknown
+    || confirming
     || finalizeAction.execution.status === 'pending'
     || cancelAction.execution.status === 'pending';
   const challengeExpiry = usePairingExpiryCountdown({
@@ -5336,6 +5346,15 @@ function BindingCreatePairingHandoff(props: Readonly<{
       return;
     }
     setFeedback(undefined);
+    // The Home stops waiting for another sender before the link can exist.
+    setConfirming(true);
+    const confirmed = await props.webhookOffer.confirm(props.pairing.webhookPairing, proposal.proofEndpoint.id);
+    if (!mountedRef.current || props.signal.aborted) return;
+    setConfirming(false);
+    if (!confirmed) {
+      setFeedback('confirmFailed');
+      return;
+    }
     const settled = await finalizeAction.execute(parsedInput.data);
     if (!mountedRef.current || props.signal.aborted) return;
     if (settled.status !== 'success') {
@@ -5366,7 +5385,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
     refresh();
   }, [actionLocked, finalizeAction, pairing, proposal, props, refresh]);
 
-  const cancelPairing = React.useCallback(async () => {
+  const cancelPairing = React.useCallback(async (onCancelled: () => void) => {
     if (pairing === undefined || actionLocked || props.signal.aborted) return;
     const input = challenge === undefined
       ? proposal === undefined || proposal.state !== 'proposed'
@@ -5392,7 +5411,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
       return;
     }
     if (result.data.kind === 'cancelled') {
-      props.onClose();
+      onCancelled();
       return;
     }
     if (result.data.reason === 'bindingCreated') {
@@ -5411,6 +5430,8 @@ function BindingCreatePairingHandoff(props: Readonly<{
       onRefresh={requestPairingReread}
     />
   );
+
+  const newCodeTitle = props.t('plugins.channels.surface.bindingCreatePairingNewCode', 'Not this person, new code');
 
   if (resource.value === undefined) {
     return resource.pending === 'initial' ? (
@@ -5489,7 +5510,9 @@ function BindingCreatePairingHandoff(props: Readonly<{
           ? props.t('plugins.channels.surface.bindingCreatePairingExpiredTitle', 'Pairing expired')
           : feedback === 'restarted'
             ? props.t('plugins.channels.surface.bindingCreatePairingRestartedTitle', 'Pairing restarted')
-            : props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Pairing status is unavailable')}
+            : feedback === 'confirmFailed'
+              ? props.t('plugins.channels.surface.bindingCreatePairingConfirmFailedTitle', 'Couldn’t confirm this person')
+              : props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Pairing status is unavailable')}
       description={feedback === 'targetResultDeliveryUnavailable'
         ? props.t(
           'plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription',
@@ -5497,11 +5520,13 @@ function BindingCreatePairingHandoff(props: Readonly<{
         )
         : feedback === 'targetNotVerified'
         ? props.t('plugins.channels.surface.bindingCreateTargetNotVerifiedDescription', 'Choose a current target before trying again.')
+        : feedback === 'confirmFailed'
+        ? props.t('plugins.channels.surface.bindingCreatePairingConfirmFailedDescription', 'Nothing was linked. Finalize again.')
         : props.t(
           'plugins.channels.surface.bindingCreatePairingUnavailableDescription',
           'Refresh to read the current pairing status again.',
         )}
-      action={retryAction}
+      {...(feedback === 'confirmFailed' ? {} : { action: retryAction })}
     />
   );
   const unknownOutcome = outcomeUnknown ? (
@@ -5593,18 +5618,59 @@ function BindingCreatePairingHandoff(props: Readonly<{
         />
         <Button
           title={props.t('plugins.channels.surface.bindingCreatePairingFinalize', 'Finalize pairing')}
-          busy={finalizeAction.execution.status === 'pending'}
+          busy={confirming || finalizeAction.execution.status === 'pending'}
           disabled={actionLocked}
           onPress={finalizePairing}
+        />
+        {proposal.proofEndpoint.audience === 'shared' ? null : (
+          <Button
+            title={newCodeTitle}
+            variant="secondary"
+            disabled={actionLocked}
+            onPress={() => cancelPairing(props.onNewCode)}
+          />
+        )}
+        <Button
+          title={props.t('plugins.channels.surface.bindingCreatePairingCancel', 'Cancel pairing')}
+          variant="secondary"
+          busy={cancelAction.execution.status === 'pending'}
+          disabled={actionLocked}
+          onPress={() => cancelPairing(props.onClose)}
+        />
+        {retryAction}
+      </Stack>
+    );
+  }
+  const offer = props.webhookOffer.state;
+  if (challenge !== undefined && !challengeExpiry.expired && offer.kind === 'offering') {
+    return <LoadingState title={props.t('plugins.channels.surface.bindingCreatePairingOffering', 'Getting your code ready')} />;
+  }
+  if (challenge !== undefined && !challengeExpiry.expired && offer.kind === 'failed') {
+    return (
+      <Stack gap="small">
+        <Banner
+          testID="channels-binding-create-pairing-offer-failed"
+          tone="warning"
+          title={props.t('plugins.channels.surface.bindingCreatePairingOfferFailedTitle', 'The code isn’t ready yet')}
+          description={props.t(
+            'plugins.channels.surface.bindingCreatePairingOfferFailedDescription',
+            'Your Home doesn’t know this code, so it ignores messages to this bot. Try again.',
+          )}
+          action={(
+            <Button
+              variant="secondary"
+              title={props.t('plugins.channels.surface.tryAgain', 'Try again')}
+              onPress={() => { void props.webhookOffer.offer({ pairing: props.pairing.webhookPairing, expiresAt: challenge.expiresAt }); }}
+            />
+          )}
         />
         <Button
           title={props.t('plugins.channels.surface.bindingCreatePairingCancel', 'Cancel pairing')}
           variant="secondary"
           busy={cancelAction.execution.status === 'pending'}
           disabled={actionLocked}
-          onPress={cancelPairing}
+          onPress={() => cancelPairing(props.onClose)}
         />
-        {retryAction}
       </Stack>
     );
   }
@@ -5674,7 +5740,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
           variant="secondary"
           busy={cancelAction.execution.status === 'pending'}
           disabled={actionLocked}
-          onPress={cancelPairing}
+          onPress={() => cancelPairing(props.onClose)}
         />
         {retryAction}
       </Stack>
@@ -5686,6 +5752,32 @@ function BindingCreatePairingHandoff(props: Readonly<{
         {unknownOutcome}
         {feedbackContent}
         <Heading level={2} value={props.t('plugins.channels.surface.bindingCreatePairingChallengeTitle', 'Complete pairing')} />
+        {offer.kind !== 'chat' ? null : (
+          <Banner
+            testID="channels-binding-create-pairing-chat-known"
+            tone="secondary"
+            title={props.t('plugins.channels.surface.bindingCreatePairingChatKnownTitle', 'Only chat {chat} can use this code', { chat: offer.chatId })}
+            description={offer.confirmed
+              ? props.t(
+                'plugins.channels.surface.bindingCreatePairingChatConfirmedDescription',
+                'This bot already belongs to that private chat. For another chat, delete the bot here and connect it again.',
+              )
+              : props.t(
+                'plugins.channels.surface.bindingCreatePairingChatKnownDescription',
+                'Someone there sent an earlier code, and nobody confirmed them yet.',
+              )}
+            {...(offer.confirmed ? {} : {
+              action: (
+                <Button
+                  variant="secondary"
+                  title={newCodeTitle}
+                  disabled={actionLocked}
+                  onPress={() => cancelPairing(props.onNewCode)}
+                />
+              ),
+            })}
+          />
+        )}
         {challengeExpiry.countdown === undefined ? null : (
           <Text
             testID="channels-binding-create-pairing-countdown"
@@ -5743,7 +5835,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
           variant="secondary"
           busy={cancelAction.execution.status === 'pending'}
           disabled={actionLocked}
-          onPress={cancelPairing}
+          onPress={() => cancelPairing(props.onClose)}
         />
         {retryAction}
       </Stack>
@@ -5842,6 +5934,10 @@ function BindingCreateJourney(props: Readonly<{
   const [endpointCandidates, setEndpointCandidates] = React.useState<readonly BindingCreateEndpointCandidate[]>([]);
   const [endpointSelection, setEndpointSelection] = React.useState<BindingCreateEndpointSelection | undefined>();
   const [endpointLabel, setEndpointLabel] = React.useState<string | undefined>();
+  // The private chat the code will come from, instead of a conversation that was searched for.
+  const [privateChatPairing, setPrivateChatPairing] = React.useState(false);
+  const webhookOffer = useWebhookPairingOffer(props.signal);
+  const offerWebhookPairing = webhookOffer.offer;
   const [principalQuery, setPrincipalQuery] = React.useState('');
   const [principalCandidates, setPrincipalCandidates] = React.useState<readonly BindingCreatePrincipalCandidate[]>([]);
   const [principalSelection, setPrincipalSelection] = React.useState<BindingCreatePrincipalSelection | undefined>();
@@ -5913,7 +6009,7 @@ function BindingCreateJourney(props: Readonly<{
   // The surface previews the binding the create writer will persist, so the
   // omitted-field policy comes from that one contract owner rather than a
   // second copy of the same rule.
-  const endpointAudience: BindingEndpointAudience = endpointSelection?.selected.audience ?? 'shared';
+  const endpointAudience: BindingEndpointAudience = endpointSelection?.selected.audience ?? (privateChatPairing ? 'direct' : 'shared');
   const defaultInputMode: BindingInputMode = conversationBindingPolicyForOmittedFieldsV1(
     endpointAudience,
   ).inputMode;
@@ -6021,6 +6117,7 @@ function BindingCreateJourney(props: Readonly<{
     setEndpointCandidates([]);
     setEndpointSelection(undefined);
     setEndpointLabel(undefined);
+    setPrivateChatPairing(false);
     setPrincipalQuery('');
     setPrincipalCandidates([]);
     setPrincipalSelection(undefined);
@@ -6087,8 +6184,9 @@ function BindingCreateJourney(props: Readonly<{
     pairingAction.reset();
     setPairingCreateRequest(undefined);
     setPairingContext(pairing);
+    void offerWebhookPairing({ pairing: pairing.webhookPairing, expiresAt: pairing.expiresAt });
     setFeedback(undefined);
-  }, [pairingAction.reset]);
+  }, [offerWebhookPairing, pairingAction.reset]);
   const onPairingCreateNotFound = React.useCallback(() => {
     pairingAction.reset();
     setPairingCreateRequest(undefined);
@@ -6126,8 +6224,9 @@ function BindingCreateJourney(props: Readonly<{
     setProofThreadQuery('');
     setProofThreadCandidates(undefined);
     setFeedback(undefined);
-    setStage('principal');
-  }, [actionLocked]);
+    setPrivateChatPairing(false);
+    setStage(privateChatPairing ? 'endpoint' : 'principal');
+  }, [actionLocked, privateChatPairing]);
 
   const backToTarget = React.useCallback(() => {
     if (actionLocked) return;
@@ -6147,6 +6246,7 @@ function BindingCreateJourney(props: Readonly<{
     setEndpointCandidates([]);
     setEndpointSelection(undefined);
     setEndpointLabel(undefined);
+    setPrivateChatPairing(false);
     setPrincipalCandidates([]);
     setPrincipalSelection(undefined);
     setPrincipalLabels({});
@@ -6435,9 +6535,9 @@ function BindingCreateJourney(props: Readonly<{
     senderFeedback,
   ]);
 
-  const createPairing = React.useCallback(async () => {
+  const createPairing = React.useCallback(async (replacePairedSender?: true) => {
     if (currentConnection === undefined
-      || endpointSelection === undefined
+      || (endpointSelection === undefined && !privateChatPairing)
       || createTarget === undefined
       || actionLocked
       || props.signal.aborted) {
@@ -6457,7 +6557,8 @@ function BindingCreateJourney(props: Readonly<{
       pairingRequestId,
       // Pairing binds the conversation chosen here. A direct one is proved in
       // a private message; a shared one where its people can see the code.
-      endpointSelection,
+      // Without a choice, it is the private chat the code comes from.
+      ...(endpointSelection === undefined ? {} : { endpointSelection }),
       ...(proofEndpointSelection === undefined ? {} : { proofEndpointSelection }),
       target: createTarget,
     });
@@ -6501,8 +6602,14 @@ function BindingCreateJourney(props: Readonly<{
       generationId: result.data.generationId,
       challengeId: result.data.challengeId,
       expiresAt: result.data.expiresAt,
+      ...(result.data.webhookPairing === undefined ? {} : { webhookPairing: result.data.webhookPairing }),
     });
-  }, [actionLocked, createTarget, currentConnection, endpointSelection, pairingAction, proofEndpointSelection, props.signal]);
+    void offerWebhookPairing({
+      pairing: result.data.webhookPairing,
+      expiresAt: result.data.expiresAt,
+      ...(replacePairedSender === undefined ? {} : { replacePairedSender }),
+    });
+  }, [actionLocked, createTarget, currentConnection, endpointSelection, offerWebhookPairing, pairingAction, privateChatPairing, proofEndpointSelection, props.signal]);
 
   const feedbackContent = (() => {
     if (bindingCreateOutcomeUnknown) {
@@ -6741,24 +6848,58 @@ function BindingCreateJourney(props: Readonly<{
                 value={props.t('plugins.channels.surface.bindingCreateEndpoint', 'Choose a conversation')}
                 focusTarget={stageFocusTarget}
               />
-              <Row gap="small" align="flex-end">
-                <Stack grow>
-                  <Form.TextField
-                    testID="channels-binding-create-endpoint-query"
-                    label={props.t('plugins.channels.surface.bindingCreateEndpointQuery', 'Conversation search')}
-                    value={endpointQuery}
-                    onChange={setEndpointQuery}
+              {currentConnection?.privateChatPairing === undefined ? null : (
+                <ItemGroup
+                  testID="channels-binding-create-private-chat-group"
+                  {...(currentConnection.privateChatPairing === 'required' ? {
+                    description: props.t(
+                      'plugins.channels.surface.bindingCreatePrivateChatOnly',
+                      'With webhooks, this bot reads one private chat and no groups.',
+                    ),
+                  } : {})}
+                >
+                  <Item
+                    testID="channels-binding-create-private-chat"
+                    icon={<Icon name="conversations" />}
+                    title={props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat')}
+                    subtitle={props.t(
+                      'plugins.channels.surface.bindingCreatePrivateChatSubtitle',
+                      'You send the bot a code, then confirm that it was you',
+                    )}
                     disabled={actionLocked}
+                    onPress={() => {
+                      setEndpointSelection(undefined);
+                      setEndpointLabel(props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat'));
+                      setPrincipalSelection(undefined);
+                      setInputModeOverride(undefined);
+                      setPrivateChatPairing(true);
+                      setPairingRequired(true);
+                      setFeedback(undefined);
+                      enterTargetStage();
+                    }}
                   />
-                </Stack>
-                <Button
-                  title={props.t('plugins.channels.surface.bindingCreateEndpointSearch', 'Search conversations')}
-                  variant="secondary"
-                  busy={resolveAction.execution.status === 'pending'}
-                  disabled={actionLocked || endpointQuery.trim() === ''}
-                  onPress={searchEndpoints}
-                />
-              </Row>
+                </ItemGroup>
+              )}
+              {currentConnection?.privateChatPairing === 'required' ? null : (
+                <Row gap="small" align="flex-end">
+                  <Stack grow>
+                    <Form.TextField
+                      testID="channels-binding-create-endpoint-query"
+                      label={props.t('plugins.channels.surface.bindingCreateEndpointQuery', 'Conversation search')}
+                      value={endpointQuery}
+                      onChange={setEndpointQuery}
+                      disabled={actionLocked}
+                    />
+                  </Stack>
+                  <Button
+                    title={props.t('plugins.channels.surface.bindingCreateEndpointSearch', 'Search conversations')}
+                    variant="secondary"
+                    busy={resolveAction.execution.status === 'pending'}
+                    disabled={actionLocked || endpointQuery.trim() === ''}
+                    onPress={searchEndpoints}
+                  />
+                </Row>
+              )}
               {feedbackContent}
               {endpointCandidates.length > 0 ? (
                 <List accessibilityLabel={props.t('plugins.channels.surface.bindingCreateEndpointCandidates', 'Endpoint candidates')}>
@@ -6867,7 +7008,7 @@ function BindingCreateJourney(props: Readonly<{
                 value={props.t('plugins.channels.surface.bindingCreateTarget', 'Choose a target')}
                 focusTarget={stageFocusTarget}
               />
-              {pairingRequired ? (
+              {pairingRequired && !privateChatPairing ? (
                 <Banner
                   tone="secondary"
                   title={props.t('plugins.channels.surface.bindingCreatePairingTitle', 'Pairing is required')}
@@ -7117,7 +7258,13 @@ function BindingCreateJourney(props: Readonly<{
             && !pairingCreateOutcomeUnknown
             && pairingContext !== undefined ? (
             <BindingCreatePairingHandoff
+              key={pairingContext.challengeId}
               pairing={pairingContext}
+              webhookOffer={webhookOffer}
+              onNewCode={() => {
+                setPairingContext(undefined);
+                void createPairing(true);
+              }}
               signal={props.signal}
               onBindingsRefresh={props.onRefresh}
               onCompleted={(bindingId) => {
@@ -7445,7 +7592,7 @@ function BindingCreateJourney(props: Readonly<{
                       : props.t('plugins.channels.surface.bindingCreateConfirm', 'Link conversation')}
                     busy={createAction.execution.status === 'pending' || pairingAction.execution.status === 'pending'}
                     disabled={actionLocked || feedback === 'created' || (pairingRequired && proofLocationIncomplete)}
-                    onPress={pairingRequired ? createPairing : createBinding}
+                    onPress={pairingRequired ? () => createPairing() : createBinding}
                   />
                 )}
                 t={props.t}
@@ -13004,6 +13151,7 @@ function ProviderSetupPicker(props: Readonly<{
   const surface = useSurfaceContext();
   const { locale } = surface;
   const homeApps = useHomeChannelApps();
+  const { webhookFirstPluginIds } = homeApps;
   const resolveProviderDisplayName = useConversationProviderDisplayNameResolver();
   const prepareAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare);
   const createAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate);
@@ -13262,7 +13410,7 @@ function ProviderSetupPicker(props: Readonly<{
       ? homeApp.setupInput
       : currentProviderSetupDraft !== undefined && currentProviderSetupDraft.operationKey === operationKey
         ? currentProviderSetupDraft.input
-        : undefined;
+        : webhookFirstPluginIds.includes(operation.contributor.pluginId) ? { transport: 'durablePush' } : undefined;
     selectionPendingRef.current = true;
     homeAppRef.current = homeApp;
     if (mountedRef.current) {
@@ -13331,6 +13479,7 @@ function ProviderSetupPicker(props: Readonly<{
     providerSetupDraft,
     remediationSelection,
     retireSelectedProviderSetup,
+    webhookFirstPluginIds,
   ]);
 
   const selectProviderRemediation = React.useCallback(async () => {

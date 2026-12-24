@@ -1,4 +1,5 @@
 import { MAX_CONVERSATION_APPROVAL_REQUEST_ID_UTF8_BYTES } from '@happier-dev/channels-protocol';
+import { readConversationPairingCommand } from '@happier-dev/channels-protocol/v1';
 
 export type ConversationCommandClassification =
   | Readonly<{ kind: 'pair'; token: string }>
@@ -26,8 +27,6 @@ export type ConversationCommandClassification =
   | Readonly<{ kind: 'resume' }>
   | Readonly<{ kind: 'ordinaryText' }>
   | Readonly<{ kind: 'malformedCommand'; command: 'pair' | 'approve' | 'answer' | 'newSession' | 'stop' | 'resume' }>;
-
-const NORMALIZED_CROCKFORD_TOKEN = /^[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{8}$/u;
 
 const UTF8_ENCODER = new TextEncoder();
 
@@ -90,15 +89,6 @@ function parseConversationUserActionAnswer(text: string): Extract<
   return { kind: 'userActionAnswer', requestId, answers };
 }
 
-export function normalizeConversationPairingToken(value: string): string | null {
-  const normalized = value
-    .trim()
-    .toUpperCase()
-    .replace(/O/gu, '0')
-    .replace(/[IL]/gu, '1');
-  return NORMALIZED_CROCKFORD_TOKEN.test(normalized) ? normalized : null;
-}
-
 export function classifyConversationCommand(text: string): ConversationCommandClassification {
   // Unlike the established whitespace-insensitive commands, `/answer` carries
   // JSON free text. Inspect it before normalizing whitespace so a legitimate
@@ -112,11 +102,11 @@ export function classifyConversationCommand(text: string): ConversationCommandCl
   const normalized = normalizeConversationCommandText(text);
   const [command, ...arguments_] = normalized.split(' ');
 
-  if (command === '/pair' || command === '/start') {
-    const token = arguments_.length === 1 ? normalizeConversationPairingToken(arguments_[0] ?? '') : null;
-    return token === null
+  const pairing = readConversationPairingCommand(text);
+  if (pairing !== null) {
+    return pairing.token === null
       ? { kind: 'malformedCommand', command: 'pair' }
-      : { kind: 'pair', token };
+      : { kind: 'pair', token: pairing.token };
   }
 
   if (command === '/allow') {

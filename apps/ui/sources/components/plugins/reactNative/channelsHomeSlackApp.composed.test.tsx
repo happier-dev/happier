@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -43,6 +44,7 @@ const MACHINE = { machineId: 'computer' };
 const SLACK = 'happier.channel.slack';
 const ACCOUNT = { service: { pluginId: SLACK, localId: 'slack-bot' }, accountId: 'workspace-account' };
 const DISCORD = 'happier.channel.discord';
+const TELEGRAM = 'happier.channel.telegram';
 const APPROVAL = 'plugin-webhook-installation-approved';
 const point = { pointId: 'providers', protocol: { id: 'happier.channels/providers', version: 1 } } as const;
 const adapters: ReturnType<typeof createCanonicalPluginReactNativeHostApiAdapter>[] = [];
@@ -63,9 +65,10 @@ afterEach(async () => {
     await home.reset();
 });
 
-function answerFeatures(homeChannelApps?: readonly string[]) {
+function answerFeatures(homeChannelApps?: readonly string[], publicWebhooks?: true) {
     const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: HOME_ID } } });
-    if (homeChannelApps) features.capabilities.plugins = { uiArtifactHosting: { enabled: false }, homeChannelApps: [...homeChannelApps] };
+    features.capabilities.plugins = { uiArtifactHosting: { enabled: false }, ...(homeChannelApps ? { homeChannelApps: [...homeChannelApps] } : {}),
+        ...(publicWebhooks ? { publicWebhooks } : {}) };
     for (const id of ['plugins', 'plugins.webhooks'] as const) tryWriteServerEnabledBitInPlace(features, id, true);
     home.answer(serverId, '/v1/features', { body: features });
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
@@ -118,8 +121,8 @@ async function mountPage(pluginId = SLACK) {
                         (input.providerSetupInput as { homeInstallation?: never }).homeInstallation ?? { kind: 'slackSharedInstallationV1', appId: 'A1', teamId: 'T1' },
                         input.installationAuthorizationRef as string | undefined) }) as never;
             }
-            // The App's standard confirmation for a webhook address is answered with yes.
-            const result = await execute(action as never, input as never, { serverId, surface: 'plugin', bypassApprovals: true,
+            // The dispatcher's stamp for a press in the page that is open; this page is reached without it.
+            const result = await execute(action as never, input as never, { serverId, surface: 'plugin', mountedHostedUiEffect: true,
                 ...createPluginActionCallerContext({ pluginId: 'happier.channels', contributionLocalId: 'channels-renderer', occurrenceId: 'channels-occurrence' }) });
             if (!result.ok) throw new Error(result.errorCode);
             return result.result as never;
@@ -129,7 +132,7 @@ async function mountPage(pluginId = SLACK) {
         container: 'settingsPage' } as const satisfies SurfaceContext['mount'];
     const surface = createPluginSurfaceContextFixture({ mount, target: { kind: 'app' }, targetedContributions: {
         target: { ...target, occurrenceId: 'channels-occurrence' },
-        points: [{ pointId: point.pointId, protocols: [{ protocol: point.protocol, contributions: [{ contributor, descriptor: { v: 1, displayName: pluginId === DISCORD ? 'Discord' : 'Slack' }, protocol: point.protocol,
+        points: [{ pointId: point.pointId, protocols: [{ protocol: point.protocol, contributions: [{ contributor, descriptor: { v: 1, displayName: pluginId === DISCORD ? 'Discord' : pluginId === TELEGRAM ? 'Telegram' : 'Slack' }, protocol: point.protocol,
             operations: [operation], surfaces: [] }] }] }] } } as never);
     const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface,
         handleRequest: owner.handleRequest, installedMethods: owner.installedMethods });
@@ -272,5 +275,51 @@ describe('connecting Discord with the bot this Home runs', () => {
             .toEqual([{ kind: 'directMessage' }]));
         recordHomeChannelAppReturn({ pluginId: DISCORD, error: 'installation_conflict' });
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('not an administrator of that server'));
+    });
+});
+
+describe('how a new Telegram bot starts out receiving messages', () => {
+    const row = (pluginId: string) => `channels-provider-setup-${pluginId}-slack-provider`;
+    const managedList = '/v1/machines/managed/actions/list';
+
+    /** The computer this page works with, as one the Home runs (it can sleep) or somebody's own. */
+    function answerComputer(runByHome: boolean) {
+        const provider = { pluginId: 'happier.machine.coder', localId: 'coder' };
+        home.answer(serverId, managedList, { body: { machines: runByHome ? [ManagedMachineV1Schema.parse({
+            id: 'managed', homeId: HOME_ID, custodianAccountId: 'owner',
+            launch: { provider, schemaVersion: 1, name: 'Build box', choices: { existingWorkspaceId: 'native-id' } },
+            resource: { contributionRef: provider, schemaVersion: 1, value: { workspaceId: 'native-id' } },
+            controller: { machineId: 'controller', installationId: 'controller-installation' }, enrolledMachineId: MACHINE.machineId,
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 3,
+            retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: false,
+            observation: { observedAt: 10, availability: 'present', power: 'running', storage: 'retained' } })] : [] } });
+    }
+
+    it('starts with webhooks on a computer the Home runs, and only for the provider that asks', async () => {
+        answerFeatures(undefined, true);
+        answerComputer(true);
+        const telegram = await mountPage(TELEGRAM);
+        await waitForHomeGovernance(() => expect(home.requestsFor(managedList)).not.toHaveLength(0));
+        await waitForHomeGovernance(() => expect(telegram.screen.findByTestId(row(TELEGRAM))).not.toBeNull());
+        await telegram.screen.pressByTestIdAsync(row(TELEGRAM));
+        await waitForHomeGovernance(() => expect(telegram.selections).toEqual([{ transport: 'durablePush' }]));
+
+        const slack = await mountPage(SLACK);
+        await waitForHomeGovernance(() => expect(slack.screen.findByTestId(row(SLACK))).not.toBeNull());
+        await slack.screen.pressByTestIdAsync(row(SLACK));
+        await waitForHomeGovernance(() => expect(slack.selections).toEqual([undefined]));
+    });
+
+    it.each([
+        ['your own computer', false, true],
+        ['a Home that providers cannot reach', true, undefined],
+    ] as const)('leaves the form as it is on %s', async (_name, runByHome, publicWebhooks) => {
+        answerFeatures(undefined, publicWebhooks);
+        answerComputer(runByHome);
+        const { screen, selections } = await mountPage(TELEGRAM);
+        if (publicWebhooks) await waitForHomeGovernance(() => expect(home.requestsFor(managedList)).not.toHaveLength(0));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(row(TELEGRAM))).not.toBeNull());
+        await screen.pressByTestIdAsync(row(TELEGRAM));
+        await waitForHomeGovernance(() => expect(selections).toEqual([undefined]));
     });
 });

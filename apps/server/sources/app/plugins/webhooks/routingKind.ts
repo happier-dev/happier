@@ -1,3 +1,5 @@
+import { timingSafeEqual } from "node:crypto";
+
 import { TELEGRAM_UPDATES_WEBHOOK_VERIFIER } from "@happier-dev/plugins-channel-telegram/hosted";
 import type { PluginWebhookDiscordInstallationScopeV1, PluginWebhookEndpointBindingV1, PluginWebhookEndpointSetupV1, PluginWebhookRoutingPolicyV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, readPluginWebhookSenderPolicyKindV1, type PluginWebhookVerifierV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
@@ -30,24 +32,60 @@ export function isPluginWebhookRoutingPolicyCompatibleV1(params: Readonly<{
     // Keep existing bindings readable so they can be managed and reconfigured.
     if (policy === undefined && params.verifierKind !== TELEGRAM_UPDATES_WEBHOOK_VERIFIER
         && params.verifierKind !== 'linear_hmac_sha256_v1') return true;
+    // Telegram's chat is typed at setup or chosen by the pairing message; both rules end in the same allow-list.
+    if (policy === "telegramSenderPairingV1") return params.verifierKind === TELEGRAM_UPDATES_WEBHOOK_VERIFIER;
     return policy === readPluginWebhookSenderPolicyKindV1(params.verifierKind);
 }
 
-/** Authorize a verified sender against the resolved binding before admitting delivery. */
-export function isPluginWebhookSenderAllowedV1(
+/** The one private chat or thread a Telegram endpoint admits, or null while it still waits for its pairing message. */
+export function readTelegramAdmittedChatV1(
+    policy: PluginWebhookRoutingPolicyV1,
+): Readonly<{ chatId: string; messageThreadId: string | null; allowedSenderIds: readonly string[] }> | null {
+    if (policy.kind === "telegramSenderAllowListV1") return policy;
+    if (policy.kind !== "telegramSenderPairingV1" || !("pairedChatId" in policy)) return null;
+    // In a private chat the person has the chat's own id.
+    return { chatId: policy.pairedChatId, messageThreadId: null, allowedSenderIds: [policy.pairedChatId] };
+}
+
+export type PluginWebhookPairedPolicyV1 = Extract<PluginWebhookRoutingPolicyV1, { pairedChatId: string }>;
+
+/**
+ * Decide a verified sender against the resolved binding before admitting delivery. `pairs` is the one message that
+ * chooses a waiting Telegram endpoint's chat: admission stores its rule together with that delivery.
+ */
+export function decidePluginWebhookSenderV1(
+    verifierKind: PluginWebhookVerifierV1["kind"],
+    policy: PluginWebhookRoutingPolicyV1 | undefined,
+    sender: VerifiedPluginWebhookSenderV1 | undefined,
+    now: Date,
+): Readonly<{ kind: "allowed" | "refused" }> | Readonly<{ kind: "pairs"; policy: PluginWebhookPairedPolicyV1 }> {
+    if (policy?.kind === "telegramSenderPairingV1" && !("pairedChatId" in policy)) {
+        if (sender?.kind !== "telegramSenderAllowListV1" || !sender.pairingCodeDigest || !policy.code
+            || now.getTime() >= policy.code.expiresAtMs
+            || !timingSafeEqual(Buffer.from(sender.pairingCodeDigest), Buffer.from(policy.code.digest))) return { kind: "refused" };
+        return { kind: "pairs", policy: { kind: policy.kind, pairedChatId: sender.chatId } };
+    }
+    return { kind: isSenderListed(verifierKind, policy, sender) ? "allowed" : "refused" };
+}
+
+function isSenderListed(
     verifierKind: PluginWebhookVerifierV1["kind"],
     policy: PluginWebhookRoutingPolicyV1 | undefined,
     sender: VerifiedPluginWebhookSenderV1 | undefined,
 ): boolean {
     if (!policy) return readPluginWebhookSenderPolicyKindV1(verifierKind) === undefined;
-    if (!sender || sender.kind !== policy.kind) return false;
+    if (!sender) return false;
+    if (sender.kind === "telegramSenderAllowListV1") {
+        const admitted = readTelegramAdmittedChatV1(policy);
+        return admitted !== null && admitted.allowedSenderIds.includes(sender.senderId)
+            && sender.chatId === admitted.chatId && sender.messageThreadId === admitted.messageThreadId;
+    }
+    if (sender.kind !== policy.kind) return false;
     if (policy.kind === 'emailSenderAllowListV1') {
         const senderId = sender.senderId.toLowerCase();
         return policy.allowedSenderIds.some(allowedSenderId => allowedSenderId.toLowerCase() === senderId);
     }
-    if (!policy.allowedSenderIds.includes(sender.senderId)) return false;
-    return policy.kind !== 'telegramSenderAllowListV1' || (sender.kind === policy.kind
-        && sender.chatId === policy.chatId && sender.messageThreadId === policy.messageThreadId);
+    return policy.allowedSenderIds.includes(sender.senderId);
 }
 
 export function readPluginWebhookEndpointRoutingPolicyV1(setup: PluginWebhookEndpointBindingV1 | PluginWebhookEndpointSetupV1 | undefined) {

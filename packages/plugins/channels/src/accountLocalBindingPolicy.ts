@@ -164,6 +164,8 @@ export type ConversationConnectionManagementRow = Readonly<{
    * shared endpoint. Absent means the provider declared no restriction.
    */
   sharedEndpointInputModes?: readonly ConversationBindingInputModeV1[];
+  /** A pairing code can link a private chat; `required` when this connection receives nothing else. */
+  privateChatPairing?: 'available' | 'required';
   authorityEpoch: number;
   enabled: boolean;
   deletionState: ConversationConnectionLifecycleStateV1['deletionState'];
@@ -609,6 +611,10 @@ export function projectConversationConnectionManagementRow(
     selectedTransport,
     ...(integrationPrincipalLabel === undefined ? {} : { integrationPrincipalLabel }),
     ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
+    // The provider's own link into a private chat carries the code; its webhook admits only that chat.
+    ...(ownChannelStateValue(current.payload, 'pairingDeepLinkTemplate') === undefined
+      ? {}
+      : { privateChatPairing: selectedTransport === 'durablePush' ? 'required' as const : 'available' as const }),
     authorityEpoch: current.lifecycle.authorityEpoch,
     enabled: current.lifecycle.enabled,
     deletionState: current.lifecycle.deletionState,

@@ -1,3 +1,4 @@
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { PluginWebhookActionInputSchemasV1, PluginWebhookActionOutputSchemasV1, type PluginWebhookPresentUserActionIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -18,7 +19,7 @@ export function createPluginWebhookActionRefusal(code: string, phase: string, st
 export type PluginWebhookEndpointUiActionExecutor = <TActionId extends PluginWebhookPresentUserActionIdV1>(
     actionId: TActionId,
     input: unknown,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Readonly<{ signal?: AbortSignal; authorityCeiling?: 'account_automation' }>,
 ) => Promise<unknown>;
 
 export function createPluginWebhookEndpointHttpActionExecutor(params: Readonly<{
@@ -31,7 +32,8 @@ export function createPluginWebhookEndpointHttpActionExecutor(params: Readonly<{
         if (!transport) throw new TypeError(`Unsupported plugin webhook Action transport: ${actionId}`);
         const response = await request(transport.path, {
             method: transport.method,
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json',
+                ...(options?.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling } : {}) },
             body: JSON.stringify(parsedInput),
             ...(options?.signal === undefined ? {} : { signal: options.signal }),
         }, { includeAuth: true });

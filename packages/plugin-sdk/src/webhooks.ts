@@ -35,6 +35,7 @@ export {
   PluginWebhookEndpointSetupV1Schema,
   PluginWebhookInstallationAuthorizationRefV1ProtocolSchema,
   PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema,
+  computePluginWebhookPairingCodeDigestV1,
 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 export type {

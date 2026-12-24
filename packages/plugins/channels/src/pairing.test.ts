@@ -167,6 +167,7 @@ describe('Channels pre-binding pairing', () => {
     const challenge = manager.createChallenge({
       connectionId: 'connection-1',  expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'shared-request',
       executionOrigin, destinationLabel: 'Forum', endpoint: sharedParent, proofEndpoint: sharedProof,
+      webhookEndpointId: 'whe_shared_proof',
       pairingDeepLinkTemplate: 'https://t.me/example?start={token}', target: sessionTarget,
     });
     expect(manager.requiresFullSharedMessageContent('connection-1')).toBe(true);
@@ -219,6 +220,9 @@ describe('Channels pre-binding pairing', () => {
     }
     expect(manager.readChallenge({ generationId: challenge.generationId, challengeId: challenge.challengeId }))
       .toMatchObject({ kind: 'active', deepLinkUrl: null, proofEndpoint: sharedProof });
+    // The Home already admits this place, so there is no code for it to wait for.
+    expect(manager.readManagementProjection().challenges[0]).toMatchObject({ challengeId: challenge.challengeId });
+    expect(manager.readManagementProjection().challenges[0]).not.toHaveProperty('webhookPairing');
     expect(manager.commitPreBindingMessage(second)).toMatchObject({ kind: 'matched', expiresAt: challenge.expiresAt });
     expect(manager.requiresFullSharedMessageContent('connection-1')).toBe(false);
     expect(manager.commitPreBindingMessage(first)).toMatchObject({ kind: 'silent' });

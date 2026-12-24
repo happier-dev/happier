@@ -8330,6 +8330,56 @@ it.each([
     }
 });
 
+it.each([
+    { press: 'the open page', mounted: true, settings: {}, reaches: 'as the person' },
+    { press: 'a page that is not open', mounted: false, settings: {}, reaches: 'after an Ask' },
+    { press: 'the open page of someone who wants to be asked', mounted: true, settings: { approvalRequiredSurfaces: ['ui'] }, reaches: 'after an Ask' },
+    // A waiver answers the Ask, but it does not make an automated caller the person.
+    { press: 'a waived automated call', mounted: false, settings: 'waived', reaches: 'as automation' },
+] as const)('sends who may write to a bot’s address from a native page ($press)', async ({ mounted, settings, reaches }) => {
+    const { createPluginWebhookEndpointHttpActionExecutor } = await import('@/sync/api/plugins/webhooks/endpointActions');
+    const lifetime = clientAccountLifetime('webhook-home');
+    const pluginId = 'happier.channels';
+    const surface = surfaceContext(pluginId);
+    const action = 'plugin.webhook.endpoint.routingPolicy.update';
+    const webhookEndpointId = 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA';
+    const answer = { webhookEndpointId, revision: 2, routingPolicy: { kind: 'telegramSenderPairingV1' } };
+    const request = vi.fn(async (_path: string, _init?: RequestInit) => new Response(JSON.stringify(answer), { status: 200 }));
+    const send = createPluginWebhookEndpointHttpActionExecutor({ request: request as never });
+    let ask: ApprovalRequest | null = null;
+    const approvalsCreate = vi.fn(async (input: { request: ApprovalRequest }) => { ask = input.request; return { artifactId: 'pairing-approval' }; });
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ approvalsCreate,
+        approvalsGet: async () => ask, approvalsUpdate: async input => { ask = input.request; return { ok: true }; },
+        isApprovalExecutionOriginCurrent: async () => true,
+        pluginWebhookAction: ({ actionId, input, ...options }) => send(actionId as never, input, options) }));
+    const api = createPluginSurfaceActionHostApi({ surfaceContext: surface, callerBinding: mountedCallerBinding({ pluginId }),
+        callerSourceCustody: TARGET_SOURCE_CUSTODY, actionAccountLifetime: lifetime,
+        hostAction: { execute: executor.execute, context: {
+            serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId, authority: 'present_user',
+            actionsSettings: normalizeActionsSettingsV1({ v: 1, ...(settings === 'waived'
+                ? { approvalWaivedSurfaces: { [action]: ['plugin'] } } : { actions: { [action]: settings } }) }),
+        } },
+    });
+    onTestFinished(() => { api.dispose?.(); lifetime.retire(); });
+    const pairing = { kind: 'offerCode', codeDigest: 'A'.repeat(43), expiresAtMs: 1 } as const;
+    const result = await api.handleRequest({ ...executeActionRequest({ action, input: { webhookEndpointId, pairing } }), surface },
+        mounted ? { activeMountedUi: true } : undefined);
+    if (reaches === 'after an Ask') {
+        expect(result).toMatchObject({ kind: 'approval_request_created', artifactId: 'pairing-approval' });
+        expect(request).not.toHaveBeenCalled();
+        // The person's yes sends the same step to the Home as their own.
+        const decided = await executor.execute('approval.request.decide', { artifactId: 'pairing-approval', decision: 'approve' },
+            { surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId });
+        expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed' } });
+        expect(new Headers(request.mock.calls[0]![1]!.headers).get('x-happier-authority-ceiling')).toBeNull();
+        return;
+    }
+    expect(result).toEqual(answer);
+    expect(approvalsCreate).not.toHaveBeenCalled();
+    expect(new Headers(request.mock.calls[0]![1]!.headers).get('x-happier-authority-ceiling'))
+        .toBe(reaches === 'as automation' ? 'account_automation' : null);
+});
+
 it.each([[true, true], [false, true], [true, false]])('sends a hosted card’s feedback as the person who pressed Send (active=%s, own Home=%s)', async (active, ownHome) => {
     const lifetime = clientAccountLifetime('feedback-home');
     const pluginId = 'happier.design';
@@ -13677,7 +13727,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
             allowBotSenders: false, inputMode: 'directMentionsOnly',
             ...(variant === 'clearing the approval profile' ? { defaultApprovalProfileId: null } : {}) }
             : localId === 'binding/create-v1' ? { connectionId: 'connection-1', expectedConnectionRevision: 2, enabled: true }
-            : localId === 'connection/create-v1' ? variant ? { selectedTransport: 'durablePush',
+            : localId === 'connection/create-v1' ? variant === 'durable-push continuation' ? { selectedTransport: 'durablePush',
                 endpointContinuation: { endpointId: 'endpoint-1', registrationSecret: 'fixture-secret' } } : { selectedTransport: 'checkpointedPull' }
             : localId === 'session-pull-request-binding-v1' ? { kind: 'attach', sessionId: 'session-1',
                 pullRequestUrl: 'https://github.com/example/repository/pull/1', target: { triggerKind: 'prComment' } }
@@ -16464,6 +16514,7 @@ describe('mounted person-only Action admission', () => {
                 } finally { drawn.dispose(); }
             }
             const presses = placement === 'client' ? 2 : 1;
+            expect(effects).toHaveBeenCalledTimes(presses);
             expect(await dispatchPluginSurfaceAction({ action: { pluginId: activation.action.pluginId, localId: activation.action.id },
                 input: {}, invocationSurface: 'agent', clientAction: {},
                 hostAction: { execute: vi.fn(), context: { serverId: lifetime.scope.serverId } },

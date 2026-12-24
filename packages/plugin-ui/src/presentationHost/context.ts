@@ -266,6 +266,8 @@ export type PluginUiHomeChannelApps = Readonly<{
   pluginIds: readonly string[];
   /** The ones of them approved for one place instead of a whole workspace: `add` needs that place. */
   placePluginIds: readonly string[];
+  /** Plugins whose setup starts with webhooks here: only a webhook can wake the computer this page works with. */
+  webhookFirstPluginIds: readonly string[];
   progress: Readonly<
     | { kind: 'idle' }
     | { kind: 'opening' | 'approving' | 'finishing'; pluginId: string }
@@ -836,7 +838,7 @@ export function useWaitingMachine(machineId: string | null): PluginUiWaitingMach
 }
 
 const NO_HOME_CHANNEL_APPS: PluginUiHomeChannelApps = Object.freeze({
-  pluginIds: Object.freeze([]), placePluginIds: Object.freeze([]), progress: Object.freeze({ kind: 'idle' }),
+  pluginIds: Object.freeze([]), placePluginIds: Object.freeze([]), webhookFirstPluginIds: Object.freeze([]), progress: Object.freeze({ kind: 'idle' }),
   add: () => {}, readPlaceLink: () => null, reset: () => {},
 });
 

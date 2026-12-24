@@ -1,6 +1,4 @@
-import { MAX_CONVERSATION_PAIRING_DEEP_LINK_TEMPLATE_UTF8_BYTES } from '@happier-dev/channels-protocol/v1';
-
-import { normalizeConversationPairingToken } from './commands.js';
+import { MAX_CONVERSATION_PAIRING_DEEP_LINK_TEMPLATE_UTF8_BYTES, normalizeConversationPairingToken } from '@happier-dev/channels-protocol/v1';
 
 const PAIRING_TOKEN_MARKER = '{{token}}';
 const UTF8_ENCODER = new TextEncoder();

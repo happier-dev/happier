@@ -963,5 +963,17 @@
   "plugins.channels.surface.bindingApprovalProfileChoose": "Wybierz profil zatwierdzania",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Rozmowa została sparowana i włączona.",
   "plugins.channels.surface.bindingCreatePairingReview": "Sprawdź rozmowę",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedTitle": "Nie udało się potwierdzić tej osoby",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedDescription": "Niczego nie powiązano. Zakończ ponownie.",
+  "plugins.channels.surface.bindingCreatePairingOffering": "Przygotowywanie kodu",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedTitle": "Kod nie jest jeszcze gotowy",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedDescription": "Twój Home nie zna tego kodu, więc pomija wiadomości do tego bota. Spróbuj ponownie.",
+  "plugins.channels.surface.bindingCreatePairingNewCode": "To nie ta osoba, nowy kod",
+  "plugins.channels.surface.bindingCreatePairingChatKnownTitle": "Tego kodu może użyć tylko czat {chat}",
+  "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription": "Ten bot należy już do tego prywatnego czatu. Aby użyć innego czatu, usuń bota tutaj i połącz go ponownie.",
+  "plugins.channels.surface.bindingCreatePairingChatKnownDescription": "Ktoś wysłał stamtąd wcześniejszy kod i nikt go jeszcze nie potwierdził.",
+  "plugins.channels.surface.bindingCreatePrivateChatOnly": "Z webhookami ten bot czyta jeden prywatny czat i żadnych grup.",
+  "plugins.channels.surface.bindingCreatePrivateChat": "Prywatny czat",
+  "plugins.channels.surface.bindingCreatePrivateChatSubtitle": "Wysyłasz botowi kod, a potem potwierdzasz, że to ty",
   "plugin.channels.description": "Łączy zewnętrzne rozmowy z sesjami i przepływami pracy Happier."
 }

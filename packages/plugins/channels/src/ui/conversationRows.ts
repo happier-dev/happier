@@ -283,6 +283,7 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
   const enabled = value.enabled;
   const deletionState = value.deletionState;
   const sharedEndpointInputModes = parseSharedEndpointInputModes(value.sharedEndpointInputModes);
+  const privateChatPairing = value.privateChatPairing;
   const bestEffortBeforeDurableAdmission = value.attention.bestEffortBeforeDurableAdmission;
   const oldTransportStopUnconfirmed = value.attention.oldTransportStopUnconfirmed;
   const acceptedPossibleLoss = value.attention.acceptedPossibleLoss;
@@ -304,6 +305,7 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
     || typeof acceptedPossibleLoss !== 'boolean'
     || (acceptedPossibleLoss && !oldTransportStopUnconfirmed)
     || sharedEndpointInputModes === 'invalid'
+    || (privateChatPairing !== undefined && privateChatPairing !== 'available' && privateChatPairing !== 'required')
     || (integrationPrincipalLabel !== undefined && !isNonEmptyString(integrationPrincipalLabel))) {
     return undefined;
   }
@@ -317,6 +319,7 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
     selectedTransport,
     ...(integrationPrincipalLabel === undefined ? {} : { integrationPrincipalLabel }),
     ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
+    ...(privateChatPairing === undefined ? {} : { privateChatPairing }),
     enabled,
     deletionState,
     attention: {

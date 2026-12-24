@@ -963,5 +963,17 @@
   "plugins.channels.surface.bindingApprovalProfileChoose": "承認プロファイルを選択",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "会話をペアリングして有効にしました。",
   "plugins.channels.surface.bindingCreatePairingReview": "会話を確認",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedTitle": "この人を確認できませんでした",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedDescription": "何もリンクされていません。もう一度完了してください。",
+  "plugins.channels.surface.bindingCreatePairingOffering": "コードを準備しています",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedTitle": "コードはまだ準備できていません",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedDescription": "Home がこのコードを受け取っていないため、このボット宛てのメッセージは無視されます。もう一度お試しください。",
+  "plugins.channels.surface.bindingCreatePairingNewCode": "この人ではない、新しいコード",
+  "plugins.channels.surface.bindingCreatePairingChatKnownTitle": "このコードを使えるのはチャット {chat} だけです",
+  "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription": "このボットはすでにその非公開チャットに属しています。別のチャットを使うには、ここでボットを削除して接続し直してください。",
+  "plugins.channels.surface.bindingCreatePairingChatKnownDescription": "そこから誰かが以前のコードを送りましたが、まだ確認されていません。",
+  "plugins.channels.surface.bindingCreatePrivateChatOnly": "Webhook を使う場合、このボットは 1 つの非公開チャットだけを読み、グループは読みません。",
+  "plugins.channels.surface.bindingCreatePrivateChat": "非公開チャット",
+  "plugins.channels.surface.bindingCreatePrivateChatSubtitle": "ボットにコードを送り、自分が送ったことを確認します",
   "plugin.channels.description": "外部の会話を Happier のセッションやワークフローにつなぎます。"
 }

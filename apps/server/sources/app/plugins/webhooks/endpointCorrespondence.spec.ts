@@ -70,6 +70,22 @@ describe("plugin webhook endpoint correspondence", () => {
         mocks.endpointFindFirst.mockResolvedValue(endpointRow());
     });
 
+    it.each([
+        [{ kind: "telegramSenderPairingV1" }, "ready"],
+        [{ kind: "telegramSenderPairingV1", code: { digest: "A".repeat(43), expiresAtMs: 1 } }, "ready"],
+        [{ kind: "telegramSenderPairingV1", pairedChatId: "42" }, "ready"],
+        [{ kind: "telegramSenderAllowListV1", chatId: "42", messageThreadId: null, allowedSenderIds: ["42"] }, "ready"],
+        [{ kind: "emailSenderAllowListV1", allowedSenderIds: ["person@example.test"] }, "unavailable"],
+    ] as const)("keeps an endpoint set up for pairing corresponding through its steps, but no other rule: %j", async (routingPolicy, kind) => {
+        mocks.readContribution.mockResolvedValue({ pluginId: contribution.pluginId, localId: contribution.localId,
+            handlerActionLocalId: "receive", verifierKind: "telegram_secret_token_v1", routingKind: "accountEndpoint" });
+        mocks.endpointFindFirst.mockResolvedValue(endpointRow({ routingPolicy }));
+        await expect(checkCurrentPluginWebhookEndpointCorrespondenceTxV1({
+            tx: tx(), serverIdentityId: "server-1", accountId: "account-1",
+            input: { ...accountEndpointInput, setup: { ...accountEndpointInput.setup, routingPolicy: { kind: "telegramSenderPairingV1" } } },
+        })).resolves.toMatchObject({ kind });
+    });
+
     it("reports the current endpoint revision when every authorizing fact still corresponds", async () => {
         await expect(checkCurrentPluginWebhookEndpointCorrespondenceTxV1({
             tx: tx(),

@@ -28,7 +28,7 @@ import {
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { publishManagedWebhookDeliveryWakeInTx } from "@/app/machines/managed/managedWake";
 import { admitWebhookDeliveryInTx } from "@/app/plans/accountPlanEntitlement";
-import { isHostedSharedAppWebhookSetupV1 } from "./routingKind";
+import { isHostedSharedAppWebhookSetupV1, type PluginWebhookPairedPolicyV1 } from "./routingKind";
 import type { PluginWebhookStoredEnvelopeReadyV1 } from "./storedEnvelope";
 import { writeSep3415ReplayCursorTx, writeSep3415WebhookControlTx, type Sep3415WebhookControl } from "./sep3415SubscriptionMetadata";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
@@ -324,6 +324,8 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     privateCredential?: PrivateWebhookBrokerReferenceV1;
     githubHookId?: string;
     providerDeliveryId?: string;
+    /** The rule this delivery's pairing code earns its sender; stored with the delivery or not at all. */
+    pairedPolicy?: PluginWebhookPairedPolicyV1;
     /** Cursor from the verified SEP-3415 event envelope, when sealed for Machine delivery. */
     sep3415ReplayCursor?: string;
     deliveryIdentityDigest: string;
@@ -460,7 +462,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             deliveryIdentityDigest: params.deliveryIdentityDigest,
             verifierKind: params.verifierKind,
             targetPluginId: endpoint.pluginId,
-            endpointRevision: endpoint.revision,
+            endpointRevision: endpoint.revision + (params.pairedPolicy ? 1 : 0),
             endpointWebhookContributionId: endpoint.webhookContributionId,
             endpointHandlerActionId: endpoint.handlerActionId,
             endpointSourceInstanceId: endpoint.sourceInstanceId,
@@ -580,6 +582,13 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             return { kind: planDeliveryAdmission.error === "hosted_ingress_events_limit" ? "quotaExceeded" : "targetUnavailable" };
         }
 
+        if (params.pairedPolicy) {
+            const paired = await tx.pluginWebhookEndpoint.updateMany({
+                where: { id: endpoint.id, revision: endpoint.revision },
+                data: { routingPolicy: params.pairedPolicy, revision: { increment: 1 } },
+            });
+            if (paired.count !== 1) return { kind: "endpointUnavailable" };
+        }
         const created = await tx.pluginWebhookDelivery.create({
             data: {
                 ...deliveryIdentity,

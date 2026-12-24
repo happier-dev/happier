@@ -87,6 +87,15 @@ describe("plugins server feature resolver", () => {
         expect(read(incomplete)).toBeUndefined();
     });
 
+    it("says that providers can reach this Home only with webhooks on and a public address", () => {
+        const configured = { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1", HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test" };
+        const read = (env: Record<string, string>) =>
+            resolveServerFeaturePayload(env as NodeJS.ProcessEnv, serverFeatureRegistry).capabilities.plugins?.publicWebhooks;
+        expect(read(configured)).toBe(true);
+        expect(read({ ...configured, HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "0" })).toBeUndefined();
+        expect(read({ HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" })).toBeUndefined();
+    });
+
     it("keeps Account UI artifact hosting disabled until an operator configures coherent limits", () => {
         const defaulted = resolvePluginsFeature({} as NodeJS.ProcessEnv);
         expect(defaulted.capabilities).toMatchObject({

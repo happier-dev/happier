@@ -10,6 +10,8 @@ import type { PluginCollectionQuery } from '@happier-dev/plugin-sdk/collections'
 import { compareCanonicalConversationResolutionCandidatesV1, ConversationPairingCreateResultV1Schema, type ConversationResolvedEndpointV1 } from '@happier-dev/channels-protocol/v1';
 import { describe, expect, it, vi } from 'vitest';
 
+import { computePluginWebhookPairingCodeDigestV1 } from '@happier-dev/plugin-sdk/webhooks';
+import { projectConversationConnectionManagementRow } from './accountLocalBindingPolicy.js';
 import { classifyConversationCommand } from './commands.js';
 import {
   deriveConversationCheckpointRowId,
@@ -352,14 +354,16 @@ function createCollection(initial: readonly StateRow[]) {
   };
 }
 
-function connectionRow(): StateRow {
+function connectionRow(
+  transport: Parameters<typeof createCurrentConversationConnectionFixture>[0]['transport'] = { kind: 'socket' },
+): StateRow {
   const connection = createCurrentConversationConnectionFixture({
     connectionId: 'connection-1',
     configurationRevision: 4,
     authority: pairingConnectionAuthority,
     createdAt: 1_000,
     updatedAt: 1_000,
-    transport: { kind: 'socket' },
+    transport,
     overlapSafety: 'safe',
     replayContinuity: 'none',
     outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' },
@@ -590,6 +594,55 @@ describe('Channels pairing management writer', () => {
       destinationLabel: 'Test bot',
       manualToken: '00000001',
       deepLinkUrl: 'https://example.test/pair?token=00000001',
+    });
+  });
+
+  it('links the private chat the code comes from when no conversation was chosen, and names the Home endpoint that must admit it', async () => {
+    const row = connectionRow({
+      kind: 'durablePush',
+      webhookContributionRef: { pluginId: materialization.pluginId, localId: 'updates' },
+      webhookEndpointId: 'whe_pairing_test',
+      webhookSourceInstanceId: 'source-1',
+    });
+    expect(projectConversationConnectionManagementRow(row)).toMatchObject({ privateChatPairing: 'required' });
+    expect(projectConversationConnectionManagementRow(connectionRow())).toMatchObject({ privateChatPairing: 'available' });
+    const collection = createCollection([row]);
+    const context = pairingManagementContext({
+      collection,
+      actions: { execute: vi.fn(async () => ({ kind: 'verified' as const })) },
+      endpointCandidates: [],
+    });
+    const manager = createConversationPairingManager({
+      generationId: 'generation-1',
+      now: () => 1_000,
+      randomBytes: () => Uint8Array.from([0, 0, 0, 0, 1]),
+      createId: (kind) => `${kind}-1`,
+    });
+    const handlers = management.createConversationPairingManagementHandlers(manager);
+    const input = { connectionId: 'connection-1', expectedConnectionRevision: 4, pairingRequestId: 'pairing-request-1' };
+    await expect(handlers.create({ ...input, target: { kind: 'threadRouter', principalGroups: [{ id: 'senders', principalIds: [] }], routes: [] } }, context))
+      .rejects.toMatchObject({ code: 'channels_pairing_endpoint_unavailable' });
+
+    const webhookPairing = { webhookEndpointId: 'whe_pairing_test', codeDigest: computePluginWebhookPairingCodeDigestV1('00000001') };
+    const challenge = await handlers.create({ ...input, target: automationTarget }, context);
+    expect(ConversationPairingCreateResultV1Schema.parse(challenge)).toMatchObject({ manualToken: '00000001', webhookPairing });
+    await expect(handlers.create({ ...input, target: automationTarget }, context)).resolves.toEqual(challenge);
+    expect(manager.readManagementProjection().challenges).toMatchObject([{ webhookPairing }]);
+
+    const message = {
+      connectionId: 'connection-1',
+      executionOrigin: getPluginMachineExecutionRouting(pairingConnectionAuthority.transportOrigin),
+      actor: { principalId: 'person-1', kind: 'human' as const, isIntegrationSelf: false },
+      contentProvenance: 'original' as const,
+      command: classifyConversationCommand('/start 00000001'),
+    };
+    expect(completePreBindingMessage(manager, { ...message, endpoint: sharedDestinationEndpoint }).kind).toBe('silent');
+    const proposal = completePreBindingMessage(manager, { ...message, endpoint: directDestinationEndpoint });
+    if (proposal.kind !== 'matched') throw new Error('Expected a pairing proposal.');
+    await expect(handlers.finalize({
+      generationId: 'generation-1', proposalId: proposal.proposalId, connectionId: 'connection-1', finalizeIdempotencyKey: 'finalize-1',
+    }, context)).resolves.toMatchObject({
+      kind: 'created', binding: { enabled: true, endpoint: directDestinationEndpoint, allowedPrincipalIds: ['person-1'] },
     });
   });
 

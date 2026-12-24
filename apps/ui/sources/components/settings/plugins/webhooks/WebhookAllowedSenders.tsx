@@ -206,12 +206,15 @@ export const WebhookAllowedSenders = React.memo(function WebhookAllowedSenders(
               },
             ),
           );
+        const saved = PluginWebhookEditableRoutingPolicyV1Schema.parse(
+          result.routingPolicy,
+        );
         if (!mounted.current) return true;
         setState({
           kind: 'ready',
-          policyKind: result.routingPolicy.kind,
+          policyKind: saved.kind,
           revision: result.revision,
-          senders: result.routingPolicy.allowedSenderIds,
+          senders: saved.allowedSenderIds,
         });
         onRevision(result.revision);
         return true;

@@ -20,5 +20,6 @@ export { PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema } from '../webh
 export { SLACK_APP_WEBHOOK_CONTRIBUTION_V1, SLACK_HOME_APP_INSTALLATION_V1 } from '../webhooks.js';
 export type { PluginWebhookTestFixture } from '../webhooks.js';
 export type { PluginWebhookVerifier } from '../webhooks.js';
+export { computePluginWebhookPairingCodeDigestV1 } from '../webhooks.js';
 export { decodePluginWebhookActionRawBody } from '../webhooks.js';
 export { definePluginWebhookTestFixture } from '../webhooks.js';

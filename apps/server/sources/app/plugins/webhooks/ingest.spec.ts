@@ -247,9 +247,8 @@ describe("plugin webhook durable ingress owner", () => {
             { message: { ...message, message_thread_id: undefined } },
             { channel_post: message },
         ]) {
-            await expect(ingest({ update_id: 2002, ...update })).resolves.toEqual({
-                kind: "rejected", statusCode: 401, code: "unauthorized",
-            });
+            // Telegram repeats every refused call, so a refused sender is answered with success and dropped.
+            await expect(ingest({ update_id: 2002, ...update })).resolves.toEqual({ kind: "receiptAccepted" });
         }
         expect(reserveResolvedEndpoint).not.toHaveBeenCalled();
         expect(deps.readSealRecipient).not.toHaveBeenCalled();

@@ -5,6 +5,7 @@ import { PluginUiArtifactHostingCapabilityV1Schema, type PluginUiArtifactHosting
 
 import { readHomeDiscordAppConfiguration } from "@/app/plugins/webhooks/homeDiscordApp";
 import { readHomeSlackAppConfiguration } from "@/app/plugins/webhooks/homeSlackApp";
+import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 
 import { readPluginsFeatureEnv, type PluginsFeatureEnv } from "./catalog/readFeatureEnv";
 
@@ -77,6 +78,7 @@ export function resolvePluginsFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDe
             plugins: {
                 uiArtifactHosting: resolvePluginUiArtifactHostingCapabilityFromConfig(config),
                 ...(homeChannelApps.length > 0 ? { homeChannelApps } : {}),
+                ...(config.webhooksEnabled && resolveConfiguredPublicServerUrl(env) ? { publicWebhooks: true } : {}),
             },
         },
     };

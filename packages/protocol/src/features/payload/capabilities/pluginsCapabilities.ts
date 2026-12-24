@@ -7,6 +7,8 @@ export const PluginsCapabilitiesSchema = lazyZodSchema(() => z.object({
   uiArtifactHosting: PluginUiArtifactHostingCapabilityV1ReadSchema,
   /** Channel plugins whose app this Home runs itself, so a person can use it instead of creating their own. */
   homeChannelApps: z.optional(z.array(z.string())),
+  /** Providers can send webhooks to this Home: it accepts them and has a public address. */
+  publicWebhooks: z.optional(z.boolean()),
 }));
 
 export const DEFAULT_PLUGINS_CAPABILITIES = Object.freeze({
