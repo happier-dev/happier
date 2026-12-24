@@ -88,13 +88,13 @@ export const McpDetectedServersScreen = React.memo(function McpDetectedServersSc
         folderPicker.current = controller;
         let picked: Readonly<{ machineId: string; path: string }> | null;
         try {
-            picked = await openMachinePathBrowserModal({ machineId, serverId, allowMachineChange: true, signal: controller.signal,
+            picked = await openMachinePathBrowserModal({ machineId, serverId, allowMachineChange: true, machineIds, signal: controller.signal,
                 title: t('capabilities.mcpFound.scanFolder') });
         } finally {
             if (folderPicker.current === controller) folderPicker.current = null;
         }
         if (picked && !controller.signal.aborted && execution.isCurrent()) await found.scanFolder(picked);
-    }, [execution.isCurrent, found.scanFolder, reachableIds, serverId]);
+    }, [execution.isCurrent, found.scanFolder, machineIds, reachableIds, serverId]);
     const pickedFolder = found.folder;
     const folderMachine = pickedFolder && ordered.find(machine => machine.machineId === pickedFolder.target.machineId);
     const retryFolder = React.useCallback(async () => {

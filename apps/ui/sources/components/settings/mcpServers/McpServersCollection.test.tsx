@@ -40,7 +40,6 @@ import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixt
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
-import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -134,6 +133,8 @@ installMcpServersScreenMocks();
 vi.doUnmock('@/sync/domains/state/storage');
 vi.doUnmock('@/components/ui/pathBrowser/openMachinePathBrowserModal');
 
+// It loads the router, so it waits for this page's router mock.
+const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
 // Load the real owners during collection rather than spending a test's deadline
 // transforming the cold Home/action graph.
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -870,7 +871,7 @@ describe('MCP servers collection and tools', () => {
 
     it('keeps a rejected Registry Add in the modal with its draft and no saved-page follow-up', async () => {
         const { HappierUiEnvironmentProvider, projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
-        const { t } = await vi.importActual<typeof import('@/text')>('@/text');
+        const { t } = await import('@/text');
         const environment = projectHappierUiEnvironment(createPluginSurfaceContextFixture());
         const renderInPresentation = (content: React.ReactNode) => renderSettingsView(
             <HappierUiEnvironmentProvider environment={environment}>{content}</HappierUiEnvironmentProvider>,
@@ -1447,7 +1448,7 @@ describe('MCP servers collection and tools', () => {
             source: { kind: 'project', path: `${root}/.mcp.json`, workspaceRoot: root },
         }] });
         detectedByDirectory = { '/work/old/child': first.promise, '/work/repo/packages/child ': result('scoped', '/work/repo') };
-        const { Modal } = await vi.importActual<typeof import('@/modal')>('@/modal');
+        const { Modal } = await import('@/modal');
         const showFolderPicker = vi.spyOn(Modal, 'show').mockImplementation(() => 'folder-picker');
         const { loadFoundWarmCacheEntry } = await import('@/sync/domains/state/warmCachePersistence');
         const screen = await renderSettingsView(React.createElement(McpDetectedServersScreen));
@@ -1461,7 +1462,7 @@ describe('MCP servers collection and tools', () => {
             await act(async () => { button().props.onPress(); });
             await vi.waitFor(() => expect(showFolderPicker).toHaveBeenCalled());
             const modal = showFolderPicker.mock.lastCall?.[0];
-            expect(modal).toMatchObject({ props: { machineId: 'machine-1', allowMachineChange: true } });
+            expect(modal).toMatchObject({ props: { machineId: 'machine-1', allowMachineChange: true, machineIds: ['machine-1'] } });
             const resolve = modal && 'props' in modal ? Reflect.get(modal.props ?? {}, 'onResolve') : undefined;
             if (typeof resolve !== 'function') throw new Error('Expected the folder picker');
             await act(async () => { resolve(directory, 'machine-1'); });

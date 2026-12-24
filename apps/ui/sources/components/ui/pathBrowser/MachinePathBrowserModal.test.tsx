@@ -465,6 +465,12 @@ describe('MachinePathBrowserModal', () => {
         await chooser.pressByTestIdAsync(getPathBrowserRowTestId('/'));
         await chooser.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
         expect(onResolve).toHaveBeenCalledWith('/', current.id);
+
+        // A caller whose work only some Machines can do names them, and the chip's list holds no other.
+        const some = await renderInModalChrome(<MachinePathBrowserModal machineId={other.id} serverId={homeId}
+            selectionMode="directory" allowMachineChange machineIds={[other.id]} onResolve={vi.fn()} onClose={vi.fn()} />);
+        await flushHookEffects();
+        expect(machineField(some)?.machines?.map(machine => machine.id)).toEqual([other.id]);
     });
 
     it('loads root children on the selected Home before confirming a folder, without selecting the disclosure target', async () => {

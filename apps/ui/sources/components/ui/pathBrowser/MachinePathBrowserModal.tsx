@@ -43,8 +43,9 @@ import {
 import { ManagedWorkspacePreparation, type ManagedWorkspacePreparationRequest, type PreparedManagedWorkspace } from './ManagedWorkspacePreparation';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
-import { useServerScopedMachine, useWorkspaceRefs } from '@/sync/store/hooks';
+import { useMachineListForServerSelection, useServerScopedMachine, useWorkspaceRefs } from '@/sync/store/hooks';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -74,6 +75,8 @@ export type MachinePathBrowserModalProps = CustomModalInjectedProps & Readonly<{
     selectionMode?: 'directory' | 'file';
     /** The caller takes the Machine back with the path, so the header offers the Home's other Machines. */
     allowMachineChange?: boolean;
+    /** The Machines that choice offers; absent: all of the Home's. */
+    machineIds?: readonly string[];
     /** When provided, folders that already match a Project on the browsed machine/workspace show "Already a project · Open". */
     onOpenExistingProject?: (workspaceRef: WorkspaceRefV1) => void;
     /** The picked path and the Machine it lives on (the one browsed when it was picked). */
@@ -112,6 +115,8 @@ export type MachinePathBrowserViewProps = Readonly<{
     setChrome?: CustomModalInjectedProps['setChrome'];
     /** Set when the caller takes another Machine: the header's Machine becomes a chooser. */
     onMachineChange?: (machineId: string) => void;
+    /** The Machines that choice offers; absent: all of the Home's. */
+    machineIds?: readonly string[];
     /** When provided, folders that already match a Project on the browsed machine/workspace show "Already a project · Open". */
     onOpenExistingProject?: (workspaceRef: WorkspaceRefV1) => void;
     /** Invoked if a reused managed workspace attachment fails its root listing with target/power unavailability. */
@@ -631,6 +636,9 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
 
     const activeServer = useActiveServerSnapshot(props.serverId == null);
     const deepSearchServerId = props.serverId ?? activeServer.serverId;
+    const { machineIds } = props;
+    const offeredMachines = useMachineListForServerSelection(machineIds ? deepSearchServerId ?? null : null, React.useCallback(
+        (machines: readonly Machine[]) => machineIds && machines.filter(machine => machineIds.includes(machine.id)), [machineIds]));
     // The attached workspace's own name (the Project header chip's owner); null while it resolves.
     const managedName = useManagedMachineName(workspace ? deepSearchServerId ?? null : null, workspace?.managedId ?? null);
     const queryRootDirectoryPath = typedLookup ? typedLookup.directory : deepSearchRootDirectoryPath;
@@ -1080,6 +1088,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             <SessionMachineField presentation="chip" testID={`${PATH_BROWSER_MODAL_TEST_ID}.machine`}
                 serverId={deepSearchServerId ?? ''} machineId={props.machineId} title={t('newSession.pathPicker.machine')}
                 {...(workspace ? { managedName } : {})}
+                {...(offeredMachines ? { machines: offeredMachines } : {})}
                 {...(props.onMachineChange ? { onSelectMachine: (machine: Readonly<{ id: string }>) => props.onMachineChange?.(machine.id) } : {})} />
             {/* A workspace's tree cannot make folders here, so it offers no New folder control. */}
             {workspace ? null : <HappierPressable
@@ -1097,7 +1106,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             </HappierPressable>}
             </>
         );
-    }, [invokeBrowserCommand, canCreateFolder, isCreatingFolder, props.machineId, props.onMachineChange, deepSearchServerId, selectedDirectoryPath, styles.headerActionButton, theme.colors.chrome.header.foreground, useCardChrome, workspace, managedName]);
+    }, [invokeBrowserCommand, canCreateFolder, isCreatingFolder, props.machineId, props.onMachineChange, offeredMachines, deepSearchServerId, selectedDirectoryPath, styles.headerActionButton, theme.colors.chrome.header.foreground, useCardChrome, workspace, managedName]);
 
     const chromeFooter = React.useMemo(() => {
         if (!useCardChrome || interaction !== 'confirm') return null;
@@ -1369,6 +1378,7 @@ export function MachinePathBrowserModal(props: MachinePathBrowserModalProps): Re
             machineId={machineId}
             workspace={workspace}
             onMachineChange={!workspace && props.allowMachineChange ? setMachineId : undefined}
+            machineIds={props.machineIds}
             onOpenExistingProject={handleOpenExistingProject}
             onReusedAttachmentUnavailable={props.prepare && prepared?.reused && !forceAcquire ? handleReusedAttachmentUnavailable : undefined}
             serverId={workspace?.serverId ?? props.serverId}

@@ -18,13 +18,15 @@ export async function createLocalServiceLauncherSnapshotReader(input: Readonly<{
     }, input.readScope);
     if (accountId && !input.serverId) throw new Error('requester_credentials_unavailable');
     // A requester holding their own Session here reads that Session's workspace under their own
-    // Account, never another scope (SEC-RU2-1123 F1).
+    // Account, never another scope (SEC-RU2-1123 F1). Without their sign-in here no Account opens
+    // the Project's definition: they see what the folder and the Session's own programs show.
     const lent = input.ingress?.requesterSessionBootstrap;
     const sessionId = accountId && lent?.attribution.accountId === accountId ? lent.getBoundSessionId() : null;
     const ownSession = lent && sessionId ? { sessionId, account: { serverHttpBaseUrl: lent.serverHttpBaseUrl,
         account: { credentials: lent.credentials, sessionCustody: { serverId: lent.attribution.serverId,
             accountId: lent.attribution.accountId, serverHttpBaseUrl: lent.serverHttpBaseUrl,
-            isCurrent: () => lent.isCurrent(input.ingress?.signal) } } } } : undefined;
+            isCurrent: () => lent.isCurrent(input.ingress?.signal) } } } }
+        : accountId && input.ingress?.ownSessionReadId ? { sessionId: input.ingress.ownSessionReadId, account: null } : undefined;
     const requesterManagedServices = accountId && input.serverId
         ? { accountId, serverId: input.serverId, ...(ownSession ? { ownSession } : {}) } : undefined;
     return {

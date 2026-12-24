@@ -25,6 +25,7 @@ import { MACHINE_SERVICE_FRONTDOOR_ACTION_IDS } from '@happier-dev/protocol/loca
 import { assertLocalServiceReadCustody } from '@/daemon/local/services/credentialAdmission';
 import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
 import { createLocalServiceLauncherSnapshotReader } from '@/daemon/local/services/launch/snapshotReader';
+import { readRequesterSessionPlacement } from '@/daemon/sessionRegistry';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { retainRequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionRuntimeContextLifetime';
@@ -66,8 +67,9 @@ function readServiceCallSessionId(raw: unknown): string | undefined {
  * with Use on a shared Machine can start Services there" and "tell once, never block"). A person
  * Home admitted to this Machine (its `machineAdmission`: Use or higher) whose personal call names a
  * Session running here as them acts with the custody that Session already holds; nothing new
- * travels. Everyone else is left exactly as received, so the executor's existing refusal
- * (`custodian_only`) and its cause stand.
+ * travels. A Session that runs here without their sign-in lends nothing to act with; its person still
+ * reads its Services, by this Machine's own record of whom it ran for. Everyone else is left exactly as
+ * received, so the executor's existing refusal (`custodian_only`) and its cause stand.
  */
 async function withGuestSession<TRequest, TResponse>(
     accounts: DaemonLocalServicesMachineRpcRoutes['sessionAccounts'],
@@ -81,7 +83,8 @@ async function withGuestSession<TRequest, TResponse>(
     const held = await accounts.resolveSessionAccountContext(sessionId, undefined, context.signal).catch(() => null);
     if (held?.bootstrap.attribution.accountId !== admission.actorAccountId) {
         await accounts.releaseSessionAccountContext(held);
-        return await handler(raw, context);
+        const placement = await readRequesterSessionPlacement(sessionId, admission.actorAccountId);
+        return await handler(raw, placement && !placement.requiresManagedTarget ? { ...context, ownSessionReadId: sessionId } : context);
     }
     const releaseOperation = retainRequesterSessionRuntimeContext(held);
     try {

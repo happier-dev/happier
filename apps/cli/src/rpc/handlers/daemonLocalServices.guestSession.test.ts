@@ -14,6 +14,7 @@ import { createLocalServiceLauncherRoutes } from '@/daemon/local/services/launch
 import { discoverLocalServiceRunTargets } from '@/daemon/local/services/launch/runTargets';
 import { createRequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
 import { registerDaemonLocalServicesMachineRpcHandlers } from './daemonLocalServices';
@@ -161,12 +162,14 @@ describe("Services ingress admission of a guest's own Session", () => {
  * discovery over real folders. Replaced: Home's admission-currentness answer, the retained
  * Session-birth resolver, the Session-to-folder marker read, and the managed-services owner (no
  * Service is running in this case).
+ * A Session that runs here without its person's sign-in is read by this computer's own start record.
  */
 describe("Services ingress read of a guest's own Session", () => {
   const dirs: string[] = [];
-  afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
+  afterEach(async () => { await removeSessionMarker(legacyPidSessionTrackingKey(4102)); await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 
-  const setup = async () => {
+  const setup = async (withoutSignIn?: Readonly<{ managedTargetPlacement?: Readonly<{ managedId: string; workspaceRoot: string }> }>) => {
+    const definitionAccounts: unknown[] = [];
     const base = await mkdtemp(join(tmpdir(), 'guest-services-read-'));
     dirs.push(base);
     const guestRoot = join(base, 'guest-project');
@@ -177,11 +180,16 @@ describe("Services ingress read of a guest's own Session", () => {
     }
     const guestSession: TrackedSession = {
       trackingKey: legacyPidSessionTrackingKey(4102), pid: 4102, startedBy: 'daemon',
-      happySessionId: 'guest-session', requesterWorkAttributionV1: attribution('guest'),
+      happySessionId: 'guest-session',
+      ...(withoutSignIn ? { scopedSessionRequester: { attribution: attribution('guest'), homeServerIdentityId: 'home-a' } }
+        : { requesterWorkAttributionV1: attribution('guest') }),
     };
+    if (withoutSignIn) await writeSessionMarker({ trackingKey: guestSession.trackingKey, pid: guestSession.pid, happySessionId: 'guest-session',
+      scopedSessionRequester: { attribution: attribution('guest'), homeServerIdentityId: 'home-a' },
+      respawn: { version: 1, directory: guestRoot, ...withoutSignIn } });
     const sessionAccounts = createRequesterSessionAccountContextCustody({
       trackedSessions: new Map([[guestSession.trackingKey, guestSession]]),
-      resolveRequesterSessionRuntimeContext: async (sessionId, retained) => sessionId === 'guest-session' && retained
+      resolveRequesterSessionRuntimeContext: async (sessionId, retained) => sessionId === 'guest-session' && retained && !withoutSignIn
         ? ({ bootstrap: { attribution: retained, getBoundSessionId: () => sessionId,
           credentials: { token: 'guest-session-bearer', encryption: null } } } as unknown as RequesterSessionRuntimeContext)
         : null,
@@ -196,18 +204,27 @@ describe("Services ingress read of a guest's own Session", () => {
       }),
     });
     const inventoryRegistry = createLocalServiceInventoryRegistry();
+    const listener = (id: string, port: number, folderLabel: string, cwd: string, sessionId?: string) => ({
+      id, machineId: 'machine_1', address: { kind: 'loopback' as const, host: '127.0.0.1', family: 'ipv4' as const },
+      endpoint: { scheme: 'http' as const, host: '127.0.0.1', port, probeState: 'ready' as const, probedAt: 2_000 }, port,
+      protocol: 'tcp' as const, detectedAt: 1_000, lastSeenAt: 2_000, state: 'listening' as const, source: 'detected' as const,
+      presentation: { displayName: id, folderLabel, addressLabel: `localhost:${port}` }, labels: [],
+      confidence: 'high' as const, processOwnershipConfidence: 'high' as const, workspaceAssociationConfidence: 'high' as const, diagnostics: [],
+      provenance: { process: { pid: port, ppid: 300, lineagePids: [port, 300], command: `${id}-command`, cwd, redacted: true as const },
+        ...(sessionId ? { session: { id: sessionId } } : {}) },
+      classification: { kind: 'vite' as const, displayName: 'Vite', confidence: 'high' as const, lowSignal: false, signals: ['vite'] } });
     inventoryRegistry.replaceSnapshot({ v: 1, machineId: 'machine_1', generatedAt: 2_000, refreshState: 'idle', diagnostics: [],
-      entries: [{ id: 'owner-listener', machineId: 'machine_1', address: { kind: 'loopback', host: '127.0.0.1', family: 'ipv4' },
-        endpoint: { scheme: 'http', host: '127.0.0.1', port: 5173, probeState: 'ready', probedAt: 2_000 }, port: 5173,
-        protocol: 'tcp', detectedAt: 1_000, lastSeenAt: 2_000, state: 'listening', source: 'detected',
-        presentation: { displayName: 'Owner web', folderLabel: 'owner-private', addressLabel: 'localhost:5173' }, labels: [],
-        confidence: 'high', processOwnershipConfidence: 'high', workspaceAssociationConfidence: 'high', diagnostics: [],
-        provenance: { process: { pid: 400, ppid: 300, lineagePids: [400, 300], command: 'owner-app-dev-command', cwd: ownerRoot, redacted: true } },
-        classification: { kind: 'vite', displayName: 'Vite', confidence: 'high', lowSignal: false, signals: ['vite'] } }] });
+      entries: [listener('owner-listener', 5173, 'owner-private', ownerRoot),
+        // The owner's own program in the folder the guest's Session works in stays the owner's.
+        listener('owner-listener-here', 5174, 'guest-project', guestRoot, 'owner-session'),
+        listener('guest-listener', 4321, 'guest-project', guestRoot, 'guest-session')] });
     const feed = createLocalServiceLauncherFeed({
       machineId: 'machine_1', inventoryRegistry, previewRegistry: createLocalServicePreviewRegistry(),
       // The Machine's known roots stand in for the daemon's accepted Projects.
-      runTargets: (roots, options) => discoverLocalServiceRunTargets({ roots: roots ?? [guestRoot, ownerRoot], ...options }),
+      runTargets: (roots, options) => {
+        definitionAccounts.push(options?.projectDefinitionAccount);
+        return discoverLocalServiceRunTargets({ roots: roots ?? [guestRoot, ownerRoot], ...options });
+      },
       resolveSessionWorkspacePaths: (sessionId) => sessionId === 'guest-session' ? [guestRoot] : [],
       projectManagedServices: { readProcessRoots: () => [],
         // No Service runs here: the complete read resolves, the incumbent read answers at once.
@@ -225,9 +242,9 @@ describe("Services ingress read of a guest's own Session", () => {
         machineAdmission: { actorAccountId, custodianAccountId: 'custodian', machineId: 'machine_1',
           installationId: 'installation_1', role: 'use', encryptionMode: 'plain' },
       }));
-    return { snapshot, ownerRoot };
+    return { snapshot, ownerRoot, definitionAccounts };
   };
-  const otherPersonsFacts = ['owner-app', 'owner-private', 'owner-listener', '5173'];
+  const otherPersonsFacts = ['owner-app', 'owner-private', 'owner-listener', '5173', '5174'];
 
   it.each([
     ['the whole Machine', { scope: 'machine' }],
@@ -239,6 +256,29 @@ describe("Services ingress read of a guest's own Session", () => {
       ...Object.fromEntries(Object.entries(scope).map(([key, value]) => [key, value === 'OWNER_ROOT' ? ownerRoot : value])) });
     for (const fact of otherPersonsFacts) expect(read).not.toContain(fact);
     expect(read).toContain('guest-app:dev');
+    expect(read).toContain('localhost:4321');
+  });
+
+  it.each([
+    ['the whole Machine', { scope: 'machine' }],
+    ["another person's folder", { workspaceRoot: 'OWNER_ROOT' }],
+    ['no scope', {}],
+  ])('shows the same to a guest whose Session runs here without their sign-in and who asks for %s', async (_label, scope) => {
+    const { snapshot, ownerRoot, definitionAccounts } = await setup({});
+    const read = await snapshot({ sessionId: 'guest-session',
+      ...Object.fromEntries(Object.entries(scope).map(([key, value]) => [key, value === 'OWNER_ROOT' ? ownerRoot : value])) });
+    for (const fact of otherPersonsFacts) expect(read).not.toContain(fact);
+    expect(read).toContain('guest-app:dev');
+    expect(read).toContain('localhost:4321');
+    // Told explicitly that no Account opens the Project's definition: the Machine owner's never does.
+    expect(definitionAccounts).toEqual([null]);
+  });
+
+  it("shows nothing of that Session to another person, nor of one that ran in a managed computer", async () => {
+    const own = await setup({});
+    expect(await own.snapshot({ sessionId: 'guest-session' }, 'someone-else')).not.toMatch(/guest-app|4321|owner/u);
+    const inside = await setup({ managedTargetPlacement: { managedId: 'managed-1', workspaceRoot: '/workspace' } });
+    expect(await inside.snapshot({ sessionId: 'guest-session' })).not.toMatch(/guest-app|4321|owner/u);
   });
 
   it("keeps the Machine owner's full view", async () => {

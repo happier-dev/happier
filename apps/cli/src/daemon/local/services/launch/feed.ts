@@ -30,9 +30,9 @@ export type LocalServiceLauncherFeedSnapshotRequest = Readonly<{
     projection?: 'managed_bindings';
     /** Host-private Home admission; never accepted from launcher wire operands. With the
      * requester's own Session, the read is that Session's workspace, whatever scope or root was
-     * asked, discovered under their own Account; otherwise their installed bindings only. */
+     * asked, discovered under their own Account, or none when their sign-in isn't here; otherwise their installed bindings only. */
     requesterManagedServices?: Readonly<{ serverId: string; accountId: string; ownSession?: Readonly<{
-        sessionId: string; account: NonNullable<LocalServiceRunTargetDiscoveryOptions['projectDefinitionAccount']> }> }>;
+        sessionId: string; account: Exclude<LocalServiceRunTargetDiscoveryOptions['projectDefinitionAccount'], undefined> }> }>;
     /** Host-only material update: use admitted discovery facts and live supervisor state. */
     discovery?: 'cached';
     /** Explicit scope: `machine` skips workspace scoping; `workspace` (default) keeps it. */
@@ -310,8 +310,11 @@ export function createLocalServiceLauncherFeed(
                 ? [...observedDeclarations, ...observedPackageScripts] : observedDeclarations;
             // The scan publisher projects this same observation before deciding whether to wake
             // readers. Ordinary reads use the registry's annotated, visible inventory.
-            const inventoryEntries = request?.requesterManagedServices ? []
+            // A requester sees the listeners of their own Session's processes, never anybody else's.
+            const readableEntries = request?.requesterManagedServices && !ownSessionId ? []
                 : observedInventoryEntries ?? input.inventoryRegistry.getSnapshot().entries;
+            const inventoryEntries = ownSessionId
+                ? readableEntries.filter(entry => entry.provenance?.session?.id === ownSessionId) : readableEntries;
             const previewResources = request?.requesterManagedServices ? [] : listLocalServicePreviewResources(input.previewRegistry);
             const managedPreviews = new Map(previewResources.flatMap(resource => resource.machineId === input.machineId && resource.serviceTarget
                 ? [[resource.serviceTarget.managedServiceId, resource] as const] : []));
@@ -327,7 +330,7 @@ export function createLocalServiceLauncherFeed(
                 terminateDetectedEnabled: input.terminateDetectedEnabled?.() === true,
             });
             await input.projectManagedServices?.restoreProjectServices?.();
-            const processRoots = request?.requesterManagedServices ? [] : input.projectManagedServices?.readProcessRoots() ?? [];
+            const processRoots = request?.requesterManagedServices && !ownSessionId ? [] : input.projectManagedServices?.readProcessRoots() ?? [];
             const inventoryTargets = new Map(snapshot.targets.flatMap(target => target.sourceClass?.kind === 'inventory_entry'
                 ? [[target.sourceClass.inventoryEntryId, target] as const] : []));
             const correlatedInventoryIds = new Set<string>();
@@ -401,7 +404,9 @@ export function createLocalServiceLauncherFeed(
                 targets: [...sortTargets(projectStartingServiceTargets([
                     ...snapshot.targets.filter(target => !managedIds.has(target.id)
                         && !(target.sourceClass?.kind === 'inventory_entry' && correlatedInventoryIds.has(target.sourceClass.inventoryEntryId)))
-                        .map(fenceExecutableAuthority),
+                        .map(fenceExecutableAuthority)
+                        // Opening or stopping a found listener is the Machine owner's: a requester sees where it answers.
+                        .map(target => ownSessionId && target.sourceClass?.kind === 'inventory_entry' ? { ...target, actions: [] } : target),
                     ...shownManaged,
                 ].map(target => {
                     const declaration = declarations.get(target.id);

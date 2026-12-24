@@ -17,8 +17,8 @@ export type LocalServicePackageManager = NativePackageManager;
 export type LocalServiceRunTargetDiscoveryOptions = Readonly<{
     /** Decided by the feed scope; declared Services are always discovered. */
     includePackageScripts?: boolean;
-    /** Passive discovery uses the daemon's explicit Account, never an active requester's fallback. */
-    projectDefinitionAccount?: Readonly<{ account: ProjectAccountRowsInput; serverHttpBaseUrl: string; signal?: AbortSignal }>;
+    /** Passive discovery uses the daemon's explicit Account, never an active requester's fallback. Null: no Account opens it. */
+    projectDefinitionAccount?: Readonly<{ account: ProjectAccountRowsInput; serverHttpBaseUrl: string; signal?: AbortSignal }> | null;
     /** Active review reuses the definition already opened under its admitted requester. */
     effectiveDefinitions?: ReadonlyMap<MachineWorkspaceRefV1, ProjectEffectiveDefinitionV1>;
 }>;

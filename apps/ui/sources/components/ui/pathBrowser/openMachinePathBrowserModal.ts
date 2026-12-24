@@ -25,6 +25,8 @@ type OpenMachinePathBrowserParams = OpenPathBrowserOptions & Readonly<{
     machineId: string;
     serverId?: string | null;
     allowMachineChange?: boolean;
+    /** The Machines a change may choose from; absent: all of this Home's. */
+    machineIds?: readonly string[];
     rootDirectoryPath?: string;
     signal?: AbortSignal;
 }>;
@@ -110,6 +112,7 @@ export async function openMachinePathBrowserModal(
             currentUiContextCommandScope: params.currentUiContextCommandScope,
             callerContext: params.callerContext,
             allowMachineChange,
+            ...('machineIds' in params ? { machineIds: params.machineIds } : {}),
             ...(params.onOpenExistingProject ? { onOpenExistingProject: params.onOpenExistingProject } : {}),
             onResolve: (path: string | null, pickedMachineId?: string) => deferred.resolve(
                 path === null ? null : { machineId: pickedMachineId ?? machineId, path }),
