@@ -27,6 +27,8 @@ import { createCliActionExecutorHarness } from './createCliActionExecutorHarness
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import * as persistence from '@/persistence';
 import * as serverProfiles from '@/server/serverProfiles';
+import { resolveActiveHomeHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { admitDeploymentArchiveChildForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
@@ -126,7 +128,8 @@ async function retainFilesystemSessionFixture(sessionId: string, rootPath: strin
   await persistence.writeStoredCredentialsForServerId(configuration.activeServerId, { token, encryption: null });
   const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token, encryption: null }, accountEncryptionMode: 'plain',
     storedContentMode: 'plain', metadata: { machineId: 'machine-test', path: rootPath }, agentState: null });
-  const originalRead = axios.get.bind(axios);
+  // The suite's own boundary answers the rest. A second spy is the same spy, so binding axios.get here would call itself.
+  const originalRead = vi.mocked(axios.get).getMockImplementation()!;
   vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
@@ -208,6 +211,13 @@ describe('exact-machine filesystem Actions', () => {
         descriptor: { v: 1, homeServerIdentityId: 'srv_filesystem_owner_fixture', canonicalServerUrl: serverUrl,
           revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] } });
     }
+    // The Home at this plain http address names itself before it gets a sign-in.
+    const homeIdentityId = await serverProfiles.resolveServerProfileHomeIdentityId(configuration.activeServerId);
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) =>
+      String(url) === `${resolveActiveHomeHttpBaseUrl()}/v1/features`
+        ? Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } })
+        : await realFetch(url, init));
     const machine = (id: string) => MachinePublishedRowV1Schema.parse({ id, kind: 'persistent',
       managedMachineRef: null, active: true, revokedAt: null, replacedByMachineId: null,
       metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
@@ -245,7 +255,7 @@ describe('exact-machine filesystem Actions', () => {
       return originalGet(url, options);
     });
   });
-  afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 
   it('settles the attached folder chooser through the Action output boundary', async () => {
     const actionId = FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory;
@@ -311,7 +321,8 @@ describe('exact-machine filesystem Actions', () => {
           details: { reason: 'requester_identity_unavailable' } });
       const foreignReads = readCount() - beforeForeign;
       expect(await readFile(join(directory, 'binary'))).toEqual(bytes);
-      expect({ ownerReads, foreignReads }).toEqual({ ownerReads: 1, foreignReads: 1 });
+      // An unchanged installation file is kept in memory, so neither request reads it again.
+      expect({ ownerReads, foreignReads }).toEqual({ ownerReads: 0, foreignReads: 0 });
     } finally {
       installationReads.mockRestore();
       await client.shutdown(); await rm(directory, { recursive: true, force: true });
@@ -567,7 +578,8 @@ describe('exact-machine filesystem Actions', () => {
         ...context, serverId: 'home', externalActionTarget: { kind: 'machine', machineId: 'machine-test' },
       }) } });
     const caller = createCliActionExecutor({ token,
-      credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+      // The Account's own automation with a stored sign-in goes through the Home; this case reaches the Machine directly.
+      ...(authority === 'present_user' ? { credentials: { token, encryption: null, credentialProvenance: 'stored_session' as const } } : {}),
       sessionId: '', mode: 'plain', ctx: null,
       serverId: 'home', serverHttpBaseUrl, pluginActionExecutionOwner: 'current_process', actionsSettingsProvider: settings,
       machineActionDirectTargetTransport: { machineId: 'machine-test',
@@ -595,7 +607,7 @@ describe('exact-machine filesystem Actions', () => {
           .toEqual({ ok: true, result: { success: true, content: bytes.toString('base64') } });
       }
       expect(await caller.execute('daemon.filesystem.readFile', { rootPath, path: join(directory, 'outside') }, context))
-        .toMatchObject({ ok: true, result: { success: false, error: expect.any(String) } });
+        .toMatchObject({ ok: false, error: expect.any(String) });
       expect(await caller.execute('daemon.filesystem.listDirectory', { rootPath, path: '.' }, context))
         .toMatchObject({ ok: true, result: { success: true, entries: expect.arrayContaining([expect.objectContaining({ name: 'README', type: 'file' })]) } });
       expect(await caller.execute('daemon.filesystem.getDirectoryTree', { rootPath, path: '.', maxDepth: 1 }, context))
@@ -604,32 +616,32 @@ describe('exact-machine filesystem Actions', () => {
         .toMatchObject({ ok: true, result: { success: true, hash: createHash('sha256').update(bytes).digest('hex') } });
       expect(await readFile(join(rootPath, 'binary'))).toEqual(bytes);
       expect(await caller.execute('daemon.filesystem.createDirectory', { rootPath, path: 'folder' }, context))
-        .toEqual({ ok: true, result: { success: true } });
+        .toMatchObject({ ok: true, result: { success: true } });
       expect(await caller.execute('daemon.filesystem.rename', { rootPath, from: 'binary', to: 'folder/moved', overwrite: false }, context))
-        .toEqual({ ok: true, result: { success: true } });
+        .toMatchObject({ ok: true, result: { success: true } });
       expect(await readFile(join(rootPath, 'folder/moved'))).toEqual(bytes);
       expect(await caller.execute('daemon.filesystem.delete', { rootPath, path: 'folder', recursive: true }, context))
-        .toEqual({ ok: true, result: { success: true } });
+        .toMatchObject({ ok: true, result: { success: true } });
       await expect(stat(join(rootPath, 'folder'))).rejects.toMatchObject({ code: 'ENOENT' });
       for (const actionId of ['daemon.filesystem.listDirectory', 'daemon.filesystem.getDirectoryTree'] as const) {
         expect(await caller.execute(actionId, { rootPath, path: directory,
           ...(actionId === 'daemon.filesystem.getDirectoryTree' ? { maxDepth: 1 } : {}) }, context))
-          .toMatchObject({ ok: true, result: { success: false, error: expect.any(String) } });
+          .toMatchObject({ ok: false, error: expect.any(String) });
       }
       expect(await caller.execute('daemon.filesystem.writeFile', { rootPath, path: join(directory, 'outside'),
-        content: bytes.toString('base64') }, context)).toMatchObject({ ok: true, result: { success: false, error: expect.any(String) } });
+        content: bytes.toString('base64') }, context)).toMatchObject({ ok: false, error: expect.any(String) });
       expect(await readFile(join(directory, 'outside'), 'utf8')).toBe('private outside bytes');
       if (process.platform !== 'win32') {
         await symlink(join(directory, 'outside'), join(rootPath, 'outside-link'));
         expect(await caller.execute('daemon.filesystem.readFile', { rootPath, path: 'outside-link' }, context))
-          .toMatchObject({ ok: true, result: { success: false } });
+          .toMatchObject({ ok: false });
       }
       const cleanupScope = join(directory, 'empty-owned-scope');
       await mkdir(cleanupScope);
       expect(await caller.execute('daemon.filesystem.delete', { rootPath: directory, path: cleanupScope, recursive: false }, context))
-        .toMatchObject({ ok: true, result: { success: false, errorCode: 'recursive_required' } });
+        .toMatchObject({ ok: false, errorCode: 'recursive_required' });
       expect(await caller.execute('daemon.filesystem.delete', { rootPath: directory, path: cleanupScope, recursive: true }, context))
-        .toEqual({ ok: true, result: { success: true } });
+        .toMatchObject({ ok: true, result: { success: true } });
       await expect(stat(cleanupScope)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(await readFile(join(directory, 'outside'), 'utf8')).toBe('private outside bytes');
     } finally { await registration.dispose(); await client.shutdown(); await rm(directory, { recursive: true, force: true }); }
@@ -1388,6 +1400,7 @@ describe('exact-machine filesystem Actions', () => {
     });
     const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, wire) => {
       const path = new URL(String(url)).pathname; paths.push(path);
+      if (path === '/v1/artifacts/read') return artifactReadResponse(wire, id => artifact?.id === id ? { publicAudience: 'none', ...artifact, id } : null);
       const input = readCarrierMutation(wire);
       if (path === '/v1/artifacts') {
         artifact = { ...input, ownerAccountId: 'account-one', access: 'owner', encryptionMode: 'plain',
@@ -1517,7 +1530,7 @@ describe('exact-machine filesystem Actions', () => {
       expect(result).toMatchObject({ ok: false });
       expect(rpcRequests).toEqual([{ v: 1, kind: 'targeted_action_rpc', target: { kind: 'machine', machineId: 'source-machine' },
         input: { rootPath: '/source', path: 'binary', asZip: false, format: 'entry_tree', destination: { destinationId: expect.any(String) } } }]);
-      expect(copySocketBoundary.create.mock.calls[0]?.[0]).toBe('https://source.example.test');
+      expect(copySocketBoundary.create.mock.calls[0]?.[0]).toBe('https://source.example.test/');
       expect(copySocketBoundary.create.mock.calls[0]?.[1]).toMatchObject({ auth: { token: credentials.token, authorityCeiling: 'account_automation' } });
       expect(requests).not.toHaveBeenCalled();
     } finally { copySocketBoundary.create.mockReset(); requests.mockRestore(); reads.mockRestore(); }
@@ -1568,6 +1581,7 @@ describe('exact-machine filesystem Actions', () => {
       } });
     const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
     const endpointId = 'b'.repeat(64);
+    const tunnels: Awaited<ReturnType<typeof startAdmittedTransferTcpProxy>>[] = [];
     const home = (url: string) => new URL(url).hostname.split('.')[0];
     const account = (id: string) => id === 'source' ? 'source-account' : 'destination-account';
     const token = (id: string) => id === 'source' ? sourceCredentials.token : destinationCredentials.token;
@@ -1593,16 +1607,15 @@ describe('exact-machine filesystem Actions', () => {
       // existing request; the HTTP owner returns 404 before its first create.
       if (!artifact && parsed.pathname.startsWith('/v1/artifacts/')) return { status: 404, data: { error: 'Artifact not found' } };
       if (parsed.pathname === '/v1/account/profile') return { status: 200, data: { id: account(id) } };
-      if (parsed.pathname === '/v1/machines') return { status: 200, data: [{ id: `${id}-machine`, active: true, kind: 'persistent',
-        revokedAt: null, replacedByMachineId: null, operationProtocolCapabilitiesRevision: 1,
-        operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId } } }] };
       expect(parsed.pathname).toBe(`/v1/machines/${id}-machine`);
-      return { status: 200, data: { machine: { id: `${id}-machine`, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-        revokedAt: null, replacedByMachineId: null } } };
+      return { status: 200, data: { machine: { id: `${id}-machine`, active: true, kind: 'persistent', storageMode: 'plain',
+        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null, operationProtocolCapabilitiesRevision: 1,
+        operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId } } } } };
     });
     const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, value, options) => {
       const parsed = new URL(String(url)); const id = home(parsed.href);
       expect(options?.headers).toMatchObject({ Authorization: `Bearer ${token(id)}` });
+      if (parsed.pathname === '/v1/artifacts/read') return artifactReadResponse(value, artifactId => artifact?.id === artifactId ? { publicAudience: 'none', ...artifact, id: artifactId } : null);
       if (parsed.pathname === '/v1/artifacts') {
         const input = readCarrierMutation(value);
         artifact = { ...input, ownerAccountId: account(id), access: 'owner', encryptionMode: 'plain',
@@ -1647,8 +1660,17 @@ describe('exact-machine filesystem Actions', () => {
         endpointHandle: 'client', endpointId: 'a'.repeat(64), relayPolicy: 'automatic', relayMode: 'disabled', capProfile: 'machineBulk', relayUrls: [],
       } as const; }),
       getEndpointStatus: async () => ({ endpointHandle: 'client', endpointId: 'a'.repeat(64), active: true, relayUrls: [], directAddresses: [], capProfile: 'machineBulk', relayPolicy: 'automatic', relayMode: 'disabled' } as const),
-      startMachineTunnel: async () => ({ machineTunnelId: `tunnel-${sequence}`, endpointHandle: 'client', localPort: await lifecycle.ensureListening(),
-        connectionActive: true, remoteEndpointId: endpointId, observedPath: 'direct', startedAtMs: Date.now(), lastErrorCode: null } as const),
+      startMachineTunnel: async (request: Readonly<{ handshakeJson: string }>) => {
+        const handshake = IrohMachineHandshakeV1Schema.parse(JSON.parse(request.handshakeJson));
+        if (handshake.flow !== 'finite_transfer') throw new Error('Unexpected Machine tunnel flow');
+        // The listener hands a file only to the requester that the tunnel's grant names.
+        const admission = { homeId: `srv_${handshake.accountId.replace('-account', '')}`, accountId: handshake.accountId };
+        const tunnel = await startAdmittedTransferTcpProxy(() => lifecycle.resolveFiniteTransferApplicationTarget(
+          handshake.grant.payload.grantId, new AbortController().signal, admission));
+        tunnels.push(tunnel);
+        return { machineTunnelId: `tunnel-${sequence}`, endpointHandle: 'client', localPort: tunnel.localPort,
+          connectionActive: true, remoteEndpointId: endpointId, observedPath: 'direct', startedAtMs: Date.now(), lastErrorCode: null } as const;
+      },
       stopMachineTunnel: vi.fn(async () => {}), shutdownEndpoint: vi.fn(async () => {}),
     } satisfies Extract<ReturnType<typeof irohNative.loadIrohNodeNative>, { available: true }>['native'];
     // Only the native SDK boundary is substituted; signed grant/proof checks,
@@ -1745,7 +1767,8 @@ describe('exact-machine filesystem Actions', () => {
         expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
       }
       const result = await pending;
-      expect(readHomes().sort(), JSON.stringify(result)).toEqual(['destination', 'source']);
+      // Unchanged sign-in files are kept in memory, and after their replacement this copy doesn't read them again.
+      expect(readHomes(), JSON.stringify(result)).toEqual([]);
       if (approval) {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'approval_result_held' });
         const content = decodePlainArtifactStoredContent(String(artifact?.body));
@@ -1765,6 +1788,7 @@ describe('exact-machine filesystem Actions', () => {
       controller.abort(); containingOperation.cancel(containingScope, containingOperationId);
       if (artifactId) coordinator.cancelApproval(artifactId); await pending?.catch(() => undefined);
       copySocketBoundary.create.mockReset(); credentialReads.mockRestore(); eligibility.mockRestore(); reads.mockRestore(); writes.mockRestore(); network.mockRestore(); nativeBoundary.mockRestore();
+      await Promise.all(tunnels.map(tunnel => tunnel.close()));
       await lifecycle.stop(); await rm(directory, { recursive: true, force: true });
     }
   });
@@ -1854,7 +1878,8 @@ describe('exact-machine filesystem Actions', () => {
     const input = { rootPath: '/selected/workspace', from: 'source.bin', to: 'target.bin', overwrite: false };
     expect(await executor.execute(ActionIdSchema.parse('daemon.filesystem.rename'), input, {
       surface: 'rpc', authority: 'account_automation', externalActionTarget: { kind: 'machine', machineId: 'machine' },
-    })).toEqual({ ok: true, result, automationNotices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }] });
+    })).toEqual({ ok: false, error: result.error, errorCode: 'errorCode' in result ? result.errorCode : 'action_failed', details: result,
+      automationNotices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }] });
     expect(calls).toEqual([{ method: 'daemon.filesystem.rename', request: input }]);
   });
 

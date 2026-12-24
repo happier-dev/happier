@@ -9,6 +9,7 @@ import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/accou
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutor } from './createCliActionExecutor';
@@ -467,7 +468,8 @@ describe('CLI machine Processes Action transport', () => {
     const terminalCredentials = decodeStoredCredentials(encodeStoredCredentials(credentials));
     if (!terminalCredentials) throw new Error('Stored terminal credentials unavailable');
     const executor = createCliActionExecutor({ ...params, credentials: terminalCredentials });
-    const originalRead = axios.get.bind(axios);
+    // The suite's own boundary answers the rest. A second spy is the same spy, so binding axios.get here would call itself.
+    const originalRead = vi.mocked(axios.get).getMockImplementation()!;
     const artifacts = new Map<string, ReturnType<typeof ArtifactCreateHttpResponseV1Schema.parse>>();
     vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
       if (new URL(String(url)).pathname.startsWith('/v1/artifacts/')) {
@@ -478,7 +480,9 @@ describe('CLI machine Processes Action transport', () => {
     });
     let approval: unknown;
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-      expect(new URL(String(url)).pathname).toBe('/v1/artifacts');
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => artifacts.get(id) ?? null);
+      expect(path).toBe('/v1/artifacts');
       const mutation = readCarrierMutation(body);
       const content = decodePlainArtifactStoredContent(String(mutation.body));
       if (!content || typeof content !== 'object' || !('body' in content) || typeof content.body !== 'string') {
