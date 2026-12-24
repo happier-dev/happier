@@ -1681,7 +1681,8 @@ that journal: the admission's `localCustodySuffices` signal ends the wait for
 Home, and the journal sends the row later, also after a daemon crash, under the
 same local id. Home cannot link a reply to an answer it does not have yet, so the
 turn's terminal row then carries an `unavailable` reply refusal for each waiting
-sender.
+sender. The same holds for a reply call that Home has not answered when the Run
+ends: the call goes on, but the Run does not wait for it.
 This correction requires a fresh runner for loaded-runtime replay.
 
 Voice Run stop and Session disposal release acquired native runtimes before

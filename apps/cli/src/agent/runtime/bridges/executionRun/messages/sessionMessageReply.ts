@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
+import { awaitHomeUntilExecutionRunEnds } from '../executionRunTranscriptPublisher';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { CommittedTranscriptMessageOptions } from '@/api/session/transcriptPort';
 import type { NativeAgentSessionInteractionHostBinding } from '@/agent/runtime/registry/engineRegistryTypes';
@@ -38,6 +39,8 @@ export async function observeExecutionRunCommittedReply(args: Readonly<{
     /** Only the canonical host completion publisher can supply this process-local fact. */
     source?: 'host_structured_completion';
     isCurrent(): boolean;
+    /** The Run may end while Home handles the reply; only a replacement controller takes it over. */
+    isReplaced(): boolean;
 }>): Promise<Readonly<Record<string, ReplyRefusal>> | undefined> {
     const { controller, session, body, options } = args;
     const turnId = options.meta?.runtimeTurnId;
@@ -56,17 +59,21 @@ export async function observeExecutionRunCommittedReply(args: Readonly<{
         return;
     }
     if (body.type !== 'task_complete' && body.type !== 'turn_failed' && body.type !== 'turn_cancelled') return;
-    if (body.type === 'task_complete' && turn.resultAwaitsHome) {
-        // Home links a reply only to an answer it already has. The terminal row, stored behind the answer,
-        // tells each waiting sender that no reply will be linked.
-        return Object.fromEntries(turn.inputIds.map(localId => [localId, { v: 1, ok: false, error: 'unavailable' }]));
-    }
+    // Home links a reply only to an answer it already has.
+    if (body.type === 'task_complete' && turn.resultAwaitsHome) return refuseUnlinkedReplies(turn.inputIds);
     const outcome: SessionMessageReplyOutcomeV1 = body.type === 'turn_failed' ? { kind: 'failed' }
         : { kind: body.type === 'turn_cancelled' ? 'cancelled' : 'terminal_no_result' };
     const localId = body.type === 'task_complete' ? turn.committedResultLocalId
         : body.type === 'turn_cancelled' ? turn.committedPartialResultLocalId : undefined;
-    return fulfillExecutionRunInputReply({ session, turnId, inputIds: turn.inputIds, outcome,
-        ...(localId ? { nativeResult: { runId: args.runId, sidechainId: args.sidechainId, localId } } : {}), isCurrent: args.isCurrent });
+    const reply = fulfillExecutionRunInputReply({ session, turnId, inputIds: turn.inputIds, outcome,
+        ...(localId ? { nativeResult: { runId: args.runId, sidechainId: args.sidechainId, localId } } : {}), isCurrent: () => !args.isReplaced() });
+    const refusals = await awaitHomeUntilExecutionRunEnds(controller, reply);
+    return refusals === 'run_ended' ? refuseUnlinkedReplies(turn.inputIds) : refusals;
+}
+
+/** The terminal row, stored behind the answer, tells each waiting sender that no reply was linked before the Run ended. */
+function refuseUnlinkedReplies(inputIds: readonly string[]): Readonly<Record<string, ReplyRefusal>> {
+    return Object.fromEntries(inputIds.map(localId => [localId, { v: 1, ok: false, error: 'unavailable' }]));
 }
 
 /** Shared by committed native terminal evidence and the host's authoritative Stop. */

@@ -1,3 +1,5 @@
+import { Socket } from 'socket.io-client';
+import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { describe, expect, it, vi } from 'vitest';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
@@ -378,5 +380,60 @@ it.each([
             }
             expect(new Set(answerRows().map(row => (row as { localId?: string }).localId)).size).toBe(1);
         } finally { homeAnswers.resolve(); }
+    } });
+});
+
+it.each([
+    { end: 'Stop', turn: 'working', silent: SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1 },
+    { end: 'Stop', turn: 'working', silent: SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1 },
+    { end: 'Stop', turn: 'finished', silent: SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1 },
+    { end: 'daemon end', turn: 'finished', silent: SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1 },
+] as const)('ends a kept Run while Home does not answer $silent ($end, turn $turn)', { timeout: 75_000 }, async ({ end, turn, silent }) => {
+    const transcript: unknown[] = [];
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, observeLiveTranscript: () => {},
+        observeTranscriptObservation: row => transcript.push(row),
+        registerHomeRoutes: home => {
+            home.get('/v2/sessions/:id/messages/reply-capability', async () => ({ v: 1, protocolVersions: [1] }));
+        }, run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const homeAnswers = Promise.withResolvers<void>();
+        let asked = 0;
+        // Home keeps the connection and answers everything else.
+        const send = Socket.prototype.emitWithAck;
+        const wire = vi.spyOn(Socket.prototype, 'emitWithAck').mockImplementation(async function (this: Socket, event, ...args) {
+            if (event === silent) { asked += 1; await homeAnswers.promise; }
+            return await send.call(this, event, ...args);
+        });
+        const { bridge } = admittedRunActions(fixture);
+        const { runId } = await fixture.start({ instructions: 'Begin.', intent: 'delegate', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' });
+        try {
+            await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
+            await vi.waitFor(async () => expect(await fixture.session.readDurableProviderInputAcceptanceV1(
+                resolveExecutionRunInitialInputLocalId(runId), runId)).toBe('accepted'));
+            if (turn === 'finished') {
+                native.complete('Finished answer.');
+                await vi.waitFor(() => expect(asked).toBe(1), { timeout: 15_000 });
+            } else native.emit({ kind: 'message-delta', text: 'Half of the answer.' });
+
+            const ended = end === 'Stop' ? bridge.stop(runId) : bridge.dispose();
+            const outcome = await Promise.race([ended.then(() => 'ended'),
+                new Promise(resolve => { setTimeout(resolve, 10_000, 'still waiting for Home'); })]);
+            expect(outcome).toBe('ended');
+            expect(bridge.getPublic(runId)?.status).not.toBe('running');
+            // Home was asked, also when the Run no longer waits for its answer.
+            await vi.waitFor(() => expect(asked).toBe(1));
+            if (turn === 'finished') {
+                const terminalRows = () => transcript.filter(row => String(Reflect.get(row as object, 'localId')).endsWith(':task_complete'));
+                await vi.waitFor(() => expect(terminalRows()).toHaveLength(1), { timeout: 15_000 });
+                expect(JSON.stringify(terminalRows())).toContain('"error":"unavailable"');
+                // Home finishes the call after the Run ended: the sender was told once, and stays told once.
+                homeAnswers.resolve();
+                await Promise.all(wire.mock.results.map(call => call.value));
+                await new Promise(resolve => { setTimeout(resolve, 500); });
+                expect(terminalRows()).toHaveLength(1);
+            }
+        } finally { homeAnswers.resolve(); wire.mockRestore(); }
     } });
 });

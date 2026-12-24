@@ -66,6 +66,17 @@ export function readExecutionRunAnswerAdmission(controller: ExecutionRunBackendC
     localCustodySuffices: controller.homeDeliveryWait.signal };
 }
 
+/** Waits for a call to Home until the Run is ended. The call itself goes on, so Home can still finish it. */
+export async function awaitHomeUntilExecutionRunEnds<T>(controller: ExecutionRunBackendController, call: Promise<T>): Promise<T | 'run_ended'> {
+  const { signal } = controller.homeDeliveryWait ??= new AbortController();
+  return await new Promise((resolve, reject) => {
+    const onEnd = () => resolve('run_ended');
+    if (signal.aborted) onEnd();
+    else signal.addEventListener('abort', onEnd, { once: true });
+    void call.then(resolve, reject).finally(() => signal.removeEventListener('abort', onEnd));
+  });
+}
+
 export function endExecutionRunHomeDeliveryWait(controller: ExecutionRunBackendController): void {
   (controller.homeDeliveryWait ??= new AbortController()).abort();
 }

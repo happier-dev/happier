@@ -191,7 +191,7 @@ import type {
 } from '@/agent/runtime/registry/engineRegistryTypes';
 import { runWithExecutionRunTranscriptCustody, createExecutionRunTranscriptProjection } from './messages/sessionStateEmission';
 import { isCommittedTranscriptAdmissionSatisfied } from '@happier-dev/agent-session-host/transcriptPort';
-import { createExecutionRunTranscriptCustodyError, isExecutionRunTranscriptCustodyError, readExecutionRunAnswerAdmission } from './executionRunTranscriptPublisher';
+import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnds, isExecutionRunTranscriptCustodyError, readExecutionRunAnswerAdmission } from './executionRunTranscriptPublisher';
 import { logger } from '@/ui/logger';
 import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/runPermissionModePromptLoop';
@@ -890,7 +890,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               requireDelivery: true,
             } } : runScopedOpts;
             const replyObservation = { controller, runId, session: parentSession, sidechainId, body, options: runScopedOpts,
-              isCurrent: () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers }) };
+              isCurrent: () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers }),
+              isReplaced: () => this.isRunControllerReplaced(runId, controller) };
             // The accepted input and its committed answer are the Home's fulfillment
             // witnesses. The terminal row carries a refusal if Home cannot settle it.
             const replyOwnedByBoundedCompletion = currentRun.runClass === 'bounded'
@@ -1026,7 +1027,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!isCommittedTranscriptAdmissionSatisfied(options.admission, committed)) throw createExecutionRunTranscriptCustodyError();
     await observeExecutionRunCommittedReply({ controller, runId, session, sidechainId: body.sidechainId,
       body, options, awaitsHome: !committed.delivered, source: 'host_structured_completion',
-      isCurrent: () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers }) });
+      isCurrent: () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers }),
+      isReplaced: () => this.isRunControllerReplaced(runId, controller) });
+  }
+
+  /** An ended Run's controller leaves the map; another one there has taken the Run over. */
+  private isRunControllerReplaced(runId: string, controller: ExecutionRunController | undefined): boolean {
+    const current = this.controllers.get(runId);
+    return current !== undefined && current !== controller;
   }
 
   private async commitRunCompletionMarker(runId: string, controller: ExecutionRunBackendController, turnId: string, finishedAtMs: number): Promise<void> {
@@ -2763,15 +2771,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const stoppedTurn = controller?.kind === 'backend' ? controller.lastInputTurn : undefined;
       if (terminalTransitionClaimed && next.status === 'cancelled' && stoppedTurn?.state === 'cancelled'
         && session && this.runs.get(runId)?.sessionId === session.sessionId) {
-        try {
-          await fulfillExecutionRunInputReply({ session, turnId: stoppedTurn.turnId, inputIds: stoppedTurn.inputIds,
+        const reply = fulfillExecutionRunInputReply({ session, turnId: stoppedTurn.turnId, inputIds: stoppedTurn.inputIds,
             outcome: { kind: 'cancelled' }, ...(stoppedTurn.committedPartialResultLocalId ? {
               nativeResult: { runId, sidechainId: this.runs.get(runId)!.sidechainId, localId: stoppedTurn.committedPartialResultLocalId },
-            } : {}), isCurrent: () => this.controllers.get(runId) === controller });
-        } catch {
-          // Original custody remains pending and observable if publication is unavailable.
-          logger.warn('[EXECUTION RUN] Cancelled input reply publication unavailable', { runId });
-        }
+            } : {}), isCurrent: () => !this.isRunControllerReplaced(runId, controller) }).catch(() => {
+              // Original custody remains pending and observable if publication is unavailable.
+              logger.warn('[EXECUTION RUN] Cancelled input reply publication unavailable', { runId });
+            });
+        // A person's Stop does not wait for Home's answer. When the host itself ends, this is the last
+        // moment to tell a waiting sender, because its Session connection closes next.
+        if (this.disposePromise) await reply;
       }
     } catch (error) {
       terminalTransitionClaimed = this.runs.get(runId)?.status !== 'running';
@@ -3600,8 +3609,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const inputTurn = controller.lastInputTurn;
           if (inputTurn?.turnId !== turnId) return;
           if (result.kind === 'failed' || result.kind === 'cancelled' || result.kind === 'terminal_no_result') {
-            await fulfillExecutionRunInputReply({ session, turnId, inputIds: inputTurn.inputIds, outcome: result,
-              isCurrent: () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers }) });
+            await awaitHomeUntilExecutionRunEnds(controller, fulfillExecutionRunInputReply({ session, turnId, inputIds: inputTurn.inputIds,
+              outcome: result, isCurrent: () => !this.isRunControllerReplaced(runId, controller) }));
             return;
           }
           if (result.kind === 'streamed') {

@@ -431,6 +431,52 @@ describe('waitForSessionInputResult', () => {
     expect(observed).toEqual({ ok: false, code: 'conflict' });
   });
 
+  it('ends a waiting Run Ask once when Home links the answer after the ended Run refused it', async () => {
+    const { httpGet, inputRow } = await arrange({ rowsAfterInput: () => [] });
+    const previousGet = httpGet.getMockImplementation()!;
+    const localId = 'automation:run:run-1';
+    const outcome = { kind: 'answer' as const, result: { sessionId, messageId: 'run-answer' } };
+    let linked = false;
+    let replyReads = 0;
+    httpGet.mockImplementation(async (url, config) => {
+      if (url.endsWith('/reply')) {
+        replyReads += 1;
+        return { status: 200, data: { v: 1, status: 'available', progress: {
+          v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'run-turn', ...(linked ? { outcome } : {}),
+        } } };
+      }
+      if (url.includes('/messages/by-local-id/')) {
+        return { status: 200, data: { message: url.endsWith(encodeURIComponent('run-turn:task_complete'))
+          ? { ...inputRow, id: 'run-terminal', seq: 9, messageRole: 'event', localId: 'run-turn:task_complete', sidechainId: 'run-sidechain',
+            content: { t: 'plain', v: { ...rawLifecycle('task_complete'), meta: {
+              happierExecutionRunInputTurnV1: { turnId: 'run-turn', inputIds: [localId], state: 'completed' },
+              happierExecutionRunReplyRefusalsV1: { [localId]: { v: 1, ok: false, error: 'unavailable' } },
+            } } } }
+          : { ...inputRow, sidechainId: 'run-sidechain' } } };
+      }
+      if (url.includes('/messages?') && new URL(url).searchParams.get('sidechainId') === 'run-sidechain') {
+        return { status: 200, data: { hasMore: false, messages: [{
+          id: 'run-answer', localId: 'native-answer', seq: 8, createdAt: 101, updatedAt: 101, sidechainId: 'run-sidechain',
+          content: { t: 'plain', v: rawAssistantText('Exact answer') },
+        }] } };
+      }
+      return previousGet(url, config);
+    });
+    const ask = () => waitForSessionInputResult({ credentials: { token: 'token', encryption: null },
+      serverId: session.serverId, idOrPrefix: sessionId, localId, observeReply: true,
+      observation: { kind: 'absolute_deadline', deadlineMs: Date.now() + 1000 } });
+
+    expect(await ask()).toEqual({ ok: false, code: 'unavailable' });
+    linked = true;
+    const readsAtEnd = replyReads;
+    observationSocket.emit('ephemeral', { type: 'session-message-reply-pending-v1', v: 1, sessionId, requestLocalId: localId });
+    await new Promise(resolve => { setImmediate(resolve); });
+    expect(replyReads).toBe(readsAtEnd);
+
+    // A sender that looks only after Home linked the answer gets the answer, not the refusal.
+    expect(await ask()).toMatchObject({ ok: true, replyOutcome: outcome, result: { kind: 'final_text', text: 'Exact answer' } });
+  });
+
   it('returns owner-reported turn usage with the exact completed input', async () => {
     const { wait } = await arrange({
       rowsAfterInput: () => [
