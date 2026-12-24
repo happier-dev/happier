@@ -9701,6 +9701,12 @@ into a present user or grant observation consent merely for selecting or handing
 When Happier prepares an agent's Computer proposal, its target lookup uses the existing
 Account Action transport with the caller, Session context and automation authority intact. The
 direct present-user Computer RPC serves only the person's controls.
+A guest's Agent on a shared computer uses that person's own desktop on Linux, whether or not
+the guest is signed in there. macOS and Windows have no second desktop, so it answers
+`computer_display_unavailable`. Without a sign-in the daemon knows the guest from the start Home
+signed, which names no Machine role, so a guest with Manage gets their own desktop too and not
+the owner's. Known limit: such a Session can't save a Browser or Computer recording. The message
+that carries it needs the Session key, which the daemon doesn't hold, and Start is refused.
 User controls relayed through external Actions carry a Session envelope target, which the
 existing locality resolver validates against the executing machine.
 The person's own controls from Happier (choose, look, stop, hand back, privacy pane) reach the

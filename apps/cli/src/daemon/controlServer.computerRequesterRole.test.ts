@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDaemonControlApp } from './controlServer';
 import { createDaemonRuntimeActionExecutor } from './runtimeActionExecutor';
+import { readGuestRuntimeActionAdmission } from './sessionRuntimeActionAdmission';
 import { createComputerRoutes } from './computer/routes';
 import { createMachineLiveStreamCaptureRegistry } from './peer/mediation/stream/captureRegistry';
 import { BROWSER_RUNTIME_ACTION_CONTROL_PATH } from './browser/actions/controlTransport';
@@ -76,6 +77,75 @@ describe('daemon admission of a Session computer Action', () => {
       expect(owner, JSON.stringify(owner)).toMatchObject({ targets: [{ title: 'Synthetic canary' }] });
       expect(await call('guest')).toMatchObject({ ok: false, errorCode: 'plugin_exec_spawn_failed' });
     } finally { await app.close(); await computer.dispose(); }
+  });
+  describe("a guest whose sign-in isn't here", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    afterEach(() => { Object.defineProperty(process, 'platform', platform); });
+    const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+    const setup = (options: Readonly<{ separated?: boolean; custodianAccountId?: string | null }> = {}) => {
+      native.call.mockReset().mockResolvedValue({ structuredContent: { windows: [{ pid: 42, window_id: 123, title: 'Owner window' }] } });
+      const children: TrackedSession[] = [
+        { trackingKey: legacyPidSessionTrackingKey(4244), startedBy: 'daemon', happySessionId: 'guest_scoped', pid: 4244,
+          scopedSessionRequester: { homeServerIdentityId: 'home', attribution } },
+        requesterSession('guest_signed_in', 'use'),
+      ];
+      // Preparing a separated person's process is the OS boundary; who it is prepared for is the outcome.
+      const preparedFor: string[] = [];
+      const computer = createComputerRoutes({ machineId: 'machine', defaultDisplayId: ':73', executablePath: '/managed/cua-driver',
+        registry: createMachineLiveStreamCaptureRegistry(), requesterHost: {
+          custodianAccountId: 'owner', installationId: 'installation', readHomeServerIdentityId: async () => 'home',
+          ...(options.separated ? { agentIsolation: { read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1',
+            status: { kind: 'ready' }, workspaceRoots: [] }) } } : {}),
+          prepareNativeOperation: async request => {
+            preparedFor.push(request.requesterIdentity.requester.accountId);
+            throw Object.assign(new Error('Separated native desktop unavailable'), { code: 'agent_isolation_unavailable' });
+          },
+        } });
+      const custodianAccountId = options.custodianAccountId === undefined ? 'owner' : options.custodianAccountId;
+      const app = createDaemonControlApp({ getChildren: () => children, machineId: 'machine', controlToken: 'control-token',
+        stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+        requestShutdown: () => {}, onHappySessionWebhook: () => {},
+        readGuestRuntimeActionAdmission: (tracked, actionId) => readGuestRuntimeActionAdmission({ tracked, actionId, custodianAccountId,
+          readMachineEncryptionMode: () => 'e2ee' }),
+        runtimeActionExecute: createDaemonRuntimeActionExecutor({ env: {},
+          resolveRouteOwners: () => ({ computer }), resolveServerFeaturesSnapshot: () => undefined }),
+      });
+      return { preparedFor,
+        list: async (sessionId: string) => (await app.inject({ method: 'POST', url: BROWSER_RUNTIME_ACTION_CONTROL_PATH,
+          headers: buildDaemonControlHttpHeaders('control-token'), payload: { actionId: 'computer.targets.list',
+            input: { machineId: 'machine' }, sessionId, approvalAdmitted: true } })).json().result,
+        close: async () => { await app.close(); await computer.dispose(); } };
+    };
+    it.each([{ separated: false, errorCode: 'plugin_exec_spawn_failed', preparedFor: [] },
+      { separated: true, errorCode: 'agent_isolation_unavailable', preparedFor: ['guest', 'guest'] }])(
+      'opens their own desktop on Linux, as for a signed-in guest (people kept apart: $separated)', async expected => {
+        Object.defineProperty(process, 'platform', { value: 'linux' });
+        const fixture = setup({ separated: expected.separated });
+        try {
+          const scoped = await fixture.list('guest_scoped');
+          expect(scoped).toMatchObject({ ok: false, errorCode: expected.errorCode });
+          expect(await fixture.list('guest_signed_in')).toEqual(scoped);
+          expect(fixture.preparedFor).toEqual(expected.preparedFor);
+          expect(native.call).not.toHaveBeenCalled();
+        } finally { await fixture.close(); }
+      });
+    it.each(['darwin', 'win32'])('has no desktop on %s and never gets the owner desktop', async name => {
+      Object.defineProperty(process, 'platform', { value: name });
+      const fixture = setup();
+      try {
+        const scoped = await fixture.list('guest_scoped');
+        expect(scoped).toMatchObject({ ok: false, errorCode: 'computer_display_unavailable' });
+        expect(await fixture.list('guest_signed_in')).toEqual(scoped);
+        expect(native.call).not.toHaveBeenCalled();
+      } finally { await fixture.close(); }
+    });
+    it('is refused while the owner of the computer is unknown', async () => {
+      const fixture = setup({ custodianAccountId: null });
+      try {
+        expect(await fixture.list('guest_scoped')).toMatchObject({ ok: false, errorCode: 'requester_session_not_current' });
+        expect(native.call).not.toHaveBeenCalled();
+      } finally { await fixture.close(); }
+    });
   });
   it('keeps standalone owner MCP capture and query on the owner desktop without reading a synthetic Session birth', async () => {
     const birthReads: string[] = [];
@@ -163,11 +233,7 @@ describe('daemon admission of a Session computer Action', () => {
       ).result;
     try {
       for (const sessionId of ['guest_unknown']) {
-        expect(await call(sessionId), sessionId).toEqual({
-          ok: false,
-          errorCode: 'access_denied',
-          error: 'access_denied',
-        });
+        expect(await call(sessionId), sessionId).toMatchObject({ ok: false, errorCode: 'access_denied' });
       }
       // An admitted use guest now reaches their desktop owner. Without the
       // host's launch custody it settles unavailable, never on the owner display.

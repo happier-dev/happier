@@ -117,7 +117,7 @@ import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, readScopedRequesterSessionCustody, readTrackedRequester, runsWithoutRequesterSignIn, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
-import { readGuestBrowserActionAdmission } from '../sessionRuntimeActionAdmission';
+import { readGuestRuntimeActionAdmission } from '../sessionRuntimeActionAdmission';
 
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
 import { CALLER_MACHINE_DRIVE_REACH_PATH_V1, MachineReachV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -13892,7 +13892,7 @@ export async function startDaemonSessionControlRuntime(
         }),
       runtimeActionExecute: params.runtimeActionExecute,
       withSessionAccountContext,
-      readGuestBrowserActionAdmission: (tracked, actionId) => readGuestBrowserActionAdmission({ tracked, actionId,
+      readGuestRuntimeActionAdmission: (tracked, actionId) => readGuestRuntimeActionAdmission({ tracked, actionId,
         custodianAccountId: params.externalActionAccountId,
         readMachineEncryptionMode: () => params.getApiMachineForSessions()?.getMachineEncryptionMode() }),
       trackedSessionsByKey: params.trackedSessionsByKey,

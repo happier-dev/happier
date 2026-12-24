@@ -23,7 +23,7 @@ import {
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
 import { createDaemonControlApp } from './controlServer';
-import { readGuestBrowserActionAdmission } from './sessionRuntimeActionAdmission';
+import { readGuestRuntimeActionAdmission } from './sessionRuntimeActionAdmission';
 import { buildDaemonControlHttpHeaders } from './controlHttp';
 import { BROWSER_RUNTIME_ACTION_CONTROL_PATH } from './browser/actions/controlTransport';
 import { createBrowserRoutePublication } from './browser/control/routePublication';
@@ -402,7 +402,7 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
     requestShutdown: () => {},
     onHappySessionWebhook: () => {},
     withSessionAccountContext: sessionAccounts.withSessionAccountContext,
-    readGuestBrowserActionAdmission: (tracked, actionId) => readGuestBrowserActionAdmission({
+    readGuestRuntimeActionAdmission: (tracked, actionId) => readGuestRuntimeActionAdmission({
       tracked, actionId, custodianAccountId: 'owner', readMachineEncryptionMode: () => 'plain',
     }),
     runtimeActionExecute: createDaemonRuntimeActionExecutor({
@@ -547,8 +547,6 @@ describe('Session-local control ingress: a guest Session without a resolved requ
         status: 'unavailable', reason: { code },
       });
     }
-    const computer = await fixture.post(GUEST_SESSION, 'computer.target.get', { machineId: 'machine' });
-    expect.soft(computer, JSON.stringify(computer)).toMatchObject({ errorCode: 'requester_account_material_unavailable' });
     expect(fixture.reads).toEqual([]);
     expect(fixture.messages).toEqual([]);
     expect((await fixture.openView(OWNER_SESSION)).opened).toMatchObject({

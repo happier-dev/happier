@@ -35,7 +35,7 @@ import { projectActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1,
   type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { canExecuteSessionRuntimeAction, type readGuestBrowserActionAdmission as ReadGuestBrowserActionAdmission } from './sessionRuntimeActionAdmission';
+import { canExecuteSessionRuntimeAction, type readGuestRuntimeActionAdmission as ReadGuestRuntimeActionAdmission } from './sessionRuntimeActionAdmission';
 import { classifyActionTransportFailure, classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createDaemonControlAuthGuard } from './controlAuth';
 import { PROCESS_LAUNCH_NOTIFICATION_PATH, ProcessLaunchNotificationRequestSchema,
@@ -828,7 +828,7 @@ export function createDaemonControlApp({
   readPluginCatalogProjection,
   isMachineRoleActive,
   withSessionAccountContext,
-  readGuestBrowserActionAdmission,
+  readGuestRuntimeActionAdmission,
   extensionBridge,
 }: {
   skillStore?: SkillStore;
@@ -983,7 +983,7 @@ export function createDaemonControlApp({
   runtimeActionExecute?: RuntimeActionExecute;
   /** Machine core's requester custody: the Session-local ingress resolves an attributed Session through it. */
   withSessionAccountContext?: RequesterSessionAccountContextCustody['withSessionAccountContext'];
-  readGuestBrowserActionAdmission?: (tracked: TrackedSession | undefined, actionId: Parameters<typeof ReadGuestBrowserActionAdmission>[0]['actionId']) => RpcHandlerContext['machineAdmission'];
+  readGuestRuntimeActionAdmission?: (tracked: TrackedSession | undefined, actionId: Parameters<typeof ReadGuestRuntimeActionAdmission>[0]['actionId']) => RpcHandlerContext['machineAdmission'];
   /** The Machine's role set (one owner, P03-ROLES-POLICY); missing = every role, as today. */
   isMachineRoleActive?: (roleId: string) => boolean;
 }): FastifyInstance {
@@ -1590,7 +1590,9 @@ export function createDaemonControlApp({
         context: { defaultSessionId: request.body.sessionId, signal: lifetime.signal,
           authority: 'account_automation',
           ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
-          ...(guest ? { machineAdmission: guest } : {}),
+          // The admission holds for as long as this exact Session is tracked here.
+          ...(guest ? { machineAdmission: guest,
+            verifyMachineAdmissionCurrent: async () => getChildren().some(child => child === tracked) } : {}),
           ...(request.body.approvalAdmitted ? { bypassApprovals: true } : {}),
           ...(request.body.actionRequestAttributionV1 ? { actionRequestAttributionV1: request.body.actionRequestAttributionV1 } : {}) },
       });
@@ -1604,7 +1606,7 @@ export function createDaemonControlApp({
       if (tracked?.requesterSessionRuntimeContext || (!attribution && !tracked?.scopedSessionRequester)) {
         return await execute(tracked?.requesterSessionRuntimeContext);
       }
-      const guest = readGuestBrowserActionAdmission?.(tracked, request.body.actionId);
+      const guest = readGuestRuntimeActionAdmission?.(tracked, request.body.actionId);
       if (guest) return await execute(null, guest);
       // "No requester context yet" never means the Machine owner: an attributed Session
       // (after a restart, or a withdrawn guest) resolves its own custody before admission.
@@ -4874,7 +4876,7 @@ export function startDaemonControlServer({
   readPluginCatalogProjection,
   isMachineRoleActive,
   withSessionAccountContext,
-  readGuestBrowserActionAdmission,
+  readGuestRuntimeActionAdmission,
   extensionBridge,
 }: {
   skillStore?: SkillStore;
@@ -5012,7 +5014,7 @@ export function startDaemonControlServer({
   runtimeActionExecute?: RuntimeActionExecute;
   isMachineRoleActive?: (roleId: string) => boolean;
   withSessionAccountContext?: RequesterSessionAccountContextCustody['withSessionAccountContext'];
-  readGuestBrowserActionAdmission?: (tracked: TrackedSession | undefined, actionId: Parameters<typeof ReadGuestBrowserActionAdmission>[0]['actionId']) => RpcHandlerContext['machineAdmission'];
+  readGuestRuntimeActionAdmission?: (tracked: TrackedSession | undefined, actionId: Parameters<typeof ReadGuestRuntimeActionAdmission>[0]['actionId']) => RpcHandlerContext['machineAdmission'];
 }): Promise<{ port: number; stop: () => Promise<void> }> {
   return new Promise((resolve) => {
     const app = createDaemonControlApp({
@@ -5085,7 +5087,7 @@ export function startDaemonControlServer({
       readPluginCatalogProjection,
       ...(isMachineRoleActive ? { isMachineRoleActive } : {}),
       ...(withSessionAccountContext ? { withSessionAccountContext } : {}),
-      ...(readGuestBrowserActionAdmission ? { readGuestBrowserActionAdmission } : {}),
+      ...(readGuestRuntimeActionAdmission ? { readGuestRuntimeActionAdmission } : {}),
     });
 
     app.listen({ port: resolveDaemonControlListenPort(process.env), host: '127.0.0.1' }, (err, address) => {
