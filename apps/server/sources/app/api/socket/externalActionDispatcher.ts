@@ -7,7 +7,7 @@ import { MACHINE_MANAGE_REQUIRED, MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SY
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { evaluateApiTokenGrantV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { ACTION_SPEC_GET_ACTION_ID_V1, isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { findActionSpec, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionInputAdmissionProtocolVersion } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -47,7 +47,8 @@ import {
 } from "@/app/presence/sessionPublisherPresence";
 import { db } from "@/storage/db";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { resolveMachineAdmission } from "@/app/machines/machineAccess";
+import { resolveMachineAdmission, type MachineAdmissionInput } from "@/app/machines/machineAccess";
+import { readApiTokenGuestStartRefusal } from "./apiTokenGuestStart";
 import { ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT, projectAdmittedExternalActionHandoffMachineFromRow,
     projectAdmittedExternalActionMachineFromRow } from '@/app/auth/externalActionHandoffAdmission';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
@@ -99,6 +100,7 @@ export type ExternalActionDaemonDispatchResult =
 
 type ExternalActionDispatchMachineAdmission = SocketRpcMachineAdmissionContextV1
     & import('@/app/auth/externalActionManagedAdmission').ManagedActionMachineAdmissionFacts
+    & Pick<import('@/app/auth/externalActionExecutionAuthorization').ExternalActionExecutionMachineAdmissionFacts, 'requesterStart'>
     & Pick<Extract<MachineAdmission, { kind: 'admitted' }>, 'disconnectedDiagnostic'>;
 
 export type ExternalActionDaemonDispatcher = (
@@ -155,6 +157,7 @@ type ResolveMachine = (params: Readonly<{
     managedCreationAdmission?: import('@/app/auth/externalActionManagedAdmission').ManagedCreationChildAdmission;
     capturedMachineAdmission?: SocketRpcMachineAdmissionContextV1;
     envelope?: ExternalActionRequestEnvelope;
+    requesterStart?: Extract<MachineAdmissionInput['requesterStart'], { kind: 'session' }>;
     requiredExternalActionExecutionAuthorization?: true;
     requiredSessionInputAdmissionProtocolVersion?: 2;
     /** Delivery of a root this dispatch already admitted and minted: prove only its exact installation. */
@@ -387,7 +390,7 @@ function parseDaemonResponse(
 }
 
 async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): Promise<MachineResolution> {
-    let machineAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
+    let machineAdmission: ExternalActionDispatchMachineAdmission | undefined;
     const retainedHandoff = params.executionBinding?.handoffAdmission ? params.executionBinding : undefined;
     // A root already admitted by Home keeps its role. Delivery rechecks the exact current
     // installation and protocol capability from one row without re-admitting its grants.
@@ -458,6 +461,7 @@ async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): 
                     managedCreationAdmission: params.managedCreationAdmission,
                     capturedMachineAdmission: params.capturedMachineAdmission,
                     envelope: params.envelope,
+                    requesterStart: params.requesterStart,
                     requireOnline: false,
                 })
                 : await resolveMachineAdmission({ actorAccountId: params.accountId,
@@ -996,6 +1000,11 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             }
         }
         const dispatchAdmitted = async (): Promise<ExternalActionDaemonDispatchResult> => {
+        // A person's own API key starts one Session on a Machine: the Machine owner decides where it may run.
+        const apiTokenStart = request.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && 'grant' in request.principal
+            && target.kind === 'machine' && request.envelope.v === 1 && !request.homeMcp && !request.executionAuthorization
+            && !request.workflowAdmission && !request.managedCreationAdmission && !request.managedContinuation
+            && !request.sessionActionSource && !request.envelope.handoffAdmission ? request.envelope : undefined;
         const requiredSessionInputAdmissionProtocolVersion = requiresSessionInputAdmissionV2(request)
             ? 2 as const
             : undefined;
@@ -1010,6 +1019,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(capturedMachineAdmission ? { capturedMachineAdmission }
                     : { onAdmission: (admission: ExternalActionDispatchMachineAdmission) => { capturedMachineAdmission = admission; } }),
                 onRunnerAdmission: () => { runnerAdmission = true; },
+                ...(apiTokenStart ? { requesterStart: { kind: 'session' as const, signIn: 'api_token' as const } } : {}),
                 actionId: request.actionId,
                 ...requesterContext,
                 ...(request.workflowAdmission ? { workflowAdmission: request.workflowAdmission } : {}),
@@ -1092,6 +1102,15 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     ? undefined : readActionFailureCauseV1({ phase: 'machines.managed.wake', errorClass: 'Error', errorCode: 'target_unavailable',
                         nativeErrorReason: finiteWake.reason ?? finiteWake.controllerErrorCode, httpStatus: null })),
             });
+        }
+        if (apiTokenStart && 'grant' in request.principal && capturedMachineAdmission?.requesterStart?.placement === 'scoped') {
+            const { principal } = request;
+            const refusal = await runDispatchPhase('execution_authorization', machineId, () => readApiTokenGuestStartRefusal({
+                principal, actionInput: apiTokenStart.input }), request.envelope.requestId);
+            if (refusal.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(refusal),
+                refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: refusal });
+            if (refusal.value) return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
+                actionId: request.actionId, requestId: request.envelope.requestId, execution: refusal.value }) };
         }
         const authorization = await runDispatchPhase('execution_authorization', machineId, async () => (
             executionAuthorization ?? await mint()

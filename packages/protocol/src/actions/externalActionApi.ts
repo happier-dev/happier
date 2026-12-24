@@ -1915,6 +1915,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     sessionCredentialGrants: z.optional(z.literal(true)),
     /** Home admitted this reviewed Workflow Start to the foreign Full installation. */
     fullRequesterStart: z.optional(z.literal(true)),
+    /** Home started this for the person's own API key, on somebody else's Machine. It only says who started the Session. */
+    startedByApiTokenId: z.optional(z.string().check(z.minLength(1))),
     restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
     /** Home-issued lineage for the exact collector read of an admitted scoped Usage root. */
     usageCollectorParent: z.optional(z.strictObject({
@@ -1991,6 +1993,12 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.handoffContinuation || value.handoffPreflight)) {
     context.addIssue({ code: 'custom', path: [value.fullRequesterStart ? 'fullRequesterStart' : 'restrictedSessionSpawnCodec'],
       message: 'Home placement requires an exact foreign Account spawn' });
+  }
+  if (value.startedByApiTokenId !== undefined && (!('authentication' in value) || value.authentication.kind !== 'terminal'
+    || value.accountEncryptionMode !== 'plain' || !value.restrictedTarget || value.accountId === value.custodianAccountId
+    || value.homeMcp || !isOriginalAccountSessionSpawnCustodyV1(value) || value.target.kind !== 'machine'
+    || value.target.machineId !== value.machineId)) {
+    context.addIssue({ code: 'custom', path: ['startedByApiTokenId'], message: 'Only a Session start on a foreign Machine names the API key behind it.' });
   }
   if (value.restrictedReviewStartCodec && (!('authentication' in value)
     || value.actionId !== 'review.start' || value.accountEncryptionMode !== 'e2ee'

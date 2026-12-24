@@ -212,10 +212,13 @@ export function readSessionStartOnMachine(input: Readonly<{
     installationAccessClass: MachineAccessClassV1 | null | undefined;
     postQuantumRequester: boolean;
     reviewedWorkflow?: boolean;
+    startedByApiToken?: boolean;
 }>): 'full' | 'scoped' | 'run_only' | undefined {
     if (input.requesterAccountId === input.custodianAccountId) {
         return input.installationAccessClass === 'restricted' ? 'run_only' : undefined;
     }
+    // The person's own API key brings no sign-in anywhere, so its start never gets one on somebody else's Machine.
+    if (input.startedByApiToken) return 'scoped';
     // A reviewed Workflow brings its requester's sign-in and, on an encrypted Account, only that Run's key.
     if (input.reviewedWorkflow
         && input.effectiveAccessClass === 'full' && input.installationAccessClass === 'full') return 'full';
@@ -680,13 +683,13 @@ export async function readMachineDataKeyForCallerInTx(tx: Tx, input: MachineActo
     const opening = openings.get(input.machineId);
     return opening?.access.accessState === 'ready' ? opening.callerDataEncryptionKey : null;
 }
-type RequesterStartSelection = Readonly<{
+export type RequesterStartSelection = Readonly<{
     placement: ReturnType<typeof readSessionStartOnMachine>;
     effectiveAccessClass: MachineAccessClassV1 | null;
 }>;
 type RequesterStartAdmission = MachineAdmission & Readonly<{ requesterStart?: RequesterStartSelection }>;
 
-type RequesterStartInput = Readonly<{ kind: 'session'; signIn: 'account' | 'terminal' }>
+type RequesterStartInput = Readonly<{ kind: 'session'; signIn: 'account' | 'terminal' | 'api_token' }>
     | Readonly<{ kind: 'workflow_review'; custodianAccountId: string }>
     | Readonly<{ kind: 'signed'; custodianAccountId: string; installationId: string; placement: 'full' | 'scoped' }>;
 
@@ -1399,7 +1402,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
         || custodyMethod !== undefined && isRequesterCustodyMachineRpcMethodV1(custodyMethod);
     const start = input.requesterStart;
     // A person's own direct start on their Restricted installation is refused here, before any credential or spawn work.
-    if (access.owned && start?.kind === 'session' && isScopedSessionStartActionIdV1(input.actionId) && custodyMethod === undefined
+    if (access.owned && start?.kind === 'session' && start.signIn !== 'api_token' && isScopedSessionStartActionIdV1(input.actionId) && custodyMethod === undefined
         && readSessionStartOnMachine({ requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId,
             effectiveAccessClass: null, installationAccessClass: row.accessClass, postQuantumRequester: false }) === 'run_only') {
         return { kind: 'denied', code: 'unsupported_operation',
@@ -1408,8 +1411,9 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     let requesterStart: RequesterStartAdmission['requesterStart'];
     const signedStart = start?.kind === 'signed' && start.custodianAccountId === row.accountId
         && start.installationId === row.installationId ? start : undefined;
-    // Only an Account sign-in can be placed on another person's installation; a paired terminal keeps custody checks.
-    const accountSessionStart = start?.kind === 'session' && start.signIn === 'account';
+    // An Account sign-in or the person's own API key can be placed on another person's installation; a paired terminal keeps custody checks.
+    const startedByApiToken = start?.kind === 'session' && start.signIn === 'api_token';
+    const accountSessionStart = start?.kind === 'session' && start.signIn === 'account' || startedByApiToken;
     if (!access.owned && !signedStart && (requesterCustody || accountSessionStart)) {
         const directSessionStart = accountSessionStart && isScopedSessionStartActionIdV1(input.actionId)
             && custodyMethod === undefined;
@@ -1423,7 +1427,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
                 ?? await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
             requesterStart = { effectiveAccessClass, placement: readSessionStartOnMachine({
                 requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId, effectiveAccessClass,
-                installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), reviewedWorkflow,
+                installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), reviewedWorkflow, startedByApiToken,
             }) };
             const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account,
                 directSessionStart || requesterStart.placement === 'full');

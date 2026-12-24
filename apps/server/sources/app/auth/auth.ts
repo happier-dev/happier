@@ -2,7 +2,7 @@ import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalA
 import { ManagedTerminalEnrollmentScopeSchema, pendingManagedTerminalEnrollmentIsCurrentInTx,
     type ManagedTerminalEnrollmentScope } from "./managedTerminalEnrollment";
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, hasVerifiedMachineBinding, readSignedAccountSignIn, retireSignInBoundStateInTx, revokeAccountSignInInTx, readLegacyPairingId, isLegacyPairingCurrent } from "./accountSignIns";
+import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, ensureOtherComputerSignInInTx, hasVerifiedMachineBinding, readSignedAccountSignIn, retireSignInBoundStateInTx, revokeAccountSignInInTx, readLegacyPairingId, isLegacyPairingCurrent } from "./accountSignIns";
 import { hasFullMachineCustody, type MachineDrivePolicy } from "@/app/machines/machineDriveReach";
 import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent } from "./signedCredentialCurrentness";
 import { RefreshCredentialBootstrapRefusedError, issueRefreshCredentialInTx, type RefreshCredentialMintContext } from './refreshCredentials';
@@ -225,8 +225,8 @@ function isApiTokenChildMintRoot(token: Pick<VerifiedApiTokenPrincipal, "parentT
 }
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sessionCredentialGrants' | 'fullRequesterStart' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sessionCredentialGrants' | 'fullRequesterStart' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sessionCredentialGrants' | 'fullRequesterStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sessionCredentialGrants' | 'fullRequesterStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
@@ -1055,9 +1055,12 @@ class AuthModule {
         const custodianDisplayName = input.actionId === 'session.spawn_new' && input.accountId !== machine.accountId
             ? resolveAccountDisplayLabelV1(await db.account.findUnique({ where: { id: machine.accountId }, select: { name: true, username: true } }) ?? {})
             : null;
+        // Home placed this start by the person's own API key on somebody else's Machine.
+        const startedByApiToken = !('authentication' in input) && admitted?.requesterStart?.placement === 'scoped';
         // A Session start sealed to the installation never carries the requester's Account credentials.
         const restrictedTarget = input.restrictedSessionSpawnCodec ?? input.restrictedReviewStartCodec
-            ?? readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
+            ?? readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass)
+            ?? (startedByApiToken ? true : undefined);
         const requesterSignInId = restrictedTarget && input.accountId !== machine.accountId
             ? selection?.requesterSignInId : undefined;
         // The same decision, kept for a sealed start: only Full on both sides takes the person's picked credentials.
@@ -1623,6 +1626,20 @@ class AuthModule {
                 authenticationEvidence: principal.authenticationEvidence, apiTokenGrant: principal.grant } });
         if (!browserAdmission) {
             throw refuse('api_browser_session', 'target_unavailable');
+        }
+        if (startedByApiToken) {
+            // The key ends here. Behind it the start is the person's work on that Machine, under the one sign-in listed
+            // for it; the key's id stays only to say who started the Session.
+            const { principalId: _principalId, credentialId: startedByApiTokenId, grant: _grant, patSurface: _patSurface,
+                ...start } = supplied;
+            const { tokenEpoch, signInId } = await inTx(async tx => {
+                const { tokenEpoch } = await tx.account.findUniqueOrThrow({ where: { id: supplied.accountId }, select: { tokenEpoch: true } });
+                return { tokenEpoch, signInId: await ensureOtherComputerSignInInTx(tx, supplied.accountId, supplied.machineId) };
+            });
+            return this.issueExternalActionExecutionAuthorization(ExternalActionExecutionAuthorizationBindingV1Schema.parse({
+                ...start, ...browserAdmission, startedByApiTokenId, authentication: { kind: 'terminal', tokenEpoch,
+                    ...(principal.authenticationEvidence ? { evidence: principal.authenticationEvidence } : {}) },
+            }), bindingAdmission.deploymentReadArtifactIds, signInId);
         }
         return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission }, bindingAdmission.deploymentReadArtifactIds);
     }

@@ -8,7 +8,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
@@ -18,6 +18,7 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
+import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { RpcHandler } from '@/api/rpc/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -56,18 +57,25 @@ it.each([
   // The person's CLI asks for the committed Session so it can publish and then return the start's final result.
   { origin: 'their own CLI, waiting for the committed Session', surface: 'cli', receiving: 'Restricted', observe: true },
   { origin: 'their own CLI, waiting for the committed Session', surface: 'cli', receiving: 'Full', observe: true },
-] as const)("hands another person's sealed start from $origin to the launch on a $receiving Machine whose owner switched starts off",
-  async ({ surface, receiving, observe }) => {
+  // Home signs a start by the person's own API key without a sealed part: both Accounts are plain.
+  { origin: 'their own API key', surface: 'api', receiving: 'Restricted', observe: false },
+  { origin: 'their own API key', surface: 'api', receiving: 'Full', observe: false },
+  // Home alone can't start work for somebody else on an encrypted owner's Machine.
+  { origin: 'their own API key', surface: 'api', receiving: 'Full', observe: false, encryptedOwner: true },
+] as const)("hands another person's start from $origin to the launch on a $receiving Machine whose owner switched starts off",
+  async ({ surface, receiving, observe, ...row }) => {
+  const encryptedOwner = 'encryptedOwner' in row;
   onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });
   const homeId = 'srv_scoped_start';
   const serverUrl = 'https://session-home.test';
   const ownerCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
   let machine: ApiMachineClient | undefined;
+  const byApiToken = surface === 'api';
   const received: unknown[] = [];
   const launch: SessionLifecycleActionHandler = async (_request, context) => {
     const authorization = context?.localActionContext?.externalActionExecutionAuthorization;
-    received.push(authorization ? readRestrictedSessionBirthCarrier(authorization) : 'no admitted start');
+    received.push(authorization ? readRestrictedSessionBirthCarrier(authorization) ?? 'no sealed part' : 'no admitted start');
     return { type: 'error', errorCode: launchBoundary, errorMessage: launchBoundary };
   };
   const transport = createMachineSessionDirectTargetTransport({ machineId: 'machine',
@@ -165,7 +173,13 @@ it.each([
       dataKey: sessionDataKey, randomBytes: nacl.randomBytes })),
     ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes: nacl.randomBytes,
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1 } }) };
-  const invocation = { surface, authority: 'present_user' as const, caller: { kind: 'host' as const } };
+  const invocation = { surface: surface === 'api' ? 'ui' as const : surface, authority: 'present_user' as const, caller: { kind: 'host' as const } };
+  const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input: {
+    directory: input.directory, agentTarget: input.agentTarget } });
+  const plainAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-plain-start', binding: {
+    ...envelopeBinding, authentication: { kind: 'terminal', tokenEpoch: 0 }, startedByApiTokenId: 'member-api-token', custodianAccountId: 'requester', admittedMachineRole: 'use',
+    accountEncryptionMode: 'plain', machineId: 'machine', installationId,
+    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(plainEnvelope), restrictedTarget: true } });
   const authorization = sealManagedControllerActionCodecV1({
     authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-scoped-start', binding: {
       ...envelopeBinding, custodianAccountId: 'requester', admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
@@ -183,15 +197,23 @@ it.each([
     ...owner, machineId: 'machine', resolveAccountId: async () => 'requester', resolveInstallationId: () => installationId,
     resolveRestrictedMachineScope: () => receiving === 'Full' ? undefined
       : { v: 1, homeId, machineId: 'machine', installationId },
-    verifyExecutionAuthorization: async () => true });
-  const response = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({ actionId: 'session.spawn_new', envelope,
-    principal: { accountId: 'member', authority: 'present_user', authentication },
-    placement: { machineId: 'machine', target }, executionAuthorization: authorization,
+    verifyExecutionAuthorization: async () => true,
+    ...(byApiToken ? { admitPlainOwnAccount: async () => { if (encryptedOwner) throw new CliAccountModeDowngradeUnverifiedError(); } } : {}) });
+  const response = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({ actionId: 'session.spawn_new',
+    envelope: byApiToken ? plainEnvelope : envelope,
+    principal: byApiToken ? { accountId: 'member', authority: 'account_automation', authentication: { kind: 'terminal', tokenEpoch: 0 } }
+      : { accountId: 'member', authority: 'present_user', authentication },
+    placement: { machineId: 'machine', target }, executionAuthorization: byApiToken ? plainAuthorization : authorization,
   }, { authorization: ACTION_API_SERVER_ORIGIN, signal: h.signal, machineAdmission: admission });
 
   const parsed = parseExternalActionDaemonDispatchResult(response);
   if (parsed?.kind !== 'response') throw new Error(JSON.stringify(response));
-  const outcome = openExternalActionResponseV2({ envelope: parsed.prepared.response, binding: envelopeBinding, request: envelope, material });
-  expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [{ birth, invocation, startValues: undefined }], ownerRuleReads: [] });
+  const outcome = byApiToken ? parsed.prepared.response : openExternalActionResponseV2({ envelope: parsed.prepared.response, binding: envelopeBinding, request: envelope, material });
+  if (encryptedOwner) {
+    expect(outcome).toMatchObject({ execution: { ok: false, errorCode: 'requester_account_context_unavailable', effectAttempted: false } });
+    expect(received).toEqual([]);
+    return;
+  }
+  expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [byApiToken ? 'no sealed part' : { birth, invocation, startValues: undefined }], ownerRuleReads: [] });
   expect(JSON.stringify(outcome)).toContain(launchBoundary);
 }, 120_000);

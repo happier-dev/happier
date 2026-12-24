@@ -382,6 +382,15 @@ when it starts a Session or a Review: a step of the person's encrypted Workflow 
 its Session this way, and the accounts the person lent the Workflow go to that
 Session with the start the Home signed.
 
+A start by the person's own API key goes the same way without a token. The Home checks
+the key, then signs the start under that same sign-in row; the binding names the key in
+`startedByApiTokenId`, which only says who started the Session. The Machine gets neither
+the key nor a sign-in. Because the key's limits end at the Home, the Home refuses there a
+key that limits models or permission modes, a start that needs an approval or a Before
+rule, and a start whose choices only the person's own device can open
+(`apiTokenGuestStart.ts`). Both Accounts must be plain: the owner's Machine refuses the
+start when its own Account is encrypted or can't be told.
+
 Used directly, this sign-in can't approve a device, create or revoke an API token,
 end another sign-in, change Machine access, erase the Account, link or disconnect an
 identity, register a Machine or a temporary computer, grant or dismiss a plugin

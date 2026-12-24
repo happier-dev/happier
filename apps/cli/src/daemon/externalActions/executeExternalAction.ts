@@ -975,6 +975,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
 
   const root = executionAuthorization?.success ? executionAuthorization.data.binding : undefined;
+  // A start from the App names its Machine. An API key names it only as the target the Home signed.
+  if (root?.startedByApiTokenId !== undefined && root.target.kind === 'machine') {
+    decodedInput = { ...readRecord(decodedInput), executionTarget: { serverId: root.serverIdentityId, machineId: root.target.machineId } };
+  }
   const collectorSource = root && readForeignSessionCollectorRelaySourceV1(root);
   let admittedSessionCollectorPolicy: ActionExecutorContext['externalRequesterPolicy'];
   if (root && collectorSource) {
@@ -1023,7 +1027,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
   // Home alone can't start work or read this Machine's history for somebody else while its own Account is encrypted:
   // that takes the key's own signature, which a call doesn't carry yet.
-  if (guestApiToken || executionAuthorization?.success && isGuestApiTokenLocalHistoryRead(executionAuthorization.data.binding)) {
+  if (guestApiToken || executionAuthorization?.success && (executionAuthorization.data.binding.startedByApiTokenId !== undefined
+    || isGuestApiTokenLocalHistoryRead(executionAuthorization.data.binding))) {
     let ownerIsPlain = false;
     if (input.admitPlainOwnAccount && input.currentAccountId) {
       try {
@@ -1494,6 +1499,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   } : input.operationOwnerUpdate;
   const restrictedReviewStart = admittedAuthorization?.binding.actionId === REVIEW_START_ACTION_ID_V1
     && (restrictedReviewBirth !== undefined || matchesInstalledRestrictedSpawnScope(undefined, admittedAuthorization));
+  // Home answered every question about this start before it signed it.
+  const apiTokenStart = admittedAuthorization?.binding.startedByApiTokenId !== undefined;
   const delegatedPresetStart = admittedAuthorization !== undefined && isDelegatedPresetStartV1(admittedAuthorization.binding);
   const context: RpcActionExecutorContext = {
     ...(apiTokenPrincipal && requesterContext?.actionsSettings ? { actionsSettings: requesterContext.actionsSettings } : {}),
@@ -1513,11 +1520,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     // The verified Workflow receipt continues the coordinator's Automation admission.
     // A scoped start was decided on the person's own device: its Before rules ran there, and this
     // Machine's owner supplies neither rules nor Action settings.
-    ...(admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart || restrictedReviewStart || delegatedPresetStart ? { externalActionContinuation: true } : {}),
-    ...(admittedAuthorization && (restrictedSessionStart || restrictedReviewStart) ? { externalRequesterPolicy: {
+    ...(admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart || restrictedReviewStart || apiTokenStart || delegatedPresetStart ? { externalActionContinuation: true } : {}),
+    ...(admittedAuthorization && (restrictedSessionStart || restrictedReviewStart || apiTokenStart) ? { externalRequesterPolicy: {
       actionId: actionId.data, requestId: admittedAuthorization.binding.requestId, approvalRequired: false } } : {}),
     ...(approvedNativeLifetimeEffect || approvedDelegatedAcquire || approvedCreationRecovery || approvedManagedPower
-      || admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart || restrictedReviewStart ? { bypassApprovals: true } : {}),
+      || admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart || restrictedReviewStart || apiTokenStart ? { bypassApprovals: true } : {}),
     // The exact compute effect is already admitted by Home; reading a source
     // Session profile here would borrow the controller's Account credential.
     ...(approvedDelegatedAcquire ? { approvalProfileId: null } : {}),

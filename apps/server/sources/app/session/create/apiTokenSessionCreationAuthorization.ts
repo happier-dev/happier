@@ -238,7 +238,11 @@ export async function readSessionCreationApiTokenIdInTx(
     // This attribution proves that a newly created Session belongs to the
     // spawn-only child that may request a Session-scoped child credential.
     // Root PATs are revocation authorities, not creation-attribution subjects.
-    const createdByApiTokenId = 'credentialId' in principal && principal.parentTokenId !== null ? principal.credentialId : null;
+    // A start signed as the person's work on somebody else's Machine still names the key it came from.
+    const createdByApiTokenId = 'credentialId' in principal ? principal.parentTokenId !== null ? principal.credentialId : null
+        : binding.startedByApiTokenId === undefined ? null
+            : (await tx.accountApiToken.findFirst({ where: { id: binding.startedByApiTokenId, accountId, parentTokenId: { not: null } },
+                select: { id: true } }))?.id ?? null;
     if (txContext) {
         const byAuth = txContext[sessionCreationApiTokenIdSymbol] ??= new Map();
         let byAccount = byAuth.get(authorization);

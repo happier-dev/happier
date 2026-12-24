@@ -537,6 +537,8 @@ export type ExternalActionExecutionMachineAdmissionFacts =
         /** Present when select read this key together with the installed carrier's current custody. */
         selectedInstallationPublicKey?: Uint8Array | null;
         selectedInstallationAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
+        /** Where Home places the person's own start on somebody else's Machine. The mint signs this answer. */
+        requesterStart?: import('@/app/machines/machineAccess').RequesterStartSelection;
         /** The installed carrier was admitted for this specific deployment read. */
         scopedDeploymentReadCarrier?: true;
     }>;
@@ -983,7 +985,7 @@ export function projectExternalActionBoundPrincipal(binding: ExternalActionExecu
         & Readonly<{ authority: ActionRequiredAuthority }>) | null {
     if (current.accountId !== binding.accountId) return null;
     if ('authentication' in binding) {
-        if (!('authentication' in current)) return null;
+        if (!('authentication' in current) && current.credentialId !== binding.startedByApiTokenId) return null;
         if (binding.workflowActionOrigin) return { accountId: binding.accountId, authentication: binding.authentication,
             authority: 'account_automation', workflowActionOrigin: binding.workflowActionOrigin };
         if (binding.sessionActionOrigin) return { accountId: binding.accountId, authentication: binding.authentication,
