@@ -59,7 +59,7 @@ describe('mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot', () => {
       planLabel: 'ChatGPT Team',
       accountLabel: 'alice@example.com',
       meters: [expect.objectContaining({
-        meterId: 'primary',
+        meterId: 'session',
         utilizationPct: 25,
         resetsAt: 1_768_010_000_000,
       })],

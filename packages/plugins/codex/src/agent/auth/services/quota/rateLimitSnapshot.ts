@@ -72,13 +72,12 @@ export function unwrapCodexRateLimitSnapshot(rawSnapshot: unknown): unknown {
 
 function buildMeter(input: Readonly<{
   meterId: string;
-  window: 'primary' | 'secondary';
   raw: unknown;
-  providerLimitId?: string;
-  providerLimitLabel?: string | null;
-  modelId?: string | null;
-  windowLabel?: string;
-  scope?: AgentAccountUsageMeter['scope'];
+  providerLimitId: string;
+  providerLimitLabel: string | null;
+  modelId: string | null;
+  windowLabel: string;
+  scope: AgentAccountUsageMeter['scope'];
   source?: AgentAccountUsageMeter['source'];
 }>): AgentAccountUsageMeter | null {
   const { meterId, raw } = input;
@@ -95,15 +94,11 @@ function buildMeter(input: Readonly<{
     : used !== null && limit !== null && limit > 0
       ? Math.max(0, Math.min(100, ((limit - used) / limit) * 100))
       : null;
-  const providerLimitId = input.providerLimitId ?? (
-    readString(record.providerLimitId ?? record.provider_limit_id ?? record.limitId ?? record.limit_id)
-    ?? meterId
-  );
   const knownWindowId = windowDurationMs === 5 * 60 * 60_000 ? 'five_hour'
     : windowDurationMs === 7 * 24 * 60 * 60_000 ? 'seven_day' : null;
   const baseLabel = knownWindowId
     ? resolveConnectedServiceQuotaMeterLabel(knownWindowId)
-    : input.windowLabel ?? (input.window === 'primary' ? 'Primary' : 'Secondary');
+    : input.windowLabel;
   return {
     meterId,
     label: input.providerLimitLabel ? `${input.providerLimitLabel} · ${baseLabel}` : baseLabel,
@@ -111,15 +106,15 @@ function buildMeter(input: Readonly<{
     limit,
     remainingPct: derivedRemainingPct,
     resetAtMs: resetsAt,
-    providerLimitId,
+    providerLimitId: input.providerLimitId,
     ...(windowDurationMs !== null ? { windowDurationMs } : {}),
-    modelId: input.modelId ?? null,
+    modelId: input.modelId,
     unit: 'unknown',
     utilizationPct,
     resetsAt,
     status: 'ok',
     source: input.source ?? 'in_band_provider_snapshot',
-    scope: input.scope ?? input.window,
+    scope: input.scope,
     limitScope: 'account',
     confidence: utilizationPct !== null || (used !== null && limit !== null) ? 'exact' : 'unknown',
     details: {},
@@ -164,7 +159,16 @@ function readNamedRateLimitMetadata(entry: Record<string, unknown>): Readonly<{
   };
 }
 
+/** Turns name the ordinary limit; the usage endpoint and older app-servers send the same limit unnamed. */
+const CODEX_ORDINARY_LIMIT_ID = 'codex';
+
+const CODEX_WINDOWS = [
+  { window: 'primary', label: 'Primary', ordinary: { id: 'session', label: 'Session' } },
+  { window: 'secondary', label: 'Secondary', ordinary: { id: 'weekly', label: 'Weekly' } },
+] as const;
+
 type CodexRateLimitAllowance = Readonly<{
+  /** Null for the ordinary limit, however the provider sent it. */
   providerLimitId: string | null;
   label: string | null;
   modelId: string | null;
@@ -179,10 +183,12 @@ function collectCodexRateLimitAllowances(rawSnapshot: unknown): readonly CodexRa
     const entry = isRecord(value) ? value : null;
     if (!entry) return;
     const metadata = readNamedRateLimitMetadata(entry);
-    const providerLimitId = metadata.providerLimitId ?? readString(fallbackProviderLimitId);
-    if (providerLimitId && seenProviderLimitIds.has(providerLimitId)) return;
-    if (providerLimitId) seenProviderLimitIds.add(providerLimitId);
-    allowances.push({ ...metadata, providerLimitId });
+    const providerLimitId = metadata.providerLimitId ?? readString(fallbackProviderLimitId) ?? CODEX_ORDINARY_LIMIT_ID;
+    if (seenProviderLimitIds.has(providerLimitId)) return;
+    seenProviderLimitIds.add(providerLimitId);
+    allowances.push(providerLimitId === CODEX_ORDINARY_LIMIT_ID
+      ? { ...metadata, providerLimitId: null, label: null }
+      : { ...metadata, providerLimitId });
   };
 
   const named = readNamedRateLimitMap(rawSnapshot);
@@ -329,28 +335,19 @@ function buildCodexSpendMeter(
 
 export function mapCodexRateLimitSnapshotToUsageMeters(
   rawSnapshot: unknown,
-  options: Readonly<{
-    legacyPrimary?: Readonly<{ meterId: string; label: string; scope?: AgentAccountUsageMeter['scope'] }>;
-    legacySecondary?: Readonly<{ meterId: string; label: string; scope?: AgentAccountUsageMeter['scope'] }>;
-    source?: AgentAccountUsageMeter['source'];
-  }> = {},
+  options: Readonly<{ source?: AgentAccountUsageMeter['source'] }> = {},
 ): readonly AgentAccountUsageMeter[] {
-  const legacyPrimary = options.legacyPrimary ?? { meterId: 'primary', label: 'Primary' };
-  const legacySecondary = options.legacySecondary ?? { meterId: 'secondary', label: 'Secondary' };
   const allowanceMeters = collectCodexRateLimitAllowances(rawSnapshot).flatMap((allowance) => {
-    const windows = (['primary', 'secondary'] as const).flatMap((window) => {
-      const legacy = window === 'primary' ? legacyPrimary : legacySecondary;
+    const windows = CODEX_WINDOWS.flatMap(({ window, label, ordinary }) => {
       const meter = buildMeter({
-        meterId: allowance.providerLimitId ? `${allowance.providerLimitId}:${window}` : legacy.meterId,
-        window,
+        ...(allowance.providerLimitId
+          ? { meterId: `${allowance.providerLimitId}:${window}`, providerLimitId: allowance.providerLimitId, windowLabel: label, scope: window }
+          : { meterId: ordinary.id, providerLimitId: ordinary.id, windowLabel: ordinary.label, scope: ordinary.id }),
         raw: allowance.source[window]
           ?? allowance.source[`${window}_window`]
           ?? allowance.source[`${window}Window`],
-        ...(allowance.providerLimitId ? { providerLimitId: allowance.providerLimitId } : {}),
         providerLimitLabel: allowance.label ?? allowance.providerLimitId,
         modelId: allowance.modelId,
-        ...(!allowance.providerLimitId ? { windowLabel: legacy.label } : {}),
-        scope: allowance.providerLimitId ? window : legacy.scope ?? window,
         ...(options.source ? { source: options.source } : {}),
       });
       return meter ? [meter] : [];

@@ -1683,6 +1683,25 @@ describe('PORT-PS-AB selector admission', () => {
   });
 });
 
+it.each(['codex', undefined])('leaves an account whose selected weekly limit a reading named %s shows used up', (limitId) => {
+  const reading = (weeklyUsedPercent: number) => buildConnectedServiceAuthGroupRuntimeStateFromMeters({
+    capturedAtMs: 900, staleAfterMs: 60_000,
+    meters: mapCodexRateLimitSnapshotToUsageMeters({ rateLimits: {
+      ...(limitId ? { limitId } : {}),
+      primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: 1_800_000_000 },
+      secondary: { usedPercent: weeklyUsedPercent, windowDurationMins: 10_080, resetsAt: 1_800_000_000 },
+    } }),
+  });
+  const selection = selectConnectedServiceAuthGroupCandidate({
+    nowMs: 1_000, activeProfileId: 'spent', allowCurrentProfileRetry: true,
+    policy: { ...basePolicy, quotaLimitSelection: { mode: 'selected', providerLimitIds: ['weekly'] } },
+    members: [member('spent', 1, 1), member('backup', 2, 2)],
+    memberStatesByProfileId: new Map([['spent', reading(100)], ['backup', reading(40)]]),
+  });
+  expect(selection.selected?.profileId).toBe('backup');
+  expect(selection.excluded).toContainEqual(expect.objectContaining({ profileId: 'spent', reason: 'quota_exhausted' }));
+});
+
 describe('provider credits keep spent accounts usable', () => {
   const nowMs = 1_000;
   const window = (remainingPct: number): ConnectedServiceQuotaMeterV1 => ({

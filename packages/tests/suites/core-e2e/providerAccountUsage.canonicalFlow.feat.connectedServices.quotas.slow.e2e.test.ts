@@ -793,7 +793,7 @@ describe('core e2e: provider account usage canonical flow', () => {
       expect('aliases' in persisted).toBe(false);
       expect(persisted.meters).toEqual(expect.arrayContaining([
         expect.objectContaining({
-          meterId: 'primary',
+          meterId: 'session',
           utilizationPct: 66,
         }),
       ]));

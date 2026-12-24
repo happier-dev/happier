@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { CodexUsageSubjectRef } from '../usage/identity.js';
 import { mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot } from '../usage/snapshot.js';
+import { parseOpenAiCodexConnectedAccountQuotaLimits } from './openaiFetcher.js';
 import {
   readCodexUsageLimitRecoveryResult,
   mapCodexRateLimitSnapshotToUsageMeters,
@@ -42,6 +43,39 @@ function mapCodexRateLimitSnapshotToUsageSnapshot(params: Readonly<{
 }
 
 describe('Codex public runtime usage snapshots', () => {
+  it.each([
+    ['both windows', { used_percent: 12, limit_window_seconds: 18_000 }, { used_percent: 100, limit_window_seconds: 604_800 }],
+    ['a weekly window sent as primary', { used_percent: 100, limit_window_seconds: 604_800 }, null],
+    ['windows without a duration', { used_percent: 12 }, { used_percent: 25 }],
+  ])('gives the ordinary limit one identity from a turn and from a refresh (%s)', (_name, primary, secondary) => {
+    const individualLimit = { limit: '100', used: '40', resets_at: 1_800_000_000 };
+    const identity = (meter: Readonly<{ label: string; scope?: string; providerLimitId?: string | null }>, id: string) =>
+      ({ id, label: meter.label, scope: meter.scope, providerLimitId: meter.providerLimitId });
+    const ordinary = { limitId: 'codex', limitName: 'Codex', primary, secondary, individualLimit };
+    const spark = { limitId: 'codex_spark', limitName: 'Spark', primary };
+    const turn = mapCodexRateLimitSnapshotToUsageMeters({
+      rateLimits: ordinary, rateLimitsByLimitId: { codex: ordinary, codex_spark: spark },
+    }).map(meter => identity(meter, meter.meterId));
+    const refresh = parseOpenAiCodexConnectedAccountQuotaLimits({
+      rate_limit: { primary_window: primary, secondary_window: secondary, individual_limit: individualLimit },
+      additional_rate_limits: [{ limit_name: 'Spark', metered_feature: 'codex_spark', rate_limit: { primary_window: primary } }],
+    }).filter(meter => meter.status !== 'unavailable').map(meter => identity(meter, meter.id));
+
+    const byId = (left: { id: string }, right: { id: string }) => left.id.localeCompare(right.id);
+    expect([...turn].sort(byId)).toEqual([...refresh].sort(byId));
+    expect(turn.map(meter => [meter.id, meter.providerLimitId])).toEqual([
+      ['session', 'session'], ...(secondary ? [['weekly', 'weekly']] : []), ['spend', 'spend'],
+      ['codex_spark:primary', 'codex_spark'],
+    ]);
+  });
+
+  it('counts the ordinary limit once when a snapshot repeats it with and without its name', () => {
+    expect(mapCodexRateLimitSnapshotToUsageMeters({
+      rateLimits: { primary: { usedPercent: 20 } },
+      additionalRateLimits: [{ limitId: 'codex', primary: { usedPercent: 20 } }],
+    }).map(meter => meter.meterId)).toEqual(['session']);
+  });
+
   it('uses the reported reached flag for a monthly spend cap rounded to zero percent', () => {
     const resetsAt = 1_800_000_000;
     const rateLimits = {
@@ -80,10 +114,10 @@ describe('Codex public runtime usage snapshots', () => {
       rawSnapshot: { primary: { used_percent: 0, resets_at: resetAt }, secondary: {
         utilization_pct: missing, used_tokens: missing, token_limit: 100, resets_at: resetAt,
       } } });
-    expect(snapshot.meters.find(meter => meter.meterId === 'secondary')).toMatchObject({
+    expect(snapshot.meters.find(meter => meter.meterId === 'weekly')).toMatchObject({
       utilizationPct: null, used: null, limit: 100, remainingPct: null, confidence: 'unknown', resetsAt: resetAt * 1000,
     });
-    expect(snapshot.meters.find(meter => meter.meterId === 'primary')).toMatchObject({
+    expect(snapshot.meters.find(meter => meter.meterId === 'session')).toMatchObject({
       utilizationPct: 0, remainingPct: 100, confidence: 'exact',
     });
   });
@@ -139,14 +173,14 @@ describe('Codex public runtime usage snapshots', () => {
       accountLabel: 'alice@example.com',
       meters: [
         {
-          meterId: 'primary',
-          label: 'Primary',
+          meterId: 'session',
+          label: 'Session',
           utilizationPct: 87.5,
           resetsAt: Date.parse('2026-05-17T16:00:00.000Z'),
         },
         {
-          meterId: 'secondary',
-          label: 'Secondary',
+          meterId: 'weekly',
+          label: 'Weekly',
           utilizationPct: 42,
           resetsAt: 1_768_010_000_000,
         },
@@ -175,7 +209,7 @@ describe('Codex public runtime usage snapshots', () => {
       });
 
       expect(snapshot.meters).toEqual([expect.objectContaining({
-        meterId: 'primary',
+        meterId: 'session',
         resetsAt: expected,
       })]);
     }
@@ -206,7 +240,7 @@ describe('Codex public runtime usage snapshots', () => {
       expect(snapshot).toMatchObject({
         planLabel: 'ChatGPT Pro (More)',
         meters: [{
-          meterId: 'primary',
+          meterId: 'session',
           utilizationPct: 100,
           resetsAt: 1_768_010_000_000,
         }],
@@ -250,7 +284,7 @@ describe('Codex public runtime usage snapshots', () => {
         utilizationPct: 45,
       }),
     ]));
-    expect(snapshot.meters.some((meter) => meter.meterId === 'primary')).toBe(false);
+    expect(snapshot.meters.some((meter) => meter.meterId === 'session')).toBe(false);
   });
 
   it('uses the provider metered feature for an array-shaped additional allowance', () => {
@@ -316,7 +350,7 @@ describe('Codex public runtime usage snapshots', () => {
       planLabel: 'ChatGPT Pro (More)',
       meters: [
         {
-          meterId: 'primary',
+          meterId: 'session',
           utilizationPct: 88,
           label: '5-hour',
           windowDurationMs: 300 * 60_000,
@@ -324,7 +358,7 @@ describe('Codex public runtime usage snapshots', () => {
           resetsAt: 1_779_098_400_000,
         },
         {
-          meterId: 'secondary',
+          meterId: 'weekly',
           utilizationPct: 40,
           label: 'Weekly',
           windowDurationMs: 10_080 * 60_000,
@@ -375,22 +409,22 @@ describe('Codex public runtime usage snapshots', () => {
       planLabel: 'ChatGPT Team',
       meters: [
         {
-          meterId: 'primary',
-          label: 'Primary',
+          meterId: 'session',
+          label: 'Session',
           remainingPct: 1,
           resetAtMs: Date.parse('2026-05-17T18:00:00.000Z'),
-          providerLimitId: 'primary',
-          scope: 'primary',
+          providerLimitId: 'session',
+          scope: 'session',
           utilizationPct: 99,
           resetsAt: Date.parse('2026-05-17T18:00:00.000Z'),
         },
         {
-          meterId: 'secondary',
-          label: 'Secondary',
+          meterId: 'weekly',
+          label: 'Weekly',
           remainingPct: 85,
           resetAtMs: Date.parse('2026-05-18T18:00:00.000Z'),
-          providerLimitId: 'secondary',
-          scope: 'secondary',
+          providerLimitId: 'weekly',
+          scope: 'weekly',
           utilizationPct: 15,
           resetsAt: Date.parse('2026-05-18T18:00:00.000Z'),
         },
@@ -456,7 +490,7 @@ describe('Codex public runtime usage snapshots', () => {
 
     expect(snapshot.meters).toEqual([
       expect.objectContaining({
-        meterId: 'primary',
+        meterId: 'session',
         used: 128,
         limit: 256,
         status: 'ok',

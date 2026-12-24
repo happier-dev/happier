@@ -165,11 +165,7 @@ const CODEX_SESSION_WINDOW_MS = 5 * 60 * 60_000;
 const CODEX_WEEKLY_WINDOW_MS = 7 * 24 * 60 * 60_000;
 
 function mapOpenAiCodexConnectedAccountUsageMeters(value: unknown): readonly AgentAccountUsageMeter[] {
-  const meters = mapCodexRateLimitSnapshotToUsageMeters(value, {
-    legacyPrimary: { meterId: 'session', label: 'Session', scope: 'session' },
-    legacySecondary: { meterId: 'weekly', label: 'Weekly', scope: 'weekly' },
-    source: 'provider_api',
-  });
+  const meters = mapCodexRateLimitSnapshotToUsageMeters(value, { source: 'provider_api' });
   const byId = new Map(meters.map((meter) => [meter.meterId, meter]));
   const session = byId.get('session');
   const weekly = byId.get('weekly');
