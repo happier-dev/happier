@@ -1949,6 +1949,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               lifetime={props.lifetime ?? null}
               environmentId={props.environmentId}
               projectSourceId={detail.environment.projectSourceId}
+              composeDocument={!platformRef && detail.content.definition.kind === 'stored' ? detail.content.definition.document : null}
               providerTargetLinkId={runtime?.source.kind === 'plugin' ? runtime.id : null}
               providerVariablesActive={props.demand.mounted && props.demand.visible && props.demand.focused}
               providerDatabase={props.platformLink && platforms.state.status === 'ready'

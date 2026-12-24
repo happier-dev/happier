@@ -61,7 +61,7 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
     additionalBindings?: readonly EnvironmentSecretBindingV1[] }>, referenceEnvironments?: VariableReferenceEnvironments,
   reference?: Readonly<{ readEnvironment: DeploymentReadTransportV1['readEnvironment']; setBindings: EnvironmentBindingsCommit }>,
   admission?: Readonly<{ scope?: NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['secretScope']>;
-    teamMember?: boolean; emptyVariables?: boolean }>) {
+    teamMember?: boolean; emptyVariables?: boolean; composeDocument?: string }>) {
   home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }),
     ...(admission?.teamMember ? { accountId: 'team-member', mode: 'e2ee' } : {}),
     handleRequest: async (path, init) => {
@@ -100,6 +100,7 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
     readBindings = () => draft.editor.rows.map(row => row.binding);
     return <DeploymentVariablesPanel draft={draft} phone={phone} environmentName={() => null} sealedOn={null}
       review={{ pendingId: null, request() {}, open() {} }} environmentId={detail.environment.id} scope={scope} lifetime={lifetime}
+      composeDocument={admission?.composeDocument}
       referenceTargets={referenceTargets as never}
       referenceEnvironments={referenceEnvironments}
       domainRead={controller ? { controller, demand: { mounted: true, visible: true, focused: true } } : undefined}
@@ -127,6 +128,28 @@ it('opens an empty Variables editor without loading the Saved Secret catalog', a
     new URL(String(url)).pathname === '/v1/account/saved-secrets/resources' && (init?.method ?? 'GET') === 'GET');
   expect(catalogReads).toHaveLength(0);
   expect(materialReads()).toBe(0);
+});
+
+it('names the values the stored Compose file still needs and offers the first one as a new secret', async () => {
+  const { screen } = await mount(true, undefined, undefined, undefined, undefined, { emptyVariables: true, composeDocument: [
+    'x-database: &database', '  image: postgres:17', 'services:', '  db:', '    <<: *database', '    environment:',
+    '      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}', '      POSTGRES_DB: ${POSTGRES_DB:-app}', '      PRICE: $$5', '      PROJECT: ${COMPOSE_PROJECT_NAME}', ''].join('\n') });
+  const unset = 'project-deployments.environment.variables.unset';
+  const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+  const notice = () => screen.findAllByType(AttentionBanner).find(node => node.props.testID === unset);
+  expect(notice()?.props.title).toBe(t('projects.deployments.editors.composeVariableUnbound', { count: 1 }));
+  expect(notice()?.props.details).toEqual(['POSTGRES_PASSWORD']);
+  await act(async () => notice()!.props.action.onPress());
+  expect(screen.findHostByTestId('project-deployments.environment.variables.add.name')?.props.value).toBe('POSTGRES_PASSWORD');
+  // Both fields say what they are, also while they hold text or dots.
+  expect(screen.getTextContent()).toContain(t('projects.deployments.columnName'));
+  expect(screen.getTextContent()).toContain(t('projects.deployments.sourceValue'));
+});
+
+it('says nothing about a Compose name the Environment already has', async () => {
+  const { screen } = await mount(true, undefined, undefined, undefined, undefined,
+    { composeDocument: 'services:\n  app:\n    image: app\n    environment: [API_KEY]\n' });
+  expect(screen.findByTestId('project-deployments.environment.variables.unset')).toBeNull();
 });
 
 it('authors a deployment fact in the shared Variables draft without reading secret material', async () => {

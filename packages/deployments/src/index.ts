@@ -4,6 +4,7 @@ export type * from './controller/deploymentReadControllerTypes.js';
 export * from './controller/deploymentObservationDemand.js';
 export * from './targets/deploymentTargetCatalog.js';
 export * from './configuration/resolveDeploymentCreationDefaultsV1.js';
+export * from './configuration/composeSourceVariables.js';
 export * from './projection/environmentSecretBindingsProjection.js';
 export * from './projection/deploymentStepProjection.js';
 export * from './projection/deploymentSelectors.js';

@@ -23,6 +23,7 @@ import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
+import { readStoredComposeUnsetVariables } from './storedComposeUnsetVariables';
 import { inlineAddDraftKey, INLINE_ADD_OPEN, useInlineAddDraftField } from './inlineAddDraft';
 import { InlineAddExpander } from '@/components/ui/forms/InlineAddExpander';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
@@ -142,6 +143,8 @@ export const DeploymentVariablesPanel = React.memo(
       /** The Environment the draft edits: a new secret binds only into this one. */
       environmentId: string;
       projectSourceId?: string;
+      /** The Compose document this Environment stores for its Machine; what it needs and has no value for is named here. */
+      composeDocument?: string | null;
       providerTargetLinkId?: string | null;
       providerVariablesActive?: boolean;
       providerDatabase?: Readonly<{
@@ -187,6 +190,11 @@ export const DeploymentVariablesPanel = React.memo(
     const providerSave = providerSaveState?.lifetime === props.lifetime && providerSaveState.environmentId === props.environmentId
       ? providerSaveState.result : null;
     const rows = React.useMemo(() => variableRows(editor.rows, providerByKey), [editor.rows, providerByKey]);
+    const { composeDocument } = props;
+    const unset = React.useMemo(() => composeDocument
+      ? readStoredComposeUnsetVariables(composeDocument, new Set(rows.map(row => row.name))) : [], [composeDocument, rows]);
+    /** The missing name the notice's Add opened the form for. */
+    const [suggestedName, setSuggestedName] = React.useState<string | null>(null);
     // Keep the open Add form through width changes that recompose the page.
     const draftKey = inlineAddDraftKey(props.scope ?? null, props.environmentId, 'variables');
     const [adding, setAdding] = useInlineAddDraftField<Adding | null>(draftKey, INLINE_ADD_OPEN, null);
@@ -576,6 +584,7 @@ export const DeploymentVariablesPanel = React.memo(
             referenceAvailable={(props.referenceTargets ?? NO_REFERENCE_TARGETS).length > 0
               || (props.referenceEnvironments?.size ?? 0) > 1}
             onSelect={(choice) => {
+              setSuggestedName(null);
               if (choice === 'paste') setMode('bulk');
               else if (choice === 'saved') void pickSaved();
               else setAdding(choice);
@@ -667,6 +676,19 @@ export const DeploymentVariablesPanel = React.memo(
             action={{ label: t('common.discard'), onPress: draft.cancel }}
           />
         ) : null}
+        {unset.length > 0 ? (
+          <AttentionBanner
+            testID="project-deployments.environment.variables.unset"
+            tone="warning"
+            title={t('projects.deployments.editors.composeVariableUnbound', { count: unset.length })}
+            details={unset}
+            action={editable && mode === 'table' && !adding ? {
+              label: t('common.add'),
+              // A name without a value may be a password: it opens as a secret wherever one can be saved.
+              onPress: () => { setSuggestedName(unset[0]!); setAdding(props.scope ? 'secret' : 'plain'); },
+            } : null}
+          />
+        ) : null}
         {mode === 'bulk' ? (
           <BulkEditor
             editor={editor}
@@ -721,6 +743,7 @@ export const DeploymentVariablesPanel = React.memo(
           <AddValueVariable
             taken={rows}
             secret={adding === 'secret'}
+            suggestedName={suggestedName}
             valueReady={adding !== 'fact' || fact !== 'domainUrl' || factDomainId !== null}
             valueControl={adding === 'fact' ? <>
               <DropdownMenu testID="project-deployments.environment.variables.add.fact-choice"
@@ -1008,6 +1031,8 @@ function AddValueVariable(
     secret: boolean;
     /** A saved secret already picked: only its name here is asked for. */
     bound?: string | null;
+    /** The name the Compose file still needs, already filled in. */
+    suggestedName?: string | null;
     status?: SavedSecretBindings['status'];
     reading?: boolean;
     valueControl?: React.ReactNode;
@@ -1020,7 +1045,7 @@ function AddValueVariable(
   // A picked saved secret proposes its own name as the variable's ("Stripe live key" → STRIPE_LIVE_KEY).
   const [name, setName] = React.useState(() => props.bound
     ? props.bound.toUpperCase().replace(/[^A-Z0-9_]+/gu, '_').replace(/^_+|_+$/gu, '').replace(/^(?=\d)/u, '_')
-    : '');
+    : props.suggestedName ?? '');
   const [value, setValue] = React.useState('');
   const [failed, setFailed] = React.useState(false);
   const busy = props.reading || (props.status !== undefined && props.status !== 'idle');
@@ -1046,40 +1071,44 @@ function AddValueVariable(
       cancelTestID="project-deployments.environment.variables.add.cancel"
     >
       <View style={styles.addFields}>
-        <FieldTextInput
-          testID="project-deployments.environment.variables.add.name"
-          value={name}
-          editable={!busy}
-          onChangeText={(next) => {
-            setFailed(false);
-            setName(next.toUpperCase());
-          }}
-          monospace
-          autoCapitalize="characters"
-          accessibilityLabel={t('projects.deployments.columnName')}
-          placeholder={props.secret || props.bound ? 'STRIPE_SECRET_KEY' : 'LOG_LEVEL'}
-          error={
-            duplicate
-              ? t('projects.deployments.variableExists')
-              : failed
-                ? t('projects.deployments.variableInvalid')
-                : null
-          }
-        />
+        <FieldItem label={t('projects.deployments.columnName')}>
+          <FieldTextInput
+            testID="project-deployments.environment.variables.add.name"
+            value={name}
+            editable={!busy}
+            onChangeText={(next) => {
+              setFailed(false);
+              setName(next.toUpperCase());
+            }}
+            monospace
+            autoCapitalize="characters"
+            accessibilityLabel={t('projects.deployments.columnName')}
+            placeholder={props.secret || props.bound ? 'STRIPE_SECRET_KEY' : 'LOG_LEVEL'}
+            error={
+              duplicate
+                ? t('projects.deployments.variableExists')
+                : failed
+                  ? t('projects.deployments.variableInvalid')
+                  : null
+            }
+          />
+        </FieldItem>
         {props.bound ? (
           <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
             {t('projects.deployments.addSavedBound', { name: props.bound })}
           </Text>
         ) : null}
-        {props.bound ? null : props.valueControl ?? <FieldTextInput
-          testID="project-deployments.environment.variables.add.value"
-          value={value}
-          onChangeText={setValue}
-          monospace
-          accessibilityLabel={t('projects.deployments.sourceValue')}
-          placeholder={props.secret ? '' : 'info'}
-          secureTextEntry={props.secret}
-        />}
+        {props.bound ? null : props.valueControl ?? <FieldItem label={t('projects.deployments.sourceValue')}>
+          <FieldTextInput
+            testID="project-deployments.environment.variables.add.value"
+            value={value}
+            onChangeText={setValue}
+            monospace
+            accessibilityLabel={t('projects.deployments.sourceValue')}
+            placeholder={props.secret ? '' : 'info'}
+            secureTextEntry={props.secret}
+          />
+        </FieldItem>}
         {props.secret ? (
           <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
             {props.status === 'waitingApproval'
