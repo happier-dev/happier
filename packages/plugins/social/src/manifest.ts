@@ -24,8 +24,8 @@ import { INSTAGRAM_GRAPH, FACEBOOK_GRAPH, FACEBOOK_VIDEO, THREADS_GRAPH } from '
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 const global = { scopes: ['global'] as const, surfaces, placementBindings: [] };
 const safe = { ...global, dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const };
-// A post, a reply or a scheduled post goes out in the Account's own name.
-const effect = { ...global, dangerLevel: 'externalSideEffect' as const, changesAccount: true };
+// A post, a reply or a scheduled post goes out in the Account's own name. The person's press beside its text is their yes; everyone else asks.
+const effect = { ...global, dangerLevel: 'externalSideEffect' as const, changesAccount: true, confirmationWhen: { presentUserUi: false } };
 const network = 'social-api';
 const workspace = 'social-media';
 const storage = 'social-storage';
@@ -99,7 +99,7 @@ export const actions = {
     [ids.evergreen]: {
         ...effect, hostAccess: [storage], title: { key: 'plugins.social.text.reviewAnEvergreenPublication', fallback: 'Review an evergreen publication' }, inputSchema: evergreenInput, run: queueEvergreen,
         // An Automation chooses a retained receipt; the delegated Publish Action reviews the actual copy.
-        confirmationWhen: { op: 'truthy' as const, path: 'scheduledPostId' },
+        confirmationWhen: { presentUserUi: false, default: { op: 'truthy' as const, path: 'scheduledPostId' } },
         confirmation: { title: { key: 'plugins.social.text.reviewThisEvergreenPublicationQuestion', fallback: 'Review this evergreen publication?' }, inputFields: [
             { path: 'scheduledPostId', title: { key: 'plugins.social.text.originalPost', fallback: 'Original post' } }, { path: 'revisedParts', title: { key: 'plugins.social.text.revisedPosts', fallback: 'Revised posts' }, preview: { kind: 'postThread' as const } },
             ...overrideFields,
@@ -188,6 +188,8 @@ export const actions = {
     [ids.scheduledReconcile]: {
         ...global, ...selected, dangerLevel: 'writesRemote' as const, changesAccount: true, hostAccess: [...selected.hostAccess, storage],
         title: { key: 'plugins.social.text.reconcileAScheduledSocialPost', fallback: 'Reconcile a scheduled social post' }, inputSchema: reconcileInput, run: reconcile,
+        // The page's form shows the same warning above the button.
+        confirmationWhen: { presentUserUi: false },
         confirmation: { title: { key: 'plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion', fallback: 'Record the verified publication outcome?' },
             body: { key: 'plugins.social.text.confirmTheOriginalSendHasStoppedBefore', fallback: 'Confirm the original send has stopped before recording a verified result.' },
             inputFields: [accountField, contributedAccountField, { path: 'scheduledPostId', title: { key: 'plugins.social.text.scheduledPost', fallback: 'Scheduled post' } }, { path: 'resolution', title: { key: 'plugins.social.text.result', fallback: 'Result' } }] },

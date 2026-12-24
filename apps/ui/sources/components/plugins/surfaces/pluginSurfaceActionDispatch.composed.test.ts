@@ -1181,7 +1181,10 @@ it.each(['own active mount', 'foreign mount', 'inactive mount'] as const)(
         const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         const home = rpcHomes.get('server-client-action')!;
-        const lifetime = clientAccountLifetime();
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(home.id);
+        onTestFinished(() => account.dispose());
+        const lifetime = account.accountLifetime;
         const machineId = 'mounted-artifact-machine';
         const installationId = 'mounted-artifact-installation';
         const identity = { pluginId: CALLER_PLUGIN_ID, localId: 'save-work' };
@@ -13816,12 +13819,26 @@ describe('present-user confirmation for daemon-target Actions', () => {
         ['own_page', 'channels', 'binding/update-v1', 'runs', 'narrowing'],
         ['own_page', 'channels', 'binding/update-v1', 'asks', 'clearing the approval profile'],
         // The Action's own page in front is the person's press, as when that page asks for admission first,
-        // while the effect stays local. One that reaches outside still asks.
+        // also when the Action reaches outside. Only a destructive one, or one that doesn't take the press, still asks.
         ['own_page', 'channels', 'binding/create-v1', 'runs', ''],
         ['own_page', 'channels', 'connection/create-v1', 'runs', ''],
         ['own_page', 'channels', 'connection/create-v1', 'runs', 'durable-push continuation'],
         ['own_page', 'channels', 'connection/pairing-finalize-v1', 'runs', ''],
-        ['own_page', 'scm-github', 'github/pull-request/close-native', 'asks', ''],
+        ['own_page', 'scm-github', 'github/pull-request/close-native', 'runs', ''],
+        ['own_page', 'scm-github', 'github/pull-request/auto-merge-set-native', 'asks', ''],
+        ['own_page', 'social', 'post-publish', 'runs', ''],
+        ['own_page', 'social', 'post-schedule', 'runs', ''],
+        ['own_page', 'social', 'scheduled-update', 'runs', ''],
+        ['own_page', 'social', 'post-reply', 'runs', ''],
+        ['own_page', 'seo', 'sites/save', 'runs', ''],
+        ['own_page', 'seo', 'indexnow/submit', 'runs', ''],
+        ['own_page', 'seo', 'keywords/remove', 'asks', ''],
+        ['own_page', 'social', 'post-publish', 'asks', 'without its declaration'],
+        ['own_page', 'social', 'post-publish', 'asks', 'with a saved Ask'],
+        ['own_page', 'social', 'post-publish', 'asks', 'on a page that is not in front'],
+        ['own_page', 'social', 'post-publish', 'asks', 'on another person\'s computer'],
+        ['board_button_agent_caller', 'social', 'post-publish', 'asks', ''],
+        ['html', 'social', 'post-publish', 'asks', ''],
         // A post saves itself as a draft while it is written, and goes once it is sent: neither may ask.
         ['own_page', 'social', 'drafts/save', 'runs', ''],
         ['own_page', 'social', 'drafts/delete', 'runs', ''],
@@ -13852,6 +13869,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
         const { PLUGIN_MANIFEST } = plugin === 'channels' ? await import('../../../../../../packages/plugins/channels/src/manifest')
             : plugin === 'database-workbench' ? await import('../../../../../../packages/plugins/database-workbench/src/manifest')
             : plugin === 'social' ? await import('../../../../../../packages/plugins/social/src/manifest')
+            : plugin === 'seo' ? await import('../../../../../../packages/plugins/seo/src/manifest')
             : await import('../../../../../../packages/plugins/scm-github/src/manifest');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
@@ -13867,7 +13885,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
         const { machineId, materializationId } = getPluginMachineExecutionOriginRef(executionOrigin);
         const action = { ...PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(identity),
             scopes: declared.scopes, surfaces: declared.surfaces, dangerLevel: declared.dangerLevel,
-            confirmation: declared.confirmation, confirmationWhen: declared.confirmationWhen,
+            confirmation: declared.confirmation,
+            ...(variant === 'without its declaration' ? {} : { confirmationWhen: declared.confirmationWhen }),
             ...(declared.personOnly ? { personOnly: true } : {}),
             ...(declared.sessionTarget ? { sessionTarget: declared.sessionTarget } : {}) }),
             executionOrigin, hostOrigin: { ...CLIENT_ACTION_HOST_ORIGIN, serverId: home.id, executionOrigin } };
@@ -13985,6 +14004,12 @@ describe('present-user confirmation for daemon-target Actions', () => {
             };
         } else {
             const requestSurface = { ...COMPOSED_SURFACE, pluginId: identity.pluginId, contributionId: 'channels-page' };
+            if (variant === 'with a saved Ask') {
+                const previous = getStorage().getState();
+                onTestFinished(() => { getStorage().setState(previous); });
+                getStorage().setState(state => ({ ...state, settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
+                    actions: { [formatQualifiedPluginActionId(identity)]: { approvalRequiredSurfaces: ['ui'] } } }) } }));
+            }
             await publishPageMachine(home, machineId, variant.endsWith('on another person\'s computer') ? 'computer-owner' : home.accountId);
             const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
             const account = await captureLazyActionAccountContext(home.id);
@@ -14005,7 +14030,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
                 contributedAction: { machineId, serverId: home.id },
                 ...(declared.sessionTarget || variant.startsWith('naming') ? { hostAction: { execute: Object.assign(executor.execute, { prepare: executor.prepare }),
                     context: { serverId: account.serverId, runtimeAccountId: home.accountId, authority: 'present_user' as const } } } : {}) });
-            const carrier = await physicalHostApiCarrier('react-native', host, () => true, 'plain', requestSurface, true);
+            const carrier = await physicalHostApiCarrier('react-native', host, () => true, 'plain', requestSurface,
+                variant !== 'on a page that is not in front');
             onTestFinished(async () => { await carrier.dispose(); host.dispose?.(); });
             const { registerHostSelectedActionSessionAddressV1 } = await import('@happier-dev/protocol/actions/executor/sessionTargets');
             const picked = { serverId: account.serverId, sessionId: 'session-1' };
@@ -16769,6 +16795,59 @@ describe('mounted person-only Action admission', () => {
 });
 
 describe('an Action that the pressed plugin Action starts', () => {
+    it('measures speed on the Site\'s computer without asking twice for one press', async () => {
+        const [{ PLUGIN_MANIFEST }, { captureLazyActionAccountContext }] = await Promise.all([
+            import('../../../../../../packages/plugins/seo/src/manifest'), import('@/sync/ops/actions/actionAccountContext')]);
+        const declare = (localId: string) => {
+            const declared = PLUGIN_MANIFEST.contributes.actions.find(entry => entry.id === localId);
+            if (!declared) throw new Error(`Expected the SEO ${localId} declaration`);
+            const { dangerLevel, confirmation, confirmationWhen } = PluginProjectedActionV2Schema.parse({
+                ...resolveDaemonTargetAction({ pluginId: PLUGIN_MANIFEST.id, localId }), dangerLevel: declared.dangerLevel,
+                // The host asks with the title when the author wrote no question.
+                confirmation: declared.confirmation ?? { title: declared.title }, confirmationWhen: declared.confirmationWhen });
+            return { dangerLevel, confirmation, confirmationWhen };
+        };
+        const pluginId = PLUGIN_MANIFEST.id;
+        const measure = { pluginId, localId: 'cwv/local-lab-run' };
+        const account = await captureLazyActionAccountContext(rpcHomes.get('server-client-action')!.id);
+        onTestFinished(() => account.dispose());
+        const accountLifetime = account.accountLifetime;
+        clientActionSchemasByQualifiedId.set(buildQualifiedPluginContributionKey(measure), { inputSchema: { type: 'object' } });
+        onTestFinished(() => { clientActionSchemasByQualifiedId.delete(buildQualifiedPluginContributionKey(measure)); });
+        const machineId = CLIENT_ACTION_ORIGIN.materializationRef.machineId;
+        const run = createClientActionActivation({ ...declare('cwv/lab-run'), pluginId, localId: 'cwv/lab-run', accountPlacement: true,
+            invokingUi: true, accountLifetime, surfaces: ['ui', 'agent', 'plugin'],
+            accountHandler: async (value, context) => context.services.actions.execute(measure, value) });
+        const machineAction = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(measure), ...declare(measure.localId),
+            scopes: ['global'], surfaces: ['plugin'] });
+        const sent = vi.fn<PluginSurfaceContributedActionTransport>(async () => ({
+            supported: true, result: { ok: true, result: { status: 'measured' } } }));
+        const asked: string[] = [];
+        nestedActionConfirmation.onShow = approve => { asked.push('dialog'); approve(); };
+        await run.composition.reconcile([run.activation]);
+        try {
+            expect(await dispatchPluginSurfaceAction({
+                action: { pluginId, localId: 'cwv/lab-run' }, input: {}, clientAction: {}, pluginUiProjection: run.projection,
+                actionAccountLifetime: accountLifetime, invocationSurface: 'ui', activeMountedUi: true,
+                callerPageOrigin: { kind: 'account' }, callerPluginId: pluginId, callerContributionLocalId: 'speed-page',
+                callerBinding: mountedCallerBinding({ pluginId, contributionLocalId: 'speed-page', machineId }),
+                resolveContributedAction: identity => identity.localId === measure.localId
+                    ? machineAction : resolveExactClientAction(run.action)(identity),
+                contributedAction: { machineId, serverId: accountLifetime.scope.serverId, accountLifetime, execute: sent },
+                hostAction: { execute: vi.fn(), context: { serverId: accountLifetime.scope.serverId, authority: 'present_user', surface: 'ui' } },
+                requestCurrentIntent: async request => {
+                    asked.push(request.action.id);
+                    return { status: 'approved', fingerprint: request.fingerprint };
+                },
+            })).toEqual({ ok: true, result: { status: 'measured' } });
+            expect(asked).toEqual([]);
+            expect(sent).toHaveBeenCalledOnce();
+        } finally {
+            nestedActionConfirmation.onShow = null;
+            await run.composition.unload();
+        }
+    });
+
     it.each([
         { from: 'the plugin page', savedAsk: false, asks: false },
         { from: 'a host control', savedAsk: false, asks: false },

@@ -233,14 +233,14 @@ describe('mounted caller admission through the real contributed Action RPC', () 
         } finally { await fixture.dispose(); }
     });
 
-    it('decides a Machine Action reached through the person\'s press as that press, and still asks for an Agent', async () => {
+    it.each(['writesLocal', 'externalSideEffect'] as const)('decides a %s Machine Action reached through the person\'s press as that press, and still asks for an Agent', async dangerLevel => {
         const pluginId = 'acme.starter';
         const machineId = 'machine-1';
         const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
             plugins: [{
                 manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { actions: [
                     { id: 'start', title: 'Start a session', scopes: ['global'], surfaces: ['ui', 'agent', 'plugin'],
-                        placementBindings: [], dangerLevel: 'writesLocal', confirmation: { title: 'Start a session?' },
+                        placementBindings: [], dangerLevel, confirmation: { title: 'Start a session?' },
                         confirmationWhen: { presentUserUi: false }, execution: { target: 'daemon' } },
                     { id: 'run', title: 'Run the chosen setup', scopes: ['global'], surfaces: ['ui', 'agent'],
                         placementBindings: [], dangerLevel: 'safe', execution: { target: 'client',

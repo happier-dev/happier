@@ -3932,14 +3932,13 @@ input presentation. Use matching daemon and UI readers for newly created
 development requests.
 
 The same `confirmationWhen` declaration accepts
-`{ presentUserUi: false }` for a uniformly reversible own-UI operation such as
-completing or reopening a review. That scoped value also accepts an input
+`{ presentUserUi: false }` for an own-UI operation whose button already shows
+what happens, such as completing a review or publishing the post beside it. That scoped value also accepts an input
 predicate for input-dependent UI consequences. It applies to present-person
 host invocations on the UI surface and to an active, installed hosted-web
 surface invoking its own Account Action on behalf of the signed-in person.
-A plugin's own page in front also gets it for its own Machine Action whose
-effect is `writesLocal`, and for its own `personOnly` read; an outward or
-destructive one still asks there. Neither
+A plugin's own page in front also gets it for its own Machine Action, also when
+the effect reaches outside; a `destructive` one still asks there. Neither
 applies to a page from a computer that another person holds: there a press is
 never the yes, wherever the call goes (see [Actions](actions.md)).
 A page in front that belongs to another plugin gives the same press; only a

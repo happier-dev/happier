@@ -1473,6 +1473,17 @@ it('registers a typed no-send baseline and consumes an accepted IndexNow result 
     expect(vendorRequest).toHaveBeenCalledOnce();
 });
 
+it.each([
+    ['sites/save', true], ['cwv/lab-run', true], ['cwv/local-lab-run', true], ['indexnow/submit', true], [SEO_ACTION_IDS.deployLearning, true],
+    // Moving a history opens it to another keeper, and removing deletes it: the question says so, the button doesn't.
+    [SEO_ACTION_IDS.siteMove, false], [SEO_ACTION_IDS.keywordsRemove, false], [SEO_ACTION_IDS.siteRemove, false],
+])('declares whether the person\'s own press decides %s, and asks for an agent either way', (id, pressDecides) => {
+    const action = plugin.manifest.contributes.actions.find(entry => entry.id === id)!;
+    expect(pluginActionRequiresPresentUserIntent(action, 'ui', {}, 'present_user')).toBe(!pressDecides);
+    expect(pluginActionRequiresPresentUserIntent(action, 'ui', {}, 'account_automation')).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(action, 'agent', {}, 'account_automation')).toBe(true);
+});
+
 it('submits a selected public URL set once per host and reads its receipt through the safe Action', async () => {
     vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
     const vendorRequest = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, '', 200));

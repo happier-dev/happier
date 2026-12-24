@@ -63,6 +63,15 @@ describe('Social contribution', () => {
         })]));
     });
 
+    it.each(['post-publish', 'post-schedule', 'post-reply', 'scheduled-update'])('takes the person\'s own press for %s and asks for everyone else', id => {
+        const action = social.manifest.contributes.actions.find(entry => entry.id === id)!;
+        expect(pluginActionRequiresPresentUserIntent(action, 'ui', {}, 'present_user')).toBe(false);
+        expect(pluginActionRequiresPresentUserIntent(action, 'ui', {}, 'account_automation')).toBe(true);
+        for (const surface of ['agent', 'mcp', 'cli'] as const) {
+            expect(pluginActionRequiresPresentUserIntent(action, surface, {}, 'account_automation')).toBe(true);
+        }
+    });
+
     it('declares native Settings and Posts renderers for their host destinations', () => {
         expect(social.manifest.contributes.ui).toMatchObject({
             settingsPages: [expect.objectContaining({ id: 'social', renderer: 'social-settings' })],

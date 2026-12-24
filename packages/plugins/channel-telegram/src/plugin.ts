@@ -295,9 +295,9 @@ function createTelegramPluginDefinition() {
         title: { key: 'channels.telegram.remediation.title', fallback: 'Remove Telegram webhook' },
         description: {
           key: 'channels.telegram.remediation.description',
-          fallback: 'Select the Telegram bot whose webhook you want to remove.',
+          fallback: 'Select the Telegram bot whose webhook you want to remove. Telegram will stop delivering new updates to the current webhook. Pending updates will not be discarded.',
         },
-        submitLabel: { key: 'channels.telegram.remediation.submit', fallback: 'Continue' },
+        submitLabel: { key: 'channels.telegram.remediation.submit', fallback: 'Remove webhook' },
         fields: [
           {
             path: 'credentialRef',
