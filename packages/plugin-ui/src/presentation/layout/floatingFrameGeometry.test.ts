@@ -199,6 +199,18 @@ describe('freeform floating window placement', () => {
         })).toEqual({ x: -170, y: 44, width: 530, height: 220 });
     });
 
+    it('grows upward when its content needs more room than it has below, and stays where a person moved it', () => {
+        const bottom = viewport.y + viewport.height;
+        const rect = { ...windowGeometry.rect, y: bottom - 300, height: 280 };
+        // A question arrives above the message box: its answer button must not end up under the screen's edge.
+        const asked = resolveFloatingWindowRect({ ...windowGeometry, rect, minHeight: 400 });
+        expect(asked.height).toBe(400);
+        expect(asked.y + asked.height).toBe(bottom);
+        // A window moved partly below the edge on purpose is not pulled back while its content still fits.
+        const lowered = { ...rect, y: bottom - 100 };
+        expect(resolveFloatingWindowRect({ ...windowGeometry, rect: lowered })).toEqual(lowered);
+    });
+
     it('never grows taller than the viewport, so the bottom resize control is reachable once the header is at the top', () => {
         const grown = resolveFloatingWindowRect({ ...windowGeometry, gesture: { kind: 'resize', deltaX: 0, deltaY: 900 } });
         expect(grown.height).toBe(viewport.height);

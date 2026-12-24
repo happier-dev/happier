@@ -78,7 +78,9 @@ export function resolveFloatingWindowRect(input: Readonly<{
     const height = Math.min(Math.max(0, bounds.height), Math.max(input.minHeight,
         fromTop ? Math.min(rect.height - deltaY, bottom - bounds.y) : rect.height + deltaY));
     const x = fromLeft ? right - width : rect.x;
-    const y = fromTop ? bottom - height : rect.y;
+    // What the layout floor adds goes upward where it would pass the bottom edge, so controls at the foot stay on screen.
+    const grown = resize ? 0 : Math.max(0, Math.min(height - rect.height, rect.y + height - (bounds.y + bounds.height)));
+    const y = fromTop ? bottom - height : rect.y - grown;
     const rightAlignedX = bounds.x + bounds.width - width;
 
     // An oversized header can slide between its two edges so both ends remain reachable.
