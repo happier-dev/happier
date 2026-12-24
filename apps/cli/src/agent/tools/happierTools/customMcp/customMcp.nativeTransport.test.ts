@@ -62,6 +62,43 @@ describe('custom MCP consumers use the admitted stdio transport', () => {
     }
   });
 
+  it('reports a failed start and keeps running when the refused server cannot be proven stopped', async () => {
+    // The server refuses the handshake and its stop stays unproven, so the SDK's own close of the failed connection rejects.
+    const refusing = String.raw`
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id } = JSON.parse(line);
+  if (id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'handshake refused' } }) + '\n');
+});
+`;
+    let stopProvable = false;
+    const unproven: unknown[] = [];
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    const supervised = spawnSupervisedPluginProcess({ command: process.execPath, args: ['-e', refusing], env: process.env,
+      maxStdoutBytes: 0, maxStderrBytes: 0,
+      terminateProcessTree: async child => {
+        if (!stopProvable) throw new PluginError({ code: 'plugin_exec_termination_incomplete', message: 'still running' });
+        child.kill('SIGKILL');
+      } });
+    supervised.onOutcomeUncertain(error => { unproven.push(error); });
+    const pool = createSessionCustomMcpClientPool({ processEnv: {},
+      prepareTransport: async () => ({ transport: createSupervisedMcpStdioTransport(supervised), stderr: supervised.child.stderr }) });
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await expect(pool.get('member', { kind: 'stdio', config: { command: 'member', args: [] } })).rejects.toThrow('handshake refused');
+      await new Promise(resolve => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      // The process owner still knows that this child may be running.
+      expect(unproven).toHaveLength(1);
+      expect(supervised.child.exitCode).toBeNull();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      stopProvable = true;
+      await pool.dispose();
+      await supervised.dispose();
+    }
+  });
+
   it('preserves the safe native refusal code rather than returning a generic tool warning', async () => {
     const mcpServers = { member: { command: 'must-not-execute-raw-config', args: [] } };
     const prepareTransport: PrepareMcpStdioTransport = async () => {
