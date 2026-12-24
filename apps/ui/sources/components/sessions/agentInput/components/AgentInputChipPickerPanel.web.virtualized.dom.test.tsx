@@ -146,7 +146,7 @@ vi.mock('react-native-unistyles', () => ({
             ? (factory as (theme: typeof testTheme) => unknown)(testTheme)
             : factory,
     },
-    useUnistyles: () => ({ theme: testTheme }),
+    useUnistyles: () => ({ theme: testTheme, rt: { fontScale: 1 } }),
 }));
 vi.mock('@/text', () => ({ t: (key: string) => key }));
 vi.mock('@/modal/components/card', () => ({ ModalCloseButton: () => null }));

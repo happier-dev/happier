@@ -66,7 +66,7 @@ it('warms its popover on the chip shell\'s intent signals and, in a chip rail, n
     </AgentInputChipRowReach></HappierUiPlatformProvider>,
   );
   const host = () => screen.findHostByTestId('session-capabilities-chip');
-  act(() => { host()!.props.onHoverIn(); host()!.props.onPressIn(); host()!.props.onFocus(); });
+  act(() => { host()!.props.onHoverIn(); host()!.props.onPressIn(); host()!.props.onFocus({ target: null }); });
   expect(onIntent).toHaveBeenCalledTimes(3);
   const area = await layoutHitArea(host, { width: 90, height: 24 });
   // A finger's target reaches only half the rail's line gap toward the chip lines above and below it.

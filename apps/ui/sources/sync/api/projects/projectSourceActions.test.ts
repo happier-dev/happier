@@ -52,7 +52,7 @@ describe('authenticated Source Action transport', () => {
         const deps = createProjectSourceActionDeps({ ...scope, assertCurrent() {},
             workflowArtifacts: { read: async () => artifact(kind) },
             request: async () => new Response(JSON.stringify({ ok: true, canManage: true, source: {
-                id: 'source-a', revision: ++revision, name: 'Repository', createdByAccountId: scope.accountId, audience: [],
+                id: 'source-a', revision: ++revision, name: 'Repository', owner: { kind: 'account', accountId: scope.accountId }, createdByAccountId: scope.accountId, audience: [],
                 repository,
                 attachments: [dashboard],
             } })),
@@ -105,7 +105,7 @@ describe('authenticated Source Action transport', () => {
             request: async () => {
                 current = false;
                 return new Response(JSON.stringify({ ok: true, sources: [{
-                    id: 'source-a', revision: 1, name: 'Private repository', createdByAccountId: scope.accountId, audience: [],
+                    id: 'source-a', revision: 1, name: 'Private repository', owner: { kind: 'account', accountId: scope.accountId }, createdByAccountId: scope.accountId, audience: [],
                     repository,
                 }], coverage: { complete: true, nextCursor: null } }));
             },
@@ -228,7 +228,7 @@ describe('authenticated Source Action transport', () => {
                 options?.onIssued?.();
                 abort.abort();
                 return new Response(JSON.stringify({ ok: true, sources: [{
-                    id: 'source-a', revision: 1, name: 'Private repository', createdByAccountId: scope.accountId, audience: [], repository,
+                    id: 'source-a', revision: 1, name: 'Private repository', owner: { kind: 'account', accountId: scope.accountId }, createdByAccountId: scope.accountId, audience: [], repository,
                 }], coverage: { complete: true, nextCursor: null } }));
             },
         });

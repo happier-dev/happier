@@ -136,8 +136,6 @@ describe('Agent/MCP picker Actions at the real mounted controller', () => {
         await renderScreen(<MountedPicker serverId={serverId} composerRef={ref} input={input} />);
         const executor = createDefaultActionExecutor();
         const signal = new AbortController().signal;
-        // React Native's installed abort-controller signal has events/aborted but no method.
-        Object.defineProperty(signal, 'throwIfAborted', { value: undefined });
         const context = { surface: 'mcp', serverId, expectedAccountId: 'picker-account', bypassApprovals: true, signal } as const;
         await act(async () => { expect(await executor.execute('ui.prompts.picker.open', { composerRef: ref }, context)).toMatchObject({ ok: true, result: { status: 'opened' } }); });
         await vi.waitFor(async () => {

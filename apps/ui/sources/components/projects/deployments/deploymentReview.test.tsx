@@ -54,7 +54,7 @@ describe('Environment Deploy review wiring', () => {
         if (sourceMethod === 'upload') {
             homes.answer(serverId, `GET /v1/projects/sources/${encodeURIComponent(deploymentSource.id)}`, {
                 body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true, source: {
-                    ...deploymentSource, name: 'Review app', audience: [], createdByAccountId: accountContext.accountId,
+                    ...deploymentSource, name: 'Review app', audience: [], owner: { kind: 'account', accountId: accountContext.accountId }, createdByAccountId: accountContext.accountId,
                     repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                         repository: { nameWithOwner: 'owner/app' }, protocol: 'https' },
                 } }),

@@ -43,7 +43,7 @@ it('groups native Projects without checkouts, retains No project, and opens both
     let own = createDeploymentEnvironmentHeaderV1({ serverId: identity, controllerMachineId: 'controller', buildMachineId: 'controller' });
     const platform = createDeploymentEnvironmentHeaderV1({ ...own, id: 'platform-app', contentArtifactId: 'platform-label', projectSourceId: 'platform-source', runtimeTargetLinkId: 'platform-link' });
     const source = ProjectSourceV1Schema.parse({ id: own.projectSourceId, revision: 1, name: 'REPLAY129-C',
-        audience: [], createdByAccountId: scope.accountId });
+        audience: [], owner: { kind: 'account', accountId: scope.accountId }, createdByAccountId: scope.accountId });
     account.home.answer(home.serverId, '/v1/projects/sources', { body: { ok: true, sources: [source], coverage: { complete: true, nextCursor: null } } });
     const runtime = createDeploymentTargetLinkHeaderV1({ machines: ['runtime'], members: [{ machineId: 'runtime', installationId: 'runtime-installation', state: 'active' }] });
     for (const environment of [own, platform]) await context.createArtifactDocument({ artifactId: environment.contentArtifactId,

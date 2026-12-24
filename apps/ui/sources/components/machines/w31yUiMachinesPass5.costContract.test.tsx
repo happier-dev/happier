@@ -27,6 +27,7 @@ vi.mock('@/agents/machineAgents/signIn/useAgentSignIn', () => ({
   useMachineCliSignIns: () => ({ items: [], start: vi.fn(), phase: 'loaded' }),
   useAgentSignIn: () => ({
     phase: 'idle',
+    state: { phase: 'idle', terminalKey: 'key-1', authUrl: null, startedAtMs: null, failure: null, launchId: undefined },
     terminalKey: 'key-1',
     terminalId: null,
     accountLabel: null,

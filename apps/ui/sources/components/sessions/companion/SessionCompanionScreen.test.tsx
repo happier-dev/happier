@@ -70,11 +70,13 @@ vi.mock('@/components/appShell/panes/hooks/useAppPaneScopeLayout', () => ({
         bottomPresentation: 'docked',
     }),
 }));
-vi.mock('@/sync/domains/session/sessionSurfaceVisibility', () => ({
+vi.mock('@/sync/domains/session/sessionSurfaceVisibility', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/domains/session/sessionSurfaceVisibility')>()),
     isSessionSurfaceVisible: () => true,
 }));
 vi.mock('@/hooks/ui/useKeyboardHeight', () => ({ useKeyboardHeight: () => 0 }));
-vi.mock('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry', () => ({
+vi.mock('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry')>()),
     useSessionCockpitBottomChromeHeight: () => 64,
     useSessionCockpitComposerChromeHeight: () => 0,
 }));
