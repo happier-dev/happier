@@ -3286,6 +3286,7 @@
 | `./protocol` | `defineTriageSingleLineStringV1` | value | any |
 | `./protocol` | `deploymentPreviewHeadNeedsRedeployV1` | value | any |
 | `./protocol` | `deploymentRevisionShortLabelV1` | value | any |
+| `./protocol` | `deploymentSettledReceiptStateV1` | value | any |
 | `./protocol` | `deriveTodoClaimReleaseV1` | value | any |
 | `./protocol` | `embedProtocolJsonSchema` | value | any |
 | `./protocol` | `encodeBase64` | value | any |

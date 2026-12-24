@@ -2871,6 +2871,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
+    "modePermissionModes": {
+      "bypass": "yolo",
+      "smart": "safe-yolo"
+    },
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"
@@ -3218,6 +3222,12 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
+    "agentModeIds": [
+      "full-access"
+    ],
+    "modePermissionModes": {
+      "full-access": "yolo"
+    },
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"
@@ -4953,6 +4963,13 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
+    "agentModeIds": [
+      "plan",
+      "auto"
+    ],
+    "modePermissionModes": {
+      "auto": "safe-yolo"
+    },
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"
