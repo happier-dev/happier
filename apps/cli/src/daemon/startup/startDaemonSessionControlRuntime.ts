@@ -757,7 +757,7 @@ import { createProviderAccountUsageStores } from '../connectedServices/accountUs
 import { buildConnectedServiceRuntimeAuthSwitchAttemptLogContext } from '../connectedServices/runtimeAuth/buildConnectedServiceRuntimeAuthSwitchAttemptLogContext';
 import { commitConnectedServiceAccountSwitchSessionEvent } from '../connectedServices/runtimeAuth/commitConnectedServiceAccountSwitchSessionEvent';
 import type { DaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
-import { buildRuntimeAuthRecoveryAttemptTransitionLocalId } from '../connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryProjection';
+import { buildRuntimeAuthRecoveryAttemptTransitionLocalId, readRuntimeAuthRecoveryTranscriptLine } from '../connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryProjection';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import type { QualifiedConnectedAccountV4Support } from '../connectedServices/qualifiedConnectedAccountV4Support';
 import {
@@ -2808,6 +2808,14 @@ export async function startDaemonSessionControlRuntime(
         resetsAtMs: readEarliestTimeMs(earlier?.resetsAtMs, refusal.resetsAtMs,
           refusal.retryAfterMs == null ? null : Date.now() + refusal.retryAfterMs), usedUp: false });
     }
+    /** Says once per move of the pool that this Session goes on with another account; the notice's id is the pool's generation. */
+    const noteNextAccount = (event: Readonly<{ toProfileId: string | null } & Record<string, unknown>>): void => {
+      if (!noticeSessionId || !event.toProfileId || event.toProfileId === input.failure.observedProfileId) return;
+      if (refusedSession && modelSourceRefusals.get(refusedSession)?.triedProfileIds.has(event.toProfileId)) return;
+      void commitConnectedServiceAccountSwitchSessionEventWithNotification({
+        sessionId: noticeSessionId, event: { ...event, serviceId: serviceKey }, logContext: 'request-auth',
+      }).catch(() => logger.warn('[DAEMON RUN] Pool switch notice could not be written to the Session'));
+    };
     const coordinator = parentSessionId || accountContext
       ? await createSessionQualifiedAuthGroupSwitchCoordinator({
           sessionId: parentSessionId,
@@ -2817,11 +2825,7 @@ export async function startDaemonSessionControlRuntime(
           // The running process asks for the current account on its next request.
           applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
           ...(noticeSessionId ? { emitEvent: (event) => {
-            if (event.resultStatus !== 'switched') return;
-            if (refusedSession && event.toProfileId && modelSourceRefusals.get(refusedSession)?.triedProfileIds.has(event.toProfileId)) return;
-            void commitConnectedServiceAccountSwitchSessionEventWithNotification({
-              sessionId: noticeSessionId, event: { ...event, serviceId: serviceKey }, logContext: 'request-auth',
-            }).catch(() => logger.warn('[DAEMON RUN] Pool switch notice could not be written to the Session'));
+            if (event.resultStatus === 'switched' || event.resultStatus === 'observed_generation') noteNextAccount(event);
           } } : {}),
           ...(!parentSessionId && accountContext ? { assertCurrent: async (signal?: AbortSignal) => {
             if (!await accountContext.isCurrent(signal)) throw new Error('requester_session_not_current');
@@ -2833,6 +2837,13 @@ export async function startDaemonSessionControlRuntime(
       ...input.failure,
       serviceId: input.service,
     });
+    if (noticeSessionId && moved.status === 'stale_context') {
+      // Another Session had moved the pool before this refusal arrived. This one goes on with the pool's current account.
+      const current = await coordinator.readSelection({ serviceId: input.service, groupId: input.failure.groupId }).catch(() => null);
+      noteNextAccount({ type: 'connected_service_auth_group_switch', groupId: input.failure.groupId, reason: input.failure.reason,
+        fromProfileId: input.failure.observedProfileId, toProfileId: current?.activeAccountRef?.accountId ?? null,
+        toGeneration: moved.generation, mode: 'hot_apply' });
+    }
     const refused = refusedSession ? modelSourceRefusals.get(refusedSession) : undefined;
     if (refused && moved.status === 'no_eligible_member') {
       refused.resetsAtMs = readEarliestTimeMs(refused.resetsAtMs, moved.resetsAtMs);
@@ -9743,7 +9754,7 @@ export async function startDaemonSessionControlRuntime(
         ).stageTranscriptEvent({
           sessionId: delivery.sessionId,
           eventId: buildRuntimeAuthRecoveryAttemptTransitionLocalId(delivery),
-          data: { ...delivery.transcriptEvent },
+          data: readRuntimeAuthRecoveryTranscriptLine(delivery),
           ...(usageLimitRecovery ? { usageLimitRecovery } : {}),
         }),
       );

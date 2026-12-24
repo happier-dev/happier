@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildRuntimeAuthRecoveryAttemptTransitionLocalId,
   buildRuntimeAuthRecoveryScheduledResult,
+  buildRuntimeAuthRecoveryTranscriptEvent,
   normalizeConnectedServiceRuntimeAuthRecoveryProjection,
+  readRuntimeAuthRecoveryTranscriptLine,
 } from './connectedServiceRuntimeAuthRecoveryProjection';
 import {
   projectConnectedServiceRuntimeAuthRecoveryReport,
@@ -32,6 +34,18 @@ describe('connected service runtime auth recovery projection', () => {
       transition: 'scheduled',
     })).not.toBe(first);
     expect(first.length).toBeLessThan(200);
+  });
+
+  it.each([
+    ['usage_limit', 'recovered', false], ['rate_limit', 'recovered', false], ['auth_expired', 'recovered', true],
+    ['usage_limit', 'terminal', true],
+  ] as const)('after %s, a recovery that is %s is told to the person: %s', (kind, transition, told) => {
+    const failure = { ...classification, kind };
+    const transcriptEvent = buildRuntimeAuthRecoveryTranscriptEvent({ classification: failure, attempt: 1, terminal: true,
+      reason: null, status: transition === 'recovered' ? 'recovered' : 'cancelled' });
+    if (!transcriptEvent) throw new Error('Expected a recovery event');
+    expect(readRuntimeAuthRecoveryTranscriptLine({ transition, transcriptEvent, recoveryIntent: { classification: failure } }))
+      .toEqual(told ? transcriptEvent : null);
   });
 
   it('builds a typed retry-scheduled transcript event with runtime-auth diagnostics', () => {

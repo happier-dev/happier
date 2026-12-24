@@ -46,7 +46,8 @@ export type DaemonSessionMutationCustody = Readonly<{
   stageTranscriptEvent(input: Readonly<{
     sessionId: string;
     eventId: string;
-    data: Readonly<Record<string, unknown>>;
+    /** `null` adds no line and only updates the Session's usage-limit wait. */
+    data: Readonly<Record<string, unknown>> | null;
     usageLimitRecovery?: SessionUsageLimitRecoveryV1;
     observedAt?: number;
   }>): Promise<Readonly<{ persisted: true; delivered: boolean }>>;
@@ -210,7 +211,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
   async function stageTranscriptMessage({ sessionId: rawSessionId, localId: rawLocalId, payload, messageRole, observedAt, usageLimitRecovery }: Readonly<{
     sessionId: string;
     localId: string;
-    payload: Readonly<Record<string, unknown>>;
+    payload: Readonly<Record<string, unknown>> | null;
     messageRole: 'user' | 'agent' | 'event';
     observedAt?: number;
     usageLimitRecovery?: SessionUsageLimitRecoveryV1;
@@ -235,7 +236,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
       if (resolved.sessionId !== sessionId || resolved.rawSession.id !== sessionId) {
         throw new DaemonSessionMutationAdmissionError('session_unavailable');
       }
-      const content: SessionStoredMessageContent = sealSessionMessageContent({
+      const content: SessionStoredMessageContent | null = payload && sealSessionMessageContent({
         ...resolved,
         payload,
       });
@@ -251,6 +252,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
           stageUsageLimitRecoveryMutation: (mutation) => custody.outbox.enqueueUsageLimitRecovery(mutation),
         });
       }
+      if (!content) return { persisted: true, delivered: true };
       return await enqueueTranscriptMessage(custody, { sessionId, localId, messageRole, content, observedAt });
   }
 
@@ -279,7 +281,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
         sessionId,
         localId: eventId,
         messageRole: 'event',
-        payload: { role: 'agent', content: { type: 'event', id: eventId.trim(), data } },
+        payload: data && { role: 'agent', content: { type: 'event', id: eventId.trim(), data } },
         observedAt,
         usageLimitRecovery,
       });

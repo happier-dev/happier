@@ -5,6 +5,7 @@ import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev
 import { TranscriptRawAgentEventV1Schema, buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { ConnectedServiceUxDiagnosticV1, TranscriptRawAgentEventV1 } from '@happier-dev/protocol';
 
+import { isConnectedServiceAuthGroupLimiterFailureKind } from '../../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { buildConnectedServiceUxDiagnostic } from '../../diagnostics/connectedServiceUxDiagnostics';
 import type { ConnectedServiceRuntimeFailureClassification } from '../types';
 import type { ConnectedServiceRuntimeAuthFailureStatusNote } from '../resolveConnectedServiceRuntimeAuthFailureStatusMessage';
@@ -30,6 +31,16 @@ export function buildRuntimeAuthRecoveryAttemptTransitionLocalId(input: Readonly
 }>): string {
   const attemptDigest = createHash('sha256').update(input.attemptId).digest('base64url');
   return buildAgentEventLocalId('connected-service-runtime-auth-recovery', [attemptDigest, input.transition]);
+}
+
+/** Only a sign-in that was broken has recovered. After a used-up allowance the account change is the news. */
+export function readRuntimeAuthRecoveryTranscriptLine(delivery: Readonly<{
+  transition: string;
+  transcriptEvent: ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1;
+  recoveryIntent: Readonly<{ classification: Pick<ConnectedServiceRuntimeFailureClassification, 'kind'> }>;
+}>): ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1 | null {
+  return delivery.transition === 'recovered' && isConnectedServiceAuthGroupLimiterFailureKind(delivery.recoveryIntent.classification.kind)
+    ? null : delivery.transcriptEvent;
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

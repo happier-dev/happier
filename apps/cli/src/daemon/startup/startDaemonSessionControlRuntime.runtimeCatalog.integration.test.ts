@@ -8271,6 +8271,8 @@ describe('startDaemonSessionControlRuntime', () => {
         /** Sends a request on the pool's current key; the vendor refuses it only when the returned call runs. */
         sendRequest: (sessionId: string) => Promise<() => Promise<unknown>>;
         finishTurn: () => Promise<unknown>; startTurn: (turnId: string) => Promise<unknown>; stopTurn: (turnId: string) => Promise<unknown>; readRecoveryStatus: () => string | undefined;
+        /** The usage-limit wait the Home shows for the Session. */
+        readWait: () => string | undefined;
         retryAfterDaemonRestart: () => Promise<unknown>;
     }>) => Promise<void>;
     /** A person's pool pays for a Session through the managed gateway; a pool the Agent asks for itself behaves the same. */
@@ -8357,11 +8359,17 @@ describe('startDaemonSessionControlRuntime', () => {
             return requestAuthRegistry.authenticate(capability);
         };
         const staged: unknown[] = [];
+        const stagedEventIds = new Set<string>();
+        const waits = new Map<string, string>();
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
             api: { push: () => ({}) } as never, connectedServicesMaterializationBaseDir: '/tmp/connected-services',
-            daemonSessionMutationCustody: { stageTranscriptEvent: async ({ sessionId, data }) => {
-                staged.push({ sessionId, data }); return { persisted: true, delivered: true };
+            daemonSessionMutationCustody: { stageTranscriptEvent: async ({ sessionId, eventId, data, usageLimitRecovery }) => {
+                if (usageLimitRecovery) waits.set(sessionId, usageLimitRecovery.status);
+                // A Session's transcript keeps one row per event id.
+                if (data && !stagedEventIds.has(`${sessionId}/${eventId}`)) staged.push({ sessionId, data });
+                stagedEventIds.add(`${sessionId}/${eventId}`);
+                return { persisted: true, delivered: true };
             } },
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised', connectedServiceRuntimeRegistry: registry,
@@ -8438,6 +8446,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         await controlServerInput.handleConnectedServiceTurnLifecycle?.({ ...answered, event: 'assistant_message_end',
                             terminalStatus: 'completed', providerAnswered: true });
                     },
+                    readWait: () => waits.get('pool-session'),
                     readRecoveryStatus: () => controlServerInput.runtimeAuthRecoveryScheduler?.readForSession('pool-session')[0]?.status });
             } finally {
                 await control.close();
@@ -8456,8 +8465,11 @@ describe('startDaemonSessionControlRuntime', () => {
     describe('two Sessions that share one gateway', () => {
         const readNotices = (staged: readonly unknown[]) => (staged as readonly { sessionId: string; data: { type: string } }[]).map(({ sessionId, data }) => [sessionId, data.type]);
 
+        const readSwitchedSessions = (staged: readonly unknown[]) => readNotices(staged)
+            .filter(([, type]) => type === 'connected-service-account-switch').map(([sessionId]) => sessionId).sort();
+
         it('repeats only the message that was refused', async () => {
-            await withSessionsOnPool('gateway', false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
+            await withSessionsOnPool('gateway', false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn, finishTurn, readWait }) => {
                 await refuseCurrentAccount();
                 expect(readActive()).toBe('second');
                 // The other Session's turn failed for a reason of its own.
@@ -8465,6 +8477,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(sendSessionMessageMock).not.toHaveBeenCalled();
                 expect(await reportFailedTurn()).toMatchObject({ status: 'switch_attempted' });
                 expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ idOrPrefix: 'pool-session' }));
+                // The next account's answer ends the wait; the account change already said all there is to say.
+                await finishTurn();
+                await vi.waitFor(() => expect(readWait()).toBe('paused'), { timeout: 5_000 });
                 expect(readNotices(staged)).toEqual([['pool-session', 'connected-service-account-switch']]);
             });
         });
@@ -8475,6 +8490,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 await Promise.all(sessions.map(async sessionId => await refuseCurrentAccount(undefined, { sessionId, accountId: 'first' })));
                 expect(readActive()).toBe('second');
                 for (const sessionId of sessions) expect(await reportFailedTurn(sessionId)).toMatchObject({ status: 'switch_attempted' });
+                expect(readSwitchedSessions(staged)).toEqual([...sessions].sort());
                 expect(sendSessionMessageMock.mock.calls).toEqual(sessions.map(idOrPrefix => [expect.objectContaining({ idOrPrefix })]));
                 await Promise.all(sessions.map(async sessionId => await refuseCurrentAccount(undefined, { sessionId, accountId: 'second' })));
                 for (const sessionId of sessions) expect(await reportFailedTurn(sessionId)).toMatchObject({ status: 'pool_used_up' });
@@ -8487,16 +8503,19 @@ describe('startDaemonSessionControlRuntime', () => {
         it.each(['gateway', 'direct'] as const)('repeats a message refused on the old account after another Session moved the pool (%s)', async road => {
             await withSessionsOnPool(road, false, async ({ staged, readActive, reportFailedTurn, sendRequest }) => {
                 const refuseFirst = await sendRequest('pool-session');
+                const refuseSameTurnAgain = await sendRequest('pool-session');
                 const refuseLate = await sendRequest('other-session');
                 await refuseFirst();
                 expect(readActive()).toBe('second');
+                await refuseSameTurnAgain();
                 await reportFailedTurn();
                 await refuseLate();
                 // The pool already is on an account this message hasn't tried, so it stays there.
                 expect(readActive()).toBe('second');
                 expect(await reportFailedTurn('other-session')).toMatchObject({ status: 'switch_attempted' });
                 expect(sendSessionMessageMock.mock.calls).toEqual(['pool-session', 'other-session'].map(idOrPrefix => [expect.objectContaining({ idOrPrefix })]));
-                expect(readNotices(staged).filter(([, type]) => type === 'connected-service-account-switch')).toHaveLength(1);
+                // Each Session says once that it goes on with another account.
+                expect(readSwitchedSessions(staged)).toEqual(['other-session', 'pool-session']);
                 // Each account is still tried once for a message.
                 await (await sendRequest('other-session'))();
                 expect(await reportFailedTurn('other-session')).toMatchObject({ status: 'pool_used_up' });
@@ -22266,11 +22285,11 @@ describe('startDaemonSessionControlRuntime', () => {
             .map(([input]) => input);
         expect(stagedRuntimeAuthRecoveryEvents.filter((input) => (
             input.sessionId === 'sess-runtime-inactive'
-            && input.data.status === 'retry_scheduled'
+            && input.data?.status === 'retry_scheduled'
         ))).toHaveLength(1);
         expect(stagedRuntimeAuthRecoveryEvents.filter((input) => (
             input.sessionId === 'sess-runtime-predecessor'
-            && input.data.status === 'retry_scheduled'
+            && input.data?.status === 'retry_scheduled'
         ))).toHaveLength(1);
         expect(new Set(stagedRuntimeAuthRecoveryEvents.map((input) => input.eventId)).size)
             .toBe(stagedRuntimeAuthRecoveryEvents.length);
