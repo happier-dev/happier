@@ -2332,6 +2332,12 @@ describe('transferConversationConnectionForInvocation targeted provider selectio
       }),
       stateCollection: collection,
     });
+    const intakeTurnedOnAt: unknown[] = [];
+    Object.assign(context.services.actions, { execute: async (...[id, actionInput]: Parameters<ActionsService['execute']>) => {
+      if (id === 'machines.roles.get') return { status: 'ready', policy: { active: ['sessions'] }, source: 'stored', metadataVersion: 1 };
+      intakeTurnedOnAt.push([id, (actionInput as { machineId: string }).machineId]);
+      return { status: 'applied' };
+    } });
 
     await expect(transferConversationConnectionForInvocation({
       connectionId,
@@ -2347,6 +2353,7 @@ describe('transferConversationConnectionForInvocation targeted provider selectio
       revision: 5,
       authorityEpoch: 5,
     });
+    expect(intakeTurnedOnAt).toEqual([['machines.roles.set', 'machine-replacement']]);
     expect(executeAdmittedTargetedOperationWithExecutionOrigin).toHaveBeenCalledTimes(2);
     const transferredPayload = collection.rows.get(connectionId)?.value.payload;
     if (hasNativeLimit) expect(transferredPayload).toHaveProperty('outboundTextLimit', { maximum: 4_000, unit: 'unicodeCodePoints' });

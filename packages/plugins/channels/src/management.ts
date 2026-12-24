@@ -5450,7 +5450,7 @@ export async function createConversationConnectionForInvocation(
   }
   const reapproved = await reapproveExistingConversationConnection(createInput, providerForPersistence, prepared, context);
   if (reapproved !== null) {
-    if (reapproved.kind === 'rejoined') await takeInMessagesOnMachine(prepared.transportOrigin.machineId, context);
+    if (reapproved.kind === 'rejoined') await takeInMessagesOnMachine(getConversationConnectionTransportOrigin(prepared.transportOrigin).machineId, context);
     return reapproved;
   }
   const result = await persistPreparedConversationConnection(createInput, providerForPersistence, prepared, connectionId, context);
@@ -6089,7 +6089,7 @@ export async function transferConversationConnectionForInvocation(
   if (preparation.kind === 'notReady') return preparation.result;
   const result = await transferPreparedConversationConnection({ ...preparation, transferInput, basis: current }, context);
   if (result.kind === 'transferred' || result.kind === 'rejoined') {
-    await takeInMessagesOnMachine(preparation.prepared.transportOrigin.machineId, context);
+    await takeInMessagesOnMachine(getConversationConnectionTransportOrigin(preparation.prepared.transportOrigin).machineId, context);
   }
   return result;
 }
