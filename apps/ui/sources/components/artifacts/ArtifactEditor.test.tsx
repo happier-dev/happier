@@ -221,7 +221,10 @@ describe('ArtifactEditor', () => {
         };
         const read = await invoke('sideChat.agentEdit.readDraft');
         expect(read).toMatchObject({ ok: true, result: { title: 'Trip plan', text: typed } });
-        const { text } = (read as { result: { text: string } }).result;
+        const draft = read?.ok ? read.result : null;
+        if (typeof draft !== 'object' || draft === null || !('text' in draft)) throw new Error('Expected the draft text');
+        const { text } = draft;
+        if (typeof text !== 'string') throw new Error('Expected the draft text');
         expect(await invoke('common.edit', { expectedText: text, replacement: `${text}\nAgent line` })).toMatchObject({ ok: true });
         expect(screen.findHostByTestId('artifact-editor:body:source')?.props.value).toBe(`${typed}\nAgent line`);
         editorBoundary.pendingValue = `${typed}\nAgent line\nMine`;
