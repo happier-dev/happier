@@ -254,7 +254,7 @@ async function projectVoiceToolProviderModels(params: Readonly<{
       return [{
         modelId,
         label: option.label,
-        ...(option.description ? { description: option.description } : {}),
+        ...(option.standaloneDescription ?? option.description ? { description: option.standaloneDescription ?? option.description } : {}),
         ...(option.searchRank !== undefined ? { searchRank: option.searchRank } : {}),
         providerConnectionId,
         ...(ref && 'kind' in ref && ref.kind === 'team_credential_provider_model' ? { teamCredentialModel: ref } : {}),

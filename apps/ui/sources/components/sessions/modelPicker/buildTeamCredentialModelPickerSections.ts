@@ -17,6 +17,7 @@ import { resourceShortUnavailableLabel, resourceStateLabel } from '@/components/
 import { teamCredentialCatalogConfidenceLabel } from '@/components/settings/teams/credentials/catalogConfidencePresentation';
 import { describeTeamCredentialSelectionConsequence, projectTeamCredentialSelectionConsequence } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import { formatLimitResetUtc, limitMetricLabel, sourceKindLabel, teamCredentialRecoveryLabel, teamCredentialRecoveryPresentation } from '@/components/settings/teams/credentials/teamCredentialPresentation';
+import { describeDirectDeliveryVisibility } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { presentRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import type { buildSessionModelPickerSections, SessionModelPickerOption, SessionModelPickerSection } from './buildSessionModelPickerSections';
@@ -118,6 +119,18 @@ export function presentTeamCredentialPickerName(
         || (resource.sourcePresentation ? sourceKindLabel(resource.sourcePresentation) : t('teams.credentials.title'));
 }
 
+/**
+ * How the account reaches the Agent, where it matters to the person: a sign-in that goes to the computer can be read
+ * there. One that stays with the Team's own computer changes nothing for them, so it says nothing.
+ */
+function teamCredentialWayNote(deliveryMode: TeamCredentialProviderModelSelectionV1['deliveryMode']): string | null {
+    switch (deliveryMode) {
+        case 'brokered': return null;
+        case 'direct': return describeDirectDeliveryVisibility();
+        case 'vendor-native': return teamCredentialDeliveryLabel(deliveryMode);
+    }
+}
+
 export function buildTeamCredentialModelPickerSections(
     input: Pick<Parameters<typeof buildSessionModelPickerSections>[0],
         'agentTargetKey' | 'declarationContext' | 'providerProtocols' | 'teamCredentialResources'
@@ -138,15 +151,28 @@ export function buildTeamCredentialModelPickerSections(
             ?? { kind: input.teamCredentialResourceStatusByKey ? 'pending' : 'current' };
         const current = status.kind === 'current';
         const policyReason = current && requirement ? presentRunTeamCredentialRejection(requirement) : null;
+        const teamName = input.teamNameById?.[resource.teamId] ?? t('teams.title');
+        const homeName = input.homeNameByTeamId?.[resource.teamId];
+        const accountName = `${displayName} · ${teamName}`;
+        const isAvailable = (row: (typeof eligibleModels)[number]) => !policyReason && current
+            && readTeamCredentialDeliveryReadinessV1(resource.readiness, row.selection.deliveryMode).kind === 'available'
+            && row.availability === 'available';
+        // What is true of the whole account stands once under its heading: who sees the Session, and where the
+        // sign-in goes. Only an account offered both ways says the way on its rows.
+        const availableWays = new Set(eligibleModels.filter(isAvailable).map(row => row.selection.deliveryMode));
+        const sharedWay = availableWays.size === 1 ? [...availableWays][0]! : null;
+        const note = availableWays.size === 0 ? null : [
+            describeTeamCredentialSelectionConsequence(projectTeamCredentialSelectionConsequence(resource, 'brokered')),
+            sharedWay ? teamCredentialWayNote(sharedWay) : null,
+        ].filter((value): value is string => Boolean(value)).join(' ') || null;
         const options = eligibleModels.flatMap((row): SessionModelPickerOption[] => {
-            const available = !policyReason && current
-                && readTeamCredentialDeliveryReadinessV1(resource.readiness, row.selection.deliveryMode).kind === 'available'
-                && row.availability === 'available';
-            const delivery = teamCredentialDeliveryLabel(row.selection.deliveryMode);
+            const available = isAvailable(row);
+            const way = available ? teamCredentialWayNote(row.selection.deliveryMode)
+                : row.selection.deliveryMode === 'brokered' ? null : teamCredentialDeliveryLabel(row.selection.deliveryMode);
             const confidence = teamCredentialCatalogConfidenceLabel(row);
             const experimental = row.compatibility?.result.status === 'experimental'
                 ? t('settingsProviders.models.experimental') : null;
-            // What choosing this row means, said here because nothing asks again afterwards.
+            // What choosing this row means, said in the list because nothing asks again afterwards.
             const consequence = available ? describeTeamCredentialSelectionConsequence(
                 projectTeamCredentialSelectionConsequence(resource, row.selection.deliveryMode),
             ) : null;
@@ -160,13 +186,17 @@ export function buildTeamCredentialModelPickerSections(
                 value: row.selection,
                 upstreamRef: row.descriptor.upstreamRef,
                 label: row.descriptor.name || row.selection.modelId,
-                searchText: row.selection.modelId,
+                // The heading names the account, so a search for it still finds its models.
+                searchText: `${row.selection.modelId} ${accountName}`,
                 ...(experimental ? { titleAccessory: createElement(StatusPill, {
                     testID: `team-provider-model-experimental:${sessionModelSelectionKey(row.selection)}`,
                     variant: 'neutral', hideDot: true, label: experimental,
                 }) } : {}),
-                source: { label: displayName, native: false, inDescription: true },
-                description: [displayName, delivery, confidence, unavailableReason, recovery, consequence]
+                source: { label: accountName, native: false, inDescription: true },
+                description: [available && sharedWay ? null : way, confidence, unavailableReason, recovery]
+                    .filter((value): value is string => Boolean(value)).join(' · ') || undefined,
+                standaloneDescription: [accountName, row.selection.deliveryMode === 'direct' && available ? null : way,
+                    confidence, unavailableReason, recovery, consequence]
                     .filter((value): value is string => Boolean(value)).join(' · '),
                 ...(consequence ? { consequence, descriptionLines: 0 } : {}),
                 disabled: Boolean(policyReason) || (!available && !input.onRecoverTeamCredentialResource),
@@ -178,13 +208,12 @@ export function buildTeamCredentialModelPickerSections(
                     ? { onActivate: () => input.onRecoverTeamCredentialResource?.(resource) } : {}),
                 accessibilityLabel: [
                     input.teamNameById?.[resource.teamId] ?? t('teams.title'), input.homeNameByTeamId?.[resource.teamId],
-                    displayName, row.descriptor.name || row.selection.modelId, delivery, confidence, experimental, consequence,
+                    displayName, row.descriptor.name || row.selection.modelId,
+                    row.selection.deliveryMode === 'direct' && available ? undefined : way, confidence, experimental, consequence,
                     available ? undefined : unavailableReason, available ? undefined : recovery,
                 ].filter((value): value is string => Boolean(value)).join(', '),
             }];
         });
-        const teamName = input.teamNameById?.[resource.teamId] ?? t('teams.title');
-        const homeName = input.homeNameByTeamId?.[resource.teamId];
         if (options.length === 0) {
             const unavailableReason = teamCredentialUnavailableReason(resource);
             if (!unavailableReason) return [];
@@ -211,7 +240,8 @@ export function buildTeamCredentialModelPickerSections(
         }
         return [{
             id: `team-resource:${resource.teamId}:${resource.id}`,
-            title: `${t('teams.credentials.title')} · ${teamName}${homeName ? ` · ${homeName}` : ''}`,
+            title: accountName,
+            ...(note ? { note } : {}),
             options,
         }];
     });

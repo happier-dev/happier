@@ -43,6 +43,8 @@ export type SectionRenderPlan = Readonly<{
     id: string;
     title?: string;
     description?: string;
+    /** Static sections only: the sentence under the heading. */
+    note?: string;
     /** Static sections only: the mark before the title. */
     titleLeading?: SelectionListLazyVisual;
     rightAccessory?: SelectionListLazyVisual;
@@ -236,6 +238,7 @@ export function synthesizeSelectionListRenderPlan(
                 id: filtered.id,
                 title: filtered.title,
                 description: filtered.description,
+                note: filtered.note,
                 titleLeading: filtered.titleLeading,
                 rightAccessory: filtered.rightAccessory,
                 count: filtered.count,

@@ -86,8 +86,8 @@ export type SessionNativeModelOption = Readonly<{
 
 /**
  * Where a picker row's model comes from; the picker shows it only where a name alone is ambiguous.
- * `inDescription` marks a row whose own description already names the source (a Team model), so the
- * title never repeats it.
+ * `inDescription` marks a row whose heading or own description already names the source (a Team model), so
+ * the title never repeats it.
  */
 export type SessionModelPickerOptionSource = Readonly<{ label: string; native: boolean; inDescription?: boolean }>;
 export type SessionModelPickerOption = OptionPickerOption<SessionModelPickerOptionValue> & Readonly<{
@@ -100,6 +100,11 @@ export type SessionModelPickerOption = OptionPickerOption<SessionModelPickerOpti
     unavailableReason?: string | null;
     /** What choosing a Team's shared account means, also part of `description`; for lists that word their own rows. */
     consequence?: string;
+    /**
+     * A Team row where its own heading does not stand above it (Favorites, a field's own value): the account, its Team
+     * and everything the heading and its note said for the group.
+     */
+    standaloneDescription?: string;
 }>;
 export type SessionModelPickerSection = Omit<OptionPickerSection<SessionModelPickerOptionValue>, 'options'> & Readonly<{
     options: ReadonlyArray<SessionModelPickerOption>;
@@ -430,7 +435,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
             ? input.teamNameById?.[teamResource.teamId] ?? t('teams.title')
             : null;
         const homeName = teamResource ? input.homeNameByTeamId?.[teamResource.teamId] : null;
-        const teamDelivery = isTeamCredentialProviderModelPickerValue(selectedValue)
+        const teamDelivery = isTeamCredentialProviderModelPickerValue(selectedValue) && selectedValue.deliveryMode !== 'brokered'
             ? teamCredentialDeliveryLabel(selectedValue.deliveryMode)
             : null;
         const teamRecoveryPresentation = teamResource
@@ -579,7 +584,7 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
 
     const detail = selectedSection.id === 'current-selection-recovery'
         ? selectedOption.description
-        : teamSelection ? selectedOption.description : selectedSection.title;
+        : teamSelection ? selectedOption.standaloneDescription ?? selectedOption.description : selectedSection.title;
     const accessibilityLabel = selectedOption.accessibilityLabel
         ? buildActionRowAccessibilityLabel([
             input.fieldLabel,

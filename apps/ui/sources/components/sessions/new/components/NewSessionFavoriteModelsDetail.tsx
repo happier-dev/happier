@@ -464,7 +464,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
                     : t('newSession.chooseAgentFirst'));
             options.set(value, {
                 value, label,
-                description: row?.description ?? reason ?? props.entry.title,
+                description: row?.standaloneDescription ?? row?.description ?? reason ?? props.entry.title,
                 descriptionLines: row?.descriptionLines,
                 accessibilityLabel: row?.accessibilityLabel ?? [label, reason].filter(Boolean).join(', '),
                 disabled: !choices.has(value),

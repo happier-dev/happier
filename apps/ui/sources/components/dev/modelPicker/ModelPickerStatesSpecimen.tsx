@@ -158,7 +158,7 @@ function frameProps(frame: string): SessionModelPickerProps {
             selected: { agentTargetKey: BASE.agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('openrouter'), modelId: 'anthropic/claude-sonnet-5' },
             probe: { phase: 'idle', onRefresh: noop } };
         case 'team': return { ...BASE, ...TEAM_PROPS, nativeModels: MODELS, probe: { phase: 'idle', onRefresh: noop } };
-        // What a shared account means is said on its rows before one is chosen: the Team sees the Session; a direct one also hands over the sign-in.
+        // What a shared account means is said once under its heading, before a model is chosen: the Team sees the Session; a direct one also hands over the sign-in.
         case 'team-visible': return { ...BASE, ...TEAM_PROPS, nativeModels: MODELS, probe: { phase: 'idle', onRefresh: noop },
             teamCredentialResources: TEAM_RESOURCES.slice(0, 2).map((resource, index) => ({ ...resource, readiness: { kind: 'available' as const },
                 recoveryAction: null, sessionUsePolicy: 'team_visibility_required' as const, mayReceiveDirect: index === 1,

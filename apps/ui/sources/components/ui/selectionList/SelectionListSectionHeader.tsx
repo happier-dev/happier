@@ -55,6 +55,8 @@ export type SelectionListSectionHeaderProps = Readonly<{
     monoTitle?: boolean;
     /** What the section holds, finishing the heading's thought on its own line in quieter ink. */
     description?: string;
+    /** One sentence true of every row below, read in full on its own line under the heading. */
+    note?: string;
     /** A small mark before the title, on the heading's row (static sections only). */
     titleLeading?: React.ReactNode;
     /** Optional section-owned action rendered at the trailing edge. */
@@ -200,6 +202,15 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.tertiary,
         ...Typography.variant('meta'),
     },
+    // The note takes the line under the heading and wraps there.
+    containerWithNote: {
+        flexWrap: 'wrap',
+    },
+    note: {
+        flexBasis: '100%',
+        color: theme.colors.text.secondary,
+        ...Typography.variant('meta'),
+    },
     count: {
         color: theme.colors.text.tertiary,
         fontSize: Platform.select({ ios: 13, default: 12 }),
@@ -272,7 +283,7 @@ export function SelectionListSectionHeader(
     const header = (
         <View
             testID={props.testID}
-            style={[styles.container, isCard ? styles.cardContainer : null, presentation === 'menu' ? styles.menuContainer : null, presentation === 'section' ? styles.sectionContainer : null, roster ? styles.rosterContainer : null, pageTextEdge ? styles.pageTextEdgeContainer : null, inCheckboxList ? { paddingLeft: selectionState === undefined ? resolveItemTextColumnInset(density) : ITEM_ROW_PADDING_HORIZONTAL[density], paddingRight: ITEM_ROW_PADDING_HORIZONTAL[density] } : null, props.containerStyle]}
+            style={[styles.container, props.note ? styles.containerWithNote : null, isCard ? styles.cardContainer : null, presentation === 'menu' ? styles.menuContainer : null, presentation === 'section' ? styles.sectionContainer : null, roster ? styles.rosterContainer : null, pageTextEdge ? styles.pageTextEdgeContainer : null, inCheckboxList ? { paddingLeft: selectionState === undefined ? resolveItemTextColumnInset(density) : ITEM_ROW_PADDING_HORIZONTAL[density], paddingRight: ITEM_ROW_PADDING_HORIZONTAL[density] } : null, props.containerStyle]}
             {...(gridAria === null ? {} : (gridAria.cell as unknown as Record<string, never>))}
         >
             {props.action && selectionState !== undefined ? (
@@ -305,6 +316,7 @@ export function SelectionListSectionHeader(
             {props.rightAccessory}
             {roster && trailing ? <View style={styles.markReserve} /> : null}
             {trailing ? null : action}
+            {props.note ? <Text testID={props.testID === undefined ? undefined : `${props.testID}:note`} style={styles.note}>{props.note}</Text> : null}
         </View>
     );
     if (gridAria === null) return rule ? <View>{rule}{header}</View> : header;

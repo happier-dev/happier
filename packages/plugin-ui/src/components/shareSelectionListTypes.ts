@@ -328,6 +328,8 @@ export type SelectionListSection<TInvocation = unknown, TContext = unknown> = Re
     title?: string;
     /** What the section holds, in quieter ink on the heading's own line ("Presets  How a session starts"). */
     description?: string;
+    /** One sentence true of every row, read in full on its own line under the heading (static sections only). */
+    note?: string;
     /**
      * A small mark drawn before the title, on the heading's row and line (a plugin's mark beside its name). Static
      * sections only; it is the one leading slot a heading has, never a way to render the heading itself.

@@ -35,4 +35,20 @@ describe('SelectionList section description', () => {
         expect(text).toContain('Presets How a session starts');
         expect(text).toContain('Crews A lead and the agents it works with');
     });
+
+    it('reads a sentence true of every row in full, once, under its heading', async () => {
+        const note = 'Using this account makes the session visible to the Team.';
+        const step: SelectionListStep = { id: 'root', inputPlaceholder: 'Search',
+            sections: [{ kind: 'static', id: 'account', title: 'Studio · Team', note,
+                options: [{ id: 'a', label: 'Model A' }, { id: 'b', label: 'Model B' }] }] };
+        const screen = await renderScreen(
+            <SelectionList rootStep={step} onSelect={vi.fn()} onRequestClose={vi.fn()} disableTransitions testID="sl" />,
+        );
+        const drawn = screen.findAllByTestId('sl:section:account:header:note');
+        expect(drawn.length).toBeGreaterThan(0);
+        expect(drawn[0]!.props.numberOfLines).toBeUndefined();
+        const text = screen.getTextContent();
+        expect(text.indexOf(note)).toBeGreaterThan(text.indexOf('Studio · Team'));
+        expect(text.indexOf(note)).toBeLessThan(text.indexOf('Model A'));
+    });
 });

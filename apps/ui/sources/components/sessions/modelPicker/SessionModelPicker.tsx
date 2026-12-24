@@ -715,7 +715,9 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             favoriteKeys.add(key);
             // A favourite names the Thinking it was saved with after its name ("Opus 5.5 High", lab r4).
             const effort = entry.reasoningEffort ? formatReasoningEffortTierLabel(entry.reasoningEffort) : undefined;
-            if (projected) return [effort ? { ...projected, labelSuffix: effort } : projected];
+            // A Team row leaves the heading that named its account and said what choosing it means.
+            if (projected) return [{ ...projected, ...(effort ? { labelSuffix: effort } : {}),
+                ...(projected.standaloneDescription ? { description: projected.standaloneDescription } : {}) }];
             const unavailableReason = 'source' in entry.ref && entry.ref.source === 'team_resource'
                 ? retainedTeamModelUnavailableReason(entry.ref, props)
                 : undefined;

@@ -303,6 +303,7 @@ describe('SelectionListBody single virtualized-list multi-section restructure (R
                     kind: 'static',
                     id: 'first',
                     title: 'FIRST',
+                    note: 'True of every first row',
                     options: makeOptions(60, 'first'),
                     virtualization: 'force',
                 },
@@ -333,6 +334,7 @@ describe('SelectionListBody single virtualized-list multi-section restructure (R
             expect(section?.props.role).toBe('group');
             expect(section?.props['aria-label']).toBe(sectionId.toUpperCase());
         }
+        expect(screen.findByTestId('sl:section:first:header:note')?.props.children).toBe('True of every first row');
         const data = legendListState.props?.data as ReadonlyArray<{ kind: string; option?: { id: string } }>;
         expect(Array.isArray(data)).toBe(true);
         // Two section-headers + 60 + 60 option rows = 122 entries.

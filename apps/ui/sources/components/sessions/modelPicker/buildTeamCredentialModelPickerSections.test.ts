@@ -5,6 +5,55 @@ import { t } from '@/text';
 import { resourceShortUnavailableLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { buildTeamCredentialModelPickerSections } from './buildTeamCredentialModelPickerSections';
 
+describe('Team accounts in the model list', () => {
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const account = (id: string, ways: readonly ('brokered' | 'direct')[], sessionUsePolicy = 'team_visibility_required') =>
+        TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id, teamId: 'studio', displayName: null, resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
+            mayBroker: true, mayReceiveDirect: true, directMaterialState: 'current', sessionUsePolicy,
+            sourcePresentation: { kind: 'provider', provider: null },
+            providerModels: ways.flatMap(deliveryMode => ['a', 'b'].map(modelId => ({
+                selection: { kind: 'team_credential_provider_model', resourceId: id, teamId: 'studio',
+                    expectedResourceRevision: 1, deliveryMode, agentTargetKey, modelId },
+                descriptor: { id: modelId, name: `Model ${modelId}` },
+                application: { agentTargetKey, implementationIdentity: { pluginId: 'provider.openai', localId: 'openai' },
+                    endpointTemplateId: 'responses', protocol: 'openai-responses' },
+                sourceRevision: 'source-v1', availability: 'available',
+                ...(deliveryMode === 'direct' ? { direct: { sourceMemberKey: 'slot', sourceVersion: 'source-v1' } } : {}),
+            }))),
+        });
+    const build = (...resources: ReturnType<typeof account>[]) => buildTeamCredentialModelPickerSections({
+        declarationContext: { kind: 'account' }, agentTargetKey, teamCredentialResources: resources,
+        teamCredentialDisplayNames: { first: 'First', second: 'Second' }, teamNameById: { studio: 'Studio' }, homeNameByTeamId: { studio: 'This Home' },
+    });
+    const visible = t('teams.credentials.usePolicy.visibilityNote');
+    const readable = t('teams.credentials.directUse.sharedUserVisibility');
+
+    it('heads each account with its own name and Team and says once what choosing it means', () => {
+        const [first, second] = build(account('first', ['brokered']), account('second', ['direct']));
+        expect([first?.title, second?.title]).toEqual(['First · Studio', 'Second · Studio']);
+        expect(first?.note).toBe(visible);
+        expect(second?.note).toBe(`${visible} ${readable}`);
+        for (const section of [first!, second!]) {
+            expect(section.options.map(option => option.description)).toEqual([undefined, undefined]);
+        }
+        expect(build(account('first', ['brokered'], 'personal_allowed'))[0]?.note).toBeUndefined();
+    });
+
+    it('says the way on the rows only when one account is offered both ways', () => {
+        const [section] = build(account('first', ['brokered', 'direct']));
+        expect(section?.note).toBe(visible);
+        expect(section?.options.map(option => option.description)).toEqual([undefined, undefined, readable, readable]);
+    });
+
+    it('names the account, its Team and the meaning on a row that stands outside its group', () => {
+        const [section] = build(account('first', ['brokered', 'direct']));
+        expect(section?.options[0]?.standaloneDescription).toBe(`First · Studio · ${visible}`);
+        expect(section?.options[2]?.standaloneDescription).toBe(`First · Studio · ${visible} ${readable}`);
+        expect(section?.options[0]?.source?.label).toBe('First · Studio');
+    });
+});
+
 describe('Team resource refusals without model projections', () => {
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
         id: 'codex-pool', teamId: 'work-team', displayName: { content: { t: 'plain', v: 'Codex pool' }, recipientEnvelope: null, legacyPlaintext: true }, resourceRevision: 1,

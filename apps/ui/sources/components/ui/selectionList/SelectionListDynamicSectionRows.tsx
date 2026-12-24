@@ -330,6 +330,7 @@ function renderSelectionListSectionElement(
             testID={measureMode ? undefined : headerTestId}
             title={sectionPlan.title}
             description={sectionPlan.description}
+            note={sectionPlan.note}
             titleLeading={renderSelectionListAccessory(sectionPlan.titleLeading)}
             rightAccessory={renderSelectionListAccessory(sectionPlan.rightAccessory)}
             count={sectionPlan.count}
@@ -480,6 +481,7 @@ function renderSelectionListSectionElement(
         id: sectionPlan.id,
         title: sectionPlan.title,
         description: sectionPlan.description,
+        note: sectionPlan.note,
         rightAccessory: sectionPlan.rightAccessory,
         count: sectionPlan.count,
         action: sectionPlan.action,

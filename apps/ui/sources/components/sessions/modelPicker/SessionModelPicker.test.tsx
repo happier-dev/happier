@@ -173,7 +173,7 @@ describe('SessionModelPicker', () => {
         const favoritePicker = (resources: readonly typeof resource[], selected: typeof teamModel | typeof selection = selection) => (
             <SessionModelPicker agentTargetKey={selection.agentTargetKey} declarationContext={{ kind: 'account' }}
                 nativeModels={[{ value: selection.modelId, label: 'Native Luna' }]} providerGroups={[]}
-                teamCredentialResources={resources} selected={selected}
+                teamCredentialResources={resources} teamNameById={{ team: 'Studio' }} selected={selected}
                 favoriteEntries={projectFavoriteModelEntries(favorites, backend)}
                 onToggleFavorite={(modelRef) => {
                     favorites = toggleFavoriteModelSelection({ favorites, backend, modelRef });
@@ -198,6 +198,8 @@ describe('SessionModelPicker', () => {
         onSelectFavorite.mockClear();
         await favoriteScreen.update(favoritePicker([resource]));
         expect(favoriteScreen.findByTestId(`model-picker-overlay-option-selected-indicator:${teamKey}`)).toBeNull();
+        // In Favorites no heading names the account, so the row does, with its Team.
+        expect(favoriteScreen.getTextContent()).toContain(`${t('teams.credentials.source.providerConnection')} · Studio`);
         await favoriteScreen.pressByTestIdAsync(`model-picker-overlay-option:${teamKey}`);
         expect(onSelectFavorite).toHaveBeenCalledWith(teamModel);
         await favoriteScreen.update(favoritePicker([]));

@@ -594,7 +594,7 @@ describe('buildSessionModelPickerSections', () => {
         expect(suffixOf('Provider same', 'native')).toBe(t('agentInput.model.viaSource', { source: 'Claude: Work pool' }));
         expect(suffixOf('Provider same', 'connection:pc_work')).toBe(t('agentInput.model.viaSource', { source: 'Gateway · Work' }));
     });
-    it('names a Team model\'s source once, in its description, and still tells the native same-name row apart', () => {
+    it('names a Team model\'s source once, in its heading, and still tells the native same-name row apart', () => {
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
             id: 'resource-1', teamId: 'team-1', displayName: { content: { t: 'plain', v: 'Connected Pool' }, recipientEnvelope: null, legacyPlaintext: true }, resourceRevision: 3,
@@ -628,12 +628,13 @@ describe('buildSessionModelPickerSections', () => {
         const favorites = { id: 'favorites', title: 'Favorites', options: sections.flatMap(section => section.options) };
         const displayed = withSessionModelSourceSuffixes([favorites, ...sections], 'favorites');
         const options = (id: string) => displayed.find(section => section.id === id)!.options;
-        // The native row is told apart by its suffix; the Team row says its source in its description, never twice.
+        // The native row is told apart by its suffix; the Team row's heading says its source, never the row again.
         expect(options('native')[0]?.labelSuffix).toBe(t('agentInput.model.viaSource', { source: 'Codex' }));
         expect(options('team-resource:team-1:resource-1')[0]?.labelSuffix).toBeUndefined();
         expect(options('favorites').map(option => option.labelSuffix)).toEqual([undefined, undefined]);
         expect(options('favorites')[0]?.description).toMatch(new RegExp(`^${t('agentInput.model.viaSourceFact', { source: 'Codex' })}`));
-        expect(options('team-resource:team-1:resource-1')[0]?.description).toContain('Connected Pool');
+        expect(displayed.find(section => section.id === 'team-resource:team-1:resource-1')?.title).toContain('Connected Pool');
+        expect(options('team-resource:team-1:resource-1')[0]?.description).toBeUndefined();
     });
     it('projects an entitled direct Team resource into the canonical picker without exposing source authority', () => {
         const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
@@ -678,7 +679,7 @@ describe('buildSessionModelPickerSections', () => {
         expect(sections).toHaveLength(1);
         expect(sections[0]).toMatchObject({
             id: 'team-resource:team-1:resource-1',
-            title: 'Shared credentials · Acme · Work Home',
+            title: 'Claude Enterprise · Acme',
             options: [{
                 value: resource.providerModels[0]?.selection,
                 label: 'Claude Sonnet',
@@ -702,7 +703,7 @@ describe('buildSessionModelPickerSections', () => {
         const direct = build(limited);
         expect(direct.disabled).toBe(false);
         expect(direct.onActivate).toBeUndefined();
-        expect(direct.description).not.toContain(t('teams.credentials.limits.reached'));
+        expect(direct.standaloneDescription).not.toContain(t('teams.credentials.limits.reached'));
         const brokered = build({ ...limited, providerModels: limited.providerModels.map(row => ({
             ...row, selection: { ...row.selection, deliveryMode: 'brokered' as const },
         })) });

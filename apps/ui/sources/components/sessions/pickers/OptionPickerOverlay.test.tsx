@@ -128,7 +128,7 @@ describe('OptionPickerOverlay', () => {
     expect(screen.findByTestId('model-picker-overlay-option-selected-indicator:model-0')).toBeNull();
   });
 
-  it('shows in full what choosing a Team model means on its own unselected card', async () => {
+  it('shows in full what choosing a Team model means once above its models', async () => {
     const { TeamCredentialResourceCatalogEntryV1Schema } = await import('@happier-dev/protocol/teams');
     const { teamCredentialDisplayNameFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
     const { buildSessionModelPickerSections } = await import('../modelPicker/buildSessionModelPickerSections');
@@ -156,7 +156,7 @@ describe('OptionPickerOverlay', () => {
     const sections = buildSessionModelPickerSections({ declarationContext: { kind: 'account' }, agentTargetKey,
       nativeModels: [], providerGroups: [], hiddenNativeModelKeys: new Set(), providerProjectionAuthoritative: true,
       teamCredentialResources: [resource] });
-    const option = sections[0]!.options[0]!;
+    const note = sections[0]!.note!;
     const onSelect = vi.fn();
     const screen = await renderScreen(<OptionPickerOverlay
       title="Model" multiColumn options={[]} sections={sections} selectedValue={null}
@@ -165,13 +165,13 @@ describe('OptionPickerOverlay', () => {
     />);
     const row = screen.findByTestId('model-picker-overlay-option:direct-model');
     expect(row).not.toBeNull();
-    expect(option.description).toContain('teams.credentials.usePolicy.visibilityNote');
-    expect(option.description).toContain('teams.credentials.directUse.sharedUserVisibility');
-    const paintedDescriptions = row!.findAll(node => node.props.children === option.description);
-    expect(paintedDescriptions.length).toBeGreaterThan(0);
-    // The actual Item text must grow with the complete disclosure rather than
-    // clipping it to the compact model-card description allowance.
-    for (const text of paintedDescriptions) expect(text.props.numberOfLines).toBeUndefined();
+    expect(note).toContain('teams.credentials.usePolicy.visibilityNote');
+    expect(note).toContain('teams.credentials.directUse.sharedUserVisibility');
+    expect(row!.findAll(node => node.props.children === note)).toHaveLength(0);
+    const paintedNotes = screen.root.findAll(node => node.props.children === note);
+    expect(paintedNotes.length).toBeGreaterThan(0);
+    // The complete disclosure wraps; it is never clipped to a line allowance.
+    for (const text of paintedNotes) expect(text.props.numberOfLines).toBeUndefined();
     expect(onSelect).not.toHaveBeenCalled();
     await screen.pressByTestIdAsync('model-picker-overlay-option:direct-model');
     expect(onSelect).toHaveBeenCalledWith(resource.providerModels[0]!.selection);
