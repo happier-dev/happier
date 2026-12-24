@@ -227,7 +227,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         expect(stored.contentPublicKeyFingerprint).toBe(computeContentPublicKeyFingerprint(content.publicKey));
         const opened = openEncryptedDataKeyEnvelopeV1({ envelope: stored.dataEncryptionKey!, recipientSecretKeyOrSeed: content.secretKey });
         expect(opened).not.toBeNull();
-        expect(decryptWithDataKey(Buffer.from(stored.metadata, 'base64'), opened!)).toMatchObject({ host: 'hosted-sandbox', platform: 'linux' });
+        expect(decryptWithDataKey(Buffer.from(stored.metadata, 'base64'), opened!)).toMatchObject({ displayName: 'Hosted Sandbox', host: 'hosted-sandbox', platform: 'linux' });
     });
 
     it('hands a plain computer its sign-in again on replay, but not after its Account became encrypted', async () => {

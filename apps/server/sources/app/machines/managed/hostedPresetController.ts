@@ -612,6 +612,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     const initialMetadata = {
         host: 'hosted-sandbox', platform: 'linux', happyCliVersion: 'hosted',
         homeDir: '/home/sandbox', happyHomeDir: '/home/sandbox/.happier',
+        // The preset's name, as a computer that a person's own Happier makes gets it; the sandbox's host name says nothing.
+        ...(retained.data?.t === 'plain' ? { displayName: retained.data.v.launch.name } : {}),
         ...(input.metadata ?? {}),
     };
     let metadata: string;
