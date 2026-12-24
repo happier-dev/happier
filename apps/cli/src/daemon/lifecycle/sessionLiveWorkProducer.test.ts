@@ -164,6 +164,28 @@ describe('live Session producer at the host input RPC boundary', () => {
     group.dispose();
   });
 
+  it('applies the reports of a runner behind a launcher process without one read per report', async () => {
+    // The daemon tracks the launcher (1); the runner reports under its own process id (2).
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, sessionRunnerPid: 2, startedBy: 'daemon', happySessionId: 's1' };
+    const settled = { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: 1 } as const;
+    let reads = 0;
+    const source = createSessionLiveWorkProducer({ readSessions: () => [tracked], readActivity: async () => {
+      reads += 1;
+      return settled;
+    } });
+    const inventory = createManagedActivityInventory({ producers: [source] });
+    await inventory.readDecision();
+    inventory.subscribe(() => {});
+    reads = 0;
+    for (let revision = 1; revision <= 10; revision += 1) {
+      source.notifySessionChanged('s1', { runnerPid: 2, revision,
+        activity: revision % 2 ? { ...settled, input: 'active', settledAt: undefined } : settled });
+      for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    expect(reads).toBe(0);
+    inventory.dispose();
+  });
+
   it('applies live work pushed by the runner without rereading it, and reads only on gaps', async () => {
     const sessions: TrackedSession[] = ['s1', 's2'].map((id, index) => ({ trackingKey: legacyPidSessionTrackingKey(index + 1), pid: index + 1, startedBy: 'daemon', happySessionId: id }));
     const reads: string[] = [];

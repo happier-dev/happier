@@ -183,7 +183,7 @@ function fixture() {
   /** The runner's own live-work push (`/session-activity-changed`). */
   const pushLiveWork = (session: TrackedSession, work: SessionInputLiveWork) => {
     activity.set(session.happySessionId!, work);
-    producer.notifySessionChanged(session.happySessionId!, { runnerPid: session.pid, revision: ++pushRevision, activity: work });
+    producer.notifySessionChanged(session.happySessionId!, { runnerPid: session.sessionRunnerPid ?? session.pid, revision: ++pushRevision, activity: work });
   };
   const running = () =>
     [...tracked.values()].map((session) => session.happySessionId);
@@ -348,6 +348,49 @@ describe('withdrawn guest Sessions end at their natural boundary', () => {
     const outcome = f.withdraw('guest');
     for (let i = 0; i < 5; i += 1) await f.flush();
     expect(f.events).toEqual(['end:guest-session']);
+    expect(await outcome).toEqual({ kind: 'settled' });
+  });
+
+  it('ends a Session whose turn was over when the withdrawal arrived although its Agent cannot tell whether it is idle', async () => {
+    const f = (current = fixture());
+    const guest = f.host('guest-session', 'guest');
+    // Claude's first turn in a new Session: its background work stays unobserved until the second prompt.
+    const turnOver: SessionInputLiveWork = { ...idle, session: 'unknown' };
+    f.pushLiveWork(guest, { ...turnOver, input: 'active' });
+    f.pushLiveWork(guest, turnOver);
+    const outcome = f.withdraw('guest');
+    for (let i = 0; i < 5; i += 1) await f.flush();
+    expect(f.events).toEqual(['end:guest-session']);
+    expect(await outcome).toEqual({ kind: 'settled' });
+  });
+
+  it('still waits for that Session while its turn runs, and while nothing is known about it', async () => {
+    const f = (current = fixture());
+    const guest = f.host('guest-session', 'guest');
+    f.pushLiveWork(guest, { session: 'unknown', input: 'unknown' });
+    const outcome = f.withdraw('guest');
+    for (let i = 0; i < 5; i += 1) await f.flush();
+    expect(f.running()).toEqual(['guest-session']);
+    f.pushLiveWork(guest, { ...idle, session: 'unknown', input: 'active' });
+    for (let i = 0; i < 5; i += 1) await f.flush();
+    expect(f.running()).toEqual(['guest-session']);
+    f.pushLiveWork(guest, { ...idle, session: 'unknown' });
+    expect(await outcome).toEqual({ kind: 'settled' });
+    expect(f.events).toEqual(['end:guest-session']);
+  });
+
+  it('hears the turn end of a runner that a launcher process started', async () => {
+    const f = (current = fixture());
+    const guest = f.host('guest-session', 'guest');
+    // The daemon tracks the launcher; the runner reports under its own process id.
+    guest.sessionRunnerPid = guest.pid + 1000;
+    f.pushLiveWork(guest, working);
+    f.authorityWithdrawn.add('guest');
+    const outcome = f.withdraw('guest');
+    for (let i = 0; i < 5; i += 1) await f.flush();
+    expect(f.running()).toEqual(['guest-session']);
+    f.pushLiveWork(guest, idle);
+    // The wait is over. No process has these ids, so the Stop owner finds nothing left to end.
     expect(await outcome).toEqual({ kind: 'settled' });
   });
 

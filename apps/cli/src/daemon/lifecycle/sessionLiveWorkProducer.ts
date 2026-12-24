@@ -223,7 +223,9 @@ export function createSessionLiveWorkProducer(params: Readonly<{
     },
     notifySessionChanged(sessionId, pushed) {
       const tracked = pushed && sessionId !== null ? params.readSessions().find(candidate =>
-        candidate.happySessionId === sessionId && candidate.pid === pushed.runnerPid) : undefined;
+        candidate.happySessionId === sessionId
+        // The daemon may track the launcher process; the runner reports under its own.
+        && (candidate.pid === pushed.runnerPid || candidate.sessionRunnerPid === pushed.runnerPid)) : undefined;
       if (!pushed || !tracked || sessionId === null) {
         invalidate(sessionId);
         return;
@@ -233,7 +235,7 @@ export function createSessionLiveWorkProducer(params: Readonly<{
       pushedRevisions.set(tracked, { runnerPid: pushed.runnerPid, revision: pushed.revision, sessionId, activity: pushed.activity });
       retained.set(tracked, { sessionId, activity: pushed.activity, pushed: true });
       logger.infoFile('[LIVE WORK] Daemon report accepted', { sessionId, runnerPid: pushed.runnerPid, revision: pushed.revision,
-        session: pushed.activity.session, input: pushed.activity.input, agents: pushed.activity.agents ?? 'absent' });
+        agentWork: pushed.activity.session, input: pushed.activity.input, agents: pushed.activity.agents ?? 'absent' });
       notifyListeners(sessionId);
     },
   };

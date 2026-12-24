@@ -22,7 +22,8 @@ const readCauseCode = (error: unknown): string => {
  * Ends a withdrawn person's Sessions on this Machine at their natural boundary.
  * The Home's access-loss dispatch is the decision; this owner only waits for an
  * admitted turn to finish before using the ordinary Stop path. An idle Session
- * ends at once. A Session whose turn was still running is ended when it settles,
+ * ends at once, also when its Agent can't tell whether background work is left:
+ * the withdrawal wins. A Session whose turn was still running is ended when it settles,
  * unless one read of the Home's answer at that boundary shows access was restored.
  * No polling or timer: the runner's own live-work pushes wake the wait.
  * Withdrawal also retires the person's requester authority on this Machine, so
@@ -56,7 +57,10 @@ export function createRequesterSessionAccessLossEnd(
   const reachedBoundary = (items: readonly LiveWorkItemV1[], tracked: TrackedSession) => {
     const state = (category: LiveWorkItemV1['category']) =>
       items.find(item => item.ownerRef === tracked && item.category === category)?.state;
-    return state('session') === 'settled' && state('input') !== 'active' && state('agents') !== 'active';
+    const [agentWork, input] = [state('session'), state('input')];
+    // An Agent that can't tell whether it works in the background doesn't hold the withdrawal; a report that knows nothing does.
+    return agentWork !== 'active' && input !== 'active' && state('agents') !== 'active'
+      && (agentWork === 'settled' || input === 'settled');
   };
   const incomplete = (sessionId: string, phase: string, reason?: string): SessionEndOutcome => {
     logger.warn('[DAEMON RUN] Access-loss Session end incomplete', { sessionId, phase, ...(reason ? { reason } : {}) });
@@ -87,7 +91,7 @@ export function createRequesterSessionAccessLossEnd(
           const state = (category: LiveWorkItemV1['category']) =>
             items.find(item => item.ownerRef === tracked && item.category === category)?.state ?? 'absent';
           logger.infoFile('[DAEMON RUN] Access-loss Session end waits for its turn', { sessionId,
-            session: state('session'), input: state('input'), agents: state('agents') });
+            agentWork: state('session'), input: state('input'), agents: state('agents') });
         }
         waited = true;
         if (!changed)

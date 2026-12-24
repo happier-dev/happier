@@ -35,7 +35,7 @@ While agent isolation is off, people who can use a Machine work as you on it. If
 - **Can use:** lets the recipient start their own sessions, workflows, and schedules on the Machine using their own Account sign-in and Connected Accounts. They can enable their own Machine-scoped Provider connections, list their models, test saved connections, and check the Provider binding for their own Sessions. Happier refuses requests to use the Machine owner's profile or native login. Neither person can read the other's private Runs through the server.
 - **Can manage:** gives full Machine administration, including using the Machine, managing its access, and viewing the content-free work summary (people and active-work counts, never session links, prompts, or terminal output). **Can manage** includes trusted administration that can defeat host isolation. Only the enrolled Machine owner (custodian) may use custodian terminal recovery.
 
-Removing Machine access refuses the next request, scheduled occurrence, or reconnect. Finite work already admitted can finish unless stopped; open-ended interactive access (such as a live terminal) closes. A clean final exit retires the requester's local credential on that Machine; a temporary network failure does not.
+Removing Machine access refuses the next request, scheduled occurrence, or reconnect. Finite work already admitted can finish unless stopped; open-ended interactive access (such as a live terminal) closes. A session of theirs that isn't answering ends at once; one that is answering ends after that turn. Background work the agent left running can end with it. A clean final exit retires the requester's local credential on that Machine; a temporary network failure does not.
 
 ### Full and Restricted Account access
 
