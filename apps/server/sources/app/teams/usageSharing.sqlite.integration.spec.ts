@@ -1,0 +1,214 @@
+import { TeamSharedUsageResponseV1Schema, type TeamSharedUsageMemberV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
+import { UsageAnalyticsQueryBatchResponseSchema, readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { db } from '@/storage/db';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+
+import { registerTeamRoutes } from './registerTeamRoutes';
+
+const DAY = 86_400_000;
+const START = Date.UTC(2026, 10, 2);
+/** The same three UTC days, as a Team names them and as the member's own page does. */
+const days = { firstDay: '2026-11-02', lastDay: '2026-11-04' };
+const range = { dateRange: { startMs: START, endMs: START + 3 * DAY }, timeZoneOffsetMinutes: 0 };
+/** What the CLI adds to each event of a Session; without it a record is no proof of use in Happier. */
+const inHappier = { metadata: { usageAccounting: { path: 'runtime', status: 'unknown', asOfMs: START } } };
+
+describe('Team usage sharing', () => {
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+    let app: ReturnType<typeof createAuthenticatedTestApp>;
+
+    beforeAll(async () => {
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-team-usage-sharing-', initAuth: false,
+            env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1' } });
+        app = createAuthenticatedTestApp();
+        registerTeamRoutes(app);
+        registerAccountUsageRoutes(app);
+        await app.ready();
+    }, 180_000);
+    afterAll(async () => {
+        await app?.close();
+        await harness?.close();
+    });
+
+    const account = (homeRole: 'member' | 'admin' = 'member') =>
+        db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain', homeRole } });
+    const post = (url: string, actor: string, payload: object) =>
+        app.inject({ method: 'POST', url, headers: { 'x-test-user-id': actor }, payload });
+    const team = (members: Readonly<Record<string, 'owner' | 'admin' | 'member' | 'guest'>>) => db.team.create({ data: { name: 'Usage',
+        memberships: { create: Object.entries(members).map(([accountId, role]) => ({ accountId, role })) } } });
+    const share = (actor: string, teamId: string, level = 'totals', includeOutside = false) =>
+        post('/v1/teams/usage/sharing/set', actor, { v: 1, teamId, level, includeOutside });
+    const readShared = async (actor: string, teamId: string, period = days) => {
+        const response = await post('/v1/teams/usage/shared', actor, { v: 1, teamId, ...period });
+        expect(response.statusCode, response.body).toBe(200);
+        return { text: response.body, members: new Map(TeamSharedUsageResponseV1Schema.parse(response.json()).members
+            .map((member): [string, TeamSharedUsageMemberV1] => [member.accountId, member])) };
+    };
+    /** What the member's own usage page receives for the same days. */
+    const readOwnPage = async (accountId: string, execution?: 'happier') => {
+        const response = await post('/v2/usage/query-batch', accountId, { contributionQueries: [], queries: [{ ...range,
+            granularity: 'day', breakdowns: ['agent'], ...(execution ? { filters: { execution } } : {}) }] });
+        expect(response.statusCode, response.body).toBe(200);
+        const result = UsageAnalyticsQueryBatchResponseSchema.parse(response.json()).results[0];
+        if (!result || !('value' in result)) throw new Error('Expected the member\'s own usage');
+        return result.value;
+    };
+
+    /** Two days in Happier with everything that must stay private, and one import from outside Happier. */
+    async function recordUsage(accountId: string) {
+        const machine = await db.machine.create({ data: { id: `private-machine-${crypto.randomUUID()}`, accountId, metadata: '{}' } });
+        const session = await db.session.create({ data: { accountId, tag: 'private-title', encryptionMode: 'plain',
+            metadata: JSON.stringify({ path: '/private/path', title: 'private-title' }) } });
+        const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
+        const runtime = { ...inHappier, sessionId: session.id, source: 'runtime', isCumulative: false, projectKey: '/private/project',
+            workspaceId: 'private-workspace', machineId: machine.id };
+        const events = [
+            { ...runtime, observedAt: START + 1000, agentId: 'codex', modelId: 'gpt-5.4', scope: 'turn_delta', turnId: 'private-turn-1',
+                tokens: { input: 1000, output: 100, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1100 }, cost,
+                context: { usedTokens: 77_777, windowTokens: 200_000 } },
+            { ...runtime, observedAt: START + DAY, agentId: 'claude', modelId: 'claude-haiku-4-5', scope: 'turn_delta', turnId: 'private-turn-2',
+                tokens: { input: 2000, output: 200, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 2200 }, cost: { ...cost, reportedUsd: 0.5 } },
+            { source: 'codex-native', isCumulative: false, observedAt: START + 2 * DAY, agentId: 'codex', scope: 'turn_delta',
+                externalKey: 'private-import', modelId: 'gpt-5.4', cost,
+                subject: { kind: 'native', machineId: machine.id, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                    sourceRootKey: 'private-root', nativeSessionKey: 'private-thread' },
+                tokens: { input: 40_000, output: 4000, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 44_000 } },
+        ];
+        for (const event of events) {
+            const response = await post('/v2/usage-events', accountId, event);
+            expect(response.statusCode, response.body).toBe(200);
+        }
+        return { privateIds: [session.id, machine.id, ...(await db.usageEvent.findMany({ where: { accountId } })).map(row => row.id)] };
+    }
+
+    it('shows nothing of a member who never chose, and nothing anymore after they withdraw', async () => {
+        const [owner, silent, sharing] = [await account(), await account(), await account()];
+        const { id: teamId } = await team({ [owner.id]: 'owner', [silent.id]: 'member', [sharing.id]: 'member' });
+        await recordUsage(silent.id);
+        await recordUsage(sharing.id);
+        expect((await post('/v1/teams/usage/sharing', silent.id, { v: 1, teamId })).json()).toEqual({ level: 'none', includeOutside: false });
+        expect((await readShared(owner.id, teamId)).members.get(silent.id)).toEqual(
+            { accountId: silent.id, sharing: { level: 'none', includeOutside: false }, usage: null });
+
+        expect((await share(sharing.id, teamId)).json()).toEqual({ level: 'totals', includeOutside: false });
+        const shown = await readShared(owner.id, teamId);
+        expect(shown.members.get(sharing.id)?.usage?.totals.tokens.total).toBe(3300);
+        expect(shown.members.get(silent.id)?.usage).toBeNull();
+        expect(shown.members.size).toBe(3);
+
+        expect((await share(sharing.id, teamId, 'none')).statusCode).toBe(200);
+        const after = await readShared(owner.id, teamId);
+        expect([...after.members.values()].map(member => member.usage)).toEqual([null, null, null]);
+        expect(after.text).not.toMatch(/tokens|cost|3300/);
+    });
+
+    it('answers the numbers of the member\'s own page and names no Session, computer, project or record', async () => {
+        const [owner, member] = [await account(), await account()];
+        const { id: teamId } = await team({ [owner.id]: 'owner', [member.id]: 'member' });
+        const { privateIds } = await recordUsage(member.id);
+        for (const includeOutside of [false, true]) {
+            await share(member.id, teamId, 'totals', includeOutside);
+            const { text, members } = await readShared(owner.id, teamId);
+            const usage = members.get(member.id)!.usage!;
+            const own = await readOwnPage(member.id, includeOutside ? undefined : 'happier');
+            expect(usage.totals.tokens.total).toBe(includeOutside ? 47_300 : 3300);
+            expect(own.totals).toMatchObject(usage.totals);
+            expect(own.series).toMatchObject(usage.days);
+            expect(own.breakdowns?.agent).toMatchObject(usage.agents);
+            expect(usage.days).toHaveLength(own.series!.length);
+            expect(usage.agents.map(agent => agent.key).sort()).toEqual(['claude', 'codex']);
+            expect(usage.totals.cost.effectiveUsd).toBeGreaterThan(0.5);
+            // An import that was not read to its end stays "at least", as on the member's own page.
+            expect(own.coverage).toMatchObject(usage.coverage);
+            expect(readUsageCoverageTotalBound(usage.coverage, 'tokens')).toBe(readUsageCoverageTotalBound(own.coverage, 'tokens'));
+            if (includeOutside) expect(usage.coverage.reasons).toContain('incomplete_history');
+            for (const id of [...privateIds, 'private', '77777', 'codex-native']) expect(text).not.toContain(id);
+        }
+    });
+
+    it('answers whole UTC days, so two turns of one day stay one number', async () => {
+        const [owner, member] = [await account(), await account()];
+        const { id: teamId } = await team({ [owner.id]: 'owner', [member.id]: 'member' });
+        await share(member.id, teamId);
+        // The first and the last moment of one day, and the first of the next.
+        for (const [index, observedAt] of [START, START + DAY - 1, START + DAY].entries()) {
+            const response = await post('/v2/usage-events', member.id, { ...inHappier, source: 'runtime', isCumulative: false, observedAt, agentId: 'codex',
+                modelId: 'gpt-5.4', scope: 'turn_delta', turnId: `turn-${index}`, sessionId: (await db.session.create({ data: {
+                    accountId: member.id, tag: `turn-${index}`, encryptionMode: 'plain', metadata: '{}' } })).id,
+                tokens: { input: 10 ** index, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10 ** index },
+                cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' } });
+            expect(response.statusCode, response.body).toBe(200);
+        }
+        const oneDay = (day: string) => readShared(owner.id, teamId, { firstDay: day, lastDay: day })
+            .then(({ members }) => members.get(member.id)!.usage!);
+        expect((await oneDay('2026-11-02')).days.map(day => day.tokens.total)).toEqual([11]);
+        expect((await oneDay('2026-11-03')).totals.tokens.total).toBe(100);
+        for (const finer of [range, { ...days, timeZoneOffsetMinutes: 1 }, { ...days, firstDay: '2026-11-02T10:00:00Z' }]) {
+            const refused = await post('/v1/teams/usage/shared', owner.id, { v: 1, teamId, ...finer });
+            expect([refused.statusCode, refused.json().error]).toEqual([400, 'invalid_team_input']);
+        }
+    });
+
+    it('is read by this Team\'s owners and admins only', async () => {
+        const [owner, admin, member, guest, other, homeAdmin] = [await account(), await account(), await account(),
+            await account(), await account(), await account('admin')];
+        const { id: teamId } = await team({ [owner.id]: 'owner', [admin.id]: 'admin', [member.id]: 'member', [guest.id]: 'guest' });
+        await team({ [other.id]: 'owner' });
+        const read = async (actor: string) => {
+            const response = await post('/v1/teams/usage/shared', actor, { v: 1, teamId, ...days });
+            return [response.statusCode, response.json().error];
+        };
+        expect(await read(admin.id)).toEqual([200, undefined]);
+        expect(await read(member.id)).toEqual([403, 'team_forbidden']);
+        expect(await read(guest.id)).toEqual([403, 'team_forbidden']);
+        expect(await read(homeAdmin.id)).toEqual([403, 'team_forbidden']);
+        expect(await read(other.id)).toEqual([404, 'team_not_found']);
+        // The summary stays readable to repair a damaged sign-in rule; people's usage does not.
+        await db.team.update({ where: { id: teamId }, data: { authenticationPolicy: { v: 99 } } });
+        expect((await post('/v1/teams/get', owner.id, { v: 1, teamId })).statusCode).toBe(200);
+        expect(await read(owner.id)).toEqual([503, 'team_authentication_unavailable']);
+        await db.team.update({ where: { id: teamId }, data: { archivedAt: new Date() } });
+        expect(await read(owner.id)).toEqual([403, 'team_forbidden']);
+    });
+
+    it('is chosen by the member alone, for one Team, and can only be withdrawn once they are suspended or the Team is archived', async () => {
+        const [owner, member, outsider] = [await account(), await account(), await account()];
+        const { id: teamId } = await team({ [owner.id]: 'owner', [member.id]: 'member' });
+        const { id: otherTeamId } = await team({ [owner.id]: 'owner', [member.id]: 'member' });
+        await recordUsage(member.id);
+
+        const named = await post('/v1/teams/usage/sharing/set', owner.id, { v: 1, teamId, level: 'totals', includeOutside: false, accountId: member.id });
+        expect([named.statusCode, named.json().error]).toEqual([400, 'invalid_team_input']);
+        for (const level of ['projects', 'sessions']) {
+            const refused = await share(member.id, teamId, level);
+            expect([refused.statusCode, refused.json().error]).toEqual([400, 'invalid_team_input']);
+        }
+        expect((await share(outsider.id, teamId)).json()).toEqual({ error: 'team_not_found' });
+        // The owner's own choice is the owner's only.
+        await share(owner.id, teamId);
+        expect((await readShared(owner.id, teamId)).members.get(member.id)?.usage).toBeNull();
+
+        await share(member.id, teamId);
+        expect((await readShared(owner.id, teamId)).members.get(member.id)?.usage).not.toBeNull();
+        expect((await readShared(owner.id, otherTeamId)).members.get(member.id)?.usage).toBeNull();
+
+        await db.teamMembership.update({ where: { teamId_accountId: { teamId, accountId: member.id } }, data: { status: 'suspended' } });
+        expect((await readShared(owner.id, teamId)).members.has(member.id)).toBe(false);
+        // Consent can be taken back while suspended or after archiving, but not given.
+        const refuseMore = async (id: string) => {
+            for (const includeOutside of [false, true]) {
+                const more = await share(member.id, id, 'totals', includeOutside);
+                expect([more.statusCode, more.json().error]).toEqual([403, 'team_forbidden']);
+            }
+            expect((await share(member.id, id, 'none')).json()).toEqual({ level: 'none', includeOutside: false });
+        };
+        await refuseMore(teamId);
+        await share(member.id, otherTeamId);
+        await db.team.update({ where: { id: otherTeamId }, data: { archivedAt: new Date() } });
+        await refuseMore(otherTeamId);
+    });
+});

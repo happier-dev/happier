@@ -49,6 +49,7 @@ Home does not load Source bodies, setup resources, Machines, or vault material.
 | Membership, roles, history horizons | `admitTeamMemberInTx` and the membership owner |
 | Who a new share may name (every shareable resource) | `apps/server/sources/app/teams/shareEligibility.ts` |
 | Received-resource list access (Artifacts, Tasks, shared Collection rows) | `resourceGrantPageAccessArms` in `apps/server/sources/app/teams/resourceGrantAccess.ts` |
+| What a member shares of their own usage with one Team | `apps/server/sources/app/teams/usageSharing.ts` |
 | Invalidation | `apps/server/sources/app/teams/teamChanges.ts` |
 | Wire contracts | `packages/protocol/src/teams/` |
 
@@ -757,6 +758,25 @@ read cannot leave stale spend behind. Immutable request admissions increment the
 request counters directly. No reservation, settlement ledger, timer, or migration
 is involved. Historical analytics and catalog projections remain read-only views
 of the same canonical measurement rule.
+
+## Usage members share
+
+In 0.3 development source, each member chooses what one Team sees of their own
+usage: nothing (the default) or totals, and separately whether use outside
+Happier counts. The choice is two columns of `TeamMembership`, so it differs per
+Team and ends with the membership. Only that member changes it. While suspended
+or after the Team was archived they can still stop sharing, but not start.
+Only actors with `manageMembers` read the result; a Home administrator outside
+the Team cannot. `readSharedTeamUsage` takes the current choices on every read
+and folds each sharing member with `queryUsageAnalyticsBatch`, the owner behind
+the member's own usage page. Nothing is stored, so withdrawing also hides past
+days. The Home answers totals, whole UTC days and agents with their coverage. A finer
+or shifted period cannot be asked for, because it would show single turns.
+Owners and admins see a member's totals for each day, and today's numbers update
+as the member works. The answer leaves out every Session, Machine, project and record. A member who shares nothing
+answers `usage: null`, never zero. Records without proof of running in Happier
+need the choice to include outside use. This is separate from `teams.usage.get`,
+which reports the Team's billed quota.
 
 ## Live Session presence
 

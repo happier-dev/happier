@@ -570,6 +570,9 @@ model TeamMembership {
     role                  TeamRole
     status                TeamMembershipStatus @default(active)
     sessionAccessStartsAt DateTime?
+    /// `TeamUsageSharingV1`: the member's own choice; it ends with this membership.
+    usageSharingLevel     String               @default("none")
+    usageSharingIncludesOutside Boolean        @default(false)
     createdAt             DateTime             @default(now())
 
     team             Team                  @relation(fields: [teamId], references: [id], onDelete: Cascade)

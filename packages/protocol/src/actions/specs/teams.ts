@@ -1,6 +1,7 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
+import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_SET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamUsageResponseV1Schema } from '../../plans/accountPlanV1.js';
+import { TeamSharedUsageInputV1Schema, TeamSharedUsageResponseV1Schema, TeamUsageSharingSetInputV1Schema, TeamUsageSharingV1Schema } from '../../teams/teamUsageSharingV1.js';
 import { TeamBillingCancellationV1Schema, TeamSeatRequestDecisionInputV1Schema, TeamSeatRequestDecisionResultV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
 import { ConnectedAccountServiceIdentityV1Schema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionKey.js';
@@ -495,6 +496,9 @@ export type TeamActionSpecs = readonly [
   ActionSpec<typeof TEAM_BILLING_CANCEL_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamBillingCancellationV1Schema>,
   ActionSpec<typeof TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, typeof TeamSeatRequestDecisionInputV1Schema, typeof TeamSeatRequestDecisionResultV1Schema>,
   ActionSpec<typeof TEAM_USAGE_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamUsageResponseV1Schema>,
+  ActionSpec<typeof TEAM_USAGE_SHARING_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamUsageSharingV1Schema>,
+  ActionSpec<typeof TEAM_USAGE_SHARING_SET_ACTION_ID_V1, typeof TeamUsageSharingSetInputV1Schema, typeof TeamUsageSharingV1Schema>,
+  ActionSpec<typeof TEAM_SHARED_USAGE_GET_ACTION_ID_V1, typeof TeamSharedUsageInputV1Schema, typeof TeamSharedUsageResponseV1Schema>,
   ActionSpec<typeof TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, typeof TeamSharedResourcesSummaryInputV1Schema, typeof TeamSharedResourcesSummaryV1Schema>,
   ActionSpec<'teams.create', typeof TeamCreateInputV1Schema, typeof TeamSummaryV1Schema>,
   ActionSpec<'teams.update', typeof TeamUpdateInputV1Schema, typeof TeamSummaryV1Schema>,
@@ -923,6 +927,54 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputSchema: TeamRefInputV1Schema,
     outputSchema: TeamUsageResponseV1Schema,
     inputHints: { description: 'Read the Team plan use this month, pooled and by member, as a Team admin.', fields: [TEAM_ID_FIELD] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_USAGE_SHARING_GET_ACTION_ID_V1, approval: { result: 'required' },
+    mcp: true,
+    returnsContent: 'none',
+    title: 'Get your Team usage sharing',
+    description: 'Read what you let a Team\'s owners and admins see of your own usage.',
+    safety: 'safe',
+    sideEffectClass: 'read',
+    cliPath: ['teams', 'usage', 'sharing', 'get'],
+    path: '/v1/teams/usage/sharing',
+    inputSchema: TeamRefInputV1Schema,
+    outputSchema: TeamUsageSharingV1Schema,
+    inputHints: { description: 'Read what you share of your own usage with this Team.', fields: [TEAM_ID_FIELD] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_USAGE_SHARING_SET_ACTION_ID_V1, approval: { result: 'required', flow: 'deferred' },
+    approvalPolicy: { uiConfirmation: 'direct' },
+    title: 'Set your Team usage sharing',
+    description: 'Choose what a Team\'s owners and admins see of your own usage: none, or totals with days and Agents. Nobody can choose this for another person. Choosing none also takes back days shared before.',
+    safety: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
+    cliPath: ['teams', 'usage', 'sharing', 'set'],
+    path: '/v1/teams/usage/sharing/set',
+    inputSchema: TeamUsageSharingSetInputV1Schema,
+    outputSchema: TeamUsageSharingV1Schema,
+    inputHints: { description: 'Choose what this Team\'s owners and admins see of your own usage.', fields: [
+      TEAM_ID_FIELD,
+      approvalField('level', 'What the Team sees', { required: true }),
+      approvalField('includeOutside', 'Include use outside Happier', { widget: 'boolean', required: true }),
+    ] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_SHARED_USAGE_GET_ACTION_ID_V1, approval: { result: 'required' },
+    mcp: true,
+    returnsContent: 'none',
+    title: 'Get shared Team usage',
+    description: 'Read, as a Team owner or admin, the usage each member chose to share. A member who shares nothing has usage null, which is not zero.',
+    safety: 'safe',
+    sideEffectClass: 'read',
+    cliPath: ['teams', 'usage', 'shared', 'get'],
+    path: '/v1/teams/usage/shared',
+    inputSchema: TeamSharedUsageInputV1Schema,
+    outputSchema: TeamSharedUsageResponseV1Schema,
+    inputHints: { description: 'Read the usage this Team\'s members chose to share.', fields: [
+      TEAM_ID_FIELD, approvalField('firstDay', 'First day (UTC)', { required: true }),
+      approvalField('lastDay', 'Last day (UTC), included', { required: true }),
+    ] },
   }),
   homeDomainActionRow({
     id: TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, approval: { result: 'required' },

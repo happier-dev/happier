@@ -1101,6 +1101,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     const listed = (await mcp("tools/list")).tools;
                     for (const [name, readOnly] of [
                         ["teams_seats_get", true], ["teams_usage_get", true],
+                        ["teams_usage_shared_get", true], ["teams_usage_sharing_get", true],
                         ["teams_billing_cancel", false], ["teams_seat_requests_decide", false],
                     ] as const) {
                         const tool = listed.find((entry: { name: string }) => entry.name === name);
@@ -1110,6 +1111,11 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     expect(await call("teams_usage_get", { teamId: team.id })).toMatchObject({
                         quota: { meters: expect.any(Array) }, members: [],
                     });
+                    // Reads as the person who owns the token.
+                    expect(await call("teams_usage_shared_get", { teamId: team.id, firstDay: "2026-11-02", lastDay: "2026-11-02" })).toMatchObject({ members: expect.arrayContaining([
+                        { accountId: member.id, sharing: { level: "none", includeOutside: false }, usage: null },
+                    ]) });
+                    expect(listed.map((entry: { name: string }) => entry.name)).not.toContain("teams_usage_sharing_set");
                     expect(await call("teams_billing_cancel", { teamId: team.id })).toMatchObject({ errorCode: "approval_required" });
                     expect(await call("teams_seat_requests_decide", {
                         teamId: team.id, requestId: "seat-request", decision: "approve",
@@ -1120,6 +1126,8 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 } else {
                     expect(await call("teams_seats_get", { teamId: team.id })).toMatchObject({ errorCode: "team_forbidden" });
                     expect(await call("teams_usage_get", { teamId: team.id })).toMatchObject({ errorCode: "team_forbidden" });
+                    expect(await call("teams_usage_shared_get", { teamId: team.id, firstDay: "2026-11-02", lastDay: "2026-11-02" })).toMatchObject({ errorCode: "team_forbidden" });
+                    expect(await call("teams_usage_sharing_get", { teamId: team.id })).toMatchObject({ level: "none", includeOutside: false });
                 }
             }
             expect(fetchPolar).toHaveBeenCalledTimes(1);

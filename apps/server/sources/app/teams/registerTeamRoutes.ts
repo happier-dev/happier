@@ -2,7 +2,9 @@ import { TEAM_LOGO_REQUEST_MAX_BODY_BYTES_V1, TeamLogoSetInputV1Schema } from '@
 import { TeamCreateInputV1Schema, TeamErrorV1Schema, TeamPolicySetInputV1Schema, TeamRefInputV1Schema, TeamUpdateInputV1Schema, teamErrorHttpStatusV1, type TeamErrorCodeV1, type TeamErrorV1 } from '@happier-dev/protocol/teams';
 import { TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamSummariesReadBatchInputV1Schema, TeamSummariesReadBatchResultV1Schema, TeamSummaryV1Schema, TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamSharedResourcesSummaryInputV1Schema, TeamSharedResourcesSummaryV1Schema } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
-import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, TEAM_UPDATE_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTION_ID_V1, TEAM_UPDATE_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1,
+    TEAM_USAGE_SHARING_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { TeamSharedUsageInputV1Schema, TeamSharedUsageResponseV1Schema, TeamUsageSharingSetInputV1Schema, TeamUsageSharingV1Schema } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 import { TeamUsageResponseV1Schema, readServerEnabledBit } from '@happier-dev/protocol';
 
 import type { Fastify } from "@/app/api/types";
@@ -33,6 +35,7 @@ import { registerTeamCredentialResourceRoutes } from "./credentials/registerTeam
 import { readTeamOperationAuthenticationFromRequest } from "./actorContext";
 import { createTeamRouteApp } from "./teamRouteApp";
 import { readTeamSharedResourcesSummaryInTx } from './sharedResources';
+import { readOwnTeamUsageSharingInTx, readSharedTeamUsage, setOwnTeamUsageSharingInTx } from './usageSharing';
 import { readTeamQuotaSnapshotInTx } from '@/app/plans/planQuotaSnapshot';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { resolveServerFeaturesForGating } from '@/app/features/catalog/serverFeatureGate';
@@ -124,6 +127,57 @@ export function registerTeamRoutes(
         });
         if (!result.ok) return sendTeamError(reply, result.error);
         return reply.send(result.usage);
+    });
+
+    // The two sharing routes address the caller's own membership; neither input can name somebody else's.
+    teamsApp.post(homeDomainActionPathForMethod(TEAM_USAGE_SHARING_GET_ACTION_ID_V1, 'POST'), {
+        preHandler: app.authenticate, attachValidation: true,
+        config: { allowAdmittedRemoteMcpAction: TEAM_USAGE_SHARING_GET_ACTION_ID_V1 },
+        schema: { body: TeamRefInputV1Schema, response: { 200: TeamUsageSharingV1Schema, ...TEAM_ERROR_RESPONSES } },
+    }, async (request, reply) => {
+        if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
+        const result = await inReadSnapshot(tx => readOwnTeamUsageSharingInTx(tx, {
+            teamId: request.body.teamId, actorAccountId: request.userId,
+            authentication: readTeamOperationAuthenticationFromRequest(request, env),
+        }));
+        if (!result.ok) return sendTeamError(reply, result.error);
+        return reply.send(result.sharing);
+    });
+
+    teamsApp.post(homeDomainActionPathForMethod(TEAM_USAGE_SHARING_SET_ACTION_ID_V1, 'POST'), {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { body: TeamUsageSharingSetInputV1Schema, response: { 200: TeamUsageSharingV1Schema, ...TEAM_ERROR_RESPONSES } },
+    }, async (request, reply) => {
+        if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
+        const { teamId, level, includeOutside } = request.body;
+        const result = await inTx(tx => setOwnTeamUsageSharingInTx(tx, {
+            teamId, level, includeOutside, actorAccountId: request.userId,
+            authentication: readTeamOperationAuthenticationFromRequest(request, env),
+        }), { isolationLevel: 'ReadCommitted' /* Ordered Account admission and the Team lock precede the membership read and the audience recheck. */ });
+        if (!result.ok) return sendTeamError(reply, result.error);
+        return reply.send(result.sharing);
+    });
+
+    teamsApp.post(homeDomainActionPathForMethod(TEAM_SHARED_USAGE_GET_ACTION_ID_V1, 'POST'), {
+        preHandler: app.authenticate, attachValidation: true,
+        config: { allowAdmittedRemoteMcpAction: TEAM_SHARED_USAGE_GET_ACTION_ID_V1 },
+        schema: { body: TeamSharedUsageInputV1Schema, response: { 200: TeamSharedUsageResponseV1Schema, ...TEAM_ERROR_RESPONSES } },
+    }, async (request, reply) => {
+        if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
+        const { teamId, firstDay, lastDay } = request.body;
+        try {
+            const result = await readSharedTeamUsage({
+                teamId, firstDay, lastDay, actorAccountId: request.userId,
+                authentication: readTeamOperationAuthenticationFromRequest(request, env),
+                isReaderClosed: () => reply.raw.destroyed,
+            });
+            if (!result.ok) return sendTeamError(reply, result.error);
+            return reply.send(result.usage);
+        } catch (error) {
+            // The reader left; the fold stops by throwing.
+            if (reply.raw.destroyed) { reply.hijack(); return; }
+            throw error;
+        }
     });
 
     teamsApp.post(homeDomainActionPathForMethod(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, 'POST'), {
