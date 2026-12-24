@@ -48,7 +48,9 @@ const { createSessionActionTarget } = await import('@/components/sessions/action
 const { createListExtensionSource, createAccountSessionRowActionSource } = await import('../../../../../packages/plugin-sdk/fixtures/external-targeted-packages/list-extension-source');
 afterAll(async () => { await network.dispose(); });
 
-type PluginInvocationContext = Parameters<Parameters<typeof createExternalActionAccountHttpBoundary>[0]['execute']>[1];
+/** The boundary's default form: the relayed Action carries its requester's invocation. */
+type PluginInvocationContext = Parameters<Exclude<Parameters<typeof createExternalActionAccountHttpBoundary>[0],
+    { requesterInvocation: 'credentials' | 'optional' | 'none' }>['execute']>[1];
 
 /** The Home relays a person's plugin Action, sealed to the Machine's installation key; the receiving daemon runs `execute`. */
 async function servePluginActionRelay(params: Readonly<{ serverUrl: string; serverIdentityId: string; accountId: string; machineId: string;
