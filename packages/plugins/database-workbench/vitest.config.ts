@@ -38,12 +38,15 @@ function sqliteWorkerFixture(): Plugin {
                     configFile: false, root, publicDir: false, logLevel: 'error',
                     ssr: { noExternal: true, resolve: { conditions: ['happier-source', 'node'] } },
                     build: {
-                        ssr: resolve(sourceRoot, 'sqlite.ts'), outDir: output, emptyOutDir: false,
-                        rollupOptions: { output: { format: 'es', entryFileNames: 'sqlite.mjs' } },
+                        ssr: true, outDir: output, emptyOutDir: false,
+                        rollupOptions: {
+                            input: { sqlite: resolve(sourceRoot, 'sqlite.ts'), sqliteWorker: resolve(sourceRoot, 'sqliteWorker.ts') },
+                            output: { format: 'es', entryFileNames: '[name].mjs' },
+                        },
                     },
                 });
                 await writeFile(resolve(output, 'package.json'), JSON.stringify({
-                    imports: { '#database-workbench-sqlite-worker': './sqlite.mjs' },
+                    imports: { '#database-workbench-sqlite-worker': './sqliteWorker.mjs' },
                 }));
                 directory = output;
             } catch (error) {

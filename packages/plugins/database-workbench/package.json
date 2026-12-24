@@ -7,8 +7,8 @@
   "types": "./dist/index.d.ts",
   "imports": {
     "#database-workbench-sqlite-worker": {
-      "happier-source": "./src/sqlite.ts",
-      "default": "./dist/sqlite.js"
+      "happier-source": "./src/sqliteWorker.ts",
+      "default": "./dist/sqliteWorker.js"
     }
   },
   "exports": {

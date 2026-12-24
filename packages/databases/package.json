@@ -66,6 +66,11 @@
       "happier-source": "./src/sqlite/index.ts",
       "types": "./dist/sqlite/index.d.ts",
       "default": "./dist/sqlite/index.js"
+    },
+    "./sqlite/operations": {
+      "happier-source": "./src/sqlite/operations.ts",
+      "types": "./dist/sqlite/operations.d.ts",
+      "default": "./dist/sqlite/operations.js"
     }
   },
   "files": [

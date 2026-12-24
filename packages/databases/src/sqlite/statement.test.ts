@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { admitSqliteWorkbenchStatement, normalizeSqliteStatement, sqliteStatementRanges } from './statement.js';
+import { admitSqliteWorkbenchStatement, sqliteStatementRanges } from './statement.js';
+import { normalizeSqliteStatement } from './normalization.js';
 
 describe('SQLite lexical boundary', () => {
     it('keeps quoted and bracketed identifiers, literal semicolons, binary and numbered binds intact', () => {

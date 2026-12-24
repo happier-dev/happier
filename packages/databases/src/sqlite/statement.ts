@@ -1,8 +1,7 @@
-import { DatabaseStatementError, databaseStatementWords, normalizeScannedStatement, projectDatabaseParameterSlots, scanSqlStatements } from '../statement.js';
+import { DatabaseStatementError, databaseStatementWords, projectDatabaseParameterSlots, scanSqlStatements } from '../lexer.js';
 
 export const scanSqliteStatements = (sql: string) => scanSqlStatements(sql, 'sqlite');
 export const sqliteStatementRanges = (sql: string) => scanSqlStatements(sql, 'sqlite').ranges;
-export const normalizeSqliteStatement = (sql: string) => normalizeScannedStatement(sql, scanSqlStatements(sql, 'sqlite'));
 
 /** File read-only opening enforces effects; the statement boundary keeps the
  * operation inside its owning transaction and selected database. */

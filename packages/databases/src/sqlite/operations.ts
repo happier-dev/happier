@@ -25,6 +25,7 @@ import { databaseRowsBindingV1 } from '../rows.js';
 import { compileSqliteStatsV1, type SqliteStatsCompilationV1 } from './stats.js';
 import { statsNativeRowsV1, statsOperationResultV1, type DatabaseStatsExecutionContextV1, type DatabaseStatsNativeRowV1 } from '../stats.js';
 export { quoteSqliteIdentifier } from './identifiers.js';
+export { DatabaseStatementError } from '../lexer.js';
 
 export type SqliteNativeValue = string | number | bigint | Uint8Array | null;
 export interface SqliteNativeResult {
