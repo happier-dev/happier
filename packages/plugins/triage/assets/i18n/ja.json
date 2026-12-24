@@ -479,6 +479,7 @@
   "plugins.triage.surface.sources.outsideAttention.review": "確認",
   "plugins.triage.surface.sources.add": "ソースを追加",
   "plugins.triage.surface.sources.connecting": "{name} を接続中",
+  "plugins.triage.surface.sources.change": "含める内容を変更",
   "plugins.triage.surface.account.unreachable": "Happier は現在アカウントにアクセスできないため、ピン留めと保存したビューを変更できません。",
   "plugins.triage.surface.detail.openedAt": "{age}に作成",
   "plugins.triage.surface.detail.openedBy": "{author}が{age}に作成",

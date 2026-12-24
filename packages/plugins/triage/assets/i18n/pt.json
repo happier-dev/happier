@@ -479,6 +479,7 @@
   "plugins.triage.surface.sources.outsideAttention.review": "Rever",
   "plugins.triage.surface.sources.add": "Adicionar uma origem",
   "plugins.triage.surface.sources.connecting": "A ligar {name}",
+  "plugins.triage.surface.sources.change": "Alterar o que é incluído",
   "plugins.triage.surface.account.unreachable": "O Happier não consegue aceder à sua conta neste momento, por isso os fixados e as vistas guardadas não podem ser alterados.",
   "plugins.triage.surface.detail.openedAt": "Aberto {age}",
   "plugins.triage.surface.detail.openedBy": "{author} abriu {age}",

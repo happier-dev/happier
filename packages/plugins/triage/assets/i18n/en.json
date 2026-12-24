@@ -480,6 +480,7 @@
   "plugins.triage.surface.sources.outsideAttention.review": "Review",
   "plugins.triage.surface.sources.add": "Add a source",
   "plugins.triage.surface.sources.connecting": "Connecting {name}",
+  "plugins.triage.surface.sources.change": "Change what’s included",
   "plugins.triage.surface.account.unreachable": "Happier cannot reach your account right now, so pins and saved views cannot be changed.",
   "plugins.triage.surface.detail.openedAt": "Opened {age}",
   "plugins.triage.surface.detail.openedBy": "{author} opened {age}",

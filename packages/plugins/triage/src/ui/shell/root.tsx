@@ -3229,9 +3229,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
                     // Each connection says its own health on its row: a quiet word and its reason, its fix at the end.
                     const health = sourceHealthRows.get(source.sourceInstanceId) ?? null;
                     const completedAtMs = window.snapshot.sourceCompletedAtMs?.[source.sourceInstanceId];
-                    const repair = health?.fix === 'connection'
-                      ? configureOffers.find((offer) => offer.destination.pluginId === source.configured.instance.source.pluginId)
-                      : undefined;
+                    // Its own page says which account it reads and what it includes.
+                    const settings = configureOffers.find((offer) => offer.destination.pluginId === source.configured.instance.source.pluginId);
+                    const repair = health?.fix === 'connection' ? settings : undefined;
                     const fixLabel = health?.fix === 'retry' ? retryLabel
                       : repair === undefined ? null : text('plugins.triage.surface.sources.fix', 'Fix');
                     const detailsOpen = openSourceDetails === source.sourceInstanceId && health?.details != null;
@@ -3255,18 +3255,21 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
                           <TriageFailureLineAction label={fixLabel} accessibilityLabel={`${fixLabel} ${source.displayLabel}`}
                             busy={health?.fix === 'retry' && refreshState.kind === 'running'}
                             disabled={health?.fix === 'retry' && refreshState.kind === 'blocked'}
-                            onPress={repair === undefined ? requestRefresh : () => configureSource(repair)} />
+                            onPress={repair === undefined ? requestRefresh : () => void openConfigureSource(repair)} />
                         ) })}
                         {...(detailsOpen ? { expanded: true, expandedContent: (
                           <Text variant="micro" tone="secondary" value={health!.details!} />
                         ) } : {})}
-                        // Removing is the row's only operation and it is destructive, so it waits in the row's menu
+                        // Removing is destructive, so it waits in the row's menu
                         // (as on a source's own settings page) instead of standing as a column of Remove buttons.
                         secondaryActions={[...(health?.details == null ? [] : [{
                           id: 'details',
                           label: detailsOpen
                             ? text('plugins.triage.surface.sources.hideDetails', 'Hide details')
                             : text('plugins.triage.surface.detail.tab.details', 'Details'),
+                        }]), ...(settings === undefined ? [] : [{
+                          id: 'settings',
+                          label: text('plugins.triage.surface.sources.change', 'Change what’s included'),
                         }]), ...(source.removable === false ? [] : [{
                           id: 'remove',
                           label: text('plugins.triage.surface.sources.remove', 'Remove'),
@@ -3279,6 +3282,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
                         onSecondaryAction={(id) => {
                           if (id === 'details') {
                             executeMountedOperation({ kind: 'setSourceDiagnosticExpanded', sourceInstanceId: source.sourceInstanceId, expanded: !detailsOpen });
+                            return;
+                          }
+                          if (id === 'settings') {
+                            if (settings !== undefined) void openConfigureSource(settings);
                             return;
                           }
                           void removeConfiguredSource(source.sourceInstanceId);

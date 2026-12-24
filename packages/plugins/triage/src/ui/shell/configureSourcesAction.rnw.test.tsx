@@ -674,6 +674,21 @@ describe('Manage sources on the ordinary list screen', () => {
         expect(opened[0]?.subPath).toBeUndefined();
     });
 
+    it('changes what a listed source includes from its own row', async () => {
+        const corpus = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
+        await administerConfiguredSourceInstance({ collections: corpus.collections, declaredPurpose: 'example-forge', nowMs: 1,
+            source: { pluginId: SOURCE_PLUGIN_ID, localId: 'example-forge' },
+            mintSourceInstanceId: () => '11111111-1111-4111-8111-111111111111', request: { kind: 'create', draft: forgeDraft() } });
+        const sheet = vi.fn(async () => ({ kind: 'dismissed' }) as unknown as JsonValue);
+        const shell = await mountShell({ settingsPageId: 'triage-sources', configured: true, connect: { corpus, sheet } });
+        await act(async () => { await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Manage sources'); });
+        await act(async () => { await pressToolbarMenuItem(shell, `More actions for ${CONNECTED_ACCOUNT.accountId}`, 'menuitem', 'Change what’s included'); });
+        await act(async () => { await vi.waitFor(() => expect(opened).toHaveLength(1)); });
+        expect(opened[0]?.view).toEqual({ pluginId: SOURCE_PLUGIN_ID, localId: 'triage-sources' });
+        // Its account may be signed out: this is about the source already here, never a new one.
+        expect(sheet).not.toHaveBeenCalled();
+    });
+
     it('says so when the host refuses the destination it offered', async () => {
         const shell = await mountShell({
             settingsPageId: 'triage-sources',

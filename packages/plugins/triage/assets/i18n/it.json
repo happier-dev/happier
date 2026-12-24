@@ -479,6 +479,7 @@
   "plugins.triage.surface.sources.outsideAttention.review": "Controlla",
   "plugins.triage.surface.sources.add": "Aggiungi un'origine",
   "plugins.triage.surface.sources.connecting": "Connessione di {name}",
+  "plugins.triage.surface.sources.change": "Modifica cosa includere",
   "plugins.triage.surface.account.unreachable": "Happier non riesce a raggiungere il tuo account in questo momento, quindi i fissati e le viste salvate non possono essere modificati.",
   "plugins.triage.surface.detail.openedAt": "Aperto {age}",
   "plugins.triage.surface.detail.openedBy": "Aperto {age} · {author}",

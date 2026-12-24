@@ -479,6 +479,7 @@
   "plugins.triage.surface.sources.outsideAttention.review": "Prüfen",
   "plugins.triage.surface.sources.add": "Quelle hinzufügen",
   "plugins.triage.surface.sources.connecting": "{name} wird verbunden",
+  "plugins.triage.surface.sources.change": "Auswahl ändern",
   "plugins.triage.surface.account.unreachable": "Happier kann dein Konto gerade nicht erreichen, daher lassen sich Pins und gespeicherte Ansichten nicht ändern.",
   "plugins.triage.surface.detail.openedAt": "Eröffnet {age}",
   "plugins.triage.surface.detail.openedBy": "Eröffnet {age} · {author}",
