@@ -9,7 +9,9 @@ import type { RuntimeDescriptorV1, SessionHandoffResumePlan, SessionHandoffStatu
 import {
   exportSessionHandoffState,
 } from '../../../session/handoff/exportSessionHandoffState';
-import { importSessionHandoffAgentBundle, isSessionHandoffGuest, readSessionHandoffBundleRefusal, readSessionHandoffGuestRefusal, resolveExistingSessionHandoffState } from '../../../session/handoff/agentBundle/import';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveSessionHandoffGuestHome } from '../../../session/handoff/agentBundle/guestHome';
+import { importSessionHandoffAgentBundle, isSessionHandoffGuest, SESSION_HANDOFF_GUEST_HOME_MISSING, readSessionHandoffBundleRefusal, readSessionHandoffGuestRefusal, resolveExistingSessionHandoffState } from '../../../session/handoff/agentBundle/import';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import { resolveSessionSpawnIsolation } from '@/session/creation/resolveSessionSpawnManagedDefaults';
@@ -230,12 +232,14 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     });
   const importSessionBundle =
     params.importSessionBundle ??
-    (async (bundle: SessionHandoffAgentBundle, targetPath: string, sessionStorageMode: 'direct' | 'persisted') =>
-      await importSessionHandoffAgentBundle({
-        bundle,
-        targetPath,
-        sessionStorageMode,
-      }));
+    (async (bundle: SessionHandoffAgentBundle, targetPath: string, sessionStorageMode: 'direct' | 'persisted', sessionId?: string, context?: RpcHandlerContext) => {
+      const home = !context || !isSessionHandoffGuest(context) ? undefined : sessionId ? await resolveSessionHandoffGuestHome({
+        context, activeServerDir: runtimeConfig.activeServerDir, agentId: bundle.agentId, sessionId,
+        metadata: await loadRemoteSessionMetadata(sessionId, context), create: true,
+      }) : null;
+      if (home === null) throw createActionExecuteFailureError(SESSION_HANDOFF_GUEST_HOME_MISSING);
+      return await importSessionHandoffAgentBundle({ bundle, targetPath, sessionStorageMode, environmentVariables: home });
+    });
   const prepareStartedState = async (
     callInput: PrepareStartedStateCallInput,
   ) => {
@@ -346,6 +350,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     runtimeConfig,
     acquirePayloadTransport: params.acquirePayloadTransport,
     importSessionBundle,
+    agentIsolation: params.memberHandoffRuntime?.agentIsolation,
     existingStateSupported,
     ...(params.prepareManagedDirectoryPlacement ? { prepareManagedDirectoryPlacement: params.prepareManagedDirectoryPlacement } : {}),
     prepareMemberImport: params.prepareMemberImport ?? (async context =>
@@ -551,7 +556,8 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
         return unavailable;
       }
       const agentBundle = request?.data?.agentBundle;
-      const refusal = await readSessionHandoffGuestRefusal(context, 'importBundle', agentBundle?.agentId)
+      const refusal = await readSessionHandoffGuestRefusal(context, 'importBundle', agentBundle?.agentId, params.memberHandoffRuntime?.agentIsolation,
+        agentBundle ? { bundleFormat: agentBundle.format } : {})
         ?? (agentBundle && await readSessionHandoffBundleRefusal(agentBundle));
       if (refusal) return { ok: false, ...refusal };
     }

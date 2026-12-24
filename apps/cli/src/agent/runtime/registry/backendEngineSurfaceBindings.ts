@@ -50,6 +50,8 @@ type AgentRuntimeSurfaceInvocationContextResolver = (
         cwd: string;
         /** A Happier Session id, never a vendor/provider session id. */
         happierSessionId?: string;
+        /** Names the Session's own Agent home; every process of the call gets it. */
+        environmentVariables?: Readonly<Record<string, string>>;
     }>,
 ) => Promise<PluginInvocationContext>;
 type AgentRuntimeAttachSurface = NonNullable<NonNullable<AgentRuntime['surfaces']>['attach']>;
@@ -235,6 +237,7 @@ async function resolveNativeAgentSurfaceInvocationContext(params: Readonly<{
     createInvocationContext?: AgentRuntimeSurfaceInvocationContextResolver;
     cwd: string;
     happierSessionId?: string;
+    environmentVariables?: Readonly<Record<string, string>>;
 }>): Promise<PluginInvocationContext> {
     assertCurrentNativeAgentSurfaceGeneration(params);
     if (!params.createInvocationContext) {
@@ -243,6 +246,7 @@ async function resolveNativeAgentSurfaceInvocationContext(params: Readonly<{
     const context = await params.createInvocationContext({
         cwd: params.cwd,
         ...(params.happierSessionId ? { happierSessionId: params.happierSessionId } : {}),
+        ...(params.environmentVariables ? { environmentVariables: params.environmentVariables } : {}),
     });
     assertCurrentNativeAgentSurfaceGeneration(params);
     return context;
@@ -559,6 +563,7 @@ function bindNativeAgentHandoffSurface(params: Readonly<{
             const context = await resolveNativeAgentSurfaceInvocationContext({
                 ...params,
                 cwd: request.directory,
+                environmentVariables: request.environmentVariables,
             });
             const result = await handoff.exportBundle(request, context);
             assertCurrentNativeAgentSurfaceGeneration(params);
@@ -568,6 +573,7 @@ function bindNativeAgentHandoffSurface(params: Readonly<{
             const context = await resolveNativeAgentSurfaceInvocationContext({
                 ...params,
                 cwd: request.targetDirectory,
+                environmentVariables: request.environmentVariables,
             });
             const result = await handoff.importBundle(request, context);
             assertCurrentNativeAgentSurfaceGeneration(params);

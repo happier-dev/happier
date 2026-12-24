@@ -61,6 +61,7 @@ export type RunSessionHandoffPrepareTargetJobInput = Readonly<{
     bundle: SessionHandoffAgentBundle,
     targetPath: string,
     sessionStorageMode: 'direct' | 'persisted',
+    sessionId?: string,
   ) => Promise<Readonly<{
     remoteSessionId: string;
     directSource: Record<string, unknown>;
@@ -280,7 +281,7 @@ export async function runSessionHandoffPrepareTargetJob(
       const imported = existingState ?? (params.memberImport
           ? await params.memberImport.import({ bundle: agentBundle!, bundleFilePath, targetPath, sessionStorageMode, sessionId: request.sessionId,
             ...(workspace ? { workspace } : {}), signal: new AbortController().signal })
-          : await importSessionBundle(agentBundle!, targetPath, sessionStorageMode));
+          : await importSessionBundle(agentBundle!, targetPath, sessionStorageMode, request.sessionId));
       const directSource = ExternalSessionsSourceSchema.parse(imported.directSource);
       const readyForCutoverStatusBase: SessionHandoffStatus = {
         ...pendingStatus,

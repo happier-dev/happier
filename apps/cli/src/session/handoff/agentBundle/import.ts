@@ -2,7 +2,7 @@ import { readSessionHandoffImportDiagnostics } from './importDiagnostics';
 import type { ClaudeHandoffTargetImportDiagnosticV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ImportedSessionHandoffBundle, SessionHandoffAgentBundle } from '../types';
-import { projectSessionMetadataForAgentHandoff, type HandoffImportResultV1 } from '@happier-dev/agents/runtime/surfaces';
+import { projectSessionMetadataForAgentHandoff, type HandoffAvailabilityRequestV1, type HandoffImportResultV1 } from '@happier-dev/agents/runtime/surfaces';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
@@ -10,6 +10,9 @@ import type { CurrentCatalogAgentExecutionSurfaces } from '@/agent/runtime/bridg
 
 import { requiresRequesterWorkspaceCapture } from '@/api/machine/machineRpcAuthorization';
 import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
+import { hasSessionHandoffGuestHome } from './guestHome';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { applyAgentAuthoredSessionStateUpdatesToMetadata } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
@@ -60,6 +63,8 @@ export async function importSessionHandoffAgentBundle(params: Readonly<{
   bundle: SessionHandoffAgentBundle;
   targetPath: string;
   sessionStorageMode?: 'direct' | 'persisted';
+  /** Names a guest's own Agent home; absent for the computer owner's. */
+  environmentVariables?: Readonly<Record<string, string>>;
 }>): Promise<ImportedSessionHandoffBundle> {
   const currentRuntime = await getSessionHostBridge()
     .resolveCurrentExecutionSurfacesForCatalogAgent(params.bundle.agentId);
@@ -73,6 +78,7 @@ export async function importSessionHandoffAgentBundle(params: Readonly<{
     imported = await providerOps.importBundle({
       bundle: params.bundle,
       targetDirectory: params.targetPath,
+      ...(params.environmentVariables ? { environmentVariables: params.environmentVariables } : {}),
     });
   } catch (error) {
     const code = readSessionHandoffTypedImportFailureCode(error);
@@ -117,6 +123,12 @@ export async function readSessionHandoffBundleRefusal(
 
 export const SESSION_HANDOFF_GUEST_UNSUPPORTED = 'handoff_guest_unsupported';
 
+/** The Agent has no place for this guest's conversation, and the computer owner's is never used instead. */
+export const SESSION_HANDOFF_GUEST_HOME_MISSING = {
+  ok: false, errorCode: SESSION_HANDOFF_GUEST_UNSUPPORTED,
+  error: 'This Agent\'s Sessions can only be moved from and to your own computer',
+} as const;
+
 /** A guest works on somebody else's computer, whatever access they have to it. */
 export function isSessionHandoffGuest(context: RpcHandlerContext | undefined): boolean {
   const admission = context?.machineAdmission;
@@ -129,21 +141,28 @@ export async function readSessionHandoffGuestRefusal(
   context: RpcHandlerContext | undefined,
   operation: 'exportBundle' | 'importBundle',
   agentId: string | undefined,
+  agentIsolation: Pick<HostAgentIsolationLaunchContext, 'read'> | undefined,
+  /** What the Agent can tell a conversation by before the move: its details here, or the format the source named. */
+  conversation: Pick<HandoffAvailabilityRequestV1, 'metadata' | 'bundleFormat'> = {},
 ): Promise<Readonly<{ ok: false; errorCode: string; error: string }> | null> {
   if (!isSessionHandoffGuest(context)) return null;
+  const placement = resolveMachineAgentExecutionPlacementV1({ policy: agentIsolation?.read() ?? { enabled: false }, platform: process.platform });
   const admission = context?.machineAdmission;
-  // Only a member import runs as the guest. Any other would write into the computer owner's own Agent folder.
-  if (operation === 'importBundle' && !(admission && requiresRequesterWorkspaceCapture(admission))) {
+  // Where people have users of their own, the Agent starts as that user, but only a member import runs as one.
+  if (placement === 'sharedAgent' || placement === 'member' && operation === 'importBundle'
+    && !(admission && requiresRequesterWorkspaceCapture(admission))) {
     return { ok: false, errorCode: SESSION_HANDOFF_GUEST_UNSUPPORTED,
       error: 'With full access to somebody else\'s computer, a Session can\'t be moved to it yet. Start a new one there instead.' };
   }
   if (!agentId) return null;
+  if (placement === 'daemon' && !await hasSessionHandoffGuestHome(agentId)) return SESSION_HANDOFF_GUEST_HOME_MISSING;
   const runtime = await getSessionHostBridge().resolveCurrentExecutionSurfacesForCatalogAgent(agentId);
-  const availability = await runtime?.executionSurfaces.handoff?.evaluateAvailability?.({ operation, guest: true });
+  const availability = await runtime?.executionSurfaces.handoff?.evaluateAvailability?.({ operation, guest: true,
+    ...(placement === 'daemon' ? { ownHome: true } : {}), ...conversation });
   // Without a Session an Agent may also answer that it lacks one; only its word about guests counts here.
   return availability?.available === false && availability.reasonCode === 'guest_unsupported'
     ? { ok: false, errorCode: SESSION_HANDOFF_GUEST_UNSUPPORTED,
-      error: availability.safeMessage ?? 'This Agent\'s Sessions can only be moved from and to your own computer' } : null;
+      error: availability.safeMessage ?? SESSION_HANDOFF_GUEST_HOME_MISSING.error } : null;
 }
 
 /** The member import returns the Agent's native result; the host projects it once, as here. */

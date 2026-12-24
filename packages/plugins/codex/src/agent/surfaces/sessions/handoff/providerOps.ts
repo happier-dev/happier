@@ -43,7 +43,7 @@ export const codexHandoffSurface = {
       const bundle = await exportCodexSessionBundle({
         metadata: params.metadata,
         remoteSessionId,
-        env: process.env,
+        env: params.environmentVariables ?? process.env,
         activeServerDir: params.directory,
         signal: context.signal,
       });
@@ -65,7 +65,7 @@ export const codexHandoffSurface = {
       const imported = await importCodexSessionBundle({
         bundle: parsedBundle.data,
         targetPath: params.targetDirectory,
-        env: process.env,
+        env: params.environmentVariables ?? process.env,
         signal: context.signal,
       });
       const sessionStateUpdates: AgentTerminalSessionStateUpdate[] = [

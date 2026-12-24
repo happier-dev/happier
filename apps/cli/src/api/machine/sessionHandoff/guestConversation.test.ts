@@ -7,8 +7,10 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { readSessionHandoffBundleFormat } from '@/session/handoff/agentBundle/export';
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import type { SessionHandoffAgentBundle } from '@/session/handoff/types';
@@ -16,9 +18,8 @@ import { registerMachineSessionHandoffRpcHandlers } from './handlers';
 import { createSessionHandoffPrepareTargetActionHandler } from './prepareTarget';
 
 /**
- * OpenCode keeps conversations in the computer owner's own data and puts a whole
- * conversation into what it sends, so no file path tells whose it is. Real: the
- * handoff handlers, the prepare job and its stores, and the admitted OpenCode plugin.
+ * Who is refused, by where the Agent of a guest's Session runs. What a move writes and
+ * reads beside the owner is in `guestHome.test.ts`. Real: the handoff handlers, the prepare job and its stores, and the admitted OpenCode plugin.
  * Stand-ins: Home's admission, the Session read, the native Stop and the import effect.
  */
 const SESSION = 'guest-session';
@@ -29,6 +30,9 @@ const features = { status: 'ready' as const, features: FeaturesResponseSchema.pa
   sessions: { enabled: true, handoff: { enabled: true } },
   machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true }, serverRouted: { enabled: true } } },
 } }) };
+
+const ISOLATION = { daemon: { enabled: false }, sharedAgent: { enabled: true }, member: { enabled: true, memberProvisioning: 'linuxUsersV1' } } as const;
+const isolationOf = (placement: keyof typeof ISOLATION) => ({ read: () => ISOLATION[placement] }) as unknown as HostAgentIsolationLaunchContext;
 
 describe("a guest moves an OpenCode Session on somebody else's computer", () => {
   let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | null = null;
@@ -55,10 +59,11 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     ...(binding ? { callerInputAuthorization: { binding } } : {}),
   } as unknown as RpcHandlerContext);
 
-  function computer() {
+  const SERVER = { serverBaseUrl: 'http://127.0.0.1:49777', serverBaseUrlExplicit: true };
+  function computer(placement: keyof typeof ISOLATION = 'daemon', server: Partial<typeof SERVER> = {}) {
     const handlers = new Map<string, RpcHandler<unknown, unknown>>();
     const loadSessionMetadata = vi.fn(async () => ({ machineId: 'here', path: activeServerDir, opencodeSessionId: CONVERSATION,
-      runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'server', providerSessionId: CONVERSATION } } }));
+      runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'server', providerSessionId: CONVERSATION, ...server } } }));
     const stop = vi.fn(async () => 'stopped' as const);
     const bootstrap = { attribution: { serverId: 'home', accountId: 'guest', machineId: 'here', installationId: 'installation' },
       allowNativeAccountCredentials: false, getBoundSessionId: () => SESSION, isCurrent: async () => true };
@@ -66,6 +71,7 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
       rpcHandlerManager: { registerHandler: (method: string, handler: RpcHandler<unknown, unknown>) => handlers.set(method, handler) } as unknown as RpcHandlerManager,
       localMachineId: 'here',
       runtimeConfig: { activeServerDir },
+      memberHandoffRuntime: { agentIsolation: isolationOf(placement) },
       loadSessionMetadata,
       stopSessionForHandoff: stop,
       resolveServerFeaturesSnapshot: () => features,
@@ -80,7 +86,7 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
   }
 
   /** The import job here, up to the Agent's own import. */
-  async function receive(bundle: Readonly<Record<string, unknown>>, context: RpcHandlerContext, member: boolean) {
+  async function receive(bundle: Readonly<Record<string, unknown>>, context: RpcHandlerContext, placement: keyof typeof ISOLATION, member: boolean) {
     const sourceExportStore = createSessionHandoffSourceExportStore({ activeServerDir });
     const agentBundle = await sourceExportStore.writeAgentBundleFile({ handoffId: 'move',
       agentBundle: bundle as SessionHandoffAgentBundle });
@@ -90,7 +96,7 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     const importConversation = vi.fn(async () => { throw new Error('imported'); });
     await createSessionHandoffPrepareTargetActionHandler({
       prepareJobStore, sourceExportStore, activePrepareJobs, prepareTargetJobLeaseOwnerId: 'guest-test', runtimeConfig: { activeServerDir },
-      importSessionBundle: importConversation,
+      importSessionBundle: importConversation, agentIsolation: isolationOf(placement),
       prepareMemberImport: async () => member ? { workspaceRoot: activeServerDir, agentUid: 1001, import: importConversation } : undefined,
     }).handle({ handoffId: 'move', sourceMachineId: 'here', targetMachineId: 'here', sourceSessionStorageMode: 'persisted',
       negotiatedTransportStrategy: 'direct_peer', targetPath: activeServerDir }, context);
@@ -99,11 +105,12 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
   }
 
   it.each([
-    { actor: 'guest', role: 'use', refused: true },
-    { actor: 'guest', role: 'manage', refused: true },
-    { actor: 'owner', role: 'manage', refused: false },
-  ] as const)('from it: $actor ($role) refused before the Session stops: $refused', async ({ actor, role, refused }) => {
-    const { call, stop } = computer();
+    { actor: 'guest', role: 'use', placement: 'member', refused: true },
+    { actor: 'guest', role: 'manage', placement: 'member', refused: true },
+    { actor: 'guest', role: 'manage', placement: 'daemon', refused: false },
+    { actor: 'owner', role: 'manage', placement: 'daemon', refused: false },
+  ] as const)('from it: $actor ($role, $placement) refused before the Session stops: $refused', async ({ actor, role, placement, refused }) => {
+    const { call, stop } = computer(placement);
     const result = await call(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, { sessionId: SESSION, sourceMachineId: 'here', targetMachineId: 'there',
       sessionStorageMode: 'persisted', preferredTransportStrategies: ['server_routed_stream'], negotiatedTransportStrategy: 'server_routed_stream',
     }, contextOf(actor, role));
@@ -111,24 +118,46 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     expect(stop).toHaveBeenCalledTimes(refused ? 0 : 1);
   });
 
+  // The conversation is on a server the person named. A guest is told so while the Session still runs.
+  it.each([{ actor: 'guest', refused: true }, { actor: 'owner', refused: false }] as const)(
+    'a conversation on a named server: $actor refused before the Session stops: $refused', async ({ actor, refused }) => {
+      const refusal = { ...REFUSAL, error: expect.stringMatching(/separate OpenCode server/u) };
+      const from = computer('daemon', SERVER);
+      const started = await from.call(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, { sessionId: SESSION, sourceMachineId: 'here', targetMachineId: 'there',
+        sessionStorageMode: 'persisted', preferredTransportStrategies: ['server_routed_stream'], negotiatedTransportStrategy: 'server_routed_stream',
+      }, contextOf(actor, 'manage'));
+      if (refused) expect(started).toMatchObject(refusal);
+      expect(from.stop).toHaveBeenCalledTimes(refused ? 0 : 1);
+
+      // What the source says about the conversation is all the receiving computer needs.
+      const agentBundle = await readSessionHandoffBundleFormat(await from.loadSessionMetadata());
+      const ends = { sessionId: SESSION, sourceMachineId: 'there', targetMachineId: 'here' };
+      expect(await computer().call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
+        { ...ends, targetPath: '/target', sourceSessionStorageMode: 'persisted', agentBundle },
+        contextOf(actor, 'manage', { handoffPreflight: true, handoffAdmission: ends })))
+        .toMatchObject(refused ? refusal : { protocolVersion: 3 });
+    });
+
   it.each([
-    { actor: 'guest', role: 'use', refused: true },
-    { actor: 'guest', role: 'manage', refused: true },
-    { actor: 'owner', role: 'manage', refused: false },
-  ] as const)('to it: $actor ($role) refused before the source starts: $refused', async ({ actor, role, refused }) => {
+    { actor: 'guest', role: 'use', placement: 'member', refused: true },
+    { actor: 'guest', role: 'manage', placement: 'member', refused: true },
+    { actor: 'guest', role: 'manage', placement: 'daemon', refused: false },
+    { actor: 'owner', role: 'manage', placement: 'member', refused: false },
+  ] as const)('to it: $actor ($role, $placement) refused before the source starts: $refused', async ({ actor, role, placement, refused }) => {
     const ends = { sessionId: SESSION, sourceMachineId: 'there', targetMachineId: 'here' };
-    const result = await computer().call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
+    const result = await computer(placement).call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
       { ...ends, targetPath: '/target', sourceSessionStorageMode: 'persisted', agentBundle: { agentId: 'opencode', format: 'v2' } },
       contextOf(actor, role, { handoffPreflight: true, handoffAdmission: ends }));
     expect(result).toMatchObject(!refused ? { protocolVersion: 3 } : role === 'manage' ? FULL_ACCESS_REFUSAL : REFUSAL);
   });
 
   it.each([
-    { actor: 'guest', role: 'use', member: true, refused: true },
-    { actor: 'guest', role: 'manage', member: false, refused: true },
-    { actor: 'owner', role: 'manage', member: false, refused: false },
-  ] as const)('to it: $actor ($role) refused before the import: $refused', async ({ actor, role, member, refused }) => {
-    const { imported, job } = await receive({ agentId: 'opencode', remoteSessionId: CONVERSATION, exportJsonBase64: 'e30K' }, contextOf(actor, role), member);
+    { actor: 'guest', role: 'use', placement: 'member', member: true, refused: true },
+    { actor: 'guest', role: 'manage', placement: 'member', member: false, refused: true },
+    { actor: 'guest', role: 'manage', placement: 'daemon', member: false, refused: false },
+    { actor: 'owner', role: 'manage', placement: 'member', member: false, refused: false },
+  ] as const)('to it: $actor ($role, $placement) refused before the import: $refused', async ({ actor, role, placement, member, refused }) => {
+    const { imported, job } = await receive({ agentId: 'opencode', remoteSessionId: CONVERSATION, exportJsonBase64: 'e30K' }, contextOf(actor, role), placement, member);
     expect(imported).toHaveBeenCalledTimes(refused ? 0 : 1);
     const refusal = role === 'manage' ? FULL_ACCESS_REFUSAL : REFUSAL;
     expect(job).toMatchObject(refused
@@ -137,17 +166,18 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
 
   // Manage has no user of its own there: the import would write into the computer owner's own Claude folder.
   it.each([
-    { actor: 'guest', role: 'use', member: true, refused: false },
-    { actor: 'guest', role: 'manage', member: false, refused: true },
-    { actor: 'owner', role: 'manage', member: false, refused: false },
-  ] as const)("a Claude conversation of $actor ($role) stays out of the owner's folder, refused: $refused", async ({ actor, role, member, refused }) => {
+    { actor: 'guest', role: 'use', placement: 'member', member: true, refused: false },
+    { actor: 'guest', role: 'manage', placement: 'member', member: false, refused: true },
+    { actor: 'guest', role: 'manage', placement: 'sharedAgent', member: false, refused: true },
+    { actor: 'owner', role: 'manage', placement: 'member', member: false, refused: false },
+  ] as const)("a Claude conversation of $actor ($role, $placement) stays out of the owner's folder, refused: $refused", async ({ actor, role, placement, member, refused }) => {
     const ends = { sessionId: SESSION, sourceMachineId: 'there', targetMachineId: 'here' };
-    expect(await computer().call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
+    expect(await computer(placement).call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
       { ...ends, targetPath: '/target', sourceSessionStorageMode: 'persisted' },
       contextOf(actor, role, { handoffPreflight: true, handoffAdmission: ends })))
       .toMatchObject(refused ? FULL_ACCESS_REFUSAL : { protocolVersion: 3 });
 
-    const { imported, job } = await receive({ agentId: 'claude', remoteSessionId: CONVERSATION, transcriptBase64: 'e30K' }, contextOf(actor, role), member);
+    const { imported, job } = await receive({ agentId: 'claude', remoteSessionId: CONVERSATION, transcriptBase64: 'e30K' }, contextOf(actor, role), placement, member);
     expect(imported).toHaveBeenCalledTimes(refused ? 0 : 1);
     expect(job).toMatchObject(refused
       ? { lastErrorCode: FULL_ACCESS_REFUSAL.errorCode, lastErrorMessage: FULL_ACCESS_REFUSAL.error } : { lastErrorMessage: 'imported' });

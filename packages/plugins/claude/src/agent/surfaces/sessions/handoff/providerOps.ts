@@ -96,7 +96,7 @@ export const claudeHandoffSurface = {
             const bundle = await exportClaudeSessionBundle({
                 metadata: params.metadata,
                 remoteSessionId,
-                env: process.env,
+                env: params.environmentVariables ?? process.env,
                 signal: context.signal,
             });
             return { ok: true, value: { bundle } };
@@ -120,7 +120,7 @@ export const claudeHandoffSurface = {
             const imported = await importClaudeSessionBundle({
                 bundle: parsedBundle.data,
                 targetPath: params.targetDirectory,
-                env: process.env,
+                env: params.environmentVariables ?? process.env,
                 signal: context.signal,
             });
             const sessionStateUpdates: AgentTerminalSessionStateUpdate[] = [

@@ -244,6 +244,7 @@ type AgentRuntimeRegistrationLeaseBase = Readonly<{
         cwd: string;
         /** Explicit Happier Session identity; vendor identities must not populate this field. */
         happierSessionId?: string;
+        environmentVariables?: Readonly<Record<string, string>>;
     }>): Promise<PluginInvocationContext>;
 }>;
 
@@ -1310,6 +1311,7 @@ function createLease(params: Readonly<{
         auxiliaryNativeOperation?: Parameters<CreateAgentInvocationServices>[0]['auxiliaryNativeOperation'],
         approvalContext?: ActionExecutorContext,
         selectedHttpPurposeOwner?: Parameters<CreateAgentInvocationServices>[0]['selectedHttpPurposeOwner'],
+        environmentVariables?: Readonly<Record<string, string>>,
     ) => (
         await params.createAgentInvocationServices?.({
             pluginId: params.pluginId,
@@ -1318,7 +1320,7 @@ function createLease(params: Readonly<{
             occurrenceId: params.occurrenceId,
             correlationId: randomUUID(),
             cwd,
-            environment: resolveCachedNativeAgentLaunchEnvironmentValues(sessionProcessEnvironment()),
+            environment: { ...resolveCachedNativeAgentLaunchEnvironmentValues(sessionProcessEnvironment()), ...environmentVariables },
             ...(auxiliaryNativeOperation ? { auxiliaryNativeOperation } : {}),
             ...(selectedHttpPurposeOwner ? { selectedHttpPurposeOwner } : {}),
             ...(approvalContext ? { approvalContext } : {}),
@@ -1334,6 +1336,7 @@ function createLease(params: Readonly<{
         cwd: string;
         happierSessionId?: string;
         approvalContext?: ActionExecutorContext;
+        environmentVariables?: Readonly<Record<string, string>>;
     }>): Promise<PluginInvocationContext> => {
         const invokedAtMs = Date.now();
         assertCurrent();
@@ -1353,7 +1356,7 @@ function createLease(params: Readonly<{
                 localId: params.localAgentId,
             }),
         });
-        const services = await createInvocationServices(input.signal, input.cwd, undefined, input.approvalContext);
+        const services = await createInvocationServices(input.signal, input.cwd, undefined, input.approvalContext, undefined, input.environmentVariables);
         assertCurrent();
         return Object.freeze({
             plugin,
@@ -1655,7 +1658,7 @@ function createLease(params: Readonly<{
         retirementSignal: params.retirementSignal,
         isCurrent: params.isOccurrenceCurrent,
         createAgentRuntimeSurfaceInvocationContext: async (
-            { cwd, happierSessionId }: Parameters<
+            { cwd, happierSessionId, environmentVariables }: Parameters<
                 AgentRuntimeRegistrationLeaseBase['createAgentRuntimeSurfaceInvocationContext']
             >[0],
         ) =>
@@ -1663,6 +1666,7 @@ function createLease(params: Readonly<{
                 signal: params.retirementSignal,
                 cwd,
                 ...(happierSessionId ? { happierSessionId } : {}),
+                ...(environmentVariables ? { environmentVariables } : {}),
             }),
     });
     if (!params.registration.factory) {

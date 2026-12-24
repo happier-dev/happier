@@ -19,6 +19,7 @@ import { hasUnsupportedWorkspaceAction, workspaceSyncUpdateRequired } from './wo
 import type { RunSessionHandoffPrepareTargetJobInput } from './prepareTargetRunJob';
 import type { ResolvePrepareTargetBootstrapInput } from './prepareTargetBootstrap';
 import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { SessionHandoffPrepareTargetRequestSchema, type SessionHandoffPrepareTargetRequest } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 
 type SessionHandoffPrepareTargetJobStore = ReturnType<typeof createSessionHandoffPrepareTargetJobStore>;
@@ -36,11 +37,14 @@ export type RegisterSessionHandoffPrepareTargetRpcHandlerInput = Readonly<{
   existingStateSupported?: boolean;
   prepareManagedDirectoryPlacement?: (request: Parameters<NonNullable<ResolvePrepareTargetBootstrapInput['prepareManagedDirectoryPlacement']>>[0], context?: RpcHandlerContext) => ReturnType<NonNullable<ResolvePrepareTargetBootstrapInput['prepareManagedDirectoryPlacement']>>;
   resolveExistingSessionState?: (request: Parameters<NonNullable<RunSessionHandoffPrepareTargetJobInput['resolveExistingSessionState']>>[0], targetPath: string, context?: RpcHandlerContext) => ReturnType<NonNullable<RunSessionHandoffPrepareTargetJobInput['resolveExistingSessionState']>>;
+  agentIsolation?: HostAgentIsolationLaunchContext;
   prepareMemberImport?: (context?: RpcHandlerContext) => Promise<RunSessionHandoffPrepareTargetJobInput['memberImport']>;
   importSessionBundle: (
     bundle: SessionHandoffAgentBundle,
     targetPath: string,
     sessionStorageMode: 'direct' | 'persisted',
+    sessionId?: string,
+    context?: RpcHandlerContext,
   ) => Promise<Readonly<{
     remoteSessionId: string;
     directSource: Record<string, unknown>;
@@ -72,7 +76,8 @@ export function createSessionHandoffPrepareTargetActionHandler(
       } : undefined,
     ...(params.prepareManagedDirectoryPlacement ? { prepareManagedDirectoryPlacement: request => params.prepareManagedDirectoryPlacement!(request, context) } : {}),
     ...(params.resolveExistingSessionState ? { resolveExistingSessionState: (request, targetPath) => params.resolveExistingSessionState!(request, targetPath, context) } : {}),
-    readImportRefusal: agentId => readSessionHandoffGuestRefusal(context, 'importBundle', agentId),
+    readImportRefusal: agentId => readSessionHandoffGuestRefusal(context, 'importBundle', agentId, params.agentIsolation),
+    importSessionBundle: (bundle, targetPath, storageMode, sessionId) => params.importSessionBundle(bundle, targetPath, storageMode, sessionId, context),
     prepareMemberImport: params.prepareMemberImport
       ? () => params.prepareMemberImport!(context)
       : async () => (await import('@/session/handoff/agentBundle/memberImport')).prepareMemberSessionHandoffImport(context),

@@ -17,6 +17,8 @@ export type HandoffAvailabilityRequestV1 = Readonly<{
   bundleFormat?: string;
   /** The Session belongs to somebody other than the owner of the computer that is asked. */
   guest?: true;
+  /** That Session has an Agent home of its own there, which the move reads from or writes to. */
+  ownHome?: true;
 }>;
 
 /** An Agent whose versions can't all read each other's bundles names the one this computer writes. */
@@ -83,6 +85,11 @@ export type HandoffExportRequestV1 = Readonly<{
   sessionId: string;
   metadata: HandoffExportSessionMetadataV1;
   directory: string;
+  /**
+   * Set when the Session has an Agent home of its own: the complete environment that names it.
+   * The conversation is read from and written to that home only.
+   */
+  environmentVariables?: Readonly<Record<string, string>>;
 }>;
 
 export type HandoffExportResultV1 = Readonly<{
@@ -92,6 +99,11 @@ export type HandoffExportResultV1 = Readonly<{
 export type HandoffImportRequestV1 = Readonly<{
   bundle: Readonly<Record<string, unknown>>;
   targetDirectory: string;
+  /**
+   * Set when the Session has an Agent home of its own: the complete environment that names it.
+   * The conversation is read from and written to that home only.
+   */
+  environmentVariables?: Readonly<Record<string, string>>;
 }>;
 
 /** Read-only native acquisition; the SDK projects this request without private Protocol declarations. */

@@ -58,8 +58,16 @@ function sessionStateUpdatesForImportedSession(params: Readonly<{
   ];
 }
 
+const OWN_SERVER_REFUSAL = 'A conversation on a separate OpenCode server can only be moved from and to your own computer.';
+/** The conversation stays on a server the person runs; nothing is copied and no version has to read it. */
+const SERVER_BUNDLE_FORMAT = 'server';
+
 /** Where this conversation lives: the server the person runs, or OpenCode's own data on this computer. */
-function readSessionSource(directory: string, affinity: OpenCodeSessionAffinity | undefined): OpenCodeExternalSessionSource {
+function readSessionSource(directory: string, affinity: OpenCodeSessionAffinity | undefined, ownHome: boolean): OpenCodeExternalSessionSource {
+  // An address in the Session's details can be anybody's server on this computer.
+  if (ownHome && affinity?.serverBaseUrlExplicit) {
+    throw new Error(OWN_SERVER_REFUSAL);
+  }
   const source = describeOpenedOpenCodeTranscriptSource(
     directory,
     affinity?.serverBaseUrlExplicit && affinity.serverBaseUrl ? affinity.serverBaseUrl : undefined,
@@ -96,6 +104,8 @@ async function importOpenCodeSession(params: Readonly<{
   context: PluginInvocationContext;
   dialect: OpenCodeServerDialect;
   exportJson: string;
+  /** Its folder comes with the environment of this call. */
+  ownHome: boolean;
 }>): Promise<void> {
   const { exec } = params.context.services;
   const folder = createSecureTempDirectorySync({ prefix: 'opencode-handoff' });
@@ -112,7 +122,7 @@ async function importOpenCodeSession(params: Readonly<{
       args: params.dialect === 'v2' ? ['session', 'import', '--standalone', file] : ['import', file],
       cwd: { root: 'workspace', relativePath: '' },
       requiredFiles: [file],
-      unsetEnvKeys: ['XDG_DATA_HOME', 'OPENCODE_DB'],
+      unsetEnvKeys: params.ownHome ? ['OPENCODE_DB'] : ['XDG_DATA_HOME', 'OPENCODE_DB'],
     }, { signal: params.context.signal });
     const { observed } = result.termination;
     if (observed.kind !== 'exit' || observed.exitCode !== 0) {
@@ -139,22 +149,24 @@ function describeGenerationMismatch(from: string, to: OpenCodeServerDialect): st
 }
 
 export const openCodeHandoffSurface = {
-    evaluateAvailability: async ({ operation, metadata, bundleFormat, guest }, context) => {
-      // Reading and importing use the computer owner's own OpenCode data.
-      if (guest) {
+    evaluateAvailability: async ({ operation, metadata, bundleFormat, guest, ownHome }, context) => {
+      // Without a home of the Session's own, reading and importing use the computer owner's OpenCode data.
+      if (guest && !ownHome) {
         return {
           available: false,
           reasonCode: 'guest_unsupported',
           safeMessage: 'An OpenCode conversation can only be moved from and to your own computer.',
         };
       }
+      const onServer = bundleFormat === SERVER_BUNDLE_FORMAT
+        || (operation === 'exportBundle' && readOpenCodeSessionAffinityFromMetadata(metadata).serverBaseUrlExplicit === true);
+      if (guest && onServer) return { available: false, reasonCode: 'guest_unsupported', safeMessage: OWN_SERVER_REFUSAL };
       if (operation === 'exportBundle') {
-        // A server the person runs keeps the conversation: nothing is copied, so no version has to read it.
-        if (readOpenCodeSessionAffinityFromMetadata(metadata).serverBaseUrlExplicit) return { available: true };
+        if (onServer) return { available: true, bundleFormat: SERVER_BUNDLE_FORMAT };
         const generation = await readInstalledGeneration(context);
         return { available: true, ...(generation ? { bundleFormat: generation } : {}) };
       }
-      if (!bundleFormat) return { available: true };
+      if (!bundleFormat || onServer) return { available: true };
       const generation = await readInstalledGeneration(context);
       return generation === null || generation === bundleFormat ? { available: true } : {
         available: false,
@@ -178,7 +190,7 @@ export const openCodeHandoffSurface = {
         const affinity = readOpenCodeSessionAffinityFromMetadata(params.metadata);
         const { exportJson } = await readOpenCodeSessionFromServer({
           context,
-          source: readSessionSource(params.directory, affinity),
+          source: readSessionSource(params.directory, affinity, params.environmentVariables !== undefined),
           sessionId: providerSessionId,
         });
         if (exportJson === null) {
@@ -227,7 +239,8 @@ export const openCodeHandoffSurface = {
       }
 
       try {
-        const source = readSessionSource(params.targetDirectory, bundle.affinity);
+        const ownHome = params.environmentVariables !== undefined;
+        const source = readSessionSource(params.targetDirectory, bundle.affinity, ownHome);
         const imported = importedSessionResult({
           providerSessionId: bundle.remoteSessionId,
           targetDirectory: params.targetDirectory,
@@ -237,6 +250,10 @@ export const openCodeHandoffSurface = {
           context,
           source,
           sessionId: bundle.remoteSessionId,
+        }).catch((error: unknown) => {
+          if (!source.baseUrl) throw error;
+          throw new Error(`This computer can't open the conversation on the OpenCode server ${source.baseUrl}: ${
+            error instanceof Error ? error.message : 'no answer'}`, { cause: error });
         });
         if (target.exportJson !== null) {
           const present = readOpenCodeSessionExport(target.exportJson, bundle.remoteSessionId)?.messages;
@@ -267,7 +284,7 @@ export const openCodeHandoffSurface = {
             message: describeGenerationMismatch(incoming.dialect, target.dialect),
           };
         }
-        await importOpenCodeSession({ context, dialect: target.dialect, exportJson });
+        await importOpenCodeSession({ context, dialect: target.dialect, exportJson, ownHome });
         return imported;
       } catch (error) {
         return {

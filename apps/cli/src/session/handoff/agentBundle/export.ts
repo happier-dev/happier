@@ -16,7 +16,8 @@ import { resolveRequesterSessionRuntimeDirectories } from '@/daemon/sessionEncry
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { listSessionHandoffAgentBundleSourceFilePaths, type SessionHandoffArtifactWriter } from './file';
 import { projectSessionHandoffExportFailure } from './exportFailure';
-import { readSessionHandoffGuestRefusal } from './import';
+import { resolveSessionHandoffGuestHome } from './guestHome';
+import { isSessionHandoffGuest, readSessionHandoffGuestRefusal, SESSION_HANDOFF_GUEST_HOME_MISSING } from './import';
 import { writeMemberSessionHandoffArtifact } from './memberExport';
 import { prepareSessionHandoffMemberRuntime, type MemberSessionHandoffRuntimeDeps } from './memberRuntime';
 
@@ -136,9 +137,11 @@ async function prepareAgentExportRequest(params: ExportPreparation) {
     request: { sessionId: eligibility.vendorHandoffId, metadata: agentMetadata } };
 }
 
-function prepareHostExport(params: ExportPreparation, prepared: Awaited<ReturnType<typeof prepareAgentExportRequest>>): PreparedSessionHandoffAgentBundleExport {
+function prepareHostExport(params: ExportPreparation, prepared: Awaited<ReturnType<typeof prepareAgentExportRequest>>,
+  environmentVariables?: Readonly<Record<string, string>>): PreparedSessionHandoffAgentBundleExport {
   return async () => {
-    const agentBundle = await prepared.providerOps.exportBundle({ ...prepared.request, directory: params.activeServerDir });
+    const agentBundle = await prepared.providerOps.exportBundle({ ...prepared.request, directory: params.activeServerDir,
+      ...(environmentVariables ? { environmentVariables } : {}) });
     if (!agentBundle.ok) {
       throw createActionExecuteFailureError(projectSessionHandoffExportFailure(agentBundle, !!params.requester));
     }
@@ -164,13 +167,21 @@ export async function prepareSessionHandoffSourceExport(params: ExportPreparatio
 }>): Promise<PreparedSessionHandoffSourceExport> {
   const prepared = await prepareAgentExportRequest(params);
   const { context, memberHandoffRuntime } = params;
-  const refusal = await readSessionHandoffGuestRefusal(context, 'exportBundle', prepared.agentId);
+  const refusal = await readSessionHandoffGuestRefusal(context, 'exportBundle', prepared.agentId, memberHandoffRuntime?.agentIsolation,
+    { metadata: prepared.request.metadata });
   if (refusal) throw createActionExecuteFailureError(refusal);
+  const guest = context && isSessionHandoffGuest(context) ? context : undefined;
+  const prepareOwnHostExport = async () => {
+    const home = guest && await resolveSessionHandoffGuestHome({ context: guest, activeServerDir: params.activeServerDir,
+      agentId: prepared.agentId, sessionId: params.sessionId, metadata: params.metadata, create: false });
+    if (home === null) throw createActionExecuteFailureError(SESSION_HANDOFF_GUEST_HOME_MISSING);
+    return prepareHostExport(params, prepared, home);
+  };
   if (!memberHandoffRuntime || !context || (!context.requesterSessionBootstrap && !context.machineAdmission)) {
-    return prepareHostExport(params, prepared);
+    return await prepareOwnHostExport();
   }
   const member = await prepareSessionHandoffMemberRuntime(context, memberHandoffRuntime);
-  if (!member) return prepareHostExport(params, prepared);
+  if (!member) return await prepareOwnHostExport();
   const materializationKey = resolveSessionMaterializationKey(
     readConnectedServiceMaterializationIdentityFromMetadata(params.metadata), params.sessionId,
   );

@@ -75,6 +75,7 @@ import { resolveConnectedServiceTargetMaterializedRoot } from './resolveConnecte
 import { resolveConnectedServiceNativeHomeTarget, resolveConnectedServiceNativeHomePurposeSelection } from './resolveConnectedServiceNativeHomeTarget';
 import { observeConnectedServiceMaterializationPhase, startConnectedServiceMaterializationPhase } from './materializationPhase';
 import { ensurePrivateConnectedServiceMaterializedRoot, isCanonicalConnectedServiceMaterializedRoot } from './privateMaterializedRoot';
+import { resolveRequesterNativeHomeEnvironment, supportsConnectedServiceNativeHome } from './requesterNativeHome';
 import { assertQualifiedConnectedAccountLaunchUsesProduced, materializeQualifiedConnectedAccountLaunchUses } from './materializeQualifiedConnectedAccountLaunchUses';
 import {
   createExactV021ConnectedServiceMaterializationOwner,
@@ -475,8 +476,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
     let targetMaterializedRoot: string | null = params.legacyV021 ? params.rootDir : null;
     // Requester isolation is separate from sharing state with the Machine's native Agent.
     const nativeHome = stateSharingDescriptor?.nativeHome;
-    const supportsNativeHome = stateSharingDescriptor?.providerSupportStatus === 'supported'
-      || (params.allowNativeAccountState === false && nativeHome?.requesterEnvironment !== undefined);
+    const supportsNativeHome = supportsConnectedServiceNativeHome(stateSharingDescriptor, params.allowNativeAccountState === false);
     if (params.nativeHomeOnly && (!supportsNativeHome || !nativeHome)) {
       throw new Error('agent_native_home_unavailable');
     }
@@ -692,14 +692,10 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             cwd: params.sessionDirectory ?? process.cwd(),
             providerLabel: params.agentId,
           }));
-          Object.assign(env, stateSharing.envOverrides, {
-            [nativeHome.environmentKey]: nativeRoot,
-          });
+          Object.assign(env, stateSharing.envOverrides, allowNativeState
+            ? { [nativeHome.environmentKey]: nativeRoot }
+            : resolveRequesterNativeHomeEnvironment(nativeRoot, nativeHome));
           if (!allowNativeState && nativeHome.requesterEnvironment) {
-            Object.assign(env, nativeHome.requesterEnvironment.values);
-            for (const [key, relativePath] of Object.entries(nativeHome.requesterEnvironment.paths ?? {})) {
-              env[key] = join(nativeRoot, relativePath);
-            }
             const { projectFile } = nativeHome.requesterEnvironment;
             const projectPath = projectFile && params.sessionDirectory
               ? await findRequesterProjectFile(params.sessionDirectory, projectFile.names) : null;

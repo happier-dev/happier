@@ -102,7 +102,8 @@ describe('tracked session handoff coordinator', () => {
       callMachine: async ({ machineId, method }) => {
         calls.push({ machineId, method });
         peak = Math.max(peak, ++inFlight);
-        await Promise.resolve();
+        // Long enough for the other call to be prepared and sent too.
+        await new Promise(resolve => setImmediate(resolve));
         inFlight -= 1;
         if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) {
           return { protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: true };
@@ -377,8 +378,9 @@ describe('tracked session handoff coordinator', () => {
     );
   });
 
-  it('settles a terminal preparation failure with its producer code and zero further polls', async () => {
+  it('settles a terminal preparation failure with its reason, and lets the stopped Session go on at the source', async () => {
     const { deps } = createDeps({
+      start: vi.fn(async () => ({ ok: true, result: { ...started, status: { ...started.status, recoveryActions: ['restart_on_source'] } } })),
       prepareTarget: async () => ({ handoffId: 'handoff-1', status: status('staging_target') }),
       observePreparedTarget: vi.fn(async () => ({ ok: false, errorCode: 'source_export_failed', error: 'Source export failed' })),
     });
@@ -386,7 +388,12 @@ describe('tracked session handoff coordinator', () => {
       input: { sessionId: 'session-1', targetMachineId: 'target-machine' },
       signal: new AbortController().signal, ...deps,
     });
-    expect(result).toMatchObject({ ok: false, errorCode: 'source_export_failed' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'source_export_failed', error: 'Source export failed' });
+    for (const machineId of ['source-machine', 'target-machine']) {
+      expect(deps.abort).toHaveBeenCalledWith(expect.objectContaining({ machineId }));
+    }
+    expect(deps.publishOwnerUpdate).toHaveBeenCalledWith({ outcome: expect.objectContaining({ error: 'Source export failed',
+      details: { handoffRecovery: { kind: 'session_handoff_source_stopped' } } }) });
     expect(deps.observePreparedTarget).toHaveBeenCalledTimes(1);
     expect(deps.resumeTarget).not.toHaveBeenCalled();
   });

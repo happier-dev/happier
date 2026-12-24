@@ -16,6 +16,7 @@ import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedSe
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { AdmittedBackgroundServicePlugin } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessSource';
 import { logger } from '@/ui/logger';
+import { readAgentStateSharingDescriptor } from './guestHome';
 import { authorizeWorkspaceEffectLaunch, runWorkspaceEffectChild } from '@/workspaces/activation/workspaceEffectProcess';
 
 export type MemberSessionHandoffRuntimeDeps = Readonly<{
@@ -85,11 +86,8 @@ export async function prepareSessionHandoffMemberRuntime(
         const sessionRuntimeHome = materializationKey
           ? resolveConnectedServiceMaterializedRootDir({ baseDir: memberHome, agentId: agent.id, materializationKey })
           : undefined;
-        const catalogEntry = sessionRuntimeHome && (registry.acquireAgentCatalogEntry
-          ? await registry.acquireAgentCatalogEntry(agent.id)
-          : registry.contributes.agentDefinitionsById.get(agent.id)?.catalogEntry);
-        const nativeHome = sessionRuntimeHome && catalogEntry
-          ? resolveAgentLaunchNativeHome(sessionRuntimeHome, await catalogEntry.getConnectedServiceStateSharingDescriptor?.())
+        const nativeHome = sessionRuntimeHome
+          ? resolveAgentLaunchNativeHome(sessionRuntimeHome, await readAgentStateSharingDescriptor(registry, agent.id))
           : undefined;
         const environment = { ...buildMemberAgentInstallEnvironment(memberHome), ...nativeHome?.environment };
         const material = { materializationKey: id, environment, selectedMaterials: [] };
