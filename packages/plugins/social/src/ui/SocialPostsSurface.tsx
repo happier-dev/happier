@@ -325,14 +325,12 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     if (!project) {
       // The Session supplies a project to the same one-Automation schedule request.
       await openAgent(`Schedule these posts with one post-schedule call using its targets list, from this project: ${JSON.stringify({
-        ...scheduleDraft, scheduledAt, ...(draft.siteId === undefined ? {} : {
-          siteId: draft.siteId, cloudDisclosureAccepted: draft.cloudDisclosureAccepted,
-        }),
+        ...scheduleDraft, scheduledAt, ...(draft.siteId === undefined ? {} : { siteId: draft.siteId }),
       })}`);
       return { complete: false, settled, handoff: 'session' };
     }
     const result = await composerSchedule.execute({ ...scheduleDraft, scheduledAt, project,
-      ...(draft.siteId === undefined ? {} : { siteId: draft.siteId, cloudDisclosureAccepted: draft.cloudDisclosureAccepted }),
+      ...(draft.siteId === undefined ? {} : { siteId: draft.siteId }),
       targets: scheduleDraft.targets.map(target => {
         const account = exactComposeAccount(target);
         const cloudCredential = draft.cloudCredentials?.[keyOf(account)];

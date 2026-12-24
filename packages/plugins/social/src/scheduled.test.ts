@@ -492,7 +492,7 @@ describe('Social scheduled publication', () => {
             outcome: { status: 'cancelled' },
         }, { expectedRevision: 'absent' });
         const { scheduledPostId } = await social.actions['post-schedule'].run({
-            account, project, siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+            account, project, siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Cloud post body' }], scheduledAt: 2000,
         }, fixture.context(1000));
         const saved = fixture.cloudPosts.get(scheduledPostId)!;
@@ -508,7 +508,7 @@ describe('Social scheduled publication', () => {
     it('saves a Cloud post through the private Home transfer without creating a Collection row', async () => {
         const fixture = harness();
         const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project,
-            siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential, parts: [{ text: 'Private draft' }], scheduledAt: 2000,
+            siteId: 'site-1', cloudCredential, parts: [{ text: 'Private draft' }], scheduledAt: 2000,
         }, fixture.context(1000));
         expect(await fixture.store.get(scheduledPostId)).toBeNull();
         expect(fixture.trigger).toHaveBeenCalledWith('growth.social.post.create', {
@@ -520,7 +520,7 @@ describe('Social scheduled publication', () => {
     it('lists and cancels the same Cloud row through the private Home transfer', async () => {
         const fixture = harness();
         const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project,
-            siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+            siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Private draft' }], scheduledAt: 2000,
         }, fixture.context(1000));
         const first = await social.actions[SOCIAL_ACTIONS.scheduledList].run({}, fixture.context(1000));
@@ -654,7 +654,7 @@ describe('Social scheduled publication', () => {
     it('disables a queued Cloud occurrence before cancelling its saved post', async () => {
         const fixture = harness();
         const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project,
-            siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+            siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Private draft' }], scheduledAt: 2000,
         }, fixture.context(1000));
         fixture.markCloudRunActive();
@@ -669,7 +669,7 @@ describe('Social scheduled publication', () => {
     it('schedules a Cloud post by site while retaining the same saved row', async () => {
         const fixture = harness();
         const { scheduledPostId } = await social.actions['post-schedule'].run({
-            account, project, siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
+            account, project, siteId: 'site-1', cloudCredential, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
         }, fixture.context(1000));
         expect(fixture.trigger).toHaveBeenCalledWith('workflow.trigger.add', expect.objectContaining({
             inputs: { scheduledPostId, account },
@@ -681,7 +681,7 @@ describe('Social scheduled publication', () => {
     it.each(['now', 'rest'] as const)('sends Cloud Post %s through the admitted Automation Run without writing a worker receipt', async mode => {
         const fixture = harness();
         const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({
-            account, project, siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+            account, project, siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Ready to ship' }, { text: 'Follow-up' }], scheduledAt: 2000,
         }, fixture.context(1000));
         if (mode === 'rest') {
@@ -707,7 +707,7 @@ describe('Social scheduled publication', () => {
         const selected = { teamId: 'team-1', selection: { source: 'team_resource' as const,
             resourceId: 'social-account', deliveryMode: 'direct' as const, disclosedMember: account } };
         const { scheduledPostId } = await social.actions['post-schedule'].run({ account: selected, project,
-            siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
+            siteId: 'site-1', cloudCredential, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
         }, fixture.context(1000));
         expect(fixture.cloudPosts.get(scheduledPostId)?.value).toMatchObject({ teamId: 'team-1' });
         expect(fixture.trigger).toHaveBeenCalledWith('workflow.trigger.add', expect.objectContaining({
@@ -719,7 +719,7 @@ describe('Social scheduled publication', () => {
     });
     it('refuses Cloud scheduling when a workspace attachment has no pinned Artifact', async () => {
         const fixture = harness();
-        await expect(social.actions['post-schedule'].run({ account, project, siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+        await expect(social.actions['post-schedule'].run({ account, project, siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Photo', media: [photo] }], scheduledAt: 2000,
         }, fixture.context(1000))).rejects.toMatchObject({ code: 'artifact_source_unavailable' });
         expect(fixture.automations.size).toBe(0);
@@ -727,7 +727,7 @@ describe('Social scheduled publication', () => {
     it('passes a sealed Artifact key handoff for a pinned Cloud attachment', async () => {
         const fixture = harness();
         fixture.enableArtifact();
-        const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project, siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+        const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project, siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Photo', media: [photo] }], scheduledAt: 2000,
         }, fixture.context(1000));
         expect(fixture.trigger).toHaveBeenCalledWith('workflow.trigger.add', expect.objectContaining({
@@ -744,14 +744,14 @@ describe('Social scheduled publication', () => {
         const mastodon = { ...account, service: { ...account.service, localId: 'mastodon' } };
         fixture.getBinding.mockResolvedValue({ purpose: 'social', service: mastodon.service, account: mastodon,
             target: { kind: 'account', displayName: 'Mastodon' } });
-        await expect(social.actions['post-schedule'].run({ account: mastodon, project, siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+        await expect(social.actions['post-schedule'].run({ account: mastodon, project, siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
         }, fixture.context(1000))).rejects.toMatchObject({ code: 'unsupported_by_provider' });
         expect(fixture.automations.size).toBe(0);
     });
     it('refuses a Cloud edit that would replace pinned media with a workspace-only path', async () => {
         const fixture = harness();
-        const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project, siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+        const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project, siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
         }, fixture.context(1000));
         await expect(social.actions[SOCIAL_ACTIONS.scheduledUpdate].run({ account, scheduledPostId,
@@ -762,7 +762,7 @@ describe('Social scheduled publication', () => {
     it('replaces the frozen Cloud handoff when a pinned post is rescheduled', async () => {
         const fixture = harness();
         fixture.enableArtifact();
-        const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project, siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+        const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project, siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Photo', media: [photo] }], scheduledAt: 2000,
         }, fixture.context(1000));
         await social.actions[SOCIAL_ACTIONS.scheduledUpdate].run({ account, scheduledPostId, scheduledAt: 3000 }, fixture.context(1500));
@@ -776,7 +776,7 @@ describe('Social scheduled publication', () => {
     it('edits Cloud copy and schedule from an Automation without Machine assignments', async () => {
         const fixture = harness();
         const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project,
-            siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+            siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Original' }], scheduledAt: 2000,
         }, fixture.context(1000));
         expect(fixture.automations.get(automationId)).not.toHaveProperty('project');
@@ -788,7 +788,7 @@ describe('Social scheduled publication', () => {
     it('publishes an admitted manual Cloud occurrence before the scheduled time', async () => {
         const fixture = harness();
         const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({
-            account, project, siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+            account, project, siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
         }, fixture.context(1000));
         const signal = new AbortController().signal;
@@ -818,7 +818,7 @@ describe('Social scheduled publication', () => {
 
     it('sends an admitted Cloud occurrence after future scheduling is cancelled', async () => {
         const fixture = harness();
-        const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project, siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+        const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project, siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
         }, fixture.context(1000));
         const signal = new AbortController().signal;
@@ -856,7 +856,7 @@ describe('Social scheduled publication', () => {
     it('keeps an older hosted draft and its missing credential independent of a newer published receipt', async () => {
         const fixture = harness();
         const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project,
-            siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+            siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Approved A' }], scheduledAt: 2000,
         }, fixture.context(1000));
         const saved = fixture.cloudPosts.get(scheduledPostId)!;
@@ -1146,7 +1146,7 @@ describe('Social scheduled publication', () => {
     it('shows replies to a post that was published from the Home', async () => {
         const fixture = harness(() => ({ data: [{ id: '2', author_id: 'reader', text: 'Nice post' }] }));
         const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project,
-            siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+            siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Release' }], scheduledAt: 2000,
         }, fixture.context(1000));
         const saved = fixture.cloudPosts.get(scheduledPostId)!;

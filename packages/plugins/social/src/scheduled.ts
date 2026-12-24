@@ -26,7 +26,7 @@ type ScheduledMediaHandoff = Parameters<NonNullable<NonNullable<NonNullable<Acti
 
 const scheduleFields = {
     scheduledAt: timestamp, ...publicationFields,
-    project: scheduledProject, siteId: text.optional(), cloudDisclosureAccepted: defineProtocolLiteral(true).optional(),
+    project: scheduledProject, siteId: text.optional(),
 };
 const singleScheduleInput = defineProtocolObject({
     ...scheduleFields, ...providerOperand, parts, ...draftOverrideFields, contentHash: sha256.optional(),
@@ -110,6 +110,7 @@ function cloudStore(context: PluginInvocationContext) {
         async create(value: SavedPostValue, teamId: string | null): Promise<SavedPost> {
             if (!value.siteId) throw refusal('invalid_input');
             const result = await services.actions.execute(SOCIAL_SCHEDULED_POST_ACTION_V1.create, {
+                // Choosing Home as the sender is the person's yes; the question an Agent's request shows says it too.
                 scheduledPostId: value.id, siteId: value.siteId, teamId, cloudDisclosureAccepted: true,
             }, { signal, cloudSocialPost: { value } });
             if (isPluginActionApprovalRequestCreated(result)) throw refusal('approval_required');
@@ -148,12 +149,11 @@ function withSecondaryFailure(error: unknown, code: string, details: { code: str
     }, { cause: error });
 }
 
-function assertScheduleRequest(request: Pick<SingleScheduleInput, 'scheduledAt' | 'project' | 'siteId' | 'cloudDisclosureAccepted'>,
+function assertScheduleRequest(request: Pick<SingleScheduleInput, 'scheduledAt' | 'project'>,
     context: PluginInvocationContext) {
-    const { scheduledAt, project, siteId, cloudDisclosureAccepted } = request;
+    const { scheduledAt, project } = request;
     const { invokedAtMs } = context;
     if (scheduledAt <= invokedAtMs) throw refusal('invalid_input');
-    if (siteId !== undefined && cloudDisclosureAccepted !== true) throw refusal('invalid_input');
     assertScheduledProject(project, context);
 }
 

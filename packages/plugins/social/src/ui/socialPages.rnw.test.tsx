@@ -2091,6 +2091,32 @@ describe('Growth → Social → New post', () => {
     expect(byTestId('social.compose.cloud')).toBeNull();
   });
 
+  it('says that Home can read a post it publishes, and schedules it without a tick', async () => {
+    const scheduled: unknown[] = [];
+    const project = { machineId: 'machine-1', directory: '/work/lumen', sessionPlacement: { kind: 'machineDefault' } };
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+      'action.spec.get': () => ({}),
+      'sites/list': () => ({ items: [{ id: 'site-1', displayName: 'Lumen', baseUrl: 'https://lumen.dev', serverId: 'home' }], nextCursor: null }),
+      'secrets.shared.hostedCredentials.list': () => ({ resources: [{ resourceId: 'social-secret', revision: 1, displayName: 'X key', source: 'standalone' }] }),
+      [SOCIAL_ACTIONS.scheduledList]: () => ({ items: [{ id: 'queued', account: accountFor('x'), scheduledAt: NOW + 86_400_000,
+        parts: [{ text: 'Queued post' }], outcome: null, automation: { automationId: 'a-1', enabled: true, missedSchedules: [], project } }],
+        nextCursor: null }),
+      [SOCIAL_ACTIONS.schedule]: input => { scheduled.push(input); return { targets: [{ account: accountFor('x'),
+        outcome: { status: 'scheduled', scheduledPostId: 'new-post', automationId: 'a-2' } }] }; },
+    }, { overlays: true });
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await vi.waitFor(() => expect(byTestId('social.compose.delivery')).not.toBeNull());
+    await page.press(await buttonNamed(page, 'Scheduled delivery'));
+    await page.press(await page.findByRole('menuitemradio', { name: 'From Home (Cloud)' }));
+    expect(byTestId('social.compose.cloud')?.textContent)
+      .toContain('Your Home can read this post and its media, because it publishes them for you.');
+    await vi.waitFor(async () => { await page.press(await buttonNamed(page, 'Home credential for')); });
+    await page.press(await page.findByRole('menuitemradio', { name: 'X key · standalone Home credential' }));
+    await page.press(await buttonNamed(page, 'Schedule 1 post'));
+    expect(scheduled).toEqual([expect.objectContaining({ siteId: 'site-1',
+      targets: [expect.objectContaining({ cloudCredential: { resourceId: 'social-secret', revision: 1 } })] })]);
+  });
+
   it('checks the text against each network limit and will not send while one account is over', async () => {
     const { page, calls } = await postsPage({ compose: true, plugins: ALL_PLUGINS });
     expect(byTestId('social.compose')).not.toBeNull();
@@ -2356,7 +2382,7 @@ describe('Growth → Social → New post', () => {
       chosenMachine: { machineId: project.machineId, installationId: 'installation' } };
     const schedule = (text: string, campaign: string, onCloud = false) => actionHost.invokeAction(SOCIAL_ACTIONS.schedule, {
       account: nativeAccount, project, campaign, parts: [{ text }], scheduledAt: Date.now() + 86_400_000,
-      ...(onCloud ? { siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential: { resourceId: 'social-secret', revision: 1 } } : {}),
+      ...(onCloud ? { siteId: 'site-1', cloudCredential: { resourceId: 'social-secret', revision: 1 } } : {}),
     }, invokeOptions) as Promise<{ scheduledPostId: string; automationId: string }>;
     const local = await schedule('Machine continuation copy', 'release');
     const filtered = await schedule('Different campaign copy', 'other');

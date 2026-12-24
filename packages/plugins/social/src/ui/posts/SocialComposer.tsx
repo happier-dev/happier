@@ -7,7 +7,6 @@ import {
   Badge,
   Button,
   Checkbox,
-  Field,
   Heading,
   Item,
   ItemGroup,
@@ -68,7 +67,6 @@ export type SocialComposerDraft = Readonly<{
   /** Existing SEO site chosen for Home publication. The server verifies its current Cloud placement. */
   siteId?: string;
   attributionSiteId?: string;
-  cloudDisclosureAccepted?: true;
   cloudCredentials?: Readonly<Record<string, Readonly<{ resourceId: string; revision: number }>>>;
   /** Verified attachments (`media/prepare` digests) that go out with the text; absent when none is attached. */
   media?: readonly StoredAttachment[];
@@ -350,7 +348,6 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [trackingBusy, setTrackingBusy] = useState(false);
   const trackingKeys = useRef(new Map<string, string>());
 
-  const [cloudDisclosureAccepted, setCloudDisclosureAccepted] = useState(false);
   const [selectedCredentials, setSelectedCredentials] = useState<Readonly<Record<string, string>>>({});
   const project = projects.find((entry) => projectKey(entry) === projectId) ?? projects[0];
   const cloudSite = props.sites?.find(site => site.id === siteId) ?? props.sites?.[0];
@@ -441,8 +438,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     scheduledAt,
     ...(scheduledAt !== null && project ? { project } : {}),
     ...(siteId && props.sites?.some(site => site.id === siteId) && props.intents.previewLinks ? { attributionSiteId: siteId } : {}),
-    ...(scheduledAt !== null && sendFrom === 'cloud' && cloudSite && cloudDisclosureAccepted
-      ? { siteId: cloudSite.id, cloudDisclosureAccepted: true as const, cloudCredentials: chosenCredentials } : {}),
+    ...(scheduledAt !== null && sendFrom === 'cloud' && cloudSite
+      ? { siteId: cloudSite.id, cloudCredentials: chosenCredentials } : {}),
     ...(media.length > 0 ? { media: media.map(sentMedia) } : {}),
     ...(Object.keys(sentOverrides).length > 0
       ? { overridesByNetwork: Object.fromEntries(Object.entries(sentOverrides).map(([network, override]) => [network, [override] as const])) }
@@ -519,7 +516,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     !missingRequirement &&
     unlinked.length === 0 &&
     (when !== 'schedule' || sendFrom !== 'cloud' || project !== undefined) &&
-    (when !== 'schedule' || sendFrom !== 'cloud' || (cloudSite !== undefined && cloudDisclosureAccepted &&
+    (when !== 'schedule' || sendFrom !== 'cloud' || (cloudSite !== undefined &&
       chosen.every(target => nativeProvider(target.account.network)?.cloudEligible === true) &&
       chosen.every(target => chosenCredentials[targetKey(target.account)] !== undefined) &&
       media.every(attachment => attachment.artifactId && attachment.artifactRevision))) &&
@@ -1056,14 +1053,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         ) : null}
         {when === 'schedule' && sendFrom === 'cloud' && cloudSite ? (
           <Stack gap="xsmall" testID="social.compose.cloud">
-            <Field label={t('plugins.social.compose.cloud.disclosure', 'Allow Home to read this scheduled post, its media, and the consented publishing credential')}>
-              <Toggle
-                label={t('plugins.social.compose.cloud.disclosure', 'Allow Home to read this scheduled post, its media, and the consented publishing credential')}
-                value={cloudDisclosureAccepted}
-                onChange={setCloudDisclosureAccepted}
-                testID="social.compose.cloud.disclosure"
-              />
-            </Field>
+            <Text variant="meta" tone="secondary"
+              value={t('plugins.social.compose.cloud.disclosure', 'Your Home can read this post and its media, because it publishes them for you.')} />
             {chosen.map(target => {
               const key = targetKey(target.account);
               const choices = props.cloudCredentials?.[key] ?? [];

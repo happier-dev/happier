@@ -191,7 +191,6 @@ describe('Social performance cost contracts', () => {
             scheduledAt: NOW + 60_000,
             project: { machineId: 'm-1', directory: '/repo' },
             siteId: 'site-1',
-            cloudDisclosureAccepted: true,
             cloudCredential: { resourceId: 'cred-1', revision: 1 },
         }, context);
 

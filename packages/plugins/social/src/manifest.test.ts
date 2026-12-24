@@ -50,6 +50,9 @@ describe('Social contribution', () => {
         });
         expect(actions.get('post-schedule')?.confirmation?.inputFields?.map(field => field.path))
             .toEqual(expect.arrayContaining(['scheduledAt', 'project.machineId', 'project.directory']));
+        // Whoever else asks for a post that Home publishes gets the same sentence the Composer shows.
+        expect(actions.get('post-schedule')?.confirmation?.variant).toMatchObject({ when: { op: 'truthy', path: 'siteId' },
+            body: { fallback: expect.stringContaining('Your Home can read this post') } });
         const scheduled = actions.get('post-scheduled-publish');
         expect(scheduled && pluginActionRequiresPresentUserIntent(scheduled, 'agent', { scheduledPostId: 'approved' }, 'account_automation')).toBe(false);
         const publish = actions.get('post-publish');

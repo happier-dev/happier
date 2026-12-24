@@ -57,6 +57,11 @@ const overrideFields = [
     { path: 'overridesByNetwork', title: { key: 'plugins.social.text.networkOverrides', fallback: 'Network overrides' } },
     { path: 'overridesByAccount', title: { key: 'plugins.social.text.accountOverrides', fallback: 'Account overrides' } },
 ];
+const scheduleQuestion = {
+    title: { key: 'plugins.social.text.scheduleThesePostsQuestion', fallback: 'Schedule these posts?' },
+    inputFields: [accountField, contributedAccountField, postsField, ...targetFields, ...overrideFields,
+        { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, ...projectFields],
+};
 // The SDK requires a confirmationWhen predicate to waive confirmation on valid input.
 const needsScheduledPost = { op: 'not', predicate: { op: 'or', any: [
     { op: 'truthy', path: 'scheduledPostId' }, { op: 'truthy', path: 'targets' },
@@ -150,12 +155,8 @@ export const actions = {
         ...posting, hostAccess: [...posting.hostAccess, storage], title: { key: 'plugins.social.text.scheduleASocialPost', fallback: 'Schedule a social post' },
         connectedAccountPurposeBindings: [{ path: 'account', manyPath: 'targets.[].account', purpose: SOCIAL_PURPOSE }],
         inputSchema: scheduleInput, run: schedule,
-        confirmation: { title: { key: 'plugins.social.text.scheduleThesePostsQuestion', fallback: 'Schedule these posts?' }, inputFields: [accountField, contributedAccountField, postsField, ...overrideFields,
-            { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, ...projectFields],
-            variant: {
-                when: { op: 'truthy' as const, path: 'targets' }, title: { key: 'plugins.social.text.schedulePostsForTheseAccountsQuestion', fallback: 'Schedule posts for these accounts?' },
-                inputFields: [...targetFields, { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, ...projectFields],
-            } },
+        confirmation: { ...scheduleQuestion, variant: { when: { op: 'truthy' as const, path: 'siteId' }, ...scheduleQuestion,
+            body: { key: 'plugins.social.compose.cloud.disclosure', fallback: 'Your Home can read this post and its media, because it publishes them for you.' } } },
     },
     [ids.scheduledPublish]: {
         ...posting, hostAccess: [...posting.hostAccess, storage], surfaces: ['agent', 'plugin'] as const,
