@@ -74,7 +74,7 @@ test('post-commit verification catches a changed bundled manifest input with the
   const base = c.head;
   const input = 'packages/plugins/machine-railway/src/manifest.ts';
   const source = c.read(input);
-  const edited = source.replace("displayName: 'Railway Machines'", "displayName: 'Railway gate fixture'");
+  const edited = source.replace("version: '0.0.0'", "version: '0.0.1'");
   assert.notEqual(source, edited);
   const tree = c.packet({ [input]: edited }, base);
   c.write(input, source); // A clean working file cannot mask stale bytes in the packet.
