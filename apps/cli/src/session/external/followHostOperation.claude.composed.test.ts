@@ -90,8 +90,8 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
   const dataEncryptionKey = encrypted ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: encryptionKey,
     recipientPublicKey: libsodiumPublicKeyFromSecretKey(deriveAccountMachineKeyFromRecoverySecret(accountSecret)),
     randomBytes: getRandomBytes })) : null;
-  const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;
-  process.env.CLAUDE_CONFIG_DIR = configDir;
+  const previousConfigDir = process.env.HAPPIER_CLAUDE_CONFIG_DIR;
+  process.env.HAPPIER_CLAUDE_CONFIG_DIR = configDir;
   await mkdir(join(configDir, 'projects', projectId), { recursive: true });
   const failsAdmission = kind === 'admission_failure' || kind === 'runner_transport_admission_failure';
   const hasHistory = kind === 'cold_history' || kind === 'oversized_native_row' || failsAdmission;
@@ -1148,8 +1148,8 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
     failureLog.mockRestore();
     metadataHttp?.mockRestore();
     projectHttp?.mockRestore();
-    if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-    else process.env.CLAUDE_CONFIG_DIR = previousConfigDir;
+    if (previousConfigDir === undefined) delete process.env.HAPPIER_CLAUDE_CONFIG_DIR;
+    else process.env.HAPPIER_CLAUDE_CONFIG_DIR = previousConfigDir;
     await rm(root, { recursive: true, force: true });
   }
 }, 150000);
