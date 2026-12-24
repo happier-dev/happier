@@ -29,6 +29,7 @@ import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { hasUniqueManagedNativeResourceInTx, readManagedNativeResourceCommitmentStatusInTx } from './nativeResourceIdentity';
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
+import { NEVER_REPORTED_MACHINE } from './hostedPresetController';
 import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
 import { admitManagedWakeOriginInTx } from './managedWake';
 import { doesManagedNativeObservationSettleIntent } from './managedNativeObservation';
@@ -46,7 +47,7 @@ import {
     readManagedJsonEqualityOperand,
     inManagedMachinePublicationTx,
     readManagedController, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, requireManagedHomeInTx, resolveManagedMachineRoleInTx,
-    hasPossibleManagedNativeResource, hasBoundManagedLifecycle, withoutHostedTeardownCopyDataKey,
+    hasPossibleManagedNativeResource, hasBoundManagedLifecycle, withoutHostedTeardownCopyDataKey, type StoredManagedAdmission,
 } from "./managedRows";
 import { canHomeStartManagedMachine, hasManagedHomeLifecycle, isHomeProvidedMachine, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
@@ -108,6 +109,16 @@ async function hasPendingManagedCleanupTargetInTx(tx: Tx, row: StoredManagedMach
     const declaration = await resolveManagedRowDeclarationInTx(tx, row);
     if (!declaration?.reconciliation || declaration.schemaVersion !== launch.schemaVersion) return false;
     return row.nativeOperationRef === null ? allowCorrelation : projectManagedMachine(row).nativeOperationRef !== undefined;
+}
+
+/**
+ * Whether a person's Start has to finish the setup too: this computer never came online, and the Run or person it was made for
+ * was told so. A computer whose setup is still going on is left to that.
+ */
+async function isSetupLeftUndoneInTx(tx: Tx, row: StoredManagedMachine, admitted: StoredManagedAdmission): Promise<boolean> {
+    return row.desired === 'stop' && row.enrolledMachineId !== null && !admitted.homeCreation?.pending && !admitted.privateProvisionBroker
+        && await tx.machine.count({ where: { id: row.enrolledMachineId, ...NEVER_REPORTED_MACHINE, signInId: { not: null } } }) === 1
+        && await tx.automationRun.count({ where: { id: row.admittedActionRequestId, state: 'queued' } }) === 0;
 }
 
 /** Policy execution consumes committed row intent, guest drain or an accepted origin, never caller ids alone. */
@@ -417,6 +428,12 @@ export async function admitManagedControl(params: Readonly<{
                     data.desiredWhen = request.input.when;
                     data.desiredAfterMs = request.input.when === "after-idle" && request.input.afterMs !== undefined
                         ? request.input.afterMs : null;
+                    if (homePower && data.desired === 'start' && await isSetupLeftUndoneInTx(tx, row, admitted)) {
+                        data.admittedInput = { ...admitted, currentAdmission, homeCreation: { pending: true },
+                            // One made for a Run stays the preset's, like one a person's Run asked for.
+                            ...(admitted.computeInput && !admitted.homeCreation ? { computeInput: { ...admitted.computeInput, reuse: true } } : {}) };
+                        afterTx(tx, () => emitHostedPresetWake({ kind: 'run', runId: row.admittedActionRequestId }));
+                    }
                     if (request.input.intent === "delete") data.cleanup = { disposition: "pending", reason: "delete_requested" };
                 }
             } else {

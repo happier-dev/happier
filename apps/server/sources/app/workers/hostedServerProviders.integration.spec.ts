@@ -955,6 +955,46 @@ it.each(['a scheduled Run', 'a Run started by hand'])('lets the next Run started
     } finally { await worker.stop(); await ssh.close(); }
 }, 120_000);
 
+it.each(['a scheduled Run', 'the person'])('finishes the setup of a computer that never came online for %s when somebody turns it on', async first => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 10 * 60_000 });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { web, ssh, preset, startWorker, press, computers, shown, joined, placed } = await openPress();
+    ssh.state.onCommand = step => step === 'enroll-remote' ? guestCannotSignIn('tls_error') : undefined;
+    const worker = startWorker();
+    try {
+        if (first === 'the person') expect((await press({ start: false })).status).toBe(200);
+        else { await preset.admitRun(); worker.wake(); }
+        await vi.waitFor(() => { expect(ssh.steps.filter(step => step === 'enroll-remote').length).toBeGreaterThan(1); }, { timeout: 20_000 });
+        const { id, enrolledMachineId } = (await computers())[0]!;
+        await db.machine.update({ where: { id: enrolledMachineId! }, data: { lastActiveAt: new Date() } });
+        vi.useRealTimers();
+        await vi.waitFor(async () => { expect(await computers()).toMatchObject([{ desired: 'stop', observation: { power: 'stopped' } }]); }, { timeout: 20_000 });
+        await worker.settled();
+
+        ssh.state.onCommand = undefined;
+        await admitManagedControl({ actorAccountId: preset.account.id, custodianAccountId: preset.account.id, input: {
+            action: 'machines.managed.power.set', requestId: randomUUID(),
+            input: { homeId, managedId: id, intent: 'start', when: 'now', expectedRevision: (await computers())[0]!.intentRevision } } });
+        expect((await shown(id)).machine.homeCreation).toEqual({ pending: true });
+        const guest = await joined(id);
+        expect(guest.machineId).toBe(enrolledMachineId);
+        const { creation } = (await guest.ask()).body;
+        expect(creation).toMatchObject({ managedId: id });
+        expect((await guest.ask({ requestId: creation.requestId })).status).toBe(200);
+        expect((await shown(id)).machine).toMatchObject({ desired: 'start' });
+        expect(web.creates()).toBe(1);
+
+        // One made for the preset's Runs is still theirs; one a person made stays that person's.
+        await worker.settled();
+        await db.machine.update({ where: { id: guest.machineId }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: new Date() } });
+        const run = await preset.admitRun();
+        worker.wake();
+        const machineId = await placed(run.id);
+        if (first === 'the person') expect(machineId).not.toBe(guest.machineId);
+        else expect(machineId).toBe(guest.machineId);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 120_000);
+
 it('says why a computer cannot be made, removes the server and forgets the Start', async () => {
     const { web, ssh, startWorker, press, computers, shown, agentStart } = await openPress();
     ssh.state.unsupported = true;
