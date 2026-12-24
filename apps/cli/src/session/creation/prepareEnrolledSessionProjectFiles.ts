@@ -6,7 +6,7 @@ import { buildSessionProjectFilesSourceOpenInputV1, needsEnrolledSessionProjectF
   SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import { readSessionPlacementProjectFilesV1, type SessionPlacementSelectionV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
-import { createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { buildWorkspaceSyncMaterializationOpenInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import type { ManagedWorkspaceRefV2, WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { SessionProjectFilesOriginV1, SessionManagedGitCheckoutV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -32,14 +32,15 @@ export async function prepareSessionProjectFilesSource(input: Readonly<{
   cloneSource?: true;
   invokeReviewedChild?: HostReviewedChildPortV1['invoke'];
   signal?: AbortSignal;
-}>): Promise<Readonly<{ ok: true; sourceWorkspace: WorkspaceAddressV2; directory: string; cloneSource?: ScmRepositoryCloneSourceV1 }> | ActionExecuteFailure> {
+}>): Promise<Readonly<{ ok: true; sourceWorkspace: WorkspaceAddressV2; directory: string; cloneSource?: ScmRepositoryCloneSourceV1; noRepository?: true }> | ActionExecuteFailure> {
   const request = input.placement ? buildSessionProjectFilesSourceOpenInputV1(input.placement) : null;
   if (!request) return { ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' };
   const result = await invokeReviewedProjectOpen({ request: { ...request, ...(input.cloneSource ? { cloneSource: true as const } : {}) }, role: SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source.role,
     invokeReviewedChild: input.invokeReviewedChild, signal: input.signal });
   if (!result.ok) return result;
   return { ok: true, sourceWorkspace: result.opened.workspace, directory: result.opened.directory,
-    ...(result.opened.cloneSource ? { cloneSource: result.opened.cloneSource } : {}) };
+    ...(result.opened.cloneSource ? { cloneSource: result.opened.cloneSource } : {}),
+    ...(result.opened.noRepository ? { noRepository: true as const } : {}) };
 }
 
 /** Resolve authored folder defaults once, before destination credentials or materialization. */
@@ -71,6 +72,7 @@ export async function resolveSessionProjectFiles(input: Readonly<{
 /** Enrolled and retained native destinations use the same admitted Project Open child. */
 export async function prepareSessionProjectFilesTarget(input: Readonly<{
   sourceWorkspace: WorkspaceAddressV2;
+  sourceNoRepository?: true;
   executionTarget: SessionExecutionTargetV1;
   targetDirectory: string;
   projectFiles?: Extract<SessionProjectFilesV1, { kind: 'copy_once' | 'sync' }>;
@@ -79,7 +81,10 @@ export async function prepareSessionProjectFilesTarget(input: Readonly<{
   signal?: AbortSignal;
 }>): ReturnType<typeof invokeReviewedProjectOpen> {
   const choice = input.projectFiles ?? { kind: 'copy_once' as const };
-  const contentPolicy = choice.contentPolicy ?? createDefaultWorkspaceContentPolicyV1();
+  const { policyDigest: _digest, ...chosen } = choice.contentPolicy ?? createDefaultWorkspaceContentPolicyV1();
+  // A folder without a repository has no ignore rules to select by: all of it is the chosen folder.
+  const policy = input.sourceNoRepository ? { ...chosen, selection: 'all_files' as const } : chosen;
+  const contentPolicy = { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) };
   return invokeReviewedProjectOpen({ request: buildWorkspaceSyncMaterializationOpenInputV1({
     serverId: input.executionTarget.serverId, source: input.sourceWorkspace,
     targetMachineId: input.executionTarget.machineId, targetPath: input.targetDirectory,
@@ -133,6 +138,7 @@ export async function prepareEnrolledSessionProjectFiles(input: Readonly<{
     invokeReviewedChild: input.invokeReviewedChild, signal: input.signal });
   if (!source.ok) return source;
   const target = await prepareSessionProjectFilesTarget({ sourceWorkspace: source.sourceWorkspace,
+    ...(source.noRepository ? { sourceNoRepository: true as const } : {}),
     executionTarget: input.executionTarget, targetDirectory: input.targetDirectory, projectFiles: choice,
     invokeReviewedChild: input.invokeReviewedChild, signal: input.signal });
   return target.ok ? { ok: true, directory: target.opened.directory, workspace: target.opened.workspace,

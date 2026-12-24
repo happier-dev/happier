@@ -26,7 +26,7 @@ const context: ActionExecutorContext = { authority: 'present_user', surface: 'ui
 const cloneSource = { source: { provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
   repository: { nameWithOwner: 'owner/original' }, protocol: 'https' as const }, branch: 'feature/original' };
 
-async function run(choice?: SessionProjectFilesV1, sourceRefusal?: string, facts: ScmRepositoryCloneSourceV1 = cloneSource) {
+async function run(choice?: SessionProjectFilesV1, sourceRefusal?: string, facts: ScmRepositoryCloneSourceV1 = cloneSource, noRepository = false) {
   const requests: OpenProjectInputV1[] = [];
   const input = SessionSpawnNewInputV2Schema.parse({ executionTarget: target,
     directory: { kind: 'path', path: source.directory },
@@ -41,7 +41,8 @@ async function run(choice?: SessionProjectFilesV1, sourceRefusal?: string, facts
       if (request.machineId === source.target.machineId && sourceRefusal) return { kind: 'refused', code: sourceRefusal };
       const workspace = request.machineId === source.target.machineId ? sourceWorkspace
         : request.materialization.kind === 'clone' ? targetCloneWorkspace : targetWorkspace;
-      return { kind: 'opened', workspace, directory: workspace.rootPath, setup: 'notRequired', ...(request.machineId === source.target.machineId && 'cloneSource' in request ? { cloneSource: facts } : {}) };
+      return { kind: 'opened', workspace, directory: workspace.rootPath, setup: 'notRequired', ...(request.machineId === source.target.machineId && 'cloneSource' in request ? { cloneSource: facts } : {}),
+        ...(noRepository && request.machineId === source.target.machineId ? { noRepository: true as const } : {}) };
     },
     sessionSpawnNew: async args => {
       if (!choice || choice.kind !== 'git_clone' || !choice.source || !choice.branch) {
@@ -114,6 +115,14 @@ describe('enrolled remote Session Project files', () => {
     expect(requests[1]).toMatchObject({ machineId: 'remote', source: { kind: 'workspace', checkout: sourceWorkspace },
       materialization: { kind: 'sync', targetPath: targetWorkspace.rootPath,
         workspaceAction: { kind: 'copy_once', contentPolicy: { selection: 'git_worktree' } } } });
+  });
+
+  it('copies all of a folder that belongs to no repository', async () => {
+    const { result, requests } = await run(undefined, undefined, undefined, true);
+    expect(result).toMatchObject({ ok: true });
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    expect(requests[1]).toMatchObject({ materialization: { workspaceAction: { kind: 'copy_once',
+      contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } });
   });
 
   it('materializes a guest copy on its controller and retains the guest for Bring changes back', async () => {

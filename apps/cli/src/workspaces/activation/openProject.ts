@@ -21,7 +21,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { StoredCredentials } from '@/persistence';
 import { runWithScmRequesterCredentials, selectScmRequesterCustody } from '@/scm/accountScope';
 import type { ScmBackendRegistry } from '@/scm/registry';
-import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
+import { inspectWorkspaceLocationOutcome } from '@/scm/workspace/workspaceLocationInspection';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -711,6 +711,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       }) : undefined;
       if (checkout.repositoryIdentity) facts = { ...facts, repositoryIdentity: checkout.repositoryIdentity };
       let parentRootPath: string | undefined;
+      let noRepository = false;
       if (!privateCheckout && (input.materialization.kind === 'attach' || input.materialization.kind === 'worktree')) {
         const current = resolveWorkspaceRefForMachineRoot(snapshot.workspaceRefs, {
           serverId: runtime.serverId, machineId: runtime.machineId, rootPath: checkout.rootPath,
@@ -718,7 +719,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         const discoverParent = !parentWorkspace && !current;
         const discoverRepository = input.materialization.kind === 'attach'
           && !facts.repositoryIdentity && !current?.repositoryIdentity;
-        const inspected = discoverParent || discoverRepository ? await inspectWorkspaceLocationWithScmWorkspace({
+        const inspection = discoverParent || discoverRepository ? await inspectWorkspaceLocationOutcome({
           candidatePath: checkout.rootPath, registry: runtime.registry, signal: context.signal,
           includeRepositoryIdentity: discoverRepository,
         }).catch(error => {
@@ -728,6 +729,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           });
           return null;
         }) : null;
+        noRepository = inspection?.kind === 'not_a_repository';
+        const inspected = inspection?.kind === 'inspected' ? inspection.location : null;
         if (inspected) {
           const rootIdentity = resolveCanonicalAbsolutePathComparisonIdentity(checkout.rootPath);
           if (rootIdentity !== null && rootIdentity === resolveCanonicalAbsolutePathComparisonIdentity(inspected.inspection.rootPath)) {
@@ -794,6 +797,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       context.signal.throwIfAborted();
       return { kind: 'opened', workspace, directory: checkout.directory, setup,
         ...(cloneSource ? { cloneSource } : {}),
+        ...(noRepository && input.materialization.kind === 'attach' ? { noRepository: true as const } : {}),
         ...((copyOnceBaseline ?? checkout.copyOnceBaseline) ? { copyOnceBaseline: copyOnceBaseline ?? checkout.copyOnceBaseline } : {}),
         ...((copyOnceExcludedPaths ?? checkout.copyOnceExcludedPaths) ? { copyOnceExcludedPaths: copyOnceExcludedPaths ?? checkout.copyOnceExcludedPaths } : {}),
         facts: { projectKey: acceptedRef.projectKey ?? acceptedRef.id,

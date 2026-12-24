@@ -123,6 +123,8 @@ export const OpenProjectResultV1Schema = lazyZodSchema(() => z.discriminatedUnio
     setup: z.enum(['notRequired', 'approvalRequired', 'prepared', 'failed']),
     facts: z.optional(WorkspaceProjectFactsV1Schema),
     cloneSource: z.optional(ScmRepositoryCloneSourceV1Schema),
+    /** The attached folder belongs to no repository, so no ignore rules can choose its files. */
+    noRepository: z.optional(z.literal(true)),
     copyOnceBaseline: z.optional(WorkspaceManifestSchema),
     copyOnceExcludedPaths: z.optional(z.readonly(z.array(WorkspaceManifestRelativePathSchema))),
   }),

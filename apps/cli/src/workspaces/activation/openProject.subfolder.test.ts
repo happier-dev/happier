@@ -531,6 +531,36 @@ describe('openProject with a subfolder the repository lacks', () => {
     });
   });
 
+  it('says when an attached folder belongs to no repository', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-open-plain-folder-'));
+    temporaryRoots.push(root);
+    const directory = join(root, 'notes');
+    await mkdir(directory);
+    const registration = createGitScmBackendRuntimeRegistration();
+    if (!registration.runtime) throw new Error('Git SCM test runtime is unavailable');
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+      definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git', executableDefinition: registration.runtime, registration,
+      hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(makeProviderRegistry(makeCloneTargetDescription(directory))),
+    })]);
+    const rows = createProjectAccountRowsHttpBoundary([]);
+    vi.spyOn(axios, 'get').mockImplementation(plainAccountRead);
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => url.includes('trust')
+      ? { status: 200, data: { status: 'absent' } } : rows(url, body));
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+    const invoke = () => runWithRealGitScmRuntime(() => openProject({ serverId: 'srv_test_home', machineId: 'machine',
+      source: { kind: 'folder', path: directory }, materialization: { kind: 'attach' },
+    }, { serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine', accountId: 'account',
+      registry, readCredentials: async () => ({ token, encryption: null }),
+    }, { signal: new AbortController().signal, callerAuthority: 'present_user', machineAdmission: { actorAccountId: 'account',
+      custodianAccountId: 'account', machineId: 'machine', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+    verifyMachineAdmissionCurrent: async () => true }));
+    expect(await invoke()).toMatchObject({ kind: 'opened', noRepository: true });
+    runGit(directory, ['init', '-b', 'main']);
+    const repository = await invoke();
+    expect(repository).toMatchObject({ kind: 'opened' });
+    expect(repository).not.toHaveProperty('noRepository');
+  });
+
   it('projects already completed setup on Open only while its native inputs still match', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-open-completed-setup-'));
     temporaryRoots.push(root);
