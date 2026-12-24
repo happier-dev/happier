@@ -11,7 +11,7 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { replaceWorkflowRunPoolsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -55,8 +55,13 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   const accountId = readAccountIdFromToken(token);
   if (!accountId || heldWorkflowRun?.runId !== runId) throw new WorkflowSessionCompositionError('credential_scope_denied');
   // The accounts the guest's device lent this Run. One it could not lend stops this step with that account's own reason.
-  const lent = selectWorkflowStepSignInGrantsV1(heldWorkflowRun.birth.signIns, input.admission.input.connectedServices);
+  const { signIns } = heldWorkflowRun.birth;
+  const { connectedServices } = input.admission.input;
+  const lent = selectWorkflowStepSignInGrantsV1(signIns, connectedServices);
   if (!lent.ok) throw new WorkflowSessionCompositionError(lent.code);
+  // The Session is told the account its Pool lends, never the Pool, which this computer can't read.
+  const sessionInput = connectedServices
+    ? { ...input.admission.input, connectedServices: replaceWorkflowRunPoolsV1(connectedServices, signIns?.pools) } : input.admission.input;
   const checkCurrent = async () => {
     signal?.throwIfAborted();
     if (!await input.isCurrent()) throw new WorkflowSessionCompositionError('credential_scope_denied');
@@ -96,9 +101,9 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       throw new WorkflowSessionCompositionError('credential_scope_denied');
     }
     const sessionId = deriveHeldWorkflowStepSessionId(runDataKey, creationKey);
-    const { directory } = input.admission.input;
+    const { directory } = sessionInput;
     if (directory.kind !== 'path' && directory.kind !== 'managed') throw new WorkflowSessionCompositionError('target_unavailable');
-    const owner = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata(machineId, { ...input.admission.input, directory }) });
+    const owner = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata(machineId, { ...sessionInput, directory }) });
     if (!owner.ok) throw new WorkflowSessionCompositionError('target_unavailable');
     // The step's Session acts at the Home with the sign-in this Run already holds, never with this computer's own.
     const birth = { ...sealWorkflowStepSessionBirthV1({ runDataKey, sessionId, ownerMetadata: { ...owner.ownerMetadata, sessionId },
@@ -122,7 +127,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
           createSessionCipher: createSessionDataKeyCipher });
         else await publishRestrictedSpawnSessionKeyV1(publication);
       } } });
-    return { authorization, admission: { ...input.admission, context: { ...input.admission.context,
+    return { authorization, admission: { ...input.admission, input: sessionInput, context: { ...input.admission.context,
       externalActionExecutionAuthorization: authorization, externalActionTarget: target } } };
   } finally {
     runDataKey.fill(0);

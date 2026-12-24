@@ -70,6 +70,8 @@ type RunSignIns = NonNullable<NonNullable<StoredCredentials['heldWorkflowRun']>[
 const anthropic = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
 const pick = (profileId: string) => ({ v: 2 as const, bindingsByServiceId: {
   'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'profile' as const, profileId } } });
+const pickPool = (groupId: string) => ({ v: 2 as const, bindingsByServiceId: {
+  'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'group' as const, groupId } } });
 
 async function createFixture(homeNames: keyof typeof secrets,
   installed: Readonly<{ installationId: string; installationEd25519Pk: string; installationXWingPk: string }>) {
@@ -417,10 +419,23 @@ describe('prepareHeldWorkflowSessionStart', () => {
 
       const posts = f.post.mock.calls.length;
       await expect(f.prepare(lending, `workflow:${runId}:old`, pick('old'))).rejects.toMatchObject({ code: 'access_only_expired' });
-      // A Pool names no single account. Nothing starts, neither without one nor on what the owner of the computer is signed in to.
-      const pool = { v: 2 as const, bindingsByServiceId: { 'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'group' as const, groupId: 'pool' } } };
-      await expect(f.prepare(lending, `workflow:${runId}:pool`, pool)).rejects.toMatchObject({ code: 'connected_account_not_lendable' });
+      // A Pool without an account starts nothing, neither without one nor on what the owner of the computer is signed in to.
+      await expect(f.prepare(lending, `workflow:${runId}:empty`, pickPool('empty'))).rejects.toMatchObject({ code: 'connected_account_not_lendable' });
       expect(f.post.mock.calls).toHaveLength(posts);
+    });
+  });
+
+  it('gives a step with a Pool the account that Pool used when the Run started', async () => {
+    await withGuestRun('guest', async f => {
+      const signIns: RunSignIns = { defaultsByAgentTargetKey: {}, pools: [{ service: anthropic, groupId: 'pool', accountId: 'spare' }],
+        accounts: ['work', 'spare'].map(accountId => ({ account: { service: anthropic, accountId }, content: { kind: 'connectedService' as const,
+          authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1 as const, values: { apiKey: `fixture-${accountId}` } } } })) };
+      const lending = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth, signIns } });
+      const prepared = await f.prepare(lending, undefined, pickPool('pool'));
+      expect(prepared.admission.input.connectedServices).toEqual(pick('spare'));
+      const started = await f.launch(prepared);
+      if (!started.ok) throw new Error(JSON.stringify(started.result));
+      expect(f.home.grants).toMatchObject([{ sessionId: started.session.sessionId, grants: [{ credential: { kind: 'connectedService', service: anthropic, accountId: 'spare' } }] }]);
     });
   });
 

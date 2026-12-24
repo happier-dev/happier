@@ -237,7 +237,7 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
   });
 
   await part('a step without an account to use', async () => {
-    // A Pool names no single account, and a step may name none. It stops, and no Agent starts on somebody else's sign-in in its place.
+    // This Pool has no account to use, and a step may name none. It stops, and no Agent starts on somebody else's sign-in in its place.
     if (mode === 'encrypted') await guest.withPersonActionClient(async execute => {
       for (const [blocked, reason] of [[step('pool', pool, fresh, onAccount({ selection: 'group', groupId: 'pool' })), 'connected_account_not_lendable'],
         [step('none', none, fresh), 'requester_agent_credential_required']] as const) {

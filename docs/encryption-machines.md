@@ -169,8 +169,9 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
 - **Sign-ins that Run borrows.** Starting a Workflow on another person's
   computer lends that computer the connected accounts its steps use until the
   Run ends: those the steps name, plus the guest's default account for each
-  Agent they name (`workflowRunSignInsV1.ts`). A Pool or Team default is not
-  lent. The guest's device cuts each account to what a Session start may lend.
+  Agent they name (`workflowRunSignInsV1.ts`). A Pool lends the account it uses
+  at the start, and the Run keeps to it (`pools`). An empty Pool or a Team's
+  account is not lent. The guest's device cuts each account to what a Session start may lend.
   They are kept with the Run key, and each step Session gets only its own as a
   sealed grant.
 - **That Run's step Sessions.** The Machine starts them as scoped Sessions of
