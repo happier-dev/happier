@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { expect, it } from 'vitest';
 
-import { withGitTurnIdentity } from './gitTurnIdentity';
+import { gitTurnIdentityFile, placeGitTurnIdentityForIsolatedAgent, withGitTurnIdentity, writeGitTurnIdentity } from './gitTurnIdentity';
 
 it("reads the turn's file from a path with a space and an apostrophe, after settings the process already has", () => {
   const directory = mkdtempSync(join(tmpdir(), "it's a turn "));
@@ -33,4 +33,27 @@ it("keeps a name the computer's shell exports for the Session person, and lets t
 it('gives Git a Windows path without backslashes, which it would read as escapes', () => {
   expect(withGitTurnIdentity({}, String.raw`C:\Users\Ana Fern\.happier\tmp\turn.gitconfig`).GIT_CONFIG_PARAMETERS)
     .toBe("'include.path=C:/Users/Ana Fern/.happier/tmp/turn.gitconfig'");
+});
+
+it.skipIf(process.platform === 'win32')("carries a turn written before an isolated Agent's first start to the file that Agent reads, at every later start", async () => {
+  const session = `order-${process.pid}-${Date.now()}`;
+  const umask = process.umask(0o077);
+  try {
+    await writeGitTurnIdentity(session, { person: { name: 'Turn Person', email: 'turn@example.test' } });
+    const placed = await placeGitTurnIdentityForIsolatedAgent(session);
+    expect(readFileSync(placed, 'utf8')).toContain('Turn Person');
+    expect(statSync(placed).mode & 0o004).toBe(0o004);
+    expect(await Promise.all([placeGitTurnIdentityForIsolatedAgent(session), placeGitTurnIdentityForIsolatedAgent(session)])).toEqual([placed, placed]);
+    await writeGitTurnIdentity(session, 'own');
+    expect(readFileSync(placed, 'utf8')).toBe('');
+    expect(readFileSync(gitTurnIdentityFile(session), 'utf8')).toBe('');
+  } finally { process.umask(umask); }
+});
+
+it.skipIf(process.platform === 'win32')('gives two isolated starts at the same time one file, readable before the first turn', async () => {
+  const session = `together-${process.pid}-${Date.now()}`;
+  const [first, second] = await Promise.all([placeGitTurnIdentityForIsolatedAgent(session), placeGitTurnIdentityForIsolatedAgent(session)]);
+  expect(second).toBe(first);
+  await writeGitTurnIdentity(session, { person: null });
+  expect(readFileSync(first, 'utf8')).toContain('useConfigOnly');
 });

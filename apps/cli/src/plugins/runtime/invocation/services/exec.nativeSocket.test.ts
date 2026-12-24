@@ -6,6 +6,8 @@ import { createStablePluginExecService, issueAgentNativeLaunchQualifierForHost,
   authorizePluginExecLaunchForHost } from './exec';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { Readable } from 'node:stream';
+import { configuration } from '@/configuration';
+import type { AgentLaunchGitIdentity } from '@/scm/gitIdentity';
 
 const boundary = vi.hoisted(() => ({ grants: [] as string[], uid: 994, aclUnavailable: false }));
 vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal<typeof import('node:child_process')>(),
@@ -16,10 +18,10 @@ vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal
   },
 }));
 afterEach(() => { boundary.grants.length = 0; boundary.aclUnavailable = false; });
-function create(root: string) {
+function create(root: string, gitIdentity?: AgentLaunchGitIdentity) {
   return createStablePluginExecService({ signal: new AbortController().signal, isOccurrenceCurrent: () => true,
     resolveExecutable: async () => ({ command: '/opt/managed/codex' }), resolvePath: async () => root,
-    prepareAgentNativeLaunch: async () => undefined,
+    prepareAgentNativeLaunch: async () => gitIdentity && { gitIdentity },
     agentIsolation: { read: () => ({ enabled: true,
       status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [root],
       localTransport: { agentUid: boundary.uid }, launch: { managedHappierBinaryPath: '/opt/happier/current/happier',
@@ -111,5 +113,23 @@ it.skipIf(process.platform !== 'linux')('settles unavailable native ACL support 
   try {
     await expect(service.prepareNativeSocketDirectory({ nativeLaunch })).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
     expect(boundary.grants).toEqual([]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it.skipIf(process.platform !== 'linux')("gives a Session's Agent running as the shared system user a Git file outside the Happier folder, which that user can't enter", async () => {
+  boundary.uid = 994;
+  const root = await mkdtemp('/tmp/h-exec-');
+  const service = create(root, { person: null, isCustodian: true, turnsOfSessionId: `shared-user-${process.pid}-${Date.now()}` });
+  const nativeLaunch = issueAgentNativeLaunchQualifierForHost(service, undefined, () => ({ runtimeHome: join(root, 'runtime'),
+    environment: {}, selectedMaterials: [], nativeIdentity: { agentUid: 994, agentGid: 994, home: root } }));
+  try {
+    const launch = await authorizePluginExecLaunchForHost(service, { executable: { kind: 'systemTool', id: 'codex-cli' },
+      args: ['app-server'], cwd: { root: 'workspace', relativePath: '' } }, { agentIsolation: null, nativeLaunch });
+    const frame = await readAgentLaunchFrame(Readable.from([launch.stdinPreamble!], { objectMode: false }));
+    const file = /include\.path=([^']+)'$/.exec(String('environment' in frame && frame.environment.GIT_CONFIG_PARAMETERS))?.[1];
+    expect(file).toBeDefined();
+    expect(file!.startsWith(configuration.happyHomeDir)).toBe(false);
+    expect((await stat(file!)).mode & 0o004).toBe(0o004);
+    await launch.release();
   } finally { await rm(root, { recursive: true, force: true }); }
 });

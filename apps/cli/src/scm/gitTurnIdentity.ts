@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readlink, symlink, truncate, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import type { ScmGitIdentity } from '@happier-dev/protocol/scm/gitIdentity';
@@ -20,17 +20,40 @@ export function gitTurnIdentityFile(sessionId: string): string {
     `${createHash('sha256').update(sessionId).digest('hex')}.gitconfig`);
 }
 
-/** Git runs as another system user there and can't read this Happier folder, so the file itself lives outside it. */
-export async function placeGitTurnIdentityForMember(sessionId: string): Promise<string> {
+/** That Agent is another system user, whatever this process's own file mask is. */
+async function writeOutsideHappierFolder(target: string, content: string): Promise<void> {
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, content);
+  await chmod(target, 0o644);
+  await chmod(dirname(target), 0o755);
+}
+
+/**
+ * An isolated Agent runs as another system user, shared or its person's own, and can't enter this Happier folder.
+ * The file moves out of it with what the turn already wrote, and a link stays behind for the next turn.
+ */
+export async function placeGitTurnIdentityForIsolatedAgent(sessionId: string): Promise<string> {
   const file = gitTurnIdentityFile(sessionId);
   const placed = await readlink(file).catch(() => null);
-  if (placed) return placed;
-  const directory = await mkdtemp('/tmp/happier-git-');
-  await chmod(directory, 0o755);
-  const target = join(directory, 'turn.gitconfig');
+  if (placed) {
+    // The computer may have emptied its temporary folder since.
+    if (!await stat(placed).catch(() => null)) await writeOutsideHappierFolder(placed, '');
+    return placed;
+  }
+  const written = await readFile(file, 'utf8').catch(() => null);
+  const target = join(await mkdtemp('/tmp/happier-git-'), 'turn.gitconfig');
+  await writeOutsideHappierFolder(target, written ?? '');
   await mkdir(dirname(file), { recursive: true });
-  await symlink(target, file);
-  return target;
+  if (written !== null) await rm(file, { force: true });
+  try {
+    await symlink(target, file);
+    return target;
+  } catch (error) {
+    // Another start of this Session's Agent, or a turn, wrote it first.
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    await rm(dirname(target), { recursive: true, force: true });
+    return placeGitTurnIdentityForIsolatedAgent(sessionId);
+  }
 }
 
 const quoteGitValue = (value: string) => `"${value.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\n')}"`;
@@ -50,8 +73,10 @@ export async function writeGitTurnIdentity(sessionId: string, turn: 'own' | Read
   const email = quoteGitValue(turn.person?.email ?? '');
   const content = ['user', 'author', 'committer'].map(section => `[${section}]\n\tname = ${name}\n\temail = ${email}\n`).join('')
     + '[user]\n\tuseConfigOnly = true\n';
-  for (const path of [file, await readlink(file).catch(() => file)]) await mkdir(dirname(path), { recursive: true });
-  await writeFile(file, content, { mode: 0o644 });
+  const placed = await readlink(file).catch(() => null);
+  if (placed) return await writeOutsideHappierFolder(placed, content);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, content);
 }
 
 /**

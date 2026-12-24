@@ -73,7 +73,7 @@ import { registerSessionTranscriptSecret } from '@/api/session/client/transport/
 import type { LinuxUserSessionEnvironment } from '@/utils/processEnv/environmentKeys';
 import { buildScopedProcessEnv, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 import { resolveGitIdentityProcessEnvironment, type AgentLaunchGitIdentity } from '@/scm/gitIdentity';
-import { gitTurnIdentityFile, placeGitTurnIdentityForMember, withGitTurnIdentity } from '@/scm/gitTurnIdentity';
+import { gitTurnIdentityFile, placeGitTurnIdentityForIsolatedAgent, withGitTurnIdentity } from '@/scm/gitTurnIdentity';
 import { createHostScmCommandRunner } from '@/scm/runtime';
 import { awaitExecLaunchPreparation } from './execLaunchPreparation';
 
@@ -1242,7 +1242,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
         }
         const turnsOfSessionId = input.gitIdentity?.turnsOfSessionId;
         const gitTurnFile = turnsOfSessionId === undefined ? undefined
-            : isolated?.snapshot.memberIdentity ? await placeGitTurnIdentityForMember(turnsOfSessionId) : gitTurnIdentityFile(turnsOfSessionId);
+            : isolated ? await placeGitTurnIdentityForIsolatedAgent(turnsOfSessionId) : gitTurnIdentityFile(turnsOfSessionId);
         const gitEnvironmentKeys = [...Object.keys(gitEnvironment), ...(gitTurnFile ? ['GIT_CONFIG_PARAMETERS'] : [])];
         const withGitIdentity = (baseEnv: Readonly<Record<string, string>>) => {
             const named = Object.keys(gitEnvironment).length ? buildScopedProcessEnv({ baseEnv, explicitEnv: gitEnvironment }) : baseEnv;
