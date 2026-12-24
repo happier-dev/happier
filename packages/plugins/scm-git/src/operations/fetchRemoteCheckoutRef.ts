@@ -1,7 +1,7 @@
 import type { ScmRemoteResponse, ScmWorkingSnapshot } from '@happier-dev/plugin-sdk/scm';
 import { SCM_OPERATION_ERROR_CODES, normalizeScmOperationOutcome } from '@happier-dev/plugin-sdk/scm';
 import type { ScmBackendContext } from '../types.js';
-import { getScmCommandIndeterminateErrorCode } from '../runtime.js';
+import { getScmCommandIndeterminateErrorCode, runScmCommand } from '../runtime.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { mapGitErrorCode } from '../remote.js';
 import { runGitRemoteCommand } from './connectedAccountPush.js';
@@ -72,4 +72,19 @@ export async function fetchGitRemoteCheckoutRef(input: Readonly<{
     return { ...result, outcome: unknownCode
         ? { v: 1, kind: 'outcome_unknown', errorCode, reconciliation: { kind: 'repository_status', cwd: input.context.cwd }, nextActions: [{ kind: 'refresh' }] }
         : normalizeScmOperationOutcome(result) };
+}
+
+/**
+ * A branch created from a remote's own branch of the same name belongs to that branch: record the commit just read
+ * from the remote and track it, so later commits count as commits to push. The branch is usable without this link.
+ */
+export async function trackFetchedRemoteBranch(input: Readonly<{
+    cwd: string;
+    remoteName: string;
+    branch: string;
+    commitSha: string;
+}>): Promise<void> {
+    const git = (args: string[]) => runScmCommand({ bin: 'git', cwd: input.cwd, args, timeoutMs: 10_000, env: buildScmNonInteractiveEnv() });
+    const recorded = await git(['update-ref', `refs/remotes/${input.remoteName}/${input.branch}`, input.commitSha]);
+    if (recorded.success) await git(['branch', `--set-upstream-to=${input.remoteName}/${input.branch}`, '--', input.branch]);
 }

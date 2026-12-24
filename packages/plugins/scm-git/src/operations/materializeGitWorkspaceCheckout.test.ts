@@ -453,6 +453,11 @@ describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
             });
             expect(await realpath(prepared.targetPath)).not.toBe(await realpath(selectedRoot));
             await expect(runGit(prepared.targetPath, ['rev-parse', 'HEAD'])).resolves.toBe(sourceHeadSha);
+            // The branch came from this remote: a later commit counts as one to push, not as an unpublished branch.
+            await writeTrackedFile(prepared.targetPath, 'fix.txt', 'fix\n');
+            await runGit(prepared.targetPath, ['commit', '-m', 'fix']);
+            await expect(runGit(prepared.targetPath, ['rev-parse', '--abbrev-ref', '@{upstream}'])).resolves.toBe('fork/feature/auth');
+            await expect(runGit(prepared.targetPath, ['rev-list', '--count', '@{upstream}..HEAD'])).resolves.toBe('1');
             await expect(runGit(selectedRoot, ['rev-parse', 'HEAD'])).resolves.toBe(selectedHeadBefore);
             await expect(runGit(selectedRoot, ['branch', '--show-current'])).resolves.toBe('main');
         } finally {

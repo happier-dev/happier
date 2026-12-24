@@ -85,13 +85,14 @@ function createSnapshot(input?: Readonly<{
 function createRegistry(input?: Readonly<{
     branch?: string;
     remoteRef?: string;
+    pullRequest?: ScmPullRequestSummary;
 }>) {
     return {
         getPullRequestCheckout(id: string) {
             return id === provider.id
                 ? {
                     resolvePullRequestCheckoutReference: vi.fn(async () => ({
-                        pullRequest,
+                        pullRequest: input?.pullRequest ?? pullRequest,
                         branch: input?.branch ?? 'feature/scm-pr-7',
                         remoteRef: input?.remoteRef ?? 'refs/pull/7/head',
                         headSha: 'abc1234',
@@ -137,6 +138,35 @@ describe('git pull request checkout operations', () => {
         }, { hostingProviderRuntimeServices: runtimeServices });
         expect(git(['remote', 'get-url', 'origin'])).toBe('https://github.com/happier-dev/happier.git');
         expect(git(['branch', '--list'])).toBe('');
+    });
+    it.each([
+        { isCrossRepository: false, upstream: 'origin/feature/scm-pr-7' },
+        { isCrossRepository: true, upstream: null },
+    ])('tracks the pull request branch only when it lives in this repository ($isCrossRepository)', async ({ isCrossRepository, upstream }) => {
+        const remote = mkdtempSync(join(tmpdir(), 'happier-pr-checkout-remote-'));
+        const workspace = mkdtempSync(join(tmpdir(), 'happier-pr-checkout-clone-'));
+        const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+        git(remote, ['init', '-b', 'main']);
+        const commit = (message: string) => git(remote, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', message]);
+        commit('main');
+        git(workspace, ['clone', remote, '.']);
+        // The pull request was opened after this clone last read its remote.
+        git(remote, ['switch', '-c', 'feature/scm-pr-7']);
+        commit('feature');
+        git(remote, ['update-ref', 'refs/pull/7/head', 'HEAD']);
+        const operations = createGitPullRequestCheckoutOperations({
+            registry: createRegistry({ pullRequest: { ...pullRequest, isCrossRepository } }),
+            readSnapshot: async () => createSnapshot(),
+        });
+
+        const response = await runWithRealGitScmRuntime(() => operations.checkout({
+            context: { ...context, cwd: workspace, detection: { ...context.detection, rootPath: workspace } },
+            request: { prReference: { number: 7 } },
+        }));
+
+        expect(response).toMatchObject({ success: true, branch: 'feature/scm-pr-7' });
+        expect(git(workspace, ['for-each-ref', '--format=%(upstream:short)', 'refs/heads/feature/scm-pr-7']) || null).toBe(upstream);
+        expect(git(workspace, ['rev-parse', 'HEAD'])).toBe(git(remote, ['rev-parse', 'HEAD']));
     });
     it('fetches adapter-owned checkout refs and switches to a matching local PR branch without force or stash', async () => {
         const runner = vi.fn<GitScmCommandRunner>()

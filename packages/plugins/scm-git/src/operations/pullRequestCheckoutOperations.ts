@@ -20,7 +20,7 @@ import { getGitSnapshot } from '../repository.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { runScmCommand } from '../runtime.js';
 import { mapGitErrorCode } from '../remote.js';
-import { fetchGitRemoteCheckoutRef } from './fetchRemoteCheckoutRef.js';
+import { fetchGitRemoteCheckoutRef, trackFetchedRemoteBranch } from './fetchRemoteCheckoutRef.js';
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
 import { classifyHostingProviderError } from '../hostingProviders/providerFailure.js';
 import { resolveDefaultPullRequestStatusProjectionRegistry } from './pullRequestStatusProjection.js';
@@ -213,6 +213,12 @@ export function createGitPullRequestCheckoutOperations(
         });
         if (!created.success) {
             return errorResponse(created.stderr || 'Pull request branch creation failed', mapGitErrorCode(created.stderr));
+        }
+        // A fork's branch lives in another repository, so this remote has nothing to track.
+        const remoteName = input.provider.remoteName ?? input.snapshot.repo.remotes?.[0]?.name;
+        if (remoteName && input.metadata.pullRequest?.isCrossRepository === false) {
+            const commitSha = await readRef({ cwd: input.context.cwd, ref: `refs/heads/${input.branch}` });
+            if (commitSha) await trackFetchedRemoteBranch({ cwd: input.context.cwd, remoteName, branch: input.branch, commitSha });
         }
         return null;
     }

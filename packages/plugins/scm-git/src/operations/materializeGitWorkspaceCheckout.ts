@@ -27,6 +27,7 @@ import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { repairGitWorktreeAdminReference } from './repairGitWorktreeAdminReference.js';
 import { runVerifiedGitFetch } from './connectedAccountPush.js';
+import { trackFetchedRemoteBranch } from './fetchRemoteCheckoutRef.js';
 import { buildWorktreeTargetPath } from './worktreeName.js';
 import {
     GIT_WORKTREE_NAME_ATTEMPT_LIMIT,
@@ -245,10 +246,10 @@ async function resolveSourceTipRemote(input: Readonly<{
     );
 }
 
-/** Review and deployment share configured-remote admission and exact fetched-object verification. */
+/** Review and deployment share configured-remote admission and exact fetched-object verification. Returns that remote's name. */
 export async function fetchVerifiedGitCommitRef(input: Readonly<{
     repoRoot: string; cloneUrl: string; ref: string; expectedCommitSha: string; useConnectedAccount?: boolean; signal?: AbortSignal;
-}>): Promise<void> {
+}>): Promise<string> {
     const exactObject = input.ref.toLowerCase() === input.expectedCommitSha.toLowerCase();
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(input.expectedCommitSha)
         || (!exactObject && (!input.ref.startsWith('refs/') || hasForbiddenGitRefName(input.ref)))) {
@@ -282,6 +283,7 @@ export async function fetchVerifiedGitCommitRef(input: Readonly<{
         if (fetchedHead !== input.expectedCommitSha.toLowerCase()) {
             throw Object.assign(new Error('The selected source ref no longer resolves to the approved commit'), { code: 'approval_stale' });
         }
+        return remote;
     } finally {
         // Cleanup owns only this temporary ref and must finish after cancellation.
         await runGitOrThrow({ cwd: input.repoRoot, args: ['update-ref', '-d', fetchedRef] });
@@ -823,7 +825,7 @@ export async function prepareGitReviewWorkspace(
         assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
     });
 
-    await fetchVerifiedGitCommitRef({ repoRoot: input.repoRoot, cloneUrl: input.sourceTip.cloneUrl,
+    const remoteName = await fetchVerifiedGitCommitRef({ repoRoot: input.repoRoot, cloneUrl: input.sourceTip.cloneUrl,
         ref: input.sourceTip.fetchRef, expectedCommitSha: input.sourceTip.sourceHeadSha,
         useConnectedAccount: input.useConnectedAccount, signal: input.signal });
     if (!await branchExists({
@@ -837,6 +839,10 @@ export async function prepareGitReviewWorkspace(
             commitSha: observedHeadSha,
             signal: input.signal,
         });
+        // A pinned review branch (`review/…`) has no counterpart on the remote.
+        if (input.sourceTip.fetchRef === `refs/heads/${branchName}`) {
+            await trackFetchedRemoteBranch({ cwd: input.repoRoot, remoteName, branch: branchName, commitSha: observedHeadSha });
+        }
     }
 
     const materialized = await createGitWorkspaceCheckoutAtDefaultPath({
