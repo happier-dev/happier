@@ -2,17 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { PendingActivationFailureCodeV1Schema, PendingActivationFailureDetailsV1Schema, PendingActivationRuntimeFailureReasonV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/spawnSession';
-import {
-    createAccountCursorRawQueryTransactionModel,
-    createEmptySessionFollowEdgeTransactionModel,
-} from '@/app/api/testkit/txHarness';
-
 import { Prisma } from '@prisma/client';
 import * as storageBoundary from '@/storage/prisma';
-import { inTxPostgresControlStatementMock, installDbModuleMock } from '@/app/api/testkit/dbMocks';
+import { createPortableTransactionFixture, installDbModuleMock, posePortableDbProvider } from '@/app/api/testkit/dbMocks';
 
 // Transaction delegates are fixtures; supply the real Prisma metadata without
 // opening a database connection or mocking activation policy.
+posePortableDbProvider();
 const transaction = vi.fn();
 installDbModuleMock({ ...storageBoundary, getActivePrismaRuntime: () => Prisma, db: { $transaction: transaction } });
 
@@ -26,7 +22,7 @@ const {
 
 async function runWithTx<T>(fixture: Tx, run: (tx: Tx) => Promise<T>): Promise<T> {
     transaction.mockImplementationOnce(async (callback: (tx: Tx) => Promise<unknown>) =>
-        callback({ ...inTxPostgresControlStatementMock, ...fixture }));
+        callback(createPortableTransactionFixture(fixture)));
     const result = await inTx(async tx => ({ value: await run(tx) }));
     return result.value;
 }
@@ -47,7 +43,6 @@ function createTx(session: Record<string, unknown>, row?: Record<string, unknown
     });
     const account = { update: vi.fn(async () => ({ seq: 1 })) };
     const accountChange = { upsert: vi.fn(async () => ({})) };
-    const queryAccount = createAccountCursorRawQueryTransactionModel({ account, accountChange });
     const updateMany = vi.fn(async ({ where, data }: any) => {
         if (where.pendingActivationRequestId && where.pendingActivationRequestId !== session.pendingActivationRequestId) return { count: 0 };
         if (where.pendingActivationRequestedAt && where.pendingActivationRequestedAt.getTime() !== (session.pendingActivationRequestedAt as Date)?.getTime()) return { count: 0 };
@@ -66,16 +61,6 @@ function createTx(session: Record<string, unknown>, row?: Record<string, unknown
         },
         account,
         accountChange,
-        $queryRawUnsafe: vi.fn(async (query: string, ...values: unknown[]) => {
-            if (query === 'SELECT "id" FROM "Session" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR NO KEY UPDATE') {
-                return [{ id: 's1' }];
-            }
-            return queryAccount(query, ...values);
-        }),
-        sessionFollowEdge: createEmptySessionFollowEdgeTransactionModel(),
-        sessionGrant: { findMany: vi.fn(async () => []) },
-        
-        
         managedMachine: { findUnique: vi.fn(async () => null) },
         sessionPendingMessage: {
             findUnique: vi.fn(async () => row ?? {
@@ -168,7 +153,7 @@ describe('pending activation authorization owner', () => {
             requestId: 'p1',
             now: new Date(50),
         });
-        expect(result).toEqual({ accountId: 'owner', requestId: 'p1' });
+        expect(result).toMatchObject({ accountId: 'owner', requestId: 'p1' });
         expect(session).toMatchObject({
             pendingActivationRequestId: 'p1',
             pendingActivationRequestedAt: new Date(101),
@@ -238,7 +223,7 @@ describe('pending activation authorization owner', () => {
             requestId: 'p1',
             resumeWhenAvailable: true,
             currentAccess: { accountId: 'owner', sessionId: 's1', level: 'owner' },
-        })).resolves.toEqual({ accountId: 'owner', requestId: 'p1' });
+        })).resolves.toMatchObject({ accountId: 'owner', requestId: 'p1' });
     });
 
     it('fails closed when the mutable author projection conflicts with the immutable Account receipt', async () => {

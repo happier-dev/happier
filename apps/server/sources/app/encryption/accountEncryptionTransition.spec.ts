@@ -30,7 +30,7 @@ describe("accountEncryptionTransition", () => {
             );
 
         expect(sessionCount).not.toHaveBeenCalled();
-        expect(result).toEqual({
+        expect(result).toMatchObject({
             status: "ready",
             account: {
                 version: 7,

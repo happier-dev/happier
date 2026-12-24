@@ -1,6 +1,6 @@
 import { sessionDirectGrantProjectionFixture } from '@/app/session/access/sessionAccess.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDbMocks, inTxPostgresControlStatementMock, matchesDbMockWhere } from '@/app/api/testkit/dbMocks';
+import { createDbMocks, createPortableTransactionFixture, matchesDbMockWhere, posePortableDbProvider } from '@/app/api/testkit/dbMocks';
 import { createRouteTestBuilder } from '@/app/api/testkit/routeTestBuilder';
 import { getRouteEntry } from '@/app/api/testkit/routeHarness';
 import { isRestrictedAuthTokenDeniedForRoute } from '@/app/api/utils/apiTokenRouteAdmission';
@@ -36,7 +36,7 @@ const query: SessionListQueryV1 = { v: 1, storage: 'active', includeInactive: tr
 
 function fixture() {
     const mocks = createDbMocks({ account: ['findUnique', 'findMany'], session: ['findUnique', 'findFirst', 'findMany'],
-        ephemeralRunnerActivation: ['findFirst'], machine: ['findFirst'], accessKey: ['findUnique'],
+        machine: ['findFirst'], accessKey: ['findUnique'],
         sessionFollowEdge: ['findMany'], teamMembership: ['findMany', 'findFirst'], homeSettings: ['findUnique'],
         sessionGrant: ['findMany'],  
         homeGovernancePolicy: ['findUnique'], simpleCache: ['findUnique'] });
@@ -75,8 +75,8 @@ function fixture() {
     mocks.db.session.findFirst.mockImplementation(async args => findRows(args)[0] ?? null);
     mocks.db.session.findUnique.mockImplementation(async args => findRows(args)[0] ?? null);
     mocks.db.sessionFollowEdge.findMany.mockImplementation(async ({ where }) => edges.filter(edge => matchesDbMockWhere(edge, where)));
-    mocks.db.ephemeralRunnerActivation.findFirst.mockImplementation(async () => current ? { id: principal.activationId } : null);
-    mocks.db.machine.findFirst.mockResolvedValue({ installationPublicKey: new Uint8Array(32).fill(1) });
+    // The runner's activation, Machine and Session binding are one database predicate.
+    mocks.db.machine.findFirst.mockImplementation(async () => current ? { installationPublicKey: new Uint8Array(32).fill(1) } : null);
     mocks.db.accessKey.findUnique.mockResolvedValue({ accountId: account.id });
     mocks.db.teamMembership.findMany.mockResolvedValue([]);
     mocks.db.sessionGrant.findMany.mockImplementation(async ({ where }) => rows
@@ -85,23 +85,15 @@ function fixture() {
     mocks.db.homeSettings.findUnique.mockResolvedValue(null);
     mocks.db.homeGovernancePolicy.findUnique.mockResolvedValue(null);
     mocks.db.simpleCache.findUnique.mockResolvedValue({ value: 'srv_test_home' });
-    const reader = { ...mocks.db, ...inTxPostgresControlStatementMock,
-        async $executeRawUnsafe(sql: string, ...values: unknown[]) {
-            if (sql === 'SET LOCAL jit = off' && values.length === 0) return 0;
-            return inTxPostgresControlStatementMock.$executeRawUnsafe(sql, ...values);
-        },
-        // PostgreSQL's canonical singleton join returns one empty-Home row.
-        $queryRawUnsafe: vi.fn().mockResolvedValue([{ revision: null, values: null,
-            encryptedSecrets: null, authenticationPolicy: null }]),
-    };
+    const reader = createPortableTransactionFixture(mocks.db);
     let afterCapture: (() => void) | undefined;
-    boundary.db = { ...reader, $transaction: async (read: (tx: typeof reader) => Promise<unknown>) => {
+    boundary.db = createPortableTransactionFixture({ ...mocks.db, $transaction: async (read: (tx: typeof reader) => Promise<unknown>) => {
         const result = await read(reader);
         const effect = afterCapture;
         afterCapture = undefined;
         effect?.();
         return result;
-    } };
+    } });
     const authentication = { env: {}, authority: 'account_automation' as const, authenticationEvidence: undefined,
         sessionRuntimePrincipal: principal };
     return { mocks, rows, edges, authentication, revoke: () => { current = false; },
@@ -114,7 +106,7 @@ function fixture() {
 }
 
 describe('restricted coordinator Under-self listing', () => {
-    beforeEach(() => { vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres'); });
+    beforeEach(() => { posePortableDbProvider(); });
     afterEach(() => vi.unstubAllEnvs());
 
     it('uses the declared root binding and the real list owner, including paging through an unreadable manager', async () => {

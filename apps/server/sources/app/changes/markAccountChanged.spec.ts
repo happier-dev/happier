@@ -395,13 +395,13 @@ describe("markAccountChanged", () => {
                 sessionId: "s1",
                 cursor: 7,
                 changedAt: expect.any(Date),
-                hint: { lastMessageSeq: 123, followReceiverAvailabilityChanged: false },
+                hint: { lastMessageSeq: 123, followReceiverAvailabilityChanged: false, workflowOriginUnchangedSinceCursor: 6 },
             },
             update: {
                 sessionId: "s1",
                 cursor: 7,
                 changedAt: expect.any(Date),
-                hint: { lastMessageSeq: 123, followReceiverAvailabilityChanged: false },
+                hint: { lastMessageSeq: 123, followReceiverAvailabilityChanged: false, workflowOriginUnchangedSinceCursor: 6 },
             },
         });
     });
@@ -440,7 +440,7 @@ describe("markAccountChanged", () => {
                     entityId: "pluginDomain/example.tasks/data-collection/tasks",
                 },
             },
-            select: { cursor: true },
+            select: { cursor: true, hint: true },
         });
         expect(tx.accountChange.upsert).toHaveBeenCalledWith(expect.objectContaining({
             create: expect.objectContaining({

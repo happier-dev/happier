@@ -171,3 +171,113 @@ export function createDbTransactionMock<TTx extends object>(createTxState: () =>
         },
     };
 }
+
+type FixtureDelegate = Record<string, unknown>;
+type AccountSeqUpdate = (args: {
+    where: { id: string };
+    data: { seq: { increment: number } };
+    select: { seq: true };
+}) => Promise<{ seq: number }>;
+type AccountChangeUpsert = (args: {
+    where: { accountId_kind_entityId: { accountId: unknown; kind: unknown; entityId: unknown } };
+    create: Record<string, unknown>;
+    update: Record<string, unknown>;
+}) => Promise<unknown>;
+
+const EMPTY_TABLE: Readonly<Record<string, () => Promise<unknown>>> = {
+    findMany: async () => [],
+    findFirst: async () => null,
+    findUnique: async () => null,
+    groupBy: async () => [],
+    count: async () => 0,
+    updateMany: async () => ({ count: 0 }),
+    deleteMany: async () => ({ count: 0 }),
+};
+
+/**
+ * Run a transaction fixture on the supported provider whose reads and writes are the ordinary
+ * Prisma delegates plus row locks. PostgreSQL and SQLite statements are proven on real databases;
+ * imitating their SQL here would only copy them.
+ */
+export function posePortableDbProvider(): void {
+    vi.stubEnv("HAPPIER_DB_PROVIDER", "mysql");
+}
+
+/**
+ * Complete a hand-made transaction for {@link posePortableDbProvider}: a table or read the fixture
+ * does not name is empty, row locks hold every requested row, and set-based Account cursor writes
+ * reach the fixture's own `account.update` and `accountChange.upsert`. An unnamed create, update
+ * or upsert still throws.
+ */
+export function createPortableTransactionFixture<TTables extends object>(tables: TTables): TTables {
+    const named = tables as Record<string, unknown>;
+    const accountSeqs = new Map<string, number>();
+    const delegates = new Map<string, unknown>();
+    const fallback = (table: string, method: string): unknown => {
+        const own = named[table] as FixtureDelegate | undefined;
+        if (table === "accountChange" && method === "createMany" && typeof own?.upsert === "function") {
+            return async ({ data }: { data: Array<Record<string, unknown>> }) => {
+                for (const row of data) {
+                    await (own.upsert as AccountChangeUpsert)({
+                        where: { accountId_kind_entityId: { accountId: row.accountId, kind: row.kind, entityId: row.entityId } },
+                        create: row, update: row,
+                    });
+                }
+                return { count: data.length };
+            };
+        }
+        return EMPTY_TABLE[method] ?? (async () => {
+            throw new Error(`The transaction fixture has no ${table}.${method}`);
+        });
+    };
+    const completeDelegate = (table: string, own: object): unknown => new Proxy(own, {
+        get(target, method, receiver) {
+            const value = Reflect.get(target, method, receiver) as unknown;
+            if (table === "account" && method === "findMany") {
+                return async (args?: { where?: { id?: { in?: string[] } }; select?: Record<string, unknown> }) => {
+                    const ids = args?.where?.id?.in;
+                    if (ids && Object.keys(args?.select ?? {}).sort().join() === "id,seq" && ids.every(id => accountSeqs.has(id))) {
+                        return ids.map(id => ({ id, seq: accountSeqs.get(id)! }));
+                    }
+                    return typeof value === "function" ? await value.call(target, args) : [];
+                };
+            }
+            return value !== undefined || typeof method !== "string" || method === "then" ? value : fallback(table, method);
+        },
+    });
+    const portable: Record<string, unknown> = {
+        $queryRaw: async () => [],
+        $queryRawUnsafe: async (query: string, ...ids: unknown[]) => {
+            if (!/ FOR UPDATE$/.test(query.trim())) throw new Error(`Unexpected fixture SQL: ${query}`);
+            return ids.map(id => ({ id }));
+        },
+        $executeRaw: async () => 0,
+        $executeRawUnsafe: async (query: string, ...values: unknown[]) => {
+            const update = (named.account as { update?: AccountSeqUpdate } | undefined)?.update;
+            if (!query.startsWith("UPDATE `Account` SET `seq`") || !update) throw new Error(`Unexpected fixture SQL: ${query}`);
+            // CASE pairs (Account id, count), the timestamp, then the Account ids.
+            const pairs = values.slice(0, values.findIndex(value => value instanceof Date));
+            for (let index = 0; index < pairs.length; index += 2) {
+                const id = String(pairs[index]);
+                const { seq } = await update({
+                    where: { id }, data: { seq: { increment: Number(pairs[index + 1]) } }, select: { seq: true },
+                });
+                accountSeqs.set(id, seq);
+            }
+            return pairs.length / 2;
+        },
+    };
+    return new Proxy(tables, {
+        get(target, property, receiver) {
+            const value = Reflect.get(target, property, receiver) as unknown;
+            if (typeof property !== "string" || property === "then") return value;
+            if (property.startsWith("$")) return property in target ? value : portable[property];
+            if (value !== undefined && (typeof value !== "object" || value === null)) return value;
+            const known = delegates.get(property);
+            if (known) return known;
+            const delegate = completeDelegate(property, (value as object | undefined) ?? {});
+            delegates.set(property, delegate);
+            return delegate;
+        },
+    });
+}

@@ -4999,10 +4999,11 @@ describe("sessionWriteService", () => {
                 data: {
                     latestTurnId: "turn-1",
                     latestTurnStatus: "in_progress",
-                    latestTurnStatusObservedAt: BigInt(250),
+                    // A touch is activity: the status keeps the time it began.
+                    latestTurnStatusObservedAt: BigInt(100),
                     lastRuntimeIssue: null,
                     thinking: true,
-                    thinkingAt: new Date(250),
+                    thinkingAt: new Date(100),
                 },
             });
             expect(res).toMatchObject({
@@ -5010,7 +5011,7 @@ describe("sessionWriteService", () => {
                 didApply: true,
                 latestTurnId: "turn-1",
                 latestTurnStatus: "in_progress",
-                latestTurnStatusObservedAt: 250,
+                latestTurnStatusObservedAt: 100,
                 lastRuntimeIssue: null,
                 recipientCursors: [{ accountId: "u1", cursor: 251 }],
             });

@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { inTx, type Tx } from "@/storage/inTx";
-import { inTxPostgresControlStatementMock } from '@/app/api/testkit/dbMocks';
+import { createPortableTransactionFixture, posePortableDbProvider } from '@/app/api/testkit/dbMocks';
 
 const transactionState = vi.hoisted<{ tx: Tx | null }>(() => ({ tx: null }));
 
 // Keep real inTx/afterTx and change publication beneath the database boundary.
 vi.mock("@/storage/db", async () => {
-    const { createDbTransactionMock } = await import("@/app/api/testkit/dbMocks");
+    const { createDbTransactionMock, createPortableTransactionFixture } = await import("@/app/api/testkit/dbMocks");
     const { wrapDb } = createDbTransactionMock(() => {
         if (!transactionState.tx) throw new Error("Migration transaction fixture is unavailable");
-        return transactionState.tx;
+        return createPortableTransactionFixture(transactionState.tx);
     });
     return { db: wrapDb({}) };
 });
@@ -114,7 +114,6 @@ function createTx(overrides: {
 } = {}) {
     const rows = createRows();
     return {
-        ...inTxPostgresControlStatementMock,
         sessionOrganizationCheckpoint: {
             findUnique: vi.fn(async () =>
                 overrides.checkpoint === undefined
@@ -147,6 +146,9 @@ function createTx(overrides: {
             updateMany: vi.fn(async () => ({ count: overrides.updateCount ?? 1 })),
         },
         account: {
+            findUniqueOrThrow: vi.fn(async () => ({
+                encryptionMode: "plain", publicKey: null, contentPublicKey: null, contentPublicKeySig: null, accountScopedWriteV2At: null, seq: 7,
+            })),
             update: vi.fn(async () => ({ seq: 8 })),
         },
         accountChange: {
@@ -154,6 +156,8 @@ function createTx(overrides: {
         },
     };
 }
+
+posePortableDbProvider();
 
 describe("migrateSessionOrganizationAccountEncryptionInTx", () => {
     it("reads an exact all-row display inventory without filtering archived organization rows", async () => {

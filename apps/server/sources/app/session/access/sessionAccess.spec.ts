@@ -36,7 +36,7 @@ describe("Session effective capability projection", () => {
         expect(await resolveSessionAccessForOperation(reader, { ...operation, row: session({
             accountId: "other-owner", grants: [{ principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  id: "share", accountId: "owner",
                 accessLevel: "view", canApprovePermissions: false  }],
-        }) })).toEqual({ status: "unavailable" });
+        }) })).toEqual({ status: "forbidden" }); // a viewer learns why input is refused
     });
     it("preserves verified Action-effect constraints without applying a direct-token capability ceiling", async () => {
         const principal = { grant: { ...API_TOKEN_FULL_GRANT_V1,

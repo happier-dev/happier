@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ResolvedTransactionResult, Tx } from "@/storage/inTx";
-import { createDbTransactionMock, installDbModuleMock, inTxPostgresControlStatementMock } from "../api/testkit/dbMocks";
+import { createDbTransactionMock, createPortableTransactionFixture, installDbModuleMock, posePortableDbProvider } from "../api/testkit/dbMocks";
 
 const sessionUpdate = vi.fn();
 const sessionFindUnique = vi.fn();
@@ -14,19 +14,17 @@ const accountSessionFollowFindMany = vi.fn();
 const sessionSystemRecordFindFirst = vi.fn();
 
 function createTx(): Tx {
-    return {
-        ...inTxPostgresControlStatementMock,
-        $queryRawUnsafe: async () => [],
-        session: { findUnique: sessionFindUnique, findMany: async () => [], update: sessionUpdate },
-        sessionFollowEdge: { findMany: async () => [] },
+    return createPortableTransactionFixture({
+        session: { findUnique: sessionFindUnique, update: sessionUpdate },
         sessionMessage: { findMany: sessionMessageFindMany, create: sessionMessageCreate, createMany: sessionMessageCreateMany },
         account: { findUnique: accountFindUnique },
         accountSessionReadState: { updateMany: accountSessionReadStateUpdateMany },
         accountSessionFollow: { findMany: accountSessionFollowFindMany },
         sessionSystemRecord: { findFirst: sessionSystemRecordFindFirst },
-    } as unknown as Tx;
+    }) as unknown as Tx;
 }
 
+posePortableDbProvider();
 const { transaction, wrapDb } = createDbTransactionMock(createTx);
 installDbModuleMock(() => ({ db: wrapDb({}) }));
 
@@ -359,7 +357,7 @@ describe("canonical session transcript writer", () => {
             code: "session_storage_authority_mismatch",
         });
         expect(sessionUpdate).not.toHaveBeenCalled();
-        expect(sessionMessageCreate).not.toHaveBeenCalled();
+        expect(sessionMessageCreateMany).not.toHaveBeenCalled();
 
         sessionFindUnique.mockResolvedValue({
             encryptionMode: "plain",
@@ -368,7 +366,7 @@ describe("canonical session transcript writer", () => {
         await expect(runInTransaction((tx) => writer.writeHistoricalSessionMessageBatchInTx(tx, params)))
             .resolves.toMatchObject({ ok: true, didWrite: true, firstSeq: 8, lastSeq: 8 });
         expect(sessionUpdate).toHaveBeenCalledTimes(1);
-        expect(sessionMessageCreate).toHaveBeenCalledTimes(1);
+        expect(sessionMessageCreateMany).toHaveBeenCalledTimes(1);
     }, 60_000);
 
     it("persists historical observation provenance as part of the stable import identity", async () => {

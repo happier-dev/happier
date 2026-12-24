@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setImmediate } from 'node:timers/promises';
 import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
-import { inTxPostgresControlStatementMock } from '@/app/api/testkit/dbMocks';
+import { createPortableTransactionFixture, inTxPostgresControlStatementMock } from '@/app/api/testkit/dbMocks';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerSessionReadBatchRoute } from './registerSessionReadBatchRoute';
 import { initDbPostgres, shutdownDbClient } from '@/storage/prisma';
@@ -15,7 +15,7 @@ vi.mock('@/storage/db', async () => ({
         pool.active += 1;
         pool.peak = Math.max(pool.peak, pool.active);
         // Genuine Prisma transaction/pool boundary; route, admission and inTx stay real.
-        const tx = { ...inTxPostgresControlStatementMock,
+        const tx = createPortableTransactionFixture({ ...inTxPostgresControlStatementMock, $queryRawUnsafe: undefined,
             // C1FIX captures the Account observation cut even for an empty id result.
             account: { findUniqueOrThrow: async () => ({ seq: 0 }) },
             session: { findMany: async (input: Readonly<{ where: { id: { in: readonly string[] } } }>) => {
@@ -25,7 +25,7 @@ vi.mock('@/storage/db', async () => ({
                 }
                 return [];
             } },
-        } as unknown as Tx;
+        }) as unknown as Tx;
         try { return await read(tx); } finally { pool.active -= 1; }
     } },
 }));

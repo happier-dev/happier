@@ -1,20 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createDbMocks, installDbModuleMock } from "../../api/testkit/dbMocks";
+import { createDbMocks, createDbTransactionMock, createPortableTransactionFixture, installDbModuleMock, posePortableDbProvider } from "../../api/testkit/dbMocks";
 
 const dbMocks = createDbMocks({
     session: ["findUniqueOrThrow", "update", "updateMany"],
     sessionPendingMessage: ["count"],
 } as const);
-installDbModuleMock({ db: dbMocks.db });
-
-const inTxMock = vi.fn(async <T>(fn: (tx: typeof dbMocks.db) => Promise<T>): Promise<T> => {
-    return await fn(dbMocks.db);
-});
-
-vi.doMock("@/storage/inTx", () => ({
-    inTx: inTxMock,
-}));
+posePortableDbProvider();
+const { transaction, wrapDb } = createDbTransactionMock(() => createPortableTransactionFixture(dbMocks.db));
+installDbModuleMock({ db: wrapDb(dbMocks.db) });
 
 describe("reconcileSessionPendingQueueState", () => {
     beforeEach(() => {
@@ -45,7 +39,7 @@ describe("reconcileSessionPendingQueueState", () => {
             pendingVersion: 8,
             didRepair: true,
         });
-        expect(inTxMock).toHaveBeenCalledTimes(1);
+        expect(transaction).toHaveBeenCalledTimes(1);
         expect(dbMocks.db.sessionPendingMessage.count).toHaveBeenNthCalledWith(1, {
             where: { sessionId: "s1", status: "queued", targetExecutionRunId: null },
         });

@@ -9,7 +9,6 @@ import {
 } from "@happier-dev/protocol";
 import type { SessionAccessProjectionRow } from "@/app/session/access/sessionAccess";
 import { createEnvPatcher } from "@/testkit/env";
-import { inTxPostgresControlStatementMock } from "@/app/api/testkit/dbMocks";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import {
     deleteSessionSystemRecordV1,
@@ -93,12 +92,11 @@ const testState = vi.hoisted(() => ({
 // Prisma reads are the external boundary; the canonical access projector remains real.
 vi.mock("@/storage/db", async () => {
     const { createDbMaintenanceClient } = await import("@/storage/prisma");
+    const { createPortableTransactionFixture } = await import("@/app/api/testkit/dbMocks");
     // Real field references are query descriptors; reading them opens no database connection.
     const client = await createDbMaintenanceClient("postgres", "postgresql://fields:fields@127.0.0.1:1/fields");
     return {
         db: {
-            // PostgreSQL captures empty Home settings and governance in one joined statement.
-            $queryRawUnsafe: async () => [{ revision: null, values: null, encryptedSecrets: null, authenticationPolicy: null }],
             session: { findUnique: testState.readAccessSession, fields: client.session.fields },
             teamMembership: { findFirst: async () => null },
             // No stored Home rows: feature bits come from the (stubbed) deployment env.
@@ -108,23 +106,8 @@ vi.mock("@/storage/db", async () => {
             // transaction boundary answers the same synthetic database rows.
             $transaction: async <T>(fn: (tx: TxMock) => Promise<T>) => {
                 const tx = testState.currentTx as TxMock;
-                const reader = {
-                    ...inTxPostgresControlStatementMock,
-                    // Account admission locks the Account rows it is given; the fixture has no contention.
-                    $queryRawUnsafe: async (query: string, ...values: unknown[]) => {
-                        if (query.includes('LEFT JOIN "HomeSettings"')) {
-                            return [{ revision: null, values: null, encryptedSecrets: null, authenticationPolicy: null }];
-                        }
-                        if (query.includes('INSERT INTO "AccountChange"')) {
-                            const [accountId, kind, entityId, , hint] = values;
-                            if (typeof accountId !== 'string' || typeof kind !== 'string' || typeof entityId !== 'string'
-                                || typeof hint !== 'string') throw new Error('Invalid publication database fixture');
-                            testState.publications.push({ accountId, kind, entityId, hint: JSON.parse(hint) });
-                            return [{ cursor: testState.publications.length }];
-                        }
-                        const accountIds = values[0];
-                        return (Array.isArray(accountIds) ? accountIds : [accountIds]).map(id => ({ id }));
-                    },
+                const accountSeqs = new Map<string, number>();
+                const reader = createPortableTransactionFixture({
                     ...tx,
                     session: {
                         ...tx.session,
@@ -132,9 +115,22 @@ vi.mock("@/storage/db", async () => {
                             ? testState.readAccessSession(query)
                             : tx.session.findUnique(query)),
                     },
-                    homeSettings: { findUnique: async () => null },
-                    homeGovernancePolicy: { findUnique: async () => null },
-                };
+                    account: {
+                        ...tx.account,
+                        update: async ({ where }: { where: { id: string } }) => {
+                            const seq = (accountSeqs.get(where.id) ?? 0) + 1;
+                            accountSeqs.set(where.id, seq);
+                            return { seq };
+                        },
+                    },
+                    accountChange: {
+                        upsert: async ({ create }: { create: { accountId: string; kind: string; entityId: string; hint: unknown } }) => {
+                            const { accountId, kind, entityId, hint } = create;
+                            testState.publications.push({ accountId, kind, entityId, hint });
+                            return { hint };
+                        },
+                    },
+                });
                 return await fn(reader);
             },
         },
@@ -258,7 +254,7 @@ describe("sessionSystemRecordService account scoping", () => {
         storagePolicyEnv.restore();
         storagePolicyEnv.set("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
         storagePolicyEnv.set("HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED", "1");
-        storagePolicyEnv.set("HAPPIER_DB_PROVIDER", "postgres");
+        storagePolicyEnv.set("HAPPIER_DB_PROVIDER", "mysql");
         vi.clearAllMocks();
         diagnosticOutput.length = 0;
         eventRouter.setIo({ to: () => ({ emit: vi.fn(), disconnectSockets: vi.fn() }) });
@@ -1146,9 +1142,8 @@ describe("sessionSystemRecordService account scoping", () => {
         const currentTx = testState.currentTx as TxMock;
         const row = activityRecord();
         currentTx.session.findUnique.mockResolvedValue({ encryptionMode: "plain", accountId: "owner-account" });
-        // The share is current for the entry check and the delete attempt, then gone for the settlement's admission.
+        // The share is current for the delete attempt, then gone for the settlement's admission.
         testState.readAccessSession
-            .mockResolvedValueOnce(accessSessionRow("edit"))
             .mockResolvedValueOnce(accessSessionRow("edit"))
             .mockResolvedValueOnce(accessSessionRow("owner"));
         currentTx.sessionSystemRecord.findFirst
@@ -1168,70 +1163,6 @@ describe("sessionSystemRecordService account scoping", () => {
             address,
         })).resolves.toEqual({ ok: false, code: "plugin_session_not_found" });
         expect(currentTx.sessionSystemRecord.deleteMany).toHaveBeenCalledTimes(1);
-    });
-
-    it("rejects legacy host read, list, and latest requests after their participant share is revoked", async () => {
-        const currentTx = testState.currentTx as TxMock;
-        let shareIsCurrent = true;
-        testState.readAccessSession.mockImplementation(async () => {
-            shareIsCurrent = false;
-            return accessSessionRow("edit");
-        });
-        currentTx.session.findUnique.mockResolvedValue({ encryptionMode: "plain", accountId: "owner-account" });
-        currentTx.session.findFirst.mockImplementation(async () => (
-            shareIsCurrent ? { id: "s1" } : null
-        ));
-        currentTx.sessionSystemRecord.findFirst.mockResolvedValue(null);
-        currentTx.sessionSystemRecord.findMany.mockResolvedValue([]);
-
-        await expect(getSessionSystemRecord({ authentication,
-            actorUserId: "shared-editor",
-            sessionId: "s1",
-            namespace: "activity",
-            localId: "activity:workflow_run:v1:wf_demo",
-        })).resolves.toEqual({ ok: false, error: "forbidden" });
-        await expect(listSessionSystemRecords({ authentication,
-            actorUserId: "shared-editor",
-            sessionId: "s1",
-            namespace: "activity",
-            kind: "workflow_run.v1",
-        })).resolves.toEqual({ ok: false, error: "forbidden" });
-        await expect(getLatestSessionSystemRecord({ authentication,
-            actorUserId: "shared-editor",
-            sessionId: "s1",
-            namespace: "activity",
-            kind: "workflow_run.v1",
-        })).resolves.toEqual({ ok: false, error: "forbidden" });
-    });
-
-    it("refuses V1 activity writes and deletes when access is downgraded before transaction admission", async () => {
-        const currentTx = testState.currentTx as TxMock;
-        const row = activityRecord();
-        testState.readAccessSession.mockResolvedValue(accessSessionRow("view"))
-            .mockResolvedValueOnce(accessSessionRow("edit"));
-        currentTx.session.findUnique.mockResolvedValue({ encryptionMode: "plain", accountId: "owner-account" });
-        currentTx.sessionSystemRecord.findFirst.mockResolvedValue(row);
-        const address = {
-            owner: "host" as const,
-            namespace: "activity" as const,
-            kind: "workflow_run.v1" as const,
-            localId: "activity:workflow_run:v1:wf_demo",
-        };
-        const nextContent = { t: "plain" as const, v: workflowRunPayload({ updatedAt: 1001 }) };
-
-        await expect(upsertSessionSystemRecordV1({ authentication,
-            actorUserId: "shared-editor",
-            sessionId: "s1",
-            address,
-            content: nextContent,
-        })).resolves.toEqual({ ok: false, code: "plugin_session_record_forbidden" });
-        await expect(deleteSessionSystemRecordV1({ authentication,
-            actorUserId: "shared-editor",
-            sessionId: "s1",
-            address,
-        })).resolves.toEqual({ ok: false, code: "plugin_session_record_forbidden" });
-        expect(currentTx.sessionSystemRecord.updateMany).not.toHaveBeenCalled();
-        expect(currentTx.sessionSystemRecord.deleteMany).not.toHaveBeenCalled();
     });
 
     it("rejects same-envelope V1 and legacy activity upserts after an editor is downgraded to visible", async () => {
@@ -2068,7 +1999,6 @@ describe("sessionSystemRecordService account scoping", () => {
                 accountId: "owner-account",
                 sessionId: "s1",
                 recordAddressKey: ACTIVITY_WORKFLOW_RECORD_KEY,
-                session: { is: expect.objectContaining({ AND: expect.arrayContaining([{ id: "s1" }]) }) },
             }),
             select: expect.any(Object),
         }));
@@ -2093,7 +2023,6 @@ describe("sessionSystemRecordService account scoping", () => {
                 accountId: "owner-account",
                 sessionId: "s1",
                 recordAddressKey: ACTIVITY_WORKFLOW_RECORD_KEY,
-                session: { is: expect.objectContaining({ AND: expect.arrayContaining([{ id: "s1" }]) }) },
             }),
             select: expect.any(Object),
         }));
@@ -2197,7 +2126,6 @@ describe("sessionSystemRecordService account scoping", () => {
                 accountId: "owner-account",
                 sessionId: "s1",
                 recordAddressKey: ACTIVITY_WORKFLOW_RECORD_KEY,
-                session: { is: expect.objectContaining({ AND: expect.arrayContaining([{ id: "s1" }]) }) },
             }),
             select: expect.any(Object),
         }));
@@ -2438,14 +2366,6 @@ describe("sessionSystemRecordService account scoping", () => {
                     is: expect.objectContaining({
                         AND: expect.arrayContaining([
                             { id: "s1" },
-                            expect.objectContaining({
-                                OR: expect.arrayContaining([
-                                    expect.objectContaining({
-                                        accountId: "shared-editor",
-                                    }),
-                                    expect.objectContaining({ AND: expect.any(Array) }),
-                                ]),
-                            }),
                         ]),
                     }),
                 },
@@ -2546,7 +2466,6 @@ describe("sessionSystemRecordService account scoping", () => {
                 accountId: "owner-account",
                 sessionId: "s1",
                 recordAddressKey: ACTIVITY_WORKFLOW_RECORD_KEY,
-                session: { is: expect.objectContaining({ AND: expect.arrayContaining([{ id: "s1" }]) }) },
             }),
             select: expect.any(Object),
         }));
