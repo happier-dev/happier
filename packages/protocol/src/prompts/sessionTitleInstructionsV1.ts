@@ -40,6 +40,15 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1 = trimIdent(`
   Keep this persona name as tasks change; rename it only when the user asks.
 `);
 
+/** For a Bot that has its name already, chosen by the person or taken from its template. */
+export const HAPPIER_BASE_SYSTEM_PROMPT_NAMED_BOT_TITLE_V1 = trimIdent(`
+  ${SESSION_TITLE_HEADING}
+
+  This Bot already has a name, shown as its session title. Keep it, also when its template or instructions use another name. Use the change_title tool only when the user asks for another name, or when the name is just the generic "New bot" placeholder.
+
+  The tool may be exposed under different names depending on the provider. Prefer "mcp__happier__change_title" when available; otherwise use an equivalent alias (for example: change_title).
+`);
+
 function normalizeSessionTitleInstruction(text: string): string {
   return text.replace(/\s+/gu, ' ').trim().toLowerCase();
 }
@@ -50,6 +59,7 @@ const SESSION_TITLE_INITIAL_INSTRUCTION = normalizeSessionTitleInstruction(HAPPI
 const SESSION_TITLE_INSTRUCTION_PREFIXES_V1 = [
   HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_NAMED_BOT_TITLE_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1,
 ].map(instruction => normalizeSessionTitleInstruction(instruction).match(/^.*?\bchange_title tool\b/u)?.[0])
   .filter(prefix => prefix !== undefined);

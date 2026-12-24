@@ -1786,7 +1786,7 @@ export type HostReviewedChildInvocationServicesV1 = Readonly<{
 
 export type SessionCreationHostContinuationV1 = Readonly<{
   beforeLaunch(birth: Readonly<{ sessionId: string; disposition: 'created' | 'rejoined'; metadataRevision?: number }>): Promise<void>;
-  hostOnboarding?: Readonly<{ templateName: string; templateVersion: string; authorDisplayName?: string; firstTask?: string }>;
+  hostOnboarding?: Readonly<{ botName?: string; templateName: string; templateVersion: string; authorDisplayName?: string; firstTask?: string }>;
   machineSetup?: import('../../machines/managed/machineSetupV1.js').MachineSetupV1;
   /** Exact admitted setup request; recovery consumes the signed input without recomposition. */
   machineSetupPlanInput?: import('../../machines/managed/actionsV1.js').MachineSetupPlanInputV1;

@@ -13,6 +13,7 @@ import {
 
 import {
   HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_NAMED_BOT_TITLE_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1,
@@ -67,7 +68,7 @@ export function buildHappierSessionTitleGuidanceV1(args: HappierSessionTitleGuid
   const titled = args.sessionTitled ?? hasSessionTitleInMetadata(args.sessionMetadata);
   if (args.createdAsBot !== true && mode === 'initial' && titled) return '';
   const guidance = args.createdAsBot === true
-    ? HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1
+    ? titled ? HAPPIER_BASE_SYSTEM_PROMPT_NAMED_BOT_TITLE_V1 : HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1
     : mode === 'initial'
       ? HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1
       : HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1;
@@ -220,10 +221,12 @@ const HAPPIER_BASE_SYSTEM_PROMPT_DISPLAY_BLOCKS_V1 = (() => {
     HAPPIER_SESSION_COMPACTION_NUDGE_V1,
     HAPPIER_SESSION_COMPACTION_NUDGE_V1.replace('`session_compact`', '`mcp__happier__session_compact`'),
     buildHappierSessionTitleGuidanceV1({ createdAsBot: true }),
+    buildHappierSessionTitleGuidanceV1({ createdAsBot: true, sessionTitled: true }),
     buildHappierSessionTitleGuidanceV1({ settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'ongoing' } } }),
     buildHappierSessionTitleGuidanceV1({ settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } } }),
     HAPPIER_BASE_SYSTEM_PROMPT_BOT_FIRST_MESSAGE_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_NAMED_BOT_TITLE_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
     `${HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1}\n\nCall the title tool again if the task changes significantly.`,

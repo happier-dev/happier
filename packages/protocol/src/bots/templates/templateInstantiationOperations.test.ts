@@ -288,7 +288,7 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
       }
       expect(metadata).toMatchObject({ bot: { kind: 'bot' }, createdAsBot: true,
         work: { templateInstance: { v: 1, acceptedVersion: '1.0.0', acceptedBase: { serverId: 'home', artifactId: instanceBaseId } } } });
-      expect(continuation?.hostOnboarding).toEqual({ templateName: 'Helper', templateVersion: '1.0.0', firstTask: 'Review my change' });
+      expect(continuation?.hostOnboarding).toEqual({ botName: input.title, templateName: 'Helper', templateVersion: '1.0.0', firstTask: 'Review my change' });
       expect(input.permissionMode).toBe(actionInput.creation.permissionMode);
       if (observeCommit) expect(input.observeSessionCommit).toBeUndefined();
       if (!awaiting) { launches++; events.push('launch'); }
@@ -952,6 +952,6 @@ it.each([false, true])('births a Bot with unresolved source needs, paused Workfl
     .toEqual([[false], [memoryUpkeepEnabled]]);
   expect(f.confirmations).toMatchObject([{ preview: { hostReviewedContent: { release: { content: { needs, workedExample, pausedWorkflows } } } } }]);
   expect(f.birthInput()).toHaveProperty('initialTriggers.length', 2);
-  expect(f.onboarding()).toEqual({ templateName: 'Helper', templateVersion: '1.0.0', firstTask: 'Review my change' });
+  expect(f.onboarding()).toEqual({ botName: 'Helper', templateName: 'Helper', templateVersion: '1.0.0', firstTask: 'Review my change' });
   expect(JSON.parse(f.boundary.rows.get(baseId)!.body as string)).toMatchObject({ release: { content: { workedExample } } });
 });

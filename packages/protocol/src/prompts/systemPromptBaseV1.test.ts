@@ -12,6 +12,7 @@ describe('native prompt echo display text', () => {
     const guidance = buildHappierSessionTitleGuidanceV1({ createdAsBot: true });
     const excerpt = guidance.split(' to choose a short persona name')[0] ?? '';
     expect(isHappierSessionTitleInstructionEchoV1(excerpt.replace('the change_title', 'the\nchange_title'))).toBe(true);
+    expect(isHappierSessionTitleInstructionEchoV1(buildHappierSessionTitleGuidanceV1({ createdAsBot: true, sessionTitled: true }))).toBe(true);
     expect(isHappierSessionTitleInstructionEchoV1('Improve the change_title tool for Bots')).toBe(false);
   });
 
@@ -330,8 +331,10 @@ Use session_needs_you_raise when you need an answer. Choose wait if you cannot p
       expect(buildHappierSessionTitleGuidanceV1({ ...args,
         settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'ongoing' } },
       })).toContain('task changes significantly');
-      // Bots retain the conditional persona-name rule, including placeholder handling.
-      expect(buildHappierSessionTitleGuidanceV1({ ...args, createdAsBot: true })).toContain('persona name');
+      // A named Bot is not asked to choose a name.
+      const named = buildHappierSessionTitleGuidanceV1({ ...args, createdAsBot: true });
+      expect(named).toContain('already has a name');
+      expect(named).not.toContain('choose a short persona name');
     }
     for (const sessionMetadata of [null, { summary: { text: '  ' } }, { summary: { text: 123 } }]) {
       expect(buildHappierSessionTitleGuidanceV1({ sessionMetadata, settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } } })).toContain('change_title');

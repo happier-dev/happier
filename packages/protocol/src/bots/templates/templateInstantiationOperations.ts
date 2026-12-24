@@ -228,7 +228,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
           }
           savedSetup = { roleId: role.roleId, presetId: preset.id };
           const result = await invoke('session.spawn_new', 'create_bot', birthInput, { sessionCreation: {
-            hostOnboarding: { templateName: content.identity.name, templateVersion: resolved.release.version,
+            hostOnboarding: { ...(spawnInput.title ? { botName: spawnInput.title } : {}), templateName: content.identity.name, templateVersion: resolved.release.version,
               ...(resolved.presentation?.ownerDisplayName ? { authorDisplayName: resolved.presentation.ownerDisplayName } : {}),
               ...(content.firstTask === undefined ? {} : { firstTask: content.firstTask }) },
             beforeLaunch: async birth => {

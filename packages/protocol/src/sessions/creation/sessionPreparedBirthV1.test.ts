@@ -13,6 +13,11 @@ describe('ordinary prepared Session birth', () => {
     expect(readSessionHostOnboardingPresentationV1({})).toBeNull();
     expect(readSessionHostOnboardingPresentationV1({ happierHostOnboardingV1: { v: 1, firstTask: 'Unattributed' } })).toBeNull();
   });
+  it('has a new Bot introduce itself by the name the person gave it', () => {
+    const prepared = buildSessionHostOnboardingInputV1({ botName: 'Release Bot', templateName: 'Helper', templateVersion: '1.0.0' });
+    expect(prepared.initialInput.text).toContain('"botName":"Release Bot"');
+    expect(prepared.meta.happierHostOnboardingV1).toEqual({ v: 1, templateName: 'Helper', templateVersion: '1.0.0' });
+  });
   it('admits deferred input only after content settles, and retains the row on content failure', async () => {
     const state = { content: false, input: false, launched: false };
     let release!: () => void;
