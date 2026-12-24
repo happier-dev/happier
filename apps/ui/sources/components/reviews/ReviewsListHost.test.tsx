@@ -71,6 +71,8 @@ vi.mock('@legendapp/list/react-native', async () =>
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 // Menus and editors on this page render inline under Test Renderer (no window).
 vi.mock('@/components/ui/popover/Popover', async original => (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(original));
+// A phone shows the same menus in the real sheet, whose layers need a document.
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 const routePathname = vi.hoisted(() => ({ value: '/reviews' }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: () => routePathname.value, router: { push: routerPush } }).module);
 
