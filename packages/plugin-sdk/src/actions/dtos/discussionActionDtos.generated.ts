@@ -15,7 +15,6 @@ export type DiscussionActionInputById = {
         question: string;
         reviewers: {
             selection: ActionDtoShape_8daae44431fa07f8;
-            sourceAccess?: 'quote_only' | 'read' | undefined;
             participantSlotId?: string | undefined;
         }[];
         retry: {
