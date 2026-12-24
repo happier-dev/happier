@@ -501,17 +501,14 @@ describe('Team seat review sheet', () => {
 });
 
 describe('Team › Usage', () => {
-  it.each([
-    { plans: false, admin: true, message: 'homeGovernance.billing.sheets.refused.plansUnavailable' },
-    { plans: true, admin: false, message: 'errors.permissionDenied' },
-  ])('opens a direct Usage link without reading the hidden destination (Plans $plans, admin $admin)', async ({ plans, admin, message }) => {
-    const serverId = await home({ viewRoster: true, manageMembers: admin }, plans, plans);
+  it('refuses a direct Usage link to someone who manages nobody, without reading the plan or the roster', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: false }, true, true);
     harness.answer(serverId, USAGE_PATH, { status: 404, body: { error: 'team_not_found' } });
     const screen = await renderScreen(<TeamUsageScreen serverId={serverId} teamId="team-1" />);
     await vi.waitFor(() => expect(ids(screen)).toContain('team-usage-unavailable'));
     expect(harness.requestsFor(USAGE_PATH)).toHaveLength(0);
     expect(harness.requestsFor(ROSTER_PATH)).toHaveLength(0);
-    expect(screen.getTextContent()).toContain(message);
+    expect(screen.getTextContent()).toContain('errors.permissionDenied');
     await screen.unmount();
   });
 

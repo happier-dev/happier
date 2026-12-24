@@ -64,7 +64,7 @@ export function resolveUsageShownCalendarRange(query: UsageQuery, coverage?: Usa
 }
 
 /** Missing counts are zero only where the producer proves complete accounting for that interval. */
-export function usageMissingBucketValue(startMs: number, range: UsageCalendarRange, coverage?: UsageAnalyticsCoverage,
+export function usageMissingBucketValue(startMs: number, range: UsageCalendarRange, coverage?: Pick<UsageAnalyticsCoverage, 'range'>,
     recordedBucketStarts?: ReadonlySet<number>): 0 | null {
     if (recordedBucketStarts?.has(startMs)) return 0;
     if (coverage?.range.complete !== true) return null;

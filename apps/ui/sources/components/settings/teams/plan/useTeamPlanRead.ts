@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { areSnapshotProjectionsEquivalent } from '@/sync/domains/state/structuralSharing';
 import { serverAccountScopedTeamKey } from '@/sync/domains/teams/teamAddress';
 import type {
@@ -16,7 +17,7 @@ import {
 import type { TeamSectionContext } from '../teamSectionContext';
 
 export type TeamPlanRead<TValue> = Readonly<{
-  /** The last answer the Home gave; kept through a failed refresh so the page never empties. */
+  /** The last answer the Home gave; kept through a failed refresh, dropped once the Home refuses the viewer. */
   value: TValue | null;
   /** The latest read's refusal; with `value` set, the page shows its last-known numbers under a freshness line. */
   failure: HomeDomainFailure | null;
@@ -24,9 +25,11 @@ export type TeamPlanRead<TValue> = Readonly<{
   readAt: number | null;
   loading: boolean;
   reload: () => void;
+  /** Shows an answer the Home just gave to this viewer's own change, on every page that reads it. */
+  accept: (value: TValue) => void;
 }>;
 
-type TeamPlanReadState<TValue> = Omit<TeamPlanRead<TValue>, 'reload'>;
+type TeamPlanReadState<TValue> = Omit<TeamPlanRead<TValue>, 'reload' | 'accept'>;
 type TeamPlanReader<TValue> = (
   params: Readonly<{
     scope: TeamSectionContext['scope'];
@@ -43,6 +46,9 @@ type SharedPlanEntry<TValue> = {
   read: TeamPlanReader<TValue>;
   state: TeamPlanReadState<TValue>;
   stale: boolean;
+  /** The value is other people's: after a Team change it stays only once the Home has answered it again. */
+  personal: boolean;
+  unconfirmed: boolean;
   settled: boolean;
   inFlight: AbortController | null;
   pendingReload: boolean;
@@ -74,10 +80,21 @@ let credentialWatcherInstalled = false;
 function ensureCredentialWatcher(): void {
   if (credentialWatcherInstalled) return;
   credentialWatcherInstalled = true;
-  subscribeHomeCredentialChange((event) => {
+  subscribeHomeCredentialChange((event, { accountLeft }) => {
     const serverId = resolveServerProfileScopeIdForIdentifier(event.serverId);
     const entries = entriesByServer.get(serverId);
     if (!entries) return;
+    if (!accountLeft) {
+      // The same Account signed in again: what it read stays, and a page showing it asks again.
+      for (const entry of [...entries]) {
+        entry.inFlight?.abort();
+        entry.inFlight = null;
+        entry.pendingReload = false;
+        entry.stale = true;
+        if (entry.listeners.size > 0) startSharedRead(entry, true);
+      }
+      return;
+    }
     entriesByServer.delete(serverId);
     for (const entry of [...entries]) {
       entry.inFlight?.abort();
@@ -92,6 +109,17 @@ function ensureCredentialWatcher(): void {
       notifyEntry(entry);
     }
   });
+}
+
+/** People's numbers nobody is looking at: what the Home may just have withdrawn is not kept for the next visit. */
+function forgetUnwatchedPersonalReads({ serverId, key }: Pick<SharedPlanEntry<unknown>, 'serverId' | 'key'>): void {
+  for (const entry of entriesByServer.get(serverId) ?? []) {
+    if (!entry.personal || entry.key !== key || entry.listeners.size > 0) continue;
+    entry.stale = true;
+    entry.settled = false;
+    entry.unconfirmed = false;
+    entry.state = LOADING_STATE;
+  }
 }
 
 function notifyEntry(entry: SharedPlanEntry<unknown>): void {
@@ -159,6 +187,8 @@ function startSharedRead<TValue>(
         entry.inFlight = null;
         entry.settled = true;
         if (outcome.kind === 'succeeded') {
+          // An answer that was already on its way when the Team changed confirms nothing.
+          if (!entry.pendingReload) entry.unconfirmed = false;
           publishState(entry, {
             value: outcome.value,
             failure: null,
@@ -166,8 +196,10 @@ function startSharedRead<TValue>(
             loading: false,
           });
         } else {
+          const refused = isAuthoritativeScopedSnapshotRefusalKind(outcome.failure.kind);
+          if (refused) forgetUnwatchedPersonalReads(entry);
           publishState(entry, {
-            ...entry.state,
+            ...(refused || entry.unconfirmed ? IDLE_STATE : entry.state),
             failure: outcome.failure,
             loading: false,
           });
@@ -183,7 +215,7 @@ function startSharedRead<TValue>(
         entry.inFlight = null;
         entry.settled = true;
         publishState(entry, {
-          ...entry.state,
+          ...(entry.unconfirmed ? IDLE_STATE : entry.state),
           failure: { kind: 'unknown', code: null, retryable: true },
           loading: false,
         });
@@ -200,6 +232,7 @@ function getOrCreateEntry<TValue>(
   read: TeamPlanReader<TValue>,
   scope: TeamSectionContext['scope'],
   address: TeamSectionContext['address'],
+  personal: boolean,
 ): SharedPlanEntry<TValue> {
   ensureCredentialWatcher();
   const readerKey = read as TeamPlanReader<unknown>;
@@ -220,6 +253,8 @@ function getOrCreateEntry<TValue>(
     read,
     state: LOADING_STATE,
     stale: true,
+    personal,
+    unconfirmed: false,
     settled: false,
     inFlight: null,
     pendingReload: false,
@@ -241,7 +276,9 @@ function getOrCreateEntry<TValue>(
       return;
     }
     entry.stale = true;
+    entry.unconfirmed = personal;
     if (entry.listeners.size > 0) startSharedRead(entry, true);
+    else forgetUnwatchedPersonalReads(entry);
   });
   return entry;
 }
@@ -249,13 +286,16 @@ function getOrCreateEntry<TValue>(
 /**
  * One Team plan read (seats, usage) for a Team page: coalesced per `(read, scope, address)` so concurrent and sibling
  * screens share one in-flight request and settled projection, and revalidated only when a matching Team wake arrives.
- * The last answer is kept through a failed refresh, and the Home's typed refusal is carried unchanged.
+ * The last answer is kept through a failed refresh, and the Home's typed refusal is carried unchanged. A refusal drops
+ * the answer. `personal`: the answer is other people's, who can withdraw it, so after a Team wake it is dropped unless the
+ * Home answers it again.
  * `enabled: false` (a viewer the Home would refuse) reads nothing and wakes on nothing.
  */
 export function useTeamPlanRead<TValue>(
   context: TeamSectionContext,
   read: TeamPlanReader<TValue>,
   enabled = true,
+  personal = false,
 ): TeamPlanRead<TValue> {
   const scopeServerId = context.scope.serverId;
   const scopeAccountId = context.scope.accountId;
@@ -269,9 +309,10 @@ export function useTeamPlanRead<TValue>(
             read,
             { serverId: scopeServerId, accountId: scopeAccountId },
             { serverId: addressServerId, teamId },
+            personal,
           )
         : null,
-    [enabled, read, scopeServerId, scopeAccountId, addressServerId, teamId],
+    [enabled, read, scopeServerId, scopeAccountId, addressServerId, teamId, personal],
   );
 
   const subscribe = React.useCallback(
@@ -286,6 +327,7 @@ export function useTeamPlanRead<TValue>(
           entry.pendingReload = false;
           entry.stale = true;
         }
+        if (entry.unconfirmed) forgetUnwatchedPersonalReads(entry);
       };
     },
     [entry],
@@ -308,5 +350,12 @@ export function useTeamPlanRead<TValue>(
     startSharedRead(entry, true);
   }, [entry]);
 
-  return React.useMemo(() => ({ ...state, reload }), [state, reload]);
+  const accept = React.useCallback((value: TValue) => {
+    if (!entry) return;
+    // A read already on its way may answer from before the change, so it is asked again.
+    if (entry.inFlight) entry.pendingReload = true;
+    publishState(entry, { ...entry.state, value, failure: null, readAt: Date.now() });
+  }, [entry]);
+
+  return React.useMemo(() => ({ ...state, reload, accept }), [state, reload, accept]);
 }

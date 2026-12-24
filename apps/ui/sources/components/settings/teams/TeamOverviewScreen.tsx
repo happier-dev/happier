@@ -54,6 +54,7 @@ import {
   teamSetupPath,
   teamSettingsPath,
   teamUsagePath,
+  teamUsageSharingPath,
 } from './teamsRoutes';
 import { useTeamOverviewDestinations } from './teamOverviewDestinations';
 import { resolveTeamSetupSteps, type TeamSetupStep } from './teamOverviewSetup';
@@ -68,7 +69,9 @@ import {
 } from './teamOverviewSummary';
 import { Icon } from '@/components/ui/icons/Icon';
 import { readTeamSeats, readTeamUsage } from '@/sync/ops/teams/teamSeatOperations';
+import { readTeamUsageSharing } from '@/sync/ops/teams/teamUsageSharingOperations';
 import { renderTeamSeatReviewButton, seatRequestRoleWords, seatRequestSubject } from './plan/TeamSeatReviewSheet';
+import { teamUsageSharingLabel } from './usage/teamSharedUsageModel';
 import { shownTeamSeatPrice, teamSeatsOverviewSummary, teamUsageOverviewSummary } from './plan/teamPlanOverviewSummary';
 import { useTeamPlanRead } from './plan/useTeamPlanRead';
 
@@ -380,10 +383,13 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
   const { destinations, plansState } = useTeamOverviewDestinations(address.serverId, team);
   const plansEnabled = plansState === 'enabled';
   const locale = getPreferredLanguage();
+  const setupSteps = resolveTeamSetupSteps(team);
   // Seats are read by the billing owner and the plan's use by Team admins: the Home answers no one else.
   const seats = useTeamPlanRead(context, readTeamSeats, destinations.includes('seats'));
-  const usage = useTeamPlanRead(context, readTeamUsage, destinations.includes('usage'));
-  const setupSteps = resolveTeamSetupSteps(team);
+  const usage = useTeamPlanRead(context, readTeamUsage, plansEnabled && destinations.includes('usage'));
+  // What the viewer shares of their own usage: every member's own choice, admins included.
+  const offersSharing = team.viewerRole !== null && setupSteps === null;
+  const usageSharing = useTeamPlanRead(context, readTeamUsageSharing, offersSharing);
   // A viewer who manages nobody is told who does, by name (lab `tsOverview-M`).
   const manages = capabilities.manageMembers || capabilities.manageInvitations;
   const managerNames = useTeamManagerNames(context, !manages);
@@ -551,6 +557,17 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
               ? { subtitleLeading: <StatusDot size={6} color={theme.colors.state.warning.foreground} /> }
               : {})}
             onPress={() => router.push(teamUsagePath(address))}
+          />
+        ) : null}
+        {offersSharing ? (
+          <Item
+            testID="team-overview-usage-sharing"
+            icon={<Icon name="eye" />}
+            title={t('teams.usage.shared.ownTitle')}
+            subtitle={usageSharing.value
+              ? usageSharing.value.level === 'none' ? t('teams.usage.shared.nothing') : teamUsageSharingLabel(usageSharing.value)
+              : undefined}
+            onPress={() => router.push(teamUsageSharingPath(address))}
           />
         ) : null}
         {shown('groups') ? (

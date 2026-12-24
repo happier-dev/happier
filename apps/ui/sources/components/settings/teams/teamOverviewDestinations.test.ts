@@ -47,7 +47,7 @@ describe('resolveTeamOverviewDestinationIds', () => {
         expect(destinations).toContain('settings');
     });
 
-    it('offers Seats to the billing owner and Usage to the Team admins of a Team on a plan only', () => {
+    it('offers Seats to the billing owner and Usage to the Team admins, with or without plans', () => {
         const owner = { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true, viewRoster: true, manageMembers: true, manageOwners: true };
         const admin = { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true, viewRoster: true, manageMembers: true };
         const member = { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true, viewRoster: true };
@@ -57,7 +57,8 @@ describe('resolveTeamOverviewDestinationIds', () => {
         expect(resolveTeamOverviewDestinationIds(admin, soldPlans)).toEqual(['members', 'usage', 'groups']);
         expect(resolveTeamOverviewDestinationIds(member, soldPlans)).toEqual(['members', 'groups']);
         expect(resolveTeamOverviewDestinationIds(owner, { plans: true, paidPlans: false })).toEqual(['members', 'usage', 'groups']);
-        expect(resolveTeamOverviewDestinationIds(owner)).toEqual(['members', 'groups']);
+        expect(resolveTeamOverviewDestinationIds(owner)).toEqual(['members', 'usage', 'groups']);
+        expect(resolveTeamOverviewDestinationIds(member)).toEqual(['members', 'groups']);
     });
 
     it('withholds every destination from a viewer the Home would not answer at all', () => {

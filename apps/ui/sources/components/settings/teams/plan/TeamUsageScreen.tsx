@@ -24,37 +24,87 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { serverAccountScopedTeamKey } from '@/sync/domains/teams/teamAddress';
 import { readTeamUsage } from '@/sync/ops/teams/teamSeatOperations';
+import { TEAM_SHARED_USAGE_READERS, type TeamSharedUsagePeriod } from '@/sync/ops/teams/teamUsageSharingOperations';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { TeamSection } from '../TeamSection';
-import { teamReadFailureLabel } from '../teamMutationPresentation';
+import { TeamReadFailureRows } from '../TeamReadFailureRows';
 import { useTeamOverviewDestinations } from '../teamOverviewDestinations';
 import type { TeamSectionContext } from '../teamSectionContext';
+import { TeamSharedUsageOverview } from '../usage/TeamSharedUsageOverview';
 import { teamMemberMeterUse, teamUsageMemberMetrics } from './teamPlanOverviewSummary';
-import { useTeamPlanRead } from './useTeamPlanRead';
+import { useTeamPlanRead, type TeamPlanRead } from './useTeamPlanRead';
 
 const AVATAR = 22;
 const NO_ROWS: readonly TeamMembershipV1[] = Object.freeze([]);
 
 /**
- * Team › Usage (lab `ts2Usage-A/L/U`): how much of the Team's pooled plan is used this month, and by whom. Admins only:
- * the Home refuses anyone else, and members read one line about it on the Team page. No Happier costs, no content.
+ * Team › Usage, for the Team's owners and admins: what members share of their own usage comes first, on every Home; where
+ * the Home has plans, this month's use of the Team's pooled plan follows (lab `ts2Usage-A/L/U`).
  */
 function TeamUsageBody(props: Readonly<{ context: TeamSectionContext }>) {
   const { context } = props;
-  const { theme } = useUnistyles();
-  const pluginTheme = usePluginUiTheme(theme);
   const locale = getPreferredLanguage();
   const { destinations, plansState } = useTeamOverviewDestinations(context.address.serverId, context.team);
   const usageAvailable = destinations.includes('usage');
-  const usage = useTeamPlanRead(context, readTeamUsage, usageAvailable);
+  const plansEnabled = usageAvailable && plansState === 'enabled';
+  const [period, setPeriod] = React.useState<TeamSharedUsagePeriod>('30days');
+  const shared = useTeamPlanRead(context, TEAM_SHARED_USAGE_READERS[period], usageAvailable, true);
+  const plan = useTeamPlanRead(context, readTeamUsage, plansEnabled);
+
+  if (!usageAvailable) {
+    return (
+      <SurfaceStateCard replacesContent
+        testID="team-usage-unavailable"
+        kind="unavailable"
+        title={t('errors.permissionDenied')}
+      />
+    );
+  }
+  // Both parts come from one Home, so numbers a failed refresh left behind are said once, with the older reading's time.
+  const stale = [shared, plan].filter((read) => read.value && read.failure);
+  return (
+    <>
+      {stale.length > 0 ? (
+        <AttentionBanner
+          testID="team-usage-stale"
+          tone="neutral"
+          iconName="clock"
+          title={t('teams.usage.staleTitle', {
+            time: formatWithCachedDateTimeFormatter(
+              Math.min(...stale.map((read) => read.readAt ?? Date.now())),
+              locale,
+              { hour: 'numeric', minute: '2-digit' },
+            ),
+          })}
+          description={t('teams.usage.staleBody', { home: context.homeName })}
+          action={{
+            label: t('common.retry'),
+            onPress: () => stale.forEach((read) => read.reload()),
+            testID: 'team-usage-retry',
+          }}
+        />
+      ) : null}
+      <TeamSharedUsageOverview context={context} read={shared} period={period} onPeriodChange={setPeriod} />
+      {plansEnabled ? <TeamPlanUsageSections context={context} usage={plan} /> : null}
+    </>
+  );
+}
+
+/** How much of the Team's pooled plan is used this month, and by whom. No Happier costs, no content. */
+function TeamPlanUsageSections(props: Readonly<{ context: TeamSectionContext; usage: TeamPlanRead<TeamUsageResponseV1> }>) {
+  const { context, usage } = props;
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const locale = getPreferredLanguage();
   const roster = useTeamMembersRoster({
     scope: context.scope,
     address: context.address,
     filter: 'all',
-    enabled: usageAvailable && context.team.capabilities.viewRoster,
+    enabled: context.team.capabilities.viewRoster,
   });
   const quota = usage.value?.quota ?? null;
   // Labels and subs come from the catalog, so only the figures wait (lab `ts2Usage-L`).
@@ -63,53 +113,15 @@ function TeamUsageBody(props: Readonly<{ context: TeamSectionContext }>) {
     [quota, locale],
   );
 
-  if (!usageAvailable && plansState && plansState !== 'unknown') {
-    return (
-      <SurfaceStateCard replacesContent
-        testID="team-usage-unavailable"
-        kind="unavailable"
-        title={plansState === 'enabled'
-          ? t('errors.permissionDenied')
-          : t('homeGovernance.billing.sheets.refused.plansUnavailable')}
-      />
-    );
-  }
   if (!usage.value && usage.failure) {
     return (
-      <SurfaceStateCard replacesContent
-        testID="team-usage-unavailable"
-        kind="unavailable"
-        title={teamReadFailureLabel(usage.failure)}
-        action={
-          usage.failure.retryable
-            ? { label: t('common.retry'), onPress: usage.reload }
-            : undefined
-        }
-      />
+      <ItemGroup testID="team-usage-pooled" title={t('teams.usage.pooledTitle')}>
+        <TeamReadFailureRows testID="team-usage-pooled-load" failure={usage.failure} onRetry={usage.reload} address={context.address} serverId={context.address.serverId} />
+      </ItemGroup>
     );
   }
   return (
     <>
-      {usage.value && usage.failure ? (
-        <AttentionBanner
-          testID="team-usage-stale"
-          tone="neutral"
-          iconName="clock"
-          title={t('teams.usage.staleTitle', {
-            time: formatWithCachedDateTimeFormatter(
-              usage.readAt ?? Date.now(),
-              locale,
-              { hour: 'numeric', minute: '2-digit' },
-            ),
-          })}
-          description={t('teams.usage.staleBody', { home: context.homeName })}
-          action={{
-            label: t('common.retry'),
-            onPress: usage.reload,
-            testID: 'team-usage-retry',
-          }}
-        />
-      ) : null}
       <ItemGroup
         testID="team-usage-pooled"
         title={t('teams.usage.pooledTitle')}
@@ -271,7 +283,7 @@ export const TeamUsageScreen = React.memo(function TeamUsageScreen(
       description={t('teams.usage.description')}
       pageColumn="wide"
     >
-      {(context) => <TeamUsageBody context={context} />}
+      {(context) => <TeamUsageBody key={serverAccountScopedTeamKey(context.scope, context.address)} context={context} />}
     </TeamSection>
   );
 });

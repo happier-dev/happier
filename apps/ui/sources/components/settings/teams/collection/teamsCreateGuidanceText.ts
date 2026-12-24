@@ -12,7 +12,7 @@ export function teamsCreateEligibilityFailureText(failure: ScopedSnapshotError):
 /** Past this many administrators a sentence names the first two and counts the rest. */
 const NAMED_ADMINISTRATORS_LIMIT = 3;
 
-function administratorList(names: readonly string[]): string {
+export function administratorList(names: readonly string[]): string {
   if (names.length === 1) return names[0]!;
   if (names.length > NAMED_ADMINISTRATORS_LIMIT) {
     return t('teams.directory.namesAndOthers', {

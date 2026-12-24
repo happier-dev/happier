@@ -66,6 +66,8 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
     metric: M | null;
     onMetricChange: ((metric: M) => void) | null;
     metricPending?: boolean;
+    /** The periods offered, when the page's answer does not cover every one. */
+    periods?: readonly UsagePeriod[];
     /** `false` when the page's scope fixes its own period (a Session's usage covers its whole life). */
     showPeriod?: boolean;
     testID: string;
@@ -77,11 +79,11 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
   const condensed = phone;
   const periodTabs = React.useMemo(
     () =>
-      USAGE_PERIODS.map((period) => ({
+      (props.periods ?? USAGE_PERIODS).map((period) => ({
         id: period,
         label: t(getUsagePeriodDefinition(period).shortTranslationKey),
       })),
-    [],
+    [props.periods],
   );
   const agentColor = useUsageAgentColor();
   const { theme } = useUnistyles();

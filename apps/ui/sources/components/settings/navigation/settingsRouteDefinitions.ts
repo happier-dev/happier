@@ -266,6 +266,7 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: '[serverId]/[teamId]/settings', navigator: 'teams', titleKey: 'teams.tabs.settings' },
     { name: '[serverId]/[teamId]/seats', navigator: 'teams', titleKey: 'teams.billing.title' },
     { name: '[serverId]/[teamId]/usage', navigator: 'teams', titleKey: 'teams.usage.title' },
+    { name: '[serverId]/[teamId]/usage-sharing', navigator: 'teams', titleKey: 'teams.usage.shared.ownTitle' },
     { name: '[serverId]/[teamId]/new-members', navigator: 'teams', titleKey: 'teams.newMembers.title' },
     { name: '[serverId]/[teamId]/shared', navigator: 'teams', titleKey: 'teams.overview.shared.title' },
     { name: '[serverId]/[teamId]/authentication', navigator: 'teams', titleKey: 'teams.tabs.authentication' },

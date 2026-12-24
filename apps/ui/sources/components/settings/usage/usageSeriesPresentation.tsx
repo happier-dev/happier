@@ -27,7 +27,7 @@ import { usageCostBucketLabel } from './usageCostPresentation';
 import { projectUsageTimelineCosts } from './usageTimelineCosts';
 export type { UsageCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 
-type UsageCalendarTrendPoint = Readonly<{ timestamp: number; tokens: number | null; cost: number | null; reportCount: number | null }>;
+export type UsageCalendarTrendPoint = Readonly<{ timestamp: number; tokens: number | null; cost: number | null; reportCount: number | null }>;
 type UsageCalendarMix = Omit<UsageModelMix, 'buckets'> & Readonly<{ buckets: readonly Readonly<{
     startMs: number; endMs: number; total: number | null; tokens: readonly (number | null)[]; shares: readonly (number | null)[];
 }>[] }>;
@@ -131,7 +131,7 @@ export function fillUsageMixCalendar(mix: UsageModelMix, range: UsageCalendarRan
     }) };
 }
 
-export function fillUsageTrendCalendar(points: readonly UsageCalendarTrendPoint[], range: UsageCalendarRange, coverage?: UsageAnalyticsCoverage, recordedBucketStarts?: ReadonlySet<number>): readonly UsageCalendarTrendPoint[] {
+export function fillUsageTrendCalendar(points: readonly UsageCalendarTrendPoint[], range: UsageCalendarRange, coverage?: Pick<UsageAnalyticsCoverage, 'range'>, recordedBucketStarts?: ReadonlySet<number>): readonly UsageCalendarTrendPoint[] {
     const starts = walkUsageCalendar(range, points.map((point) => point.timestamp * 1000));
     if (!starts || starts.length === points.length) return points;
     const recorded = new Map(points.map((point) => [point.timestamp * 1000, point]));

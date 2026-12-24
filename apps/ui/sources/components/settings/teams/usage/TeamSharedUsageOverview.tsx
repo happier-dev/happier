@@ -1,0 +1,112 @@
+import * as React from 'react';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+
+import { UsageFilterBar, usageTokensCostMetricOptions } from '@/components/settings/usage/UsageFilterBar';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
+import {
+  TEAM_SHARED_USAGE_PERIODS,
+  type TeamSharedUsagePeriod,
+  type TeamSharedUsageRead,
+} from '@/sync/ops/teams/teamUsageSharingOperations';
+import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+
+import type { TeamPlanRead } from '../plan/useTeamPlanRead';
+import { TeamReadFailureRows } from '../TeamReadFailureRows';
+import type { TeamSectionContext } from '../teamSectionContext';
+import { teamUsageSharingPath } from '../teamsRoutes';
+import type { TeamSharedUsageMetric } from './teamSharedUsageModel';
+import { TeamSharedUsageMembers, TeamSharedUsageView } from './TeamSharedUsageView';
+
+const NO_SCOPE_FILTERS: readonly never[] = [];
+const NO_COST_BASES: readonly never[] = [];
+const keepCostBasis = () => {};
+
+/**
+ * The top of Team › Usage: what members share of their own usage, for the Team's owners and admins. The Home cuts each
+ * answer to the member's choice, so nothing here hides anything; a person who shares nothing arrives without numbers.
+ */
+export function TeamSharedUsageOverview(props: Readonly<{
+  context: TeamSectionContext;
+  read: TeamPlanRead<TeamSharedUsageRead>;
+  period: TeamSharedUsagePeriod;
+  onPeriodChange: (period: TeamSharedUsagePeriod) => void;
+}>) {
+  const { context, read, period, onPeriodChange } = props;
+  const router = useRouter();
+  const [metric, setMetric] = React.useState<TeamSharedUsageMetric>('cost');
+  const roster = useTeamMembersRoster({ scope: context.scope, address: context.address, filter: 'all', enabled: context.team.capabilities.viewRoster });
+  // A Team wake announces a changed choice, not a colleague's new usage: coming back to the page asks again.
+  const { reload } = read;
+  const kept = read.value !== null;
+  React.useEffect(() => { if (kept) reload(); }, [reload]);
+  // The days already read stay on screen while another period loads, and only then: a value this period lost was withdrawn.
+  const earlierRef = React.useRef<Readonly<{ period: TeamSharedUsagePeriod; value: TeamSharedUsageRead | null }>>({ period, value: null });
+  if (read.value) earlierRef.current = { period, value: read.value };
+  else if (read.failure || earlierRef.current.period === period) earlierRef.current = { period, value: null };
+  const shown = read.value ?? earlierRef.current.value;
+  // Every member is a row here, so the roster is read to its end: at once for the names that stand while the numbers wait.
+  const { hasMore, status, loadMore } = roster;
+  const unnamed = !shown || shown.members.some((member) => !roster.rows.some((row) => row.accountId === member.accountId));
+  React.useEffect(() => {
+    // A failed page waits for the next refresh instead of being asked again at once.
+    if (unnamed && hasMore && status === 'ready') fireAndForget(loadMore(), { tag: 'TeamSharedUsageOverview.roster' });
+  }, [unnamed, hasMore, status, loadMore, roster.rows]);
+  const people = { roster: roster.rows, viewerAccountId: context.scope.accountId };
+
+  if (shown && !shown.members.some((member) => member.usage)) {
+    return (
+      <ItemGroup testID="team-shared-usage-empty-section" title={t('teams.usage.shared.totalTitle')}>
+        <SurfaceStateCard
+          testID="team-shared-usage-empty"
+          kind="empty"
+          title={t('teams.usage.shared.emptyTitle')}
+          reason={t('teams.usage.shared.emptyBody', { page: t('teams.usage.shared.ownTitle') })}
+          {...(context.team.viewerRole ? { action: {
+            label: t('teams.usage.shared.emptyAction'),
+            onPress: () => router.push(teamUsageSharingPath(context.address)),
+            testID: 'team-shared-usage-empty-choose',
+          } } : {})}
+        />
+      </ItemGroup>
+    );
+  }
+  return (
+    <>
+      <ItemGroup surface="none">
+        <UsageFilterBar
+          testID="team-shared-usage-filters"
+          period={{ relative: period }}
+          periods={TEAM_SHARED_USAGE_PERIODS}
+          onPeriodChange={(next) => { const offered = TEAM_SHARED_USAGE_PERIODS.find((option) => option === next); if (offered) onPeriodChange(offered); }}
+          costBasis="auto"
+          costBasisOptions={NO_COST_BASES}
+          costBasisPending={false}
+          onCostBasisChange={keepCostBasis}
+          coverageIncomplete={false}
+          scopeFilters={NO_SCOPE_FILTERS}
+          metricOptions={usageTokensCostMetricOptions()}
+          metric={metric}
+          onMetricChange={setMetric}
+        />
+      </ItemGroup>
+      {shown ? <TeamSharedUsageView {...people} read={shown} metric={metric} replacing={shown !== read.value} /> : (
+        <>
+          <ItemGroup testID="team-shared-usage-total" title={t('teams.usage.shared.totalTitle')} description={t('teams.usage.shared.totalDescription')}>
+            {read.failure
+              ? <TeamReadFailureRows testID="team-shared-usage-load" failure={read.failure} onRetry={read.reload} address={context.address} serverId={context.address.serverId} />
+              : <ItemLoadStateRows testID="team-shared-usage-load" rows={3} state={{ kind: 'loading' }} />}
+          </ItemGroup>
+          {read.failure ? null : (
+            <ItemGroup title={t('teams.tabs.members')} description={t('teams.usage.shared.membersDescription')}>
+              <TeamSharedUsageMembers {...people} members={null} metric={metric} />
+            </ItemGroup>
+          )}
+        </>
+      )}
+    </>
+  );
+}

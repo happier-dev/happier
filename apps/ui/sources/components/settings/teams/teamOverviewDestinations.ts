@@ -44,7 +44,7 @@ export type TeamOverviewDestinationId =
  * unlike the two rosters, their owners refuse a non-manager outright.
  *
  * Seats remain available to the billing owner of a paid Team after its Home stops selling seats.
- * Usage uses the Home's plans feature and the Team admin capability.
+ * Usage is the Team admins': it shows what members share, and the plan's use where the Home has plans.
  */
 export function resolveTeamOverviewDestinationIds(
     capabilities: TeamCapabilitiesV1,
@@ -53,7 +53,7 @@ export function resolveTeamOverviewDestinationIds(
     const rows: TeamOverviewDestinationId[] = [];
     if (capabilities.viewRoster) rows.push('members');
     if (options.plans && (options.paidPlans || options.hasPaidSeats) && capabilities.manageOwners) rows.push('seats');
-    if (options.plans && capabilities.manageMembers) rows.push('usage');
+    if (capabilities.manageMembers) rows.push('usage');
     if (capabilities.viewRoster) rows.push('groups');
     if (capabilities.manageInvitations) rows.push('invitations');
     if (capabilities.manageAuthentication) rows.push('authentication');

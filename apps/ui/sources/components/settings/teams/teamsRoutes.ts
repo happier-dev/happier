@@ -147,6 +147,11 @@ export function teamUsagePath(address: TeamAddress): `/settings/teams/${string}/
     return `${teamDetailPath(address)}/usage`;
 }
 
+/** The member's own page: what they share of their usage with this Team. */
+export function teamUsageSharingPath(address: TeamAddress): `/settings/teams/${string}/${string}/usage-sharing` {
+    return `${teamDetailPath(address)}/usage-sharing`;
+}
+
 /**
  * Set up for a Team (plan D, L2): the member's setup page, on the exact Home that holds the Team. `preview` opens the
  * same page for someone choosing what new members get: the same reads, with nothing to run.
