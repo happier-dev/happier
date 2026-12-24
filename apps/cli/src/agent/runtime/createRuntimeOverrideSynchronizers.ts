@@ -65,6 +65,7 @@ function createPermissionModeOverrideSynchronizer(params: Readonly<{
   session: { getMetadataSnapshot: () => Metadata | null };
   runtime: { setPermissionMode?: (permissionMode: PermissionMode) => Promise<RuntimeConfigUpdateOutcomeV1 | void> };
   isStarted: () => boolean;
+  onPermissionModeApplied?: (permissionMode: PermissionMode) => void;
 }>): RuntimeOverrideSynchronizers {
   let lastAppliedUpdatedAt = 0;
   let pending: { permissionMode: PermissionMode; updatedAt: number } | null = null;
@@ -86,6 +87,8 @@ function createPermissionModeOverrideSynchronizer(params: Readonly<{
       .setPermissionMode(next.permissionMode)
       .then((outcome) => {
         if (!isRuntimeConfigUpdateOutcomeApplied(outcome)) return;
+        // A runtime that reports nothing takes a new mode only by reopening, which the prompt loop decides.
+        if (outcome) params.onPermissionModeApplied?.(next.permissionMode);
         lastAppliedUpdatedAt = next.updatedAt;
         if (pending && pending.updatedAt <= lastAppliedUpdatedAt) pending = null;
       })
@@ -128,6 +131,8 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
   };
   runtime: RuntimeOverrideTarget;
   isStarted: () => boolean;
+  /** Tells the prompt loop which mode the running Agent now has. */
+  onPermissionModeApplied?: (permissionMode: PermissionMode) => void;
   capabilitySelection?: CapabilitySelectionSynchronizerInput;
   models?: Pick<AgentSessionModelsSource, 'read'>;
   configOptionRejectionTranscript?: Readonly<{ session: RuntimeTranscriptProjectionSession; provider: ACPProvider }>;
@@ -142,6 +147,7 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
     session: params.session,
     runtime: params.runtime,
     isStarted: params.isStarted,
+    onPermissionModeApplied: params.onPermissionModeApplied,
   });
   const rejectionTranscript = params.configOptionRejectionTranscript;
   const configOptionSync = createSessionConfigOptionOverrideSynchronizer({

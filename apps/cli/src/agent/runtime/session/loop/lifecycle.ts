@@ -1738,7 +1738,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       replaySeedRetirement: params.permissionModeState.replaySeedRetirement,
       permissionHandler: params.permissionHandler,
       runtime: runtimeForPromptLoop,
-      createOverrideSynchronizer: (isStarted, isInputSettled): PromptLoopOverrideSynchronizer | RuntimeOverrideSynchronizers => {
+      createOverrideSynchronizer: (isStarted, isInputSettled, onPermissionModeApplied): PromptLoopOverrideSynchronizer | RuntimeOverrideSynchronizers => {
         const sync = createRuntimeOverrideSynchronizersFn({
         agentTargetKey: buildBackendTargetKeyV2(params.opts.backendTarget
           ? params.opts.backendTarget
@@ -1747,6 +1747,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         runtime: runtimeOverrideTarget,
         models: hookRuntime.models,
         isStarted,
+        onPermissionModeApplied,
         configOptionRejectionTranscript: {
           session: params.session,
           provider: normalizeAcpProvider(params.config.agentMessageType, params.policyAgentId),

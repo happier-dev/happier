@@ -598,7 +598,11 @@ export async function runPermissionModePromptLoop(opts: {
   runtime: PermissionModePromptLoopTurnOperations;
   /** Host composition must not clone the Agent's receiver-sensitive operations. */
   prepareHostContext?: PermissionModePromptLoopTurnOperations['prepareHostContext'];
-  createOverrideSynchronizer: (isStarted: () => boolean, isInputSettled: () => boolean) => PromptLoopOverrideSynchronizer;
+  createOverrideSynchronizer: (
+    isStarted: () => boolean,
+    isInputSettled: () => boolean,
+    onPermissionModeApplied: (mode: PermissionMode) => void,
+  ) => PromptLoopOverrideSynchronizer;
   messageBuffer: MessageBuffer;
   shouldExit: () => boolean;
   getAbortSignal: () => AbortSignal;
@@ -870,7 +874,8 @@ export async function runPermissionModePromptLoop(opts: {
 
   // Native turn facts start only after prompt preparation succeeds. Capability
   // replacement must also wait for this loop's already-collected input.
-  const overrideSync = opts.createOverrideSynchronizer(() => wasStarted, () => !turnInFlight);
+  const overrideSync = opts.createOverrideSynchronizer(() => wasStarted, () => !turnInFlight,
+    mode => { runtimePermissionModeApplied = mode; });
 
   const initialMode = opts.getCurrentPermissionMode?.();
   let modeIntent: AdmittedPermissionModeMetadata | null | undefined = initialMode

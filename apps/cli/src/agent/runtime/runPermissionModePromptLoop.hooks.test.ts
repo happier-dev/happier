@@ -52,6 +52,7 @@ vi.mock('@/ui/logger', async (importOriginal) => {
   };
 });
 
+import { createRuntimeOverrideSynchronizers, createRuntimeOverrideTarget } from './createRuntimeOverrideSynchronizers';
 import { runPermissionModePromptLoop } from './runPermissionModePromptLoop';
 
 function createModeQueue() {
@@ -1728,6 +1729,57 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       });
     }
 
+  });
+
+  it('runs a message in the mode it was sent with after the running Agent was switched to another one', async () => {
+    const session = createMutableApiSessionClientFixture<Metadata>({ overrides: { sessionId: 'session-mode-per-message' } });
+    session.__setMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 1 }));
+    const queue = createModeQueue();
+    queue.push({ text: 'first', localId: 'first' }, { permissionMode: 'default' });
+    const runtime = createRuntime();
+    let agentMode: string | undefined;
+    runtime.updateSessionRuntimeConfig.mockImplementation(async (update) => {
+      if (typeof update.permissionMode === 'string') agentMode = update.permissionMode;
+      return { status: 'applied' };
+    });
+    const sentIn: Array<string | undefined> = [];
+    runtime.sendTurnPrompt.mockImplementation(async () => { sentIn.push(agentMode); });
+    const inputConsumer = createSessionProviderInputConsumer({
+      messageQueue: queue, session: createSessionProviderInputConsumerSessionAdapter(session), reconcileWhenEmpty: 'skip',
+    });
+    const abortController = new AbortController();
+    let turns = 0;
+
+    await runPermissionModePromptLoop({
+      providerName: 'Test Provider', agentMessageType: 'qwen', explicitPermissionMode: undefined,
+      session, messageQueue: queue, inputConsumer,
+      permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() },
+      runtime: runtime as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+      createOverrideSynchronizer: (isStarted, _isInputSettled, onPermissionModeApplied) => createRuntimeOverrideSynchronizers({
+        agentTargetKey: 'agent:qwen', session, isStarted, onPermissionModeApplied,
+        runtime: createRuntimeOverrideTarget({
+          runtime, transitionModelSelection: async () => { throw new Error('No model change in this flow'); },
+        }),
+      } as Parameters<typeof createRuntimeOverrideSynchronizers>[0]),
+      messageBuffer: new MessageBuffer(),
+      shouldExit: () => turns === 2,
+      getAbortSignal: () => abortController.signal,
+      keepAlive: () => undefined, setThinking: () => undefined,
+      sendReady: () => {
+        turns += 1;
+        if (turns !== 1) return;
+        // The person raises the running Session at once, then sends the next message back in Default.
+        session.__setMetadata(createTestMetadata({ permissionMode: 'yolo', permissionModeUpdatedAt: 10 }));
+        queue.push({ text: 'second', localId: 'second' }, { permissionMode: 'default' });
+      },
+      currentPermissionModeUpdatedAt: 1,
+      setCurrentPermissionMode: () => undefined, setCurrentPermissionModeUpdatedAt: () => undefined,
+      formatPromptErrorMessage: (error) => `Error: ${String(error)}`,
+      registerProviderAcceptedEffect: () => undefined,
+    } as Parameters<typeof runPermissionModePromptLoop>[0]);
+
+    expect(runtime.updateSessionRuntimeConfig).toHaveBeenCalledWith({ permissionMode: 'yolo' });
+    expect(sentIn).toEqual(['default', 'default']);
   });
 
   it('keeps enforcement behind an ordinary dispatch already paused in prompt preparation', async () => {
