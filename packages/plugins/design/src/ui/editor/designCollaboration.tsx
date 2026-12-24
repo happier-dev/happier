@@ -63,7 +63,7 @@ const AVATAR_COLORS = ['#E0567C', '#2BA88A', '#E0862D', '#7C6CF2', '#3D8BD9', '#
 export function designPresenceViewers(snapshot: DesignPresenceSnapshot, selfAccountId: string | null): readonly DesignPresenceViewer[] {
     if (!snapshot || snapshot.state !== 'active') return [];
     return snapshot.viewers.filter(({ account }) => account.accountId !== selfAccountId).map(({ account, typing }) => {
-        const name = account.name || [account.firstName, account.lastName].filter(Boolean).join(' ') || account.username || 'Someone';
+        const name = account.name || [account.firstName, account.lastName].filter(Boolean).join(' ') || account.username || 'Happier member';
         const initials = name.split(/\s+/u).map((part) => part[0] ?? '').join('').slice(0, 2).toUpperCase();
         let hash = 0;
         for (const char of account.accountId) hash = (hash * 31 + char.charCodeAt(0)) | 0;

@@ -25,14 +25,16 @@ function isDesignReview(message: DiscussionOpenedMessageV1): boolean {
     return action?.pluginId === DESIGN_PLUGIN_ID && (action.localId === ids.panelSummary || action.localId === ids.panelSaveVariant);
 }
 
-function authorName(message: DiscussionOpenedMessageV1): string {
+/** The author as the App's Discussions name them (`AccountByline`): You, a name, Former member, Happier member. */
+function authorName(message: DiscussionOpenedMessageV1, selfAccountId?: string | null): string {
     const agent = message.producerV1?.kind === 'agent';
     const actor = agent ? message.requesterAccountActor : message.accountActor;
-    const label = actor ? classifyAccountActorLabelV1(actor, false) : null;
+    const label = actor ? classifyAccountActorLabelV1(actor, actor.accountId === selfAccountId) : null;
+    const name = label?.kind === 'self' ? 'You' : label?.kind === 'profile' ? label.label : null;
     // On a shared Work the review names whose run wrote it, so its words never read as Happier's own verdict.
-    if (isDesignReview(message)) return label?.kind === 'profile' ? `Design review · ${label.label}` : 'Design review';
-    if (label?.kind === 'profile') return agent ? `${label.label}’s agent` : label.label;
-    return agent ? 'Agent' : message.producerV1?.kind === 'workflow' ? 'Workflow' : 'Someone';
+    if (isDesignReview(message)) return name ? `Design review · ${name}` : 'Design review';
+    if (agent) return label?.kind === 'self' ? 'Your agent' : name ? `${name}’s agent` : 'Agent';
+    return name ?? (message.producerV1?.kind === 'workflow' ? 'Workflow' : label?.kind === 'former' ? 'Former member' : 'Happier member');
 }
 
 /** What a comment shows, piece by piece: its words, and stickers or GIFs with the name that stands in for them. */
@@ -47,7 +49,7 @@ export function projectDesignCommentParts(parts: readonly DiscussionMessagePartV
     });
 }
 
-export function projectDesignDiscussionMessage(row: DiscussionOpenedMessageV1) {
+export function projectDesignDiscussionMessage(row: DiscussionOpenedMessageV1, selfAccountId?: string | null) {
     const content = row.content;
     const text = content && ('parts' in content ? content : content.kind === 'canvas_node_comment' ? content.content : null);
     const parts = text ? projectDesignCommentParts(readDiscussionMessagePartsV1(text)) : [];
@@ -59,9 +61,9 @@ export function projectDesignDiscussionMessage(row: DiscussionOpenedMessageV1) {
         ? [decision, proposal.rationale, ...new Set(operations?.map(changeDetail))].filter(Boolean).join(' · ')
         : parts.map(part => part.text).join('');
     const projectedProposal = proposal ? { ...proposal, operations } : undefined;
-    if (!body) return { row, comment: null, proposal: projectedProposal };
-    const name = authorName(row);
-    return { row, comment: {
+    const name = authorName(row, selfAccountId);
+    if (!body) return { row, name, comment: null, proposal: projectedProposal };
+    return { row, name, comment: {
         id: row.id, text: body, ...(parts.length ? { parts } : {}),
         ...(row.reactions?.length ? { reactions: row.reactions } : {}),
         author: { name, initials: name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
@@ -167,7 +169,7 @@ export function projectDesignDiscussionRead(
     const proposals: DesignProposalReviewItem[] = [];
     const comments: DesignCommentThread['messages'][number][] = [];
     let hasDecision = false;
-    for (const { row: message, comment, proposal } of messages) {
+    for (const { row: message, name, comment, proposal } of messages) {
         if (comment) comments.push(comment);
         if (proposal) {
             hasDecision ||= comment !== null;
@@ -175,7 +177,7 @@ export function projectDesignDiscussionRead(
             const targetFrame = Object.hasOwn(work.frames, target.frameId) ? work.frames[target.frameId] : undefined;
             if (message.docEditProposalDispositionV1?.state !== 'open' || !isThisWork(target.ref) || !targetFrame || !operations) continue;
             proposals.push({
-                id: `${message.discussionId}:${message.id}`, ref: message.messageRef, proposer: authorName(message), createdAt: message.createdAt,
+                id: `${message.discussionId}:${message.id}`, ref: message.messageRef, proposer: name, createdAt: message.createdAt,
                 ...(message.producerV1?.kind === 'agent' ? { producerSessionId: message.producerV1.sessionId } : {}),
                 frameId: target.frameId, frameTitle: work.nodes[target.frameId]?.title ?? target.frameId, source: rootContent.kind === 'canvas_node_comment' ? 'From a Design comment' : 'Refinement',
                 baseRevision: target.baseRevision, currentRevision: revision, operations,

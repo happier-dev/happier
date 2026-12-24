@@ -464,7 +464,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const existing = discussions.get(first.discussionId);
     if (existing) { existing.resolved = resolved; existing.canRestore = canRestore; projected = undefined; return; }
     const { ref, revision } = artifactBasis();
-    const message = projectDesignDiscussionMessage(first);
+    const message = projectDesignDiscussionMessage(first, input.selfAccountId);
     const discussion: Discussion = { first, resolved, canRestore, messages: new Map([[first.id, message]]), projection: projectDesignDiscussionRead(first, [message], ref, work, revision) };
     discussions.set(first.discussionId, discussion);
     projected = undefined;
@@ -633,7 +633,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const present = discussion.messages.get(message.id)?.row.docEditProposalDispositionV1;
     // A read begun before the local decision can return the earlier open state.
     if (present && present.state !== 'open' && message.docEditProposalDispositionV1?.state === 'open') return;
-    discussion.messages.set(message.id, projectDesignDiscussionMessage(message));
+    discussion.messages.set(message.id, projectDesignDiscussionMessage(message, input.selfAccountId));
   }
 
   async function refreshEditedMessages(discussion: Discussion, sequences: readonly number[], signal: AbortSignal) {
@@ -703,7 +703,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const currentDiscussion = discussions.get(discussionId);
       const row = currentDiscussion?.messages.get(messageId)?.row;
       if (currentDiscussion && row) {
-        currentDiscussion.messages.set(messageId, projectDesignDiscussionMessage({ ...row, reactions: result.reactions }));
+        currentDiscussion.messages.set(messageId, projectDesignDiscussionMessage({ ...row, reactions: result.reactions }, input.selfAccountId));
         projectDiscussion(currentDiscussion);
       }
       if (inLinkReview) {
@@ -1066,7 +1066,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (post.serverId !== input.serverId) return;
     const discussion = discussions.get(post.message.discussionId);
     if (!discussion) return post.message.messageRef;
-    discussion.messages.set(post.message.id, projectDesignDiscussionMessage(post.message));
+    discussion.messages.set(post.message.id, projectDesignDiscussionMessage(post.message, input.selfAccountId));
     // Only extend a covered window when the acknowledgement is the next sequence.
     if (discussion.throughSeq !== undefined && post.message.seq === discussion.throughSeq + 1) discussion.throughSeq = post.message.seq;
     projectDiscussion(discussion);
@@ -1255,7 +1255,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const discussion = discussions.get(proposalRef.discussion.discussionId);
       const message = discussion?.messages.get(proposalRef.messageId);
       if (!discussion || !message) return docEditProposalDispositionV1;
-      discussion.messages.set(message.row.id, projectDesignDiscussionMessage({ ...message.row, docEditProposalDispositionV1 }));
+      discussion.messages.set(message.row.id, projectDesignDiscussionMessage({ ...message.row, docEditProposalDispositionV1 }, input.selfAccountId));
       projectDiscussion(discussion);
       return docEditProposalDispositionV1;
     }
