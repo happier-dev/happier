@@ -54,6 +54,7 @@ import { createNativeSessionClientTestPort } from '@/agent/runtime/registry/engi
 import { createCurrentSessionPresentationHost } from '@/session/presentation/currentSessionPresentationService';
 import { SessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { resolveHostSessionRuntimeFactoryResult } from '@/agent/runtime/session/loop/factoryResult';
+import { createSessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
 import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
@@ -195,6 +196,10 @@ afterEach(async () => {
   resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks();
   syncBuiltinESMExports();
 });
+
+// Bound before any journey spies on them: a second spy would call the first one's own replacement.
+const writeDebug = logger.debug.bind(logger);
+const writeInfo = logger.infoFile.bind(logger);
 
 describe('Team Pool Session launch through Action/CLI and an external Agent', () => {
   let harness: Awaited<ReturnType<typeof createLightSqliteHarness>>;
@@ -550,7 +555,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
         expect(offered, JSON.stringify(resources)).toBeDefined();
         if (!offered) throw new Error('Home did not offer the source gpt-5.6-luna row');
         if (uiAuthoring === 'profile') {
-          const profile = { v: 2, id: profileId, name: 'Team model', createdAt: 1, updatedAt: 1,
+          const profile = { v: 3, id: profileId, name: 'Team model', createdAt: 1, updatedAt: 1,
             preferredAgentTargetKey: worker.agentTargetKey,
             preferredModelSelection: { v: 2, updatedAt: 1, ref: {
               source: 'team_resource', teamId: team.id, resourceId: resource.id,
@@ -737,14 +742,10 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               sharedMetadata: attach.snapshot.metadata, ownerMetadata: attach.snapshot.ownerMetadata,
             }) : attach.snapshot.metadata;
             const recipe = metadata.sessionCreationCorrespondenceV1?.recipe;
-            if (uiAuthoring === 'profile') {
-              // The birth recipe retains authored intent for creation-key replay.
-              expect(recipe).toMatchObject({ profileId, modelSelection: null });
-            } else {
-              expect(recipe?.modelSelection).toMatchObject({ v: 2,
-                ref: { source: 'team_resource', teamId: team.id, resourceId: resource.id, expectedResourceRevision: resource.revision,
-                  deliveryMode: 'brokered', agentTargetKey: worker.agentTargetKey, modelId: offered.descriptor.id } });
-            }
+            // The birth recipe names the Profile and the model its start resolved, so a replay starts the same one.
+            expect(recipe).toMatchObject({ profileId: uiAuthoring === 'profile' ? profileId : null, modelSelection: { v: 2,
+              ref: { source: 'team_resource', teamId: team.id, resourceId: resource.id, expectedResourceRevision: resource.revision,
+                deliveryMode: 'brokered', agentTargetKey: worker.agentTargetKey, modelId: offered.descriptor.id } } });
             expect(attach.snapshot.acceptedTeamCredentialBinding).toMatchObject({ expectedResourceRevision: resource.revision });
           }
           // Replace socket delivery only: the real Home presence owner admits
@@ -831,7 +832,9 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               models: [{ id: offered.descriptor.id, name: offered.descriptor.name }] };
             const publisher = createSessionRuntimeModelsPublisher({ agentId: worker.agentId,
               agentTargetKey: worker.agentTargetKey, runnerProcessIdentity: runner, session,
-              readAppliedTeamCredentialModel: hookRuntime.readAppliedTeamCredentialModel,
+              initialActiveSelection: createSessionActiveModelSelection({ source: 'runtime_readback', runner,
+                selection: { agentTargetKey: worker.agentTargetKey, providerConnectionId: null, modelId: offered.descriptor.id },
+                teamCredentialModel: hookRuntime.readAppliedTeamCredentialModel?.() }),
               source: { read: () => snapshot, subscribe(listener) {
                 listener(snapshot); return { dispose() {} };
               } } });
@@ -973,7 +976,6 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
           // Observe the logging boundary without replacing launch logic; a
           // cleanup refusal must not hide the original preparation diagnostic.
           const launchMessages: string[] = [];
-          const writeDebug = logger.debug.bind(logger);
           const startupDiagnostics = vi.spyOn(logger, 'debug').mockImplementation((...args) => {
             if (/source-dev|Using regular|tmux|Spawn process phase/iu.test(args[0])) launchMessages.push(args[0]);
             writeDebug(...args);
@@ -983,7 +985,6 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
           readLaunchMessages = () => launchMessages;
           const launchPhases: unknown[] = [];
           const acceptedBindingLogs: unknown[] = [];
-          const writeInfo = logger.infoFile.bind(logger);
           vi.spyOn(logger, 'infoFile').mockImplementation((...args) => {
             if (args[0] === '[DAEMON RUN] Spawn preparation phase') launchPhases.push(args[1]);
             if (args[0] === '[DAEMON RUN] Team credential launch binding') acceptedBindingLogs.push(args[1]);
