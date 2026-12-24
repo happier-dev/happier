@@ -84,10 +84,12 @@ describe('Slack Web API boundary', () => {
       expect(input.redirect).toBe('error');
       const url = new URL(input.url);
       const isOpen = url.pathname.endsWith('/apps.connections.open');
-      expect(input.headers?.Authorization).toBe(`Bearer ${isOpen ? credentials.appToken : credentials.botToken}`);
+      const form = isOpen ? null : new URLSearchParams(new TextDecoder().decode(input.body as Uint8Array));
+      expect(form?.get('token') ?? input.headers?.Authorization).toBe(isOpen ? `Bearer ${credentials.appToken}` : credentials.botToken);
+      expect(input.url).not.toContain(credentials.botToken);
       if (url.pathname.endsWith('/auth.test')) return response({ ok: true, team_id: 'T1', user_id: 'U1', bot_id: 'B1' });
       if (url.pathname.endsWith('/bots.info')) {
-        expect(url.searchParams.get('bot')).toBe('B1');
+        expect(form?.get('bot')).toBe('B1');
         return response({ ok: true, bot: { id: 'B1', user_id: 'U1', app_id: 'A1', name: 'Happier' } });
       }
       if (isOpen) return response({ ok: true, url: 'wss://wss-primary.slack.com/link?ticket=secret' });

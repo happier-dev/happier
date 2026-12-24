@@ -58,10 +58,10 @@ export type DiscordTransport = Readonly<{
     Readonly<{ status: number; bytes: Uint8Array }> | 'mismatch' | null>;
 }>;
 
-export type DiscordBotIdentity = Readonly<{
+export type DiscordBot = Readonly<{ botUserId: string; botLabel: string }>;
+
+export type DiscordBotIdentity = DiscordBot & Readonly<{
   applicationId: string;
-  botUserId: string;
-  botLabel: string;
   applicationMessageContentIntentPermission: DiscordApplicationMessageContentIntentPermission;
 }>;
 
@@ -97,6 +97,8 @@ export type DiscordBotApi = Readonly<{
     | Readonly<{ kind: 'created'; channelId: string }>
     | Exclude<DiscordDeliveryResult, { kind: 'sent' | 'endpointArchived' }>
   >;
+  /** The token's bot alone. Discord answers this to a browser too; it refuses browsers the application. */
+  getBot(options?: DiscordRequestOptions): Promise<DiscordBot | DiscordApiFailure>;
   getIdentity(options?: DiscordRequestOptions): Promise<DiscordBotIdentity | DiscordApiFailure>;
   getGatewayBot(options?: DiscordRequestOptions): Promise<DiscordGatewayBotInfo | DiscordApiFailure>;
   getChannel(input: Readonly<{ channelId: string }>, options?: DiscordRequestOptions): Promise<DiscordKnownChannel | null | DiscordApiFailure>;
@@ -503,11 +505,25 @@ export function createDiscordBotApi(input: Parameters<typeof createDiscordTokenT
     } as const;
   };
 
+  const getBot = async (options?: DiscordRequestOptions): Promise<DiscordBot | DiscordApiFailure> => {
+    const response = await transport.send({ name: 'readBot' }, options);
+    if (!response) return { kind: 'notReady', reason: 'network' };
+    if (response.status < 200 || response.status >= 300) return failureFromResponse(response.status, response.body);
+    const botUserId = isRecord(response.body) ? nonEmptyString(response.body.id) : null;
+    const username = isRecord(response.body) ? nonEmptyString(response.body.username) : null;
+    if (!botUserId || !username || !isRecord(response.body) || response.body.bot !== true) {
+      return { kind: 'notReady', reason: 'credentialInvalid', diagnostic: 'Discord did not confirm a bot user for this token.' };
+    }
+    return { botUserId, botLabel: nonEmptyString(response.body.global_name) ?? username };
+  };
+
   return {
+    getBot,
+
     async getIdentity(options) {
-      const [applicationResponse, userResponse] = await Promise.all([
+      const [applicationResponse, bot] = await Promise.all([
         transport.send({ name: 'readApplication' }, options),
-        transport.send({ name: 'readBot' }, options),
+        getBot(options),
       ]);
       if (!applicationResponse) return { kind: 'notReady', reason: 'network' };
       if (applicationResponse.status < 200 || applicationResponse.status >= 300) {
@@ -521,17 +537,8 @@ export function createDiscordBotApi(input: Parameters<typeof createDiscordTokenT
         applicationResponse.body,
       );
 
-      if (!userResponse) return { kind: 'notReady', reason: 'network' };
-      if (userResponse.status < 200 || userResponse.status >= 300) {
-        return failureFromResponse(userResponse.status, userResponse.body);
-      }
-      const botUserId = isRecord(userResponse.body) ? nonEmptyString(userResponse.body.id) : null;
-      const username = isRecord(userResponse.body) ? nonEmptyString(userResponse.body.username) : null;
-      if (!botUserId || !username || !isRecord(userResponse.body) || userResponse.body.bot !== true) {
-        return { kind: 'notReady', reason: 'credentialInvalid', diagnostic: 'Discord did not confirm a bot user for this token.' };
-      }
-      const globalName = nonEmptyString(userResponse.body.global_name);
-      return { applicationId, botUserId, botLabel: globalName ?? username, applicationMessageContentIntentPermission };
+      if ('kind' in bot) return bot;
+      return { ...bot, applicationId, applicationMessageContentIntentPermission };
     },
 
     async getGatewayBot(options) {

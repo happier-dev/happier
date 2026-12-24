@@ -6,7 +6,7 @@ import type {
   ConnectedAccountRuntime as PluginConnectedAccountRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
-import { createDiscordBotApi, type DiscordApiFailure, type DiscordBotIdentity } from '../discordApi.js';
+import { createDiscordBotApi, type DiscordApiFailure, type DiscordBot } from '../discordApi.js';
 import { DISCORD_BOT_TOKEN_ENVIRONMENT_KEY } from '../discordPluginConstants.js';
 
 const DISCORD_BOT_TOKEN_CREDENTIAL_KEY = 'token';
@@ -16,7 +16,7 @@ function diagnostic(code: string, message: string) {
   return { code, severity: 'error' as const, message };
 }
 
-type ConfirmedDiscordBot = Readonly<{ status: 'confirmed'; identity: DiscordBotIdentity }>;
+type ConfirmedDiscordBot = Readonly<{ status: 'confirmed'; identity: DiscordBot }>;
 type DiscordBotProbeFailure = Extract<
   PluginConnectedAccountAuthCompletionResult,
   Readonly<{ status: 'rejected' | 'unavailable' }>
@@ -41,7 +41,7 @@ async function confirmDiscordBot(
   context: Pick<PluginConnectedAccountAuthenticationContext, 'services' | 'signal'>,
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<ConfirmedDiscordBot | DiscordBotProbeFailure> {
-  const identity = await createDiscordBotApi({ token, http: context.services.http }).getIdentity({
+  const identity = await createDiscordBotApi({ token, http: context.services.http }).getBot({
     signal: options?.signal ?? context.signal,
   });
   return 'kind' in identity ? probeFailure(identity) : { status: 'confirmed', identity };

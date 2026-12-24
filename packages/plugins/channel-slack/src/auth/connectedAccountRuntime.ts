@@ -40,7 +40,8 @@ async function confirmCredentials(
     credentials.appToken !== undefined ? api.openConnection({ signal }) : null,
   ]);
   if ('kind' in identity) return probeFailure(identity);
-  if (connection !== null && 'kind' in connection) return probeFailure(connection);
+  // A browser can't ask Slack about the app-level token; the computer that opens the socket does. Only Slack's own no counts here.
+  if (connection !== null && 'kind' in connection && (connection.reason !== 'network' || signal.aborted)) return probeFailure(connection);
   // For Socket Mode, the hello verifier proves the tokens belong to the same
   // app during provider setup and worker startup.
   return { status: 'confirmed', identity };

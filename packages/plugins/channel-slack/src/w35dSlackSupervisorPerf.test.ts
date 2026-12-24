@@ -143,8 +143,8 @@ describe('W35-D Slack Socket supervisor fingerprint & concurrent fact publicatio
             openSockets.push(socket);
             return socket;
           }),
-          request: vi.fn(async ({ url, headers }: Readonly<{ url: string; headers?: Record<string, string> }>) => {
-            const auth = String(headers?.authorization ?? headers?.Authorization ?? '');
+          request: vi.fn(async ({ url, headers, body: sent }: Readonly<{ url: string; headers?: Record<string, string>; body?: Uint8Array }>) => {
+            const auth = String(headers?.Authorization ?? new URLSearchParams(new TextDecoder().decode(sent)).get('token') ?? '');
             const idx = auth.match(/-(\d+)/)?.[1] ?? '1';
             const body = url.includes('auth.test')
               ? { ok: true, team_id: `T${idx}`, user_id: `U${idx}`, bot_id: `B${idx}` }

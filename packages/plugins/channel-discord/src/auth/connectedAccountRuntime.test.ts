@@ -17,7 +17,7 @@ function jsonResponse(value: unknown, status = 200): Readonly<{
 }
 
 describe('Discord bot Connected Account runtime', () => {
-  it('stores a manual token only after Discord proves both the application and bot identities', async () => {
+  it('stores a manual token once Discord confirms its bot, also in a browser, where Discord refuses the application page', async () => {
     const mode = discordConnectedAccountRuntime.authentication.modes['bot-token'];
     if (!mode || mode.kind !== 'manual') throw new Error('Expected the Discord manual authentication mode');
     const stored = new Map<string, string>();
@@ -28,7 +28,7 @@ describe('Discord bot Connected Account runtime', () => {
         http: {
           async request(input: Readonly<{ url: string }>) {
             if (input.url.endsWith('/oauth2/applications/@me')) {
-              return jsonResponse({ id: 'application-1', name: 'Happier Discord' });
+              return jsonResponse({}, 403);
             }
             if (input.url.endsWith('/users/@me')) {
               return jsonResponse({ id: 'bot-1', username: 'Happier', bot: true });

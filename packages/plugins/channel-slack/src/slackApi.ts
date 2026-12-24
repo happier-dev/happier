@@ -93,20 +93,26 @@ export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; 
     method: string, parameters: Readonly<Record<string, unknown>>, options?: RequestOptions,
   ): Promise<SlackResponse | null> {
     if (options?.signal?.aborted) return null;
-    const post = method === 'auth.test' || method === 'apps.connections.open' || method === 'chat.postMessage' || method === 'chat.update'
+    const post = method === 'apps.connections.open' || method === 'chat.postMessage' || method === 'chat.update'
       || method === 'files.getUploadURLExternal' || method === 'files.completeUploadExternal';
     const url = new URL(`https://slack.com/api/${method}`);
-    if (!post) for (const [key, value] of Object.entries(parameters)) url.searchParams.set(key, String(value));
+    // The App signs in from a browser, which may not send Slack an Authorization header: there the
+    // bot token travels in the form. Slack takes the app-level token only as a header.
+    const form = method === 'auth.test' || method === 'bots.info'
+      ? new URLSearchParams({ token: input.credentials.botToken, ...Object.fromEntries(Object.entries(parameters).map(([key, value]) => [key, String(value)])) })
+      : null;
+    if (!post && !form) for (const [key, value] of Object.entries(parameters)) url.searchParams.set(key, String(value));
     try {
       const response = await input.http.request({
         url: url.href,
-        method: post ? 'POST' : 'GET',
+        method: post || form ? 'POST' : 'GET',
         redirect: 'error',
-        headers: {
+        headers: form ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {
           Authorization: `Bearer ${method === 'apps.connections.open' ? input.credentials.appToken : input.credentials.botToken}`,
           ...(post ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
         },
-        ...(post ? { body: UTF8_ENCODER.encode(JSON.stringify(parameters)) } : {}),
+        ...(form ? { body: UTF8_ENCODER.encode(form.toString()) }
+          : post ? { body: UTF8_ENCODER.encode(JSON.stringify(parameters)) } : {}),
       }, options);
       let body: unknown = null;
       try { body = JSON.parse(UTF8_FATAL_DECODER.decode(response.body)); } catch { /* Invalid provider response. */ }

@@ -53,6 +53,20 @@ describe('Slack Connected Account runtime', () => {
     expect(stored).toEqual(new Map([['botToken', 'xoxb-test'], ['appToken', 'xapp-test']]));
   });
 
+  it('connects from a browser, which may not send Slack an Authorization header', async () => {
+    const stored = new Map<string, string>();
+    const ctx = context(stored);
+    const request = ctx.services.http.request;
+    ctx.services.http.request = async (input, options) => {
+      if (new Headers(input.headers).has('authorization')) throw new TypeError('Failed to fetch');
+      expect(new URLSearchParams(new TextDecoder().decode(input.body as Uint8Array)).get('token')).toBe('xoxb-test');
+      return await request(input, options);
+    };
+    await expect(complete({ fields: { botToken: 'xoxb-test', appToken: 'xapp-test' } }, ctx))
+      .resolves.toMatchObject({ status: 'connected', accountId: 'team:T1:app:A1:bot:U1' });
+    expect(stored).toEqual(new Map([['botToken', 'xoxb-test'], ['appToken', 'xapp-test']]));
+  });
+
   it('does not retain a valid bot token when the app credential is rejected', async () => {
     const stored = new Map<string, string>();
     await expect(complete({ fields: { botToken: 'xoxb-test', appToken: 'xapp-test' } }, context(stored, false)))
