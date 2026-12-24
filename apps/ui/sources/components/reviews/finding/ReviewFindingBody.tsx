@@ -6,6 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierReviewFindingBody } from '@happier-dev/plugin-ui';
 import type { HappierWorkHost } from '@happier-dev/plugin-ui/presentation';
 
+import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewSeenBeforeResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -148,6 +149,31 @@ function ReviewFindingSeenBeforeLink(props: Readonly<{ rowId: string; match: Rea
 }
 
 /**
+ * A reviewer often writes `@@` without line ranges, or leaves it out, which the diff parser can't place. The ranges are
+ * then counted from the lines themselves and the numbers stay hidden, because the real ones are unknown. Null when the
+ * patch changes nothing.
+ */
+function readFindingDiff(patch: string): Readonly<{ unifiedDiff: string; located: boolean }> | null {
+  if (parseUnifiedDiffHunks(patch).some(hunk => hunk.firstChange >= 0)) return { unifiedDiff: patch, located: true };
+  const bodies: string[][] = [[]];
+  for (const line of patch.split('\n')) {
+    if (/^\s*@@/.test(line)) bodies.push([]);
+    else if (/^[ +-]/.test(line) && !/^(?:---|\+\+\+) \S/.test(line)) bodies.at(-1)!.push(line);
+  }
+  let oldStart = 1;
+  let newStart = 1;
+  const hunks = bodies.filter(lines => lines.some(line => !line.startsWith(' '))).map(lines => {
+    const oldLines = lines.filter(line => !line.startsWith('+')).length;
+    const newLines = lines.filter(line => !line.startsWith('-')).length;
+    const header = `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@`;
+    oldStart += oldLines;
+    newStart += newLines;
+    return [header, ...lines].join('\n');
+  });
+  return hunks.length > 0 ? { unifiedDiff: hunks.join('\n'), located: false } : null;
+}
+
+/**
  * Where: the flagged lines with the suggested fix applied, or the suggested fix in words. The place alone is already on
  * the finding's facts line, so a finding with neither draws no Where (U8 R4 C1).
  */
@@ -155,7 +181,8 @@ function ReviewFindingWhere(
   props: Readonly<{ finding: ReviewFinding; rowId: string }>,
 ) {
   const { finding } = props;
-  if (!finding.patch && !finding.suggestion) return null;
+  const diff = React.useMemo(() => finding.patch ? readFindingDiff(finding.patch) : null, [finding.patch]);
+  if (!diff && !finding.suggestion) return null;
   return (
     <View testID={`review-finding-where:${props.rowId}`} style={styles.section}>
       <Text
@@ -165,10 +192,10 @@ function ReviewFindingWhere(
         style={styles.label}
       >
         {/* A fix in words alone is titled as what it is; Where titles the patched code (U8 R5 C2). */}
-        {finding.patch ? t('runPage.review.where') : t('reviewWalkthrough.detail.suggestedFix')}
+        {diff ? t('runPage.review.where') : t('reviewWalkthrough.detail.suggestedFix')}
       </Text>
-      {finding.patch ? (
-        <ReviewFindingCode unifiedDiff={finding.patch} path={finding.filePath ?? null} />
+      {diff ? (
+        <ReviewFindingCode unifiedDiff={diff.unifiedDiff} copyText={finding.patch} located={diff.located} path={finding.filePath ?? null} />
       ) : (
         <MarkdownView markdown={finding.suggestion!} textStyle={styles.prose} />
       )}
@@ -182,14 +209,19 @@ function ReviewFindingWhere(
  * landed-line band (the no-Machine Changes excerpts).
  */
 export function ReviewFindingCode(
-  props: Readonly<{ unifiedDiff: string; path: string | null; highlightLineIds?: ReadonlySet<string>;
+  props: Readonly<{ unifiedDiff: string; path: string | null;
+    /** What Copy takes, when it isn't the drawn diff. */
+    copyText?: string;
+    /** False when the diff doesn't know its place in the file, so no line numbers are drawn. */
+    located?: boolean;
+    highlightLineIds?: ReadonlySet<string>;
     reviewComments?: readonly ReviewCommentV1[]; reviewCommentSource?: ReviewCommentSource }>,
 ) {
   const { theme } = useUnistyles();
   const firstHighlight = props.highlightLineIds?.values().next().value;
   return (
     <CodeBlockViewFrame
-      code={props.unifiedDiff}
+      code={props.copyText ?? props.unifiedDiff}
       wrap
       showCopyButton
       headerLeft={
@@ -226,7 +258,8 @@ export function ReviewFindingCode(
         filePath={props.path}
         presentationStyleOverride="unified"
         virtualized={false}
-        showLineNumbers
+        showLineNumbers={props.located !== false}
+        lineInfoSeparators={props.located === false}
         showPrefix={props.highlightLineIds === undefined}
         wrapLines
         {...(firstHighlight === undefined ? {} : { highlightLineId: firstHighlight, highlightLineIds: props.highlightLineIds })}

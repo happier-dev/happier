@@ -16713,6 +16713,7 @@ const runPageTranslations = { it: {
             fixesSelected: ({ count }) => (count === 1 ? '1 correzione scelta' : `${count} correzioni scelte`),
             noFixesSelected: 'Scegli le correzioni da applicare',
             implementFixes: ({ count }) => (count === 1 ? 'Applica 1 correzione' : count > 1 ? `Applica ${count} correzioni` : 'Applica correzioni'),
+            implementFixesRequest: ({ count, dismissAction, resolveAction }) => `Correggi ${count === 1 ? 'il problema della revisione allegato' : `i ${count} problemi della revisione allegati`} a questo messaggio.\n\n1. Verifica ciascuno nel codice attuale. Scarta quelli errati con un motivo (${dismissAction}).\n2. Correggi gli altri e prova la modifica.\n3. Segna quelli corretti come risolti in un solo passaggio (${resolveAction}): con lo SHA completo del tuo commit come prova, o con un breve motivo se non hai eseguito il commit.\n4. Dimmi cosa hai corretto, scartato o non hai potuto completare o salvare.\n\nID e revisioni dei commenti sono negli allegati. Se una revisione è cambiata, rileggi il commento. Ripeti un aggiornamento non riuscito con lo stesso ID di mutazione.`,
             couldNotSaveChoice: 'Impossibile salvare la tua scelta.',
             reviewers: 'Revisori',
             findingTotal: ({ count }) => (count === 1 ? '1 rilievo' : `${count} rilievi`),

@@ -16604,6 +16604,7 @@ const runPageTranslations = { es: {
             fixesSelected: ({ count }) => (count === 1 ? '1 corrección seleccionada' : `${count} correcciones seleccionadas`),
             noFixesSelected: 'Elige las correcciones que quieres aplicar',
             implementFixes: ({ count }) => (count === 1 ? 'Aplicar 1 corrección' : count > 1 ? `Aplicar ${count} correcciones` : 'Aplicar correcciones'),
+            implementFixesRequest: ({ count, dismissAction, resolveAction }) => `Corrige ${count === 1 ? 'el hallazgo de la revisión adjunto' : `los ${count} hallazgos de la revisión adjuntos`} a este mensaje.\n\n1. Comprueba cada uno con el código actual. Descarta los incorrectos con un motivo (${dismissAction}).\n2. Corrige el resto y prueba el cambio.\n3. Marca los corregidos como resueltos en un solo paso (${resolveAction}): con el SHA completo de tu commit como prueba, o con un motivo breve si no hiciste commit.\n4. Dime qué corregiste, descartaste o no pudiste completar o guardar.\n\nLos ID y las revisiones de los comentarios están en los adjuntos. Si una revisión cambió, vuelve a leer el comentario. Repite una actualización fallida con el mismo ID de mutación.`,
             couldNotSaveChoice: 'No se pudo guardar tu elección.',
             reviewers: 'Revisores',
             findingTotal: ({ count }) => (count === 1 ? '1 hallazgo' : `${count} hallazgos`),

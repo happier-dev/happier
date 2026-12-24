@@ -9,7 +9,7 @@ import { reviewCommentFindingScopeV1 } from '../../../reviews/comments/findingId
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { normalizeActionExecutorThrownError } from '../normalizeActionExecutorThrownError.js';
 import { ReviewCommentGetResponseV1Schema } from '../../../reviews/comments/actions.js';
-import { buildAcceptedReviewFindingsForVerifyV1, REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../../../reviews/reviewFindingsApplyInputV1.js';
+import { buildAcceptedReviewFindingsForVerifyV1, buildReviewFindingsForgeEvidenceV1, REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../../../reviews/reviewFindingsApplyInputV1.js';
 import { ReviewWalkthroughRequestSchema, ReviewExplainFindingsRequestSchema, ReviewExplainFindingsRefinementSchema } from '../../../reviews/reviewNarration.js';
 import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
@@ -237,9 +237,15 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           }
           ctx.signal?.throwIfAborted();
           const prompt = `${REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1}\n\n${renderReviewFindingsForVerifyV1(findings)}`;
-          if ('destination' in apply) return { ok: true, result: { status: 'prepared', prompt,
-            commentIds: findings.flatMap(finding => finding.comment ? [finding.comment.id] : []),
-          } };
+          if ('destination' in apply) {
+            const [workspace, ...others] = findings.map(finding => finding.comment?.workspace);
+            return { ok: true, result: { status: 'prepared', prompt,
+              commentIds: findings.flatMap(finding => finding.comment ? [finding.comment.id] : []),
+              ...(apply.destination === 'draft' ? { evidence: buildReviewFindingsForgeEvidenceV1(findings),
+                ...(workspace && others.every(other => other?.machineId === workspace.machineId && other.path === workspace.path)
+                  ? { workspace } : {}) } : {}),
+            } };
+          }
           // Plugin delivery retains the existing host invocation identity; the message owner
           // still owns admission, local-id derivation and idempotency. Never mint a second id.
           const idempotencyKey = ctx.actionCaller?.kind === 'plugin' ? normalizeId(ctx.actionRequestId) : null;

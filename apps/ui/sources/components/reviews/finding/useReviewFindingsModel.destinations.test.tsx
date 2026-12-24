@@ -11,6 +11,9 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import type { ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import { useReviewFindingsModel } from './useReviewFindingsModel';
 import type { ReviewFindingsMember } from './useReviewFindingsModel';
@@ -53,13 +56,24 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-async function mountModel(canAct = true, selectedRowIds?: readonly string[], comments = [root], members: readonly ReviewFindingsMember[] = []) {
+function draftScope() { return captureActiveServerAccountScopeLifetime()!.scope; }
+function readDraft(draftId: string) { return readNewSessionDraftFromRepository({ scope: draftScope(), draftId }); }
+function readDraftText(draftId: string) {
+    return createNewSessionComposerDocumentOwner({ scope: draftScope(), ref: { kind: 'newSession', instanceId: draftId } }).read().document.text;
+}
+function serveComments(comments: readonly (typeof root)[]) {
+    homes.answer(serverId, 'GET /v1/reviews/comments', { body: { items: comments.map(storePlainReviewCommentFixture), cursor: null } });
+}
+function addMachine(id: string) { storage.getState().applyMachines([createMachineFixture({ id })]); }
+
+async function mountModel(canAct = true, selectedRowIds?: readonly string[], comments = [root], members: readonly ReviewFindingsMember[] = [],
+    comparisonCapture?: ReviewRoundComparisonCaptureV1) {
     let bound = false;
     const hook = await renderHook(() => {
         const { binding } = useServerCredentialAccountScopeBinding(serverId);
         bound = binding !== null;
         return useReviewFindingsModel({ members, reviewerCount: 1,
-            record: { round: { reviewId, roundOrdinal: 1, state: 'completed', reviewerIds: ['first'] }, comments },
+            record: { round: { reviewId, roundOrdinal: 1, state: 'completed', reviewerIds: ['first'], comparisonCapture }, comments },
             serverId, scope: binding?.scope ?? null, accountLifetime: binding, sessionId: null,
             canAct, pending: {}, selectedRowIds, onDecideComment: async () => false });
     });
@@ -97,7 +111,7 @@ it('prepares only selected canonical accepted findings while leaving the other a
     } finally { await hook.unmount(); }
 });
 
-it('copies the canonical current accepted prompt without a Session and opens the identical prompt in an editable New Session draft', async () => {
+it('copies the complete current prompt without a Session and opens a readable New Session draft with the findings as cards', async () => {
     const hook = await mountModel();
     try {
         let copied = false;
@@ -110,10 +124,62 @@ it('copies the canonical current accepted prompt without a Session and opens the
         await act(async () => { await hook.getCurrent().implement.runInNewSession(); });
         const navigation = effects.push.mock.calls[0]?.[0];
         expect(navigation).toMatchObject({ pathname: '/new', params: { draftId: expect.any(String) } });
-        const scope = captureActiveServerAccountScopeLifetime()!.scope;
-        expect(createNewSessionComposerDocumentOwner({ scope,
-            ref: { kind: 'newSession', instanceId: navigation.params.draftId } }).read().document.text).toBe(prompt);
+        const text = readDraftText(navigation.params.draftId);
+        expect(text).toContain('reviews.comments.bulkTransition');
+        expect(text).not.toContain('Current accepted explanation.');
+        expect(text).not.toContain('{');
+        const [card] = readDraft(navigation.params.draftId)?.composerAttachmentSeeds ?? [];
+        expect(card).toMatchObject({ pluginId: 'happier.app-context', attachmentLocalId: 'descriptive-evidence',
+            value: { presentation: { label: 'Accepted defect' } } });
+        expect(JSON.stringify(card)).toContain('Current accepted explanation.');
+        expect(JSON.stringify(card)).toContain('expectedServerRevision');
+        // Nothing here names a folder, so the draft keeps the person's usual one.
+        expect(readDraft(navigation.params.draftId)?.selectedMachineId).toBeNull();
         expect(homes.requests.some(request => request.path.includes('/messages'))).toBe(false);
+    } finally { await hook.unmount(); }
+});
+
+it('opens the draft on the computer and in the folder that was reviewed', async () => {
+    addMachine('reviewed-machine');
+    const first = { ...root, workspace: { machineId: 'reviewed-machine', path: '/repo/pull-request' } };
+    const second = { ...first, id: 'second-comment', threadId: 'second-comment', findingIdentity: 'c'.repeat(64),
+        finding: { ...root.finding!, id: 'second-finding', title: 'Second defect' } };
+    serveComments([first, second]);
+    const hook = await mountModel(true, undefined, [first, second]);
+    try {
+        await act(async () => { expect(await hook.getCurrent().implement.runInNewSession()).toBe(true); });
+        const draft = readDraft(effects.push.mock.calls[0]?.[0].params.draftId);
+        expect(draft).toMatchObject({ selectedMachineId: 'reviewed-machine', selectedPath: '/repo/pull-request' });
+        // Each finding is its own card.
+        expect(draft?.composerAttachmentSeeds).toHaveLength(2);
+    } finally { await hook.unmount(); }
+});
+
+it('uses the folder this round captured when the findings came from different folders', async () => {
+    addMachine('reviewed-machine');
+    const first = { ...root, workspace: { machineId: 'reviewed-machine', path: '/repo/round-one' } };
+    const second = { ...first, id: 'second-comment', threadId: 'second-comment', findingIdentity: 'c'.repeat(64),
+        workspace: { machineId: 'reviewed-machine', path: '/repo/round-two' } };
+    serveComments([first, second]);
+    const hook = await mountModel(true, undefined, [first, second], [], { target: { kind: 'machine', machineId: 'reviewed-machine' },
+        input: { cwd: '/repo/round-two', comparisonId: 'comparison', source: { kind: 'workingTree' } } });
+    try {
+        await act(async () => { expect(await hook.getCurrent().implement.runInNewSession()).toBe(true); });
+        expect(readDraft(effects.push.mock.calls[0]?.[0].params.draftId)).toMatchObject({
+            selectedMachineId: 'reviewed-machine', selectedPath: '/repo/round-two' });
+    } finally { await hook.unmount(); }
+});
+
+it('keeps the usual folder for a computer this person cannot use, and the whole prompt when a finding does not fit a card', async () => {
+    const elsewhere = { ...root, workspace: { machineId: 'someone-elses-machine', path: '/repo' },
+        finding: { ...root.finding!, patch: `@@ -1 +1 @@\n-old\n+${'n'.repeat(20_000)}` } };
+    serveComments([elsewhere]);
+    const hook = await mountModel(true, undefined, [elsewhere]);
+    try {
+        await act(async () => { expect(await hook.getCurrent().implement.runInNewSession()).toBe(true); });
+        const { draftId } = effects.push.mock.calls[0]?.[0].params;
+        expect(readDraft(draftId)?.selectedMachineId).toBeNull();
+        expect(readDraftText(draftId)).toContain('Current accepted explanation.');
     } finally { await hook.unmount(); }
 });
 

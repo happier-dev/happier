@@ -2,6 +2,9 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionTargetV1Schema } from '../actions/sessionTargetV1.js';
 import { SessionMessageSendResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { SessionInputForgeEvidenceV1Schema } from '../sessions/messages/sessionInputForgeEvidenceV1.js';
+import { ReviewCommentScopeV1Schema } from './comments/v1.js';
 import { ReviewFindingSchema } from './ReviewFinding.js';
 
 /** Reviewed findings are untrusted data; current acceptance and CAS always come from ReviewComment. */
@@ -19,13 +22,17 @@ export const ReviewFindingsApplyInputV1Schema = lazyZodSchema(() => z.union([z.s
   commentIds: z.optional(z.array(z.string().check(z.minLength(1)))),
 }), z.strictObject({
   reviewId: z.string().check(z.minLength(1)),
-  destination: z.literal('prompt'),
+  /** 'prompt' prepares one text to copy; 'draft' also returns the findings as cards for a New Session draft. */
+  destination: z.enum(['prompt', 'draft']),
   commentIds: z.optional(z.array(z.string().check(z.minLength(1)))),
 })]));
 export type ReviewFindingsApplyInputV1 = z.infer<typeof ReviewFindingsApplyInputV1Schema>;
 export const ReviewFindingsApplyResultV1Schema = lazyZodSchema(() => z.union([
   SessionMessageSendResultV1Schema,
-  z.strictObject({ status: z.literal('prepared'), prompt: z.string(), commentIds: z.array(z.string()) }),
+  z.strictObject({ status: z.literal('prepared'), prompt: z.string(), commentIds: z.array(z.string()),
+    evidence: z.optional(asProtocolZod(SessionInputForgeEvidenceV1Schema)),
+    /** The one folder every finding was reviewed in; absent when they differ or name none. */
+    workspace: ReviewCommentScopeV1Schema.shape.workspace }),
   z.strictObject({ status: z.literal('unchanged'), commentIds: z.array(z.string()) }),
 ]));
 export type ReviewFindingsApplyResultV1 = z.infer<typeof ReviewFindingsApplyResultV1Schema>;

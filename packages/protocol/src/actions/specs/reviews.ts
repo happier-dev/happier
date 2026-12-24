@@ -360,7 +360,7 @@ function createReviewActionSpecs(): readonly [
   {
     id: 'review.apply', executionPlacement: 'session', approval: { result: 'optional', flow: 'deferred' },
     executionPlacements: ['session', 'account'],
-    executionPlacementForInput: input => readRecord(input).destination === 'prompt' ? 'account' : 'session',
+    executionPlacementForInput: input => readRecord(input).destination === undefined ? 'session' : 'account',
     title: 'Apply accepted review findings',
     sideEffectClass: 'external', changesAccount: false,
     safety: 'safe',

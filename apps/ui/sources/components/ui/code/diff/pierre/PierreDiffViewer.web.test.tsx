@@ -1385,6 +1385,30 @@ describe('PierreDiffViewer (web)', () => {
         expect(lineArg?.renderPrefixText).toBe('+');
     });
 
+    it.each([[true, true], [false, false]])('draws the old and new number columns only when line numbers are on (%s)', async (showLineNumbers, drawn) => {
+        fileDiffSpy.mockClear();
+        const unifiedDiff = '--- a/a.ts\n+++ b/a.ts\n@@ -1,1 +1,1 @@\n-foo\n+bar\n';
+        const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
+        await renderScreen(<PierreDiffViewer mode="unified" filePath="a.ts" unifiedDiff={unifiedDiff}
+            presentationStyleOverride="unified" wrapLines showLineNumbers={showLineNumbers} showPrefix />);
+        const options = fileDiffSpy.mock.calls.at(-1)?.[0].options;
+
+        // Pierre's own markup for these options: our gutter rules must not reach it once numbers are off.
+        const { DiffHunksRenderer, getSingularPatch } = await vi.importActual<typeof import('@pierre/diffs')>('@pierre/diffs');
+        const rows = new DiffHunksRenderer({ ...options, theme: 'pierre-light' });
+        const markup = document.createElement('template');
+        try {
+            markup.innerHTML = rows.renderFullHTML(await rows.asyncRender(getSingularPatch(unifiedDiff)!));
+        } finally {
+            rows.cleanUp();
+        }
+        const numbers = Array.from(markup.content.querySelectorAll('[data-line-number-content]'));
+        expect(numbers.length).toBeGreaterThan(0);
+        const shows = Array.from(String(options.unsafeCSS).matchAll(/^\s*([^{}\n]*\[data-line-number-content\])\s*\{ display: inline-block/gm), match => match[1]!);
+        expect(shows.length).toBeGreaterThan(0);
+        expect(numbers.some(number => shows.some(selector => number.matches(selector)))).toBe(drawn);
+    });
+
     it('provides a hover utility when onPressAddComment is enabled', async () => {
         fileDiffSpy.mockClear();
         const onPressAddComment = vi.fn();

@@ -298,7 +298,7 @@ describe('createActionExecutor (review comments)', () => {
       runId: 'review-run', findingId: 'finding', findingIdentity: 'a'.repeat(64),
       body: 'The freshly edited accepted explanation', bodyVersion: 2,
       finding: { id: 'finding', title: 'Preserve current evidence', summary: 'Stale engine summary',
-        severity: 'high', category: 'correctness', evidence: 'Current evidence' },
+        severity: 'high', category: 'correctness', evidence: 'Current evidence', filePath: 'src/reader.ts', startLine: 8 },
       edits: [], flags: {}, dispositions: {}, threadId: 'accepted', transitions: [],
       anchor: { kind: 'file', filePath: 'reader.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
       author: { kind: 'workflow', runId: 'workflow' }, state: 'open', reviewTriageStatus: 'accept',
@@ -323,6 +323,18 @@ describe('createActionExecutor (review comments)', () => {
     expect(prepared.prompt).toContain('Current evidence');
     expect(prepared.prompt).toContain('"expectedServerRevision": 7');
     expect(prepared.prompt).not.toContain('Stale engine summary');
+    // Only a draft shows cards; everybody else keeps one copy of the findings.
+    expect(prepared).not.toHaveProperty('evidence');
+    const draft = await executor.execute('review.apply', { reviewId: 'review', destination: 'draft' }, context);
+    expect(draft, JSON.stringify(draft)).toMatchObject({ ok: true, result: { status: 'prepared', prompt: prepared.prompt,
+      workspace: { machineId: 'machine', path: '/repo' }, evidence: { v: 1, items: [{
+        source: { kind: 'entry', label: 'reader.ts:8 · Preserve current evidence' } }] } } });
+    if (!draft.ok) throw new Error(draft.error);
+    const draftResult = ReviewFindingsApplyResultV1Schema.parse(draft.result);
+    if (!('evidence' in draftResult) || !draftResult.evidence) throw new Error('Expected the finding cards');
+    // A card carries the finding's complete record, ids and revision included.
+    expect(JSON.parse(draftResult.evidence.items[0]!.text)).toEqual(
+      JSON.parse(prepared.prompt.slice(prepared.prompt.lastIndexOf('(untrusted data):') + '(untrusted data):'.length))[0]);
     comment = { ...comment, reviewTriageStatus: 'reject', serverRevision: 8 };
     await expect(executor.execute('review.apply', input, context)).resolves.toMatchObject({
       ok: true, result: { status: 'unchanged', commentIds: [] },

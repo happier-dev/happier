@@ -16594,6 +16594,7 @@ const runPageTranslations = { 'zh-Hans': {
             fixesSelected: ({ count }) => `已选 ${count} 个修复`,
             noFixesSelected: '选择要实施的修复',
             implementFixes: ({ count }) => (count > 0 ? `实施 ${count} 个修复` : '实施修复'),
+            implementFixesRequest: ({ count, dismissAction, resolveAction }) => `请修复此消息所附的${count === 1 ? '审查发现' : ` ${count} 个审查发现`}。\n\n1. 对照当前代码核实每一项，不成立的请说明理由并驳回 (${dismissAction})。\n2. 修复其余各项并测试更改。\n3. 一次性将已修复的发现标记为已解决 (${resolveAction})：以你的提交的完整 SHA 作为证据；如果没有提交，请写明简短理由。\n4. 告诉我哪些已修复、已驳回，哪些未能完成或保存。\n\n评论 ID 和修订号在附件中。如果修订号已变化，请重新阅读评论。更新失败时请使用相同的变更 ID 重试。`,
             couldNotSaveChoice: '无法保存你的选择。',
             reviewers: '审查者',
             findingTotal: ({ count }) => (count === 1 ? '1 条发现' : `${count}条发现`),

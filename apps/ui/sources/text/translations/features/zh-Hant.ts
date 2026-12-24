@@ -16614,6 +16614,7 @@ const runPageTranslations = { 'zh-Hant': {
             fixesSelected: ({ count }) => `已選 ${count} 個修正`,
             noFixesSelected: '選擇要實作的修正',
             implementFixes: ({ count }) => (count > 0 ? `實作 ${count} 個修正` : '實作修正'),
+            implementFixesRequest: ({ count, dismissAction, resolveAction }) => `請修正此訊息所附的${count === 1 ? '審查發現' : ` ${count} 個審查發現`}。\n\n1. 對照目前的程式碼核實每一項，不成立的請說明理由並駁回 (${dismissAction})。\n2. 修正其餘各項並測試變更。\n3. 一次將已修正的發現標記為已解決 (${resolveAction})：以你的提交的完整 SHA 作為證據；如果沒有提交，請寫明簡短理由。\n4. 告訴我哪些已修正、已駁回，哪些未能完成或儲存。\n\n留言 ID 和修訂號在附件中。如果修訂號已變更，請重新閱讀留言。更新失敗時請使用相同的變更 ID 重試。`,
             couldNotSaveChoice: '無法儲存你的選擇。',
             reviewers: '審查者',
             findingTotal: ({ count }) => (count === 1 ? '1 條發現' : `${count}條發現`),

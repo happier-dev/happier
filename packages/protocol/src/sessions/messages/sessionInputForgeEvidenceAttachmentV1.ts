@@ -24,3 +24,8 @@ export function buildSessionInputForgeEvidenceAttachmentValueV1(evidence: Sessio
     presentation: { label },
   };
 }
+
+/** One card per item, so each names its own source and the attachment size limit applies to one item. */
+export function buildSessionInputForgeEvidenceAttachmentValuesV1(evidence: SessionInputForgeEvidenceV1) {
+  return evidence.items.map(item => buildSessionInputForgeEvidenceAttachmentValueV1({ v: 1, items: [item] }));
+}

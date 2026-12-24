@@ -50,7 +50,7 @@ import { AgentPermissionIntentV1Schema } from '../../runtime/permissionIntentV1.
 import { PendingLocalIdSchema } from '../../sessions/pending/pendingLocalId.js';
 import { SessionDirectoryIntentV1Schema } from '../../sessions/creation/sessionDirectoryIntentV1.js';
 import { SessionInputForgeEvidenceV1Schema } from '../../sessions/messages/sessionInputForgeEvidenceV1.js';
-import { buildSessionInputForgeEvidenceAttachmentValueV1 } from '../../sessions/messages/sessionInputForgeEvidenceAttachmentV1.js';
+import { buildSessionInputForgeEvidenceAttachmentValuesV1 } from '../../sessions/messages/sessionInputForgeEvidenceAttachmentV1.js';
 
 import {
   PluginContributionIdentityV1Schema,
@@ -895,7 +895,8 @@ const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({
   ))),
   /** Descriptive data admitted through the declared native evidence attachment, never prompt text. */
   forgeEvidence: z.optional(asProtocolZod(SessionInputForgeEvidenceV1Schema).check(z.refine(
-    value => ComposerAttachmentAuthorValueV1Schema.safeParse(buildSessionInputForgeEvidenceAttachmentValueV1(value)).success,
+    value => buildSessionInputForgeEvidenceAttachmentValuesV1(value)
+      .every(card => ComposerAttachmentAuthorValueV1Schema.safeParse(card).success),
     { message: 'Descriptive evidence must fit the Composer attachment value contract.' },
   ))),
   profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -928,7 +929,7 @@ const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({
    * consumes the seed read-only and freezes the parsed array.
    */
   attachments: z.optional(z.readonly(z.array(PluginUiNewSessionSeedAttachmentV1Schema).check(z.minLength(1), z.maxLength(MAX_COMPOSER_ATTACHMENT_INSTANCES_V1)))),
-}).check(z.refine(seed => (seed.attachments?.length ?? 0) + (seed.currentUiContext ? 1 : 0) + (seed.forgeEvidence ? 1 : 0) <= MAX_COMPOSER_ATTACHMENT_INSTANCES_V1,
+}).check(z.refine(seed => (seed.attachments?.length ?? 0) + (seed.currentUiContext ? 1 : 0) + (seed.forgeEvidence?.items.length ?? 0) <= MAX_COMPOSER_ATTACHMENT_INSTANCES_V1,
   { message: 'Seeded attachments must fit the Composer attachment instance contract.' }),
   z.refine(seed => !seed.directoryIntent || seed.placement?.directory === undefined
     && (seed.directoryIntent.kind !== 'managed' || seed.checkoutIntent === undefined || seed.checkoutIntent === 'none'),

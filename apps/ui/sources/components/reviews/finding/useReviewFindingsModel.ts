@@ -27,6 +27,11 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { buildProjectNewSessionSeed } from '@/components/projects/detail/projectRouteState';
+import { readPluginNewSessionSeedV1 } from '@/components/sessions/new/newSessionSeedComposer';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { filterVisibleMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { getStorage } from '@/sync/domains/state/storageStore';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { buildReviewFindingTaskDraft, projectReviewFindingRoots } from './reviewFindingRoots';
@@ -87,6 +92,16 @@ function findingAttribution(roundReviewerCount: number, reviewers: readonly Read
 
 const FOLLOW_UP_AVAILABLE: ReviewFollowUpAvailability = Object.freeze({ available: true });
 
+/** Where the reviewed code is, when this person can start a Session there; otherwise the draft keeps its usual place. */
+function reviewedPlacementSeed(scope: ServerAccountScope, workspace: ReviewCommentV1['workspace'],
+    capture: ReviewFindingRoundContextV1['comparisonCapture']) {
+    // Findings from several folders open in the one the shown round captured.
+    const folder = workspace ?? (capture ? { machineId: capture.target.machineId, path: capture.input.cwd } : null);
+    const machine = folder?.path ? resolveServerScopedMachine(getStorage().getState(), scope.serverId, folder.machineId) : null;
+    return folder?.path && machine && filterVisibleMachines([machine]).length > 0
+        ? buildProjectNewSessionSeed({ serverId: scope.serverId, machineId: folder.machineId, rootPath: folder.path }) : {};
+}
+
 /** Questions go to every reviewer named, so any of them that can't take one decides. */
 export function followUpOf(members: readonly ReviewFindingsMember[]): ReviewFollowUpAvailability {
     return members.find((member) => !member.followUp.available)?.followUp ?? FOLLOW_UP_AVAILABLE;
@@ -135,6 +150,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const { members, record, reviewerCount, scope, accountLifetime, serverId, sessionId, draftRunId, canAct, pending, onDecideComment } = params;
     const reviewId = params.reviewId ?? record?.round.reviewId;
     const recordReviewId = record?.round.reviewId;
+    const roundCapture = record?.round.comparisonCapture;
     const followUpExecution = useMountedActionExecution(scope);
     const canActRef = React.useRef(canAct);
     const pendingRef = React.useRef(pending);
@@ -430,10 +446,16 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         setIsApplying(true);
         try {
             const result = ReviewFindingsApplyResultV1Schema.parse(await followUpExecution.executeValue('review.apply',
-                { reviewId, destination: 'prompt', ...(commentIds === undefined ? {} : { commentIds }) }));
+                { reviewId, destination: destination === 'newSession' ? 'draft' : 'prompt', ...(commentIds === undefined ? {} : { commentIds }) }));
             if (result.status !== 'prepared') return false;
             if (destination === 'newSession') {
-                const opened = await openSessionAuthoringAction({ seed: { prompt: result.prompt } }, capturedLifetime,
+                const placement = reviewedPlacementSeed(scope, result.workspace, roundCapture);
+                const cards = result.evidence ? { ...placement, forgeEvidence: result.evidence,
+                    prompt: t('runPage.review.implementFixesRequest', { count: result.evidence.items.length,
+                        dismissAction: 'reviews.comments.transition', resolveAction: 'reviews.comments.bulkTransition' }) } : null;
+                // Findings too large or too many for cards keep the complete text in the field.
+                const seed = cards && readPluginNewSessionSeedV1(cards) ? cards : { ...placement, prompt: result.prompt };
+                const opened = await openSessionAuthoringAction({ seed }, capturedLifetime,
                     { executeAction: followUpExecution.execute, isCurrent: followUpExecution.isCurrent });
                 return opened.kind === 'opened';
             }
@@ -449,7 +471,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             setIsApplying(false);
         }
     }, [acceptedCount, accountLifetime, followUpExecution.execute, followUpExecution.executeValue,
-        followUpExecution.isCurrent, hasPendingDecisions, recordFailure, reviewId, scope, commentIdsForRows]);
+        followUpExecution.isCurrent, hasPendingDecisions, recordFailure, reviewId, roundCapture, scope, commentIdsForRows]);
 
     const questions = React.useMemo(() => members.flatMap(member => member.questions
         .filter(question => question.status !== 'superseded').map(question => ({ member, question }))), [members]);

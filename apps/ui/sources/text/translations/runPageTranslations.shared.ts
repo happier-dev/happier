@@ -69,6 +69,8 @@ export type RunPageTranslations = Readonly<{
         fixesSelected: (params: Count) => string;
         noFixesSelected: string;
         implementFixes: (params: Count) => string;
+        /** What the Agent of a new Session is asked; the findings are attached as cards. */
+        implementFixesRequest: (params: Readonly<{ count: number; dismissAction: string; resolveAction: string }>) => string;
         couldNotSaveChoice: string;
         reviewers: string;
         findingTotal: (params: Count) => string;
@@ -197,6 +199,7 @@ export const runPageTranslationsEnglish = { en: {
             fixesSelected: ({ count }) => (count === 1 ? '1 fix selected' : `${count} fixes selected`),
             noFixesSelected: 'Choose the fixes to implement',
             implementFixes: ({ count }) => (count === 1 ? 'Implement 1 fix' : count > 1 ? `Implement ${count} fixes` : 'Implement fixes'),
+            implementFixesRequest: ({ count, dismissAction, resolveAction }) => `Fix the ${count === 1 ? 'review finding' : `${count} review findings`} attached to this message.\n\n1. Check each against the current code. Dismiss wrong ones with a reason (${dismissAction}).\n2. Fix the rest and test the change.\n3. Mark the fixed ones as resolved in one step (${resolveAction}): with your commit’s full SHA as evidence, or with a short reason if you did not commit.\n4. Tell me what you fixed, dismissed or could not complete or save.\n\nComment IDs and revisions are in the attachments. If a revision changed, read the comment again. Repeat a failed update with the same mutation ID.`,
             couldNotSaveChoice: 'Couldn’t save your choice.',
             reviewers: 'Reviewers',
             findingTotal: ({ count }) => (count === 1 ? '1 finding' : `${count} findings`),

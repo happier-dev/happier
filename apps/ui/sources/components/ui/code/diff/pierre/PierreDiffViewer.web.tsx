@@ -112,12 +112,13 @@ const PIERRE_UNIFIED_GUTTER_UNSAFE_CSS = `
 [data-hunk-context] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; }
 /* Wrapped code fits the pane: a row slotted after a line (a change's Keep/Discard row) must not widen the code column past it. */
 [data-diff][data-overflow=wrap] { --diffs-code-grid: var(--diffs-grid-number-column-width) minmax(0, 1fr); }
+/* Two number columns, unless line numbers are off: then Pierre hides them and this must not show them again. */
 @media (min-width: 521px) {
-  [data-unified] [data-gutter] { min-width: 8ch; }
-  [data-unified] [data-column-number] { display: flex; gap: 1ch; justify-content: flex-end; }
-  [data-unified] [data-column-number]::before { content: attr(data-old-line-number); display: inline-block; width: 3ch; text-align: right; }
-  [data-unified] [data-line-number-content] { display: inline-block; width: 3ch; text-align: right; }
-  [data-unified] [data-column-number][data-line-type='change-deletion'] [data-line-number-content] { visibility: hidden; }
+  :where([data-diff]:not([data-disable-line-numbers])) [data-unified] [data-gutter] { min-width: 8ch; }
+  :where([data-diff]:not([data-disable-line-numbers])) [data-unified] [data-column-number] { display: flex; gap: 1ch; justify-content: flex-end; }
+  :where([data-diff]:not([data-disable-line-numbers])) [data-unified] [data-column-number]::before { content: attr(data-old-line-number); display: inline-block; width: 3ch; text-align: right; }
+  :where([data-diff]:not([data-disable-line-numbers])) [data-unified] [data-line-number-content] { display: inline-block; width: 3ch; text-align: right; }
+  :where([data-diff]:not([data-disable-line-numbers])) [data-unified] [data-column-number][data-line-type='change-deletion'] [data-line-number-content] { visibility: hidden; }
 }
 `;
 
