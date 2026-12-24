@@ -119,7 +119,7 @@ import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protoc
 import { HandoffFiniteCarrierClaimV1Schema, OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AdmittedFiniteTransferCarrierV1Schema, HandoffFiniteExportPreparedV1Schema } from '@happier-dev/protocol/socketRpc';
 import { openExternalActionRequestV2, openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, projectExternalActionEncryptionBindingV2, sealExternalActionRequestV2,
-  isExternalActionInvocationTransportFrameV2, type ExternalActionEncryptionBindingV2, type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+  isExternalActionInvocationTransportFrameV2, splitExternalActionInvocationContentV1, type ExternalActionEncryptionBindingV2, type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ProjectServiceRelocateInputV1Schema, isAdmittedProjectServiceMoveChildInputV1, readProjectServiceMoveChildEffectV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -1976,10 +1976,13 @@ async function prepareOriginalAccountAction(
     const sessionSpawnFirstInputCreationTag = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
       && !workflow && !pendingSessionResume && !sessionPresetAcquisition && !automationCeiling
       ? projectPresentSessionSpawnFirstInputCreationTagV1(envelopeInput, requestId) : undefined;
+    const invocationContent = input.invocation && actionCrypto && actionCrypto.writePolicy !== 'invocation'
+      ? splitExternalActionInvocationContentV1(input.invocation).content : undefined;
     originalEnvelope = binding && actionCrypto
       ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding, ...actionCrypto, input: envelopeInput, randomBytes,
           ...(sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag } : {}),
+          ...(invocationContent ? { invocationContent } : {}),
           ...(workflowPreparation ? { workflowPreparation } : {}),
           ...(sessionSpawnAdmission && (sessionSpawnAdmission.machineSetupRequested || sessionPresetAcquisition)
             ? { sessionSpawnAdmission } : {}) })

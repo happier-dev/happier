@@ -15,7 +15,7 @@ import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { verifyRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '../../crypto/accountKeyProofV1.js';
 import { ed25519 } from '@noble/curves/ed25519';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
-import { sealExternalActionRequestV2, openExternalActionRequestV2, openExternalActionResponseV2, prepareExternalActionResponseV2 } from '../../actions/externalActionEncryption.js';
+import { joinExternalActionInvocationContentV1, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, openExternalActionRequestV2, openExternalActionResponseV2, prepareExternalActionResponseV2 } from '../../actions/externalActionEncryption.js';
 import { WorkflowApprovedOperationParentV1Schema } from '../../actions/approvedOperationV1.js';
 import { DeploymentChildRpcV1Schema } from '../../deployments/deploymentChildRpcV1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
@@ -163,6 +163,33 @@ describe('requester bootstrap installation confidentiality', () => {
       expect(opened).toEqual({ token: 'fixture-bearer' });
       expect(bootstrap.openSessionRequesterBootstrapRpcRequestV1({ ...recipient, request: sealStart({ token: 'fixture-bearer' }) })
         ?.requesterBootstrap.credentials).toEqual({ token: 'fixture-bearer' });
+    });
+
+    it.each(['requester', 'custodian'])('keep the content of a call out of the box only for the person\'s own Machine (%s)', custodian => {
+      const authorization = root(custodian);
+      const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+      const { reviewedDeploymentInput, ...confirmed } = { actionId: authorization.binding.actionId, inputDigest: 'c'.repeat(43), requestId: 'request',
+        accountId: 'requester', serverId: 'home', target: authorization.binding.target, reviewedDeploymentInput: { note: 'private-review' } };
+      const invocation = bootstrap.ExternalActionRequesterInvocationV1Schema.parse({ caller: { kind: 'host' }, surface: 'ui',
+        authority: 'present_user', presentUserConfirmation: { ...confirmed, reviewedDeploymentInput } });
+      const opened = bootstrap.openExternalActionRequesterAccountContextV1({ ...recipient, purpose, serverIdentityId: 'home', includeInvocation: true,
+        authorization: bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, purpose, invocation,
+          credentials: { token: 'fixture-bearer' }, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
+          ...(custodian === 'requester' ? { accountProofKeys: { contentRoot: tweetnacl.randomBytes(32) } } : { transportMaterial: material }) }) });
+      expect(opened?.invocation?.presentUserConfirmation).toEqual(custodian === 'requester' ? confirmed : { ...confirmed, reviewedDeploymentInput });
+      if (custodian !== 'requester' || !opened?.invocation) return;
+
+      const binding = { serverIdentityId: 'srv_home', accountId: 'requester', authentication: { kind: 'account' as const, tokenEpoch: 1 },
+        actionId: 'session.list' as const, requestId: 'request', target: { kind: 'machine' as const, machineId: 'machine' } };
+      const { content } = splitExternalActionInvocationContentV1(invocation);
+      const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
+        writePolicy: predecessorPolicy, input: {}, invocationContent: content, randomBytes: tweetnacl.randomBytes });
+      expect(JSON.stringify(envelope)).not.toContain('private-review');
+      const received = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding, material });
+      expect(received?.invocationContent).toEqual({ reviewedDeploymentInput });
+      expect(joinExternalActionInvocationContentV1(opened.invocation, received!.invocationContent!)).toEqual(invocation);
+      const { presentUserConfirmation: _none, ...unconfirmed } = invocation;
+      expect(joinExternalActionInvocationContentV1(unconfirmed, received!.invocationContent!)).toBeNull();
     });
 
     it('refuses to seal an own encrypted request without a key to make its proof', () => {

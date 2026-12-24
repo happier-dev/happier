@@ -50,7 +50,7 @@ import { attachSavedProviderDescribeV1, sealExternalActionRequesterAccountContex
     type ExternalActionRequesterInvocationV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, type ExternalActionEncryptionBindingV2,
+import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, type ExternalActionEncryptionBindingV2,
     type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2, type ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -1007,6 +1007,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const sessionSpawnFirstInputCreationTag = spawnInput && account.credentialAuthorityKind === 'account'
         && params.authority !== 'account_automation' && !params.pluginInvocation && !params.managedContinuation && !presetAcquisition
         ? projectPresentSessionSpawnFirstInputCreationTagV1(input, binding.requestId) : undefined;
+    // Under the Account key only: a guest's or a controller's one-request key keeps the content in its own box.
+    const invocationContent = params.invocation && !codecMaterial && !transportMaterial
+        ? splitExternalActionInvocationContentV1(params.invocation).content : undefined;
     let sealed: ExternalActionRequestEnvelopeV2 | ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
     if (retainedRoot) sealed = retainedRoot.envelope;
     else if (resent && material) sealed = resent.envelope;
@@ -1014,7 +1017,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         try {
             sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding, material, writePolicy: accountCrypto?.writePolicy ?? 'invocation', randomBytes: getRandomBytes, input,
-                ...publicOperands, ...(sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag } : {}) });
+                ...publicOperands, ...(sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag } : {}),
+                ...(invocationContent ? { invocationContent } : {}) });
             const requestKey = codecMaterial ?? transportMaterial;
             if (params.sentRequest) params.sentRequest.sent = { binding, input, envelope: sealed, ...(requestKey ? { requestKey } : {}) };
         } catch (error) {

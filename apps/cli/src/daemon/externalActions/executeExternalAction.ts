@@ -45,7 +45,7 @@ import { projectDeploymentPreparationAdmissionV1, projectDeploymentNativeAdmissi
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
 import { assertExternalActionResponseSealMaterialV2, openExternalActionRequestV2,
-  prepareExternalActionResponseV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+  joinExternalActionInvocationContentV1, prepareExternalActionResponseV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS, PublicActionIdSchema, SignedRootActionIdSchema, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectSessionActionOriginContextV1 } from '@happier-dev/protocol/actions';
 import type { ActionExecuteResult, ActionExecutorContext, ExternalActionRequestEnvelope, ExternalActionResponseEnvelopeV1, ExternalActionTargetV1, PreparedExternalActionResponseEnvelope, ExternalActionEncryptionBindingV2, ExternalActionExecutionAuthorizationV1, ExternalActionServerPrincipalV1, SignedRootActionId } from '@happier-dev/protocol/actions';
@@ -713,6 +713,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     decodedWorkflowPreparation = opened.workflowPreparation;
     registryThemeContent = opened.registryThemeContent;
     selectedActionInputDigest = opened.selectedActionInputDigest;
+    if (opened.invocationContent) {
+      const invocation = requesterContext?.invocation && !recipientTransport
+        ? joinExternalActionInvocationContentV1(requesterContext.invocation, opened.invocationContent) : null;
+      if (!requesterContext || !invocation) return refuseExternalActionEnvelope(request, 'invocation_content_unsupported');
+      requesterContext = { ...requesterContext, invocation };
+    }
     // Whole-Action transport encryption does not imply Account content custody.
     const contentDemand = readExternalActionRequesterAccountContentDemandV1({ actionId: actionId.data,
       input: opened.input, target: binding.target });

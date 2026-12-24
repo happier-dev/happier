@@ -26,6 +26,9 @@ import * as installationStore from '@/daemon/identity/store';
 import axios from 'axios';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { PluginUiSelectedActionInputCarrierV1Schema, computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { DaemonPluginMountedInvocationV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -266,12 +269,13 @@ describe('external Action mounted plugin admission', () => {
       role: 'detail', sourceSelection: carrier.result.selection } };
     const selection = { carrier, input: outerInput };
     const publicInput = projectPrivateMountedDatabaseReadInputV1(outerInput)!;
+    const materializationRef = fixture.registry.resolveCurrentPluginMaterializationRef?.(mountedPluginId);
     const envelope = { v: 1 as const, requestId: 'mounted-selection', target,
       input: publicInput,
       pluginInvocation: { kind: 'mountedPluginSurface' as const, mountedBinding: {
         pluginId: mountedPluginId, contributionLocalId: caller.contributionLocalId,
         occurrenceId: mountedOccurrence, sourceCustody: mountedCustody,
-        materializationRef: fixture.registry.resolveCurrentPluginMaterializationRef?.(mountedPluginId) ?? undefined,
+        ...(materializationRef ? { materializationRef } : {}),
       } },
       selectedActionInputDigest: computePluginUiSelectedActionInputDigestV1(selection),
     };
@@ -315,21 +319,23 @@ describe('external Action mounted plugin admission', () => {
       params: { machineId: string; subscriptionId: string; resource: { hostRead: 'database.insightSource'; input: typeof publicInput;
         resource: { pluginId: string; localId: string } } } } };
     const run = (received = carrier, request: Request = envelope, signedRequest: Request = envelope,
-      watch?: { signal: AbortSignal; onFrame(frame: unknown): void }, execution: ExternalActionExecutor = executor) => {
+      watch?: { signal: AbortSignal; onFrame(frame: unknown): void }, execution: ExternalActionExecutor = executor,
+      encrypted?: Readonly<{ request: ReturnType<typeof sealExternalActionRequestV2>; material: { type: 'dataKey'; machineKey: Uint8Array } }>) => {
       const mountedBinding = signedRequest.pluginInvocation.mountedBinding;
       const executionAuthorization = sealExternalActionRequesterAccountContextV1({
-        authorization: { v: 1, token: 'fixture', binding: { authentication, accountEncryptionMode: 'plain',
+        authorization: { v: 1, token: 'fixture', binding: { authentication, accountEncryptionMode: encrypted ? 'e2ee' : 'plain',
           accountId: 'account-1', custodianAccountId: 'account-1', serverIdentityId: 'srv_home-1',
           machineId: target.machineId, installationId: 'installation-1', target, actionId: 'action.invoke',
           requestId: envelope.requestId, admittedMachineRole: 'manage',
           deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', publicInput),
-          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(signedRequest) } },
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(encrypted?.request ?? signedRequest) } },
         credentials: { token: credentials.token }, purpose: { kind: 'external_action' },
+        ...(encrypted ? { accountProofKeys: { contentKey: encrypted.material.machineKey } } : {}),
         invocation: { caller: { ...caller, occurrenceId: mountedBinding.occurrenceId, sourceCustody: mountedBinding.sourceCustody },
           surface: 'ui', authority: 'account_automation', selectedActionInput: { ...selection, carrier: received } },
         installationPublicKey: key.publicKey, randomBytes: tweetnacl.randomBytes,
       });
-      return executeExternalAction({ actionId: 'action.invoke', envelope: request, executionAuthorization,
+      return executeExternalAction({ actionId: 'action.invoke', envelope: encrypted?.request ?? request, executionAuthorization,
         principal: { authority: 'account_automation', accountId: 'account-1', authentication },
         currentMachineId: target.machineId, currentAccountId: 'account-1', currentServerId: 'srv_home-1',
         currentInstallationId: 'installation-1', externalActionMachineRequestPrivateKey: key.secretKey,
@@ -351,7 +357,7 @@ describe('external Action mounted plugin admission', () => {
             installationPrivateKey: key.secretKey, includeInvocation: true });
           return opened ? { authorization, invocation: opened.invocation, executor: execution,
             resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: channel.serverUrl }),
-            resolveEncryption: async () => null, dispose: async () => {} } : null;
+            resolveEncryption: async () => encrypted ? { serverIdentityId: 'srv_home-1', material: encrypted.material } : null, dispose: async () => {} } : null;
         },
         acquirePluginRuntimeRegistryLease: async () => {
           const lease = fixture.controller.tryAcquireRuntimeRegistry();
@@ -368,6 +374,20 @@ describe('external Action mounted plugin admission', () => {
       response: { execution: { ok: true, result: { recordKey: 'retained-record' } } } });
     expect(executor.execute.mock.calls[0]?.[1]).toEqual(outerInput);
     expect(JSON.stringify(envelope)).not.toContain('retained-record');
+    // An own encrypted call brings its selection with the input, under the Account key.
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(51) };
+    const runEncrypted = (invocationContent?: { selectedActionInput: typeof selection }) => run(carrier, envelope, envelope, undefined, executor, {
+      material, request: sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, material,
+        binding: { serverIdentityId: 'srv_home-1', accountId: 'account-1', authentication, actionId: 'action.invoke',
+          requestId: envelope.requestId, target }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        input: publicInput, selectedActionInputDigest: envelope.selectedActionInputDigest,
+        pluginInvocation: envelope.pluginInvocation,
+        ...(invocationContent ? { invocationContent } : {}), randomBytes: tweetnacl.randomBytes }) });
+    executor.execute.mockClear();
+    expect(await runEncrypted()).toMatchObject({ kind: 'response' });
+    expect(executor.execute).not.toHaveBeenCalled();
+    expect(await runEncrypted({ selectedActionInput: selection })).toMatchObject({ kind: 'response' });
+    expect(executor.execute.mock.calls[0]?.[1]).toEqual(outerInput);
     const watch = new AbortController();
     const opened = createDeferred<unknown>();
     const changed = createDeferred<unknown>();

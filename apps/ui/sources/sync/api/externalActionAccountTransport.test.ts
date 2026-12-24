@@ -545,8 +545,11 @@ it('admits each native stage-log read with the installation key from its Home au
     expect(homes.requestsFor('/v1/actions/deployments.logs.read')).toHaveLength(3);
 });
 
-it('seals the mounted selection and operands while Home admits only the database read', async () => {
+it.each(['plain', 'e2ee'] as const)('seals the mounted selection and operands while Home admits only the database read (%s Account)', async accountMode => {
     if (!account) throw new Error('Expected captured Account');
+    const { deriveAccountMachineKeyFromRecoverySecret } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const secret = new Uint8Array(32).fill(23);
+    const captured = accountMode === 'e2ee' ? await captureEncryptedActionHome(secret) : account;
     const action = parseQualifiedPluginActionId(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1)!;
     const target = { kind: 'managed_deployment' as const, environment: { serverId: binding.serverIdentityId,
         projectSourceId: 'source', environmentId: 'environment' }, targetLinkId: 'link',
@@ -576,31 +579,44 @@ it('seals the mounted selection and operands while Home admits only the database
         const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         return { body: { v: 1, token: 'signed-home-read', binding: { ...route, machineId: 'machine-1',
             contributedActionId: formatQualifiedPluginActionId(action),
-            installationId: 'installation-1', custodianAccountId: route.accountId, accountEncryptionMode: 'plain',
+            installationId: 'installation-1', custodianAccountId: route.accountId, accountEncryptionMode: accountMode,
             deploymentReadAdmission: projectDeploymentReadAdmissionV1(route.actionId, { action, input: { target } }),
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         } } };
     } });
     let forwarded: unknown;
+    const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
     homes.answer(serverId, actionPath, { select: body => {
         forwarded = body;
-        return { body: { v: 1, actionId: route.actionId, requestId: route.requestId,
-            execution: { ok: true, result: 'accepted' } } };
+        const execution = { ok: true, result: 'accepted' };
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        return { body: envelope.v === 2
+            ? prepareExternalActionResponseV2({ binding: route, request: envelope, executedMachineId: 'machine-1', execution,
+                material, randomBytes: nacl.randomBytes }).response
+            : { v: 1, actionId: route.actionId, requestId: route.requestId, execution } };
     } });
-    expect(await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: route, input, authority: 'account_automation',
+    expect(await executeOriginalAccountActionTransport({ account: captured, accountMode, binding: route, input, authority: 'account_automation',
         pluginInvocation: { kind: 'mountedPluginSurface', mountedBinding },
         invocation: { caller: { kind: 'plugin', ...mountedBinding }, surface: 'ui',
             authority: 'account_automation', selectedActionInput: selection },
-        machineCustody: { accountMode: 'plain', installationId: 'installation-1',
+        machineCustody: { accountMode, installationId: 'installation-1',
             installationPublicKey: installation.publicKey, custodian: { accountId: route.accountId } } }))
         .toEqual({ ok: true, result: 'accepted' });
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(forwarded);
-    expect(request.envelope).toMatchObject({ input: { action, input: { target } } });
     expect(JSON.stringify(request.envelope)).not.toMatch(/private-record|private-source-occurrence/u);
-    expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
+    const content = accountMode === 'e2ee' ? openExternalActionRequestV2({ envelope: request.envelope, binding: route, material,
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 }) : null;
+    expect(content ?? request.envelope).toMatchObject({ input: { action, input: { target } } });
+    const box = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
         purpose: { kind: 'external_action' }, machineId: 'machine-1', installationId: 'installation-1',
-        serverIdentityId: binding.serverIdentityId, installationPrivateKey: installation.secretKey, includeInvocation: true }))
-        .toMatchObject({ invocation: { selectedActionInput: selection } });
+        serverIdentityId: binding.serverIdentityId, installationPrivateKey: installation.secretKey, includeInvocation: true });
+    // The computer's published key gets the facts of an own encrypted call; its content stays under the Account key.
+    if (accountMode === 'plain') expect(box).toMatchObject({ invocation: { selectedActionInput: selection } });
+    else {
+        expect(box?.invocation).toMatchObject({ caller: { kind: 'plugin' } });
+        expect(JSON.stringify(box)).not.toMatch(/private-record|private-source-occurrence/u);
+        expect(content?.invocationContent).toEqual({ selectedActionInput: selection });
+    }
 });
 
 async function execute() {

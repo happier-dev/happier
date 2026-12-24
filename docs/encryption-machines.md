@@ -269,6 +269,11 @@ envelope can then read the substituted installation key.
   An operation reader compares
   the minted root's `accountEncryptionMode` with its own persisted Account mode
   and refuses a mismatch, so Home cannot skip the check by minting `plain`.
+- **Content of an own Action.** On an E2EE Account, the content that accompanies
+  an Action to an own Machine (a plugin's selected input, a reviewed deployment
+  input) is encrypted with the Account key, in the same envelope as the Action's
+  input (`invocationContent`). The box for the installation key carries the
+  sign-in and the facts of the call.
 - **Workspace content.** `createWorkspaceSyncTargetContent` checks the same pin
   before it seals to the destination Machine. The source daemon reads that Machine
   once per workspace step on an encrypted Account. An own destination needs the

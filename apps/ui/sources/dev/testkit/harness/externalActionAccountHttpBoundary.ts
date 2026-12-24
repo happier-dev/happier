@@ -46,7 +46,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { joinExternalActionInvocationContentV1, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '../fixtures/machineFixtures';
 import type { HomeGovernanceHarness } from './homeGovernanceHarness';
@@ -382,8 +382,9 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 : null;
             const material = requesterOperationRead ? controllerCodec?.material
                 : params.encryption ? { type: 'dataKey' as const, machineKey: params.encryption.getContentPrivateKey() } : null;
-            const input = envelope.v === 1 ? envelope.input
-                : material ? openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: { ...binding, requestId: envelope.requestId }, material })?.input : undefined;
+            const openedRequest = envelope.v === 2 && material
+                ? openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: { ...binding, requestId: envelope.requestId }, material }) : null;
+            const input = envelope.v === 1 ? envelope.input : openedRequest?.input;
             if (input === undefined) throw new Error('Invalid encrypted external Action fixture request');
             const requestHeaders = new Headers(init?.headers);
             let result: unknown;
@@ -405,17 +406,19 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                     purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId!,
                     serverIdentityId: params.serverIdentityId, installationPrivateKey: installation.privateKey, includeInvocation: true });
                 if (!opened) throw new Error('Invalid private requester Account carrier');
+                const invocation = opened.invocation && openedRequest?.invocationContent
+                    ? joinExternalActionInvocationContentV1(opened.invocation, openedRequest.invocationContent) : opened.invocation;
                 if (params.requesterInvocation === 'optional') {
-                    if (!opened.invocation) throw new Error('Missing private requester invocation');
-                    result = await params.execute(input, { target: machineTarget, invocation: opened.invocation,
+                    if (!invocation) throw new Error('Missing private requester invocation');
+                    result = await params.execute(input, { target: machineTarget, invocation,
                         authorization: request.executionAuthorization, envelope,
                         requestId: envelope.requestId, signal: init?.signal, requestHeaders });
                 } else if (params.requesterInvocation === 'credentials') result = await params.execute(input, {
                     target: machineTarget, requesterAccountContext: opened.credentials, requestId: envelope.requestId, signal: init?.signal, requestHeaders,
                 });
                 else {
-                    if (!opened.invocation) throw new Error('Missing private requester invocation');
-                    result = await params.execute(input, { target: machineTarget, invocation: opened.invocation,
+                    if (!invocation) throw new Error('Missing private requester invocation');
+                    result = await params.execute(input, { target: machineTarget, invocation,
                     authorization: request.executionAuthorization, envelope, requesterAccountContext: opened.credentials,
                     ...(envelope.pluginInvocation ? { pluginInvocation: envelope.pluginInvocation } : {}),
                     requestId: envelope.requestId, signal: init?.signal, requestHeaders });

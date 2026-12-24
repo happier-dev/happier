@@ -17,6 +17,8 @@ import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } fr
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { projectNativeJsonValueForTransport, StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { measurePluginJsonUtf8Bytes, measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../plugins/contributions/strictJsonValue.js';
+import { PrivateMountedSelectedActionInputV1Schema } from '../plugins/ui/selectedActionInput.js';
+import type { ExternalActionRequesterInvocationV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import type { ActionExecuteResult } from './actionExecutionResult.js';
 import { projectDeploymentReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
 import { projectDeploymentPreparationAdmissionV1 } from '../deployments/deploymentPreparationAdmissionV1.js';
@@ -73,6 +75,39 @@ const ApiTokenContentAccessSchema = lazyZodSchema(() => z.strictObject({
 }));
 export type ExternalActionApiTokenContentAccessV2 = Readonly<z.infer<typeof ApiTokenContentAccessSchema>>;
 
+/** Content that belongs to a call but not to its input. An own encrypted call seals it with the input. */
+const InvocationContentSchema = lazyZodSchema(() => z.strictObject({
+  selectedActionInput: z.optional(PrivateMountedSelectedActionInputV1Schema),
+  reviewedDeploymentInput: z.optional(StrictJsonValueSchema),
+}));
+export type ExternalActionInvocationContentV1 = Readonly<z.infer<typeof InvocationContentSchema>>;
+
+/** The facts of a call, and its content if it has any. */
+export function splitExternalActionInvocationContentV1(source: ExternalActionRequesterInvocationV1):
+  Readonly<{ invocation: ExternalActionRequesterInvocationV1; content?: ExternalActionInvocationContentV1 }> {
+  const { selectedActionInput, ...invocation } = source;
+  const { reviewedDeploymentInput, ...presentUserConfirmation } = source.presentUserConfirmation ?? {};
+  if (selectedActionInput === undefined && reviewedDeploymentInput === undefined) return { invocation: source };
+  return {
+    invocation: { ...invocation, ...(source.presentUserConfirmation
+      ? { presentUserConfirmation: presentUserConfirmation as typeof source.presentUserConfirmation } : {}) },
+    content: { ...(selectedActionInput === undefined ? {} : { selectedActionInput }),
+      ...(reviewedDeploymentInput === undefined ? {} : { reviewedDeploymentInput }) },
+  };
+}
+
+/** Null when the call has no confirmation that the reviewed input could belong to. */
+export function joinExternalActionInvocationContentV1(
+  invocation: ExternalActionRequesterInvocationV1, content: ExternalActionInvocationContentV1,
+): ExternalActionRequesterInvocationV1 | null {
+  const { selectedActionInput, reviewedDeploymentInput } = content;
+  const { presentUserConfirmation } = invocation;
+  if (reviewedDeploymentInput !== undefined && !presentUserConfirmation) return null;
+  return { ...invocation, ...(selectedActionInput === undefined ? {} : { selectedActionInput }),
+    ...(reviewedDeploymentInput === undefined || !presentUserConfirmation ? {}
+      : { presentUserConfirmation: { ...presentUserConfirmation, reviewedDeploymentInput } }) };
+}
+
 const requestShape = () => ({
   v: z.literal(2), direction: z.literal('request'), input: StrictJsonValueSchema,
   workflowPreparation: z.optional(ExternalActionWorkflowPreparationV1Schema),
@@ -80,6 +115,7 @@ const requestShape = () => ({
   machineServiceLogsGeneration: z.optional(MachineServiceLogsGenerationV1Schema),
   registryThemeContent: ExternalActionRequestEnvelopeV1Schema.shape.registryThemeContent,
   selectedActionInputDigest: ExternalActionRequestEnvelopeV1Schema.shape.selectedActionInputDigest,
+  invocationContent: z.optional(InvocationContentSchema),
 });
 const RequestSchema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ApiTokenBindingSchema, { ...requestShape(), apiTokenContentAccess: z.optional(ApiTokenContentAccessSchema) })), (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AccountBindingSchema, requestShape())),
@@ -197,6 +233,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   sessionSpawnFirstInputCreationTag?: ExternalActionRequestEnvelopeV2['sessionSpawnFirstInputCreationTag'];
   pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
   selectedActionInputDigest?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['selectedActionInputDigest'];
+  invocationContent?: ExternalActionInvocationContentV1;
   /** Sender knows the target Machine is another Account's: only then can a terminal session root exist. */
   terminalSession?: true;
 }>): ExternalActionRequestEnvelopeV2 {
@@ -207,6 +244,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(params.selectedActionInputDigest ? { selectedActionInputDigest: params.selectedActionInputDigest } : {}) };
   const payload = RequestSchema.parse({ ...params.binding, v: 2, direction: 'request',
     input: projectNativeJsonValueForTransport(params.input), ...operands,
+    ...(params.invocationContent ? { invocationContent: params.invocationContent } : {}),
     ...(params.apiTokenContentAccess ? { apiTokenContentAccess: params.apiTokenContentAccess } : {}) });
   // Independently keyed invocations use their existing transport frame.
   const writeRule = params.writePolicy === 'invocation' ? 'predecessor' : params.writePolicy.writeRule;
@@ -313,6 +351,7 @@ export function openExternalActionRequestV2(params: Readonly<{
   machineServiceLogsGeneration?: z.infer<typeof MachineServiceLogsGenerationV1Schema>;
   registryThemeContent?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['registryThemeContent'];
   selectedActionInputDigest?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['selectedActionInputDigest'];
+  invocationContent?: ExternalActionInvocationContentV1;
   apiTokenContentAccess?: ExternalActionApiTokenContentAccessV2 }> | null {
   let phase: Parameters<NonNullable<typeof params.onFailure>>[0]['phase'] = 'envelope_parse';
   const refused = (error?: unknown): null => {
@@ -425,6 +464,7 @@ export function openExternalActionRequestV2(params: Readonly<{
       ...(decoded.data.selectedActionInputDigest ? { selectedActionInputDigest: decoded.data.selectedActionInputDigest } : {}) };
     return isExternalActionRequestWithinLimit({ v: 1, requestId: decoded.data.requestId,
       target: decoded.data.target, input: decoded.data.input, ...operands }) ? { input: decoded.data.input, ...operands,
+        ...(decoded.data.invocationContent ? { invocationContent: decoded.data.invocationContent } : {}),
         ...('apiTokenContentAccess' in decoded.data && decoded.data.apiTokenContentAccess
           ? { apiTokenContentAccess: decoded.data.apiTokenContentAccess } : {}) } : refused();
   } catch (error) { return refused(error); }

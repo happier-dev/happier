@@ -1,6 +1,6 @@
 import { SessionIdSchema } from '../idsV1.js';
 import { AdmittedPresetSecretBindingsV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
-import type { ExternalActionEncryptionMaterialV2, ExternalActionInvocationMaterialV2 } from '../../actions/externalActionEncryption.js';
+import { splitExternalActionInvocationContentV1, type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2 } from '../../actions/externalActionEncryption.js';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '../../providers/providerActionIdsV1.js';
 import type { ProviderConnectionsCatalogV1 } from '../../providers/connections/catalogSchemasV1.js';
 import { ProviderDescribeProjectionV1Schema, projectProviderDescribeV1 } from '../../providers/connections/describeProjectionV1.js';
@@ -1068,11 +1068,15 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     throw new Error('requester_account_controller_mismatch');
   }
   const destinationOwnerAccountId = readRequesterAccountContextTargetOwnerAccountIdV1(authorization, input.purpose);
+  const ownDestination = destinationOwnerAccountId === authorization.binding.accountId;
+  const ownRequest = authorization.binding.accountEncryptionMode === 'e2ee' && ownDestination;
+  // The content of an own encrypted call travels with its input, under the Account key.
+  const invocation = input.invocation && ownRequest ? splitExternalActionInvocationContentV1(input.invocation).invocation : input.invocation;
   const plaintext = RequesterAccountContextPlaintextV1Schema.parse({ v: 1,
     authorization: { v: authorization.v, token: authorization.token, binding: authorization.binding },
     purpose: projectRequesterAccountContextPurpose(input.purpose, authorization.binding.machineId),
     credentials: input.credentials,
-    ...(input.invocation ? { invocation: input.invocation } : {}) });
+    ...(invocation ? { invocation } : {}) });
   const mode = authorization.binding.accountEncryptionMode;
   if (mode === undefined) throw new Error('requester_account_mode_mismatch');
   // Another person's installation opens an encrypted Action only with its one-request key.
@@ -1082,8 +1086,6 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
       ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
     });
   }
-  const ownDestination = destinationOwnerAccountId === authorization.binding.accountId;
-  const ownRequest = mode === 'e2ee' && ownDestination;
   // A forwarded native request can name an exact recipient without an Account id on the sender.
   // Its receiving admission determines whether that installation can use the proof.
   const forwardedRequest = mode === 'e2ee' && destinationOwnerAccountId === undefined
