@@ -54,7 +54,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
   resolveServerFeaturesSnapshot?: () => Pick<FeaturesResponse, 'features'> | null | undefined;
 }>): (metadata: Metadata, sessionId: string) => Promise<void> {
   const register = async (metadata: Metadata, sessionId: string): Promise<void> => {
-    // Managed folders stay private unless the accepted recipe retained an exact Project checkout or copy.
+    // Managed folders stay private unless the accepted recipe retained an exact Project checkout, copy or sync.
     const managed = readSessionDirectoryKind(metadata) === 'managed';
     const observedPlacement = { ...metadata, machineId: input.machineId };
     const serverId = await resolveServerProfileHomeIdentityId(input.serverId);
@@ -101,10 +101,14 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
       const recipe = managed ? readSessionCreationCorrespondence(metadata)?.recipe : undefined;
       const inPlaceWorkspace = recipe?.inPlaceWorkspace;
       const copiedWorkspace = recipe?.projectFilesOrigin?.targetWorkspace;
+      const currentRoot = resolveSessionWorkspaceRootForMachine({ metadata, machineId: input.machineId,
+        candidatePath: metadata.path }).machinePath;
       const retainedWorkspace = inPlaceWorkspace?.agent === 'controller' && inPlaceWorkspace.controller.machineId === input.machineId
         ? inPlaceWorkspace
         : copiedWorkspace && copiedWorkspace.kind !== 'managed' && copiedWorkspace.machineId === input.machineId
-          ? copiedWorkspace : undefined;
+          ? copiedWorkspace
+          // The sync link's own row names this exact folder; the recipe says the files are kept in sync.
+          : recipe?.projectFiles?.kind === 'sync' ? { serverId, machineId: input.machineId, rootPath: currentRoot } : undefined;
       if (retainedWorkspace) {
         const snapshot = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({
           ...authority, selection: { kinds: ['workspace-ref'], serverId },
@@ -122,8 +126,6 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
       const checkout = recipe?.managedGitCheckout;
       if (checkout) {
         let checkoutWorkspaceId: string | null = null;
-        const currentRoot = resolveSessionWorkspaceRootForMachine({ metadata, machineId: input.machineId,
-          candidatePath: metadata.path }).machinePath;
         if (normalizeWorkspaceRootPathV1(currentRoot) === normalizeWorkspaceRootPathV1(checkout.checkoutPath)
           && normalizeWorkspaceRootPathV1(checkout.targetWorkspace.rootPath) === normalizeWorkspaceRootPathV1(checkout.checkoutPath)) {
           const snapshot = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({
@@ -153,8 +155,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
       }
       const mutate = createProjectAccountSnapshotMutation(authority);
       const inspected = await (input.inspectLocation ?? inspectWorkspaceLocationWithScmWorkspace)({
-        candidatePath: resolveSessionWorkspaceRootForMachine({ metadata, machineId: input.machineId,
-          candidatePath: metadata.path }).machinePath,
+        candidatePath: currentRoot,
         includeRepositoryIdentity: true, signal: input.signal,
       });
       // Automatic Projects come from positive SCM evidence, not arbitrary folders.

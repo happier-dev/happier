@@ -394,6 +394,7 @@ describe('WorkspaceSyncHandoffAdapter', () => {
       targetMachineId: 'machine-b',
       targetRootPath: '/dst',
       mode: 'keep_synced',
+      purpose: 'project_files',
     }));
     expect(bootstrap).not.toHaveBeenCalled();
     expect(commit).not.toHaveBeenCalled();
@@ -756,6 +757,9 @@ describe('WorkspaceSyncHandoffAdapter', () => {
         .rejects.toMatchObject({ code: 'workspace_sync_operation_conflict' });
       expect(input.sourceWorkspaceRefId).toBeUndefined();
       expect(input.targetWorkspaceRefId).toBeUndefined();
+      // The copied folder belongs to the Project it was copied from.
+      expect(settings.workspaceRefs.find((ref) => ref.machineId === 'machine-b')?.projectKey)
+        .toBe(settings.workspaceRefs.find((ref) => ref.machineId === 'machine-a')?.id);
       await adapter.finalize({ operationId: input.operationId, prepared });
       expect(sync.copyOnce).toHaveBeenCalledWith(expect.objectContaining({
         alphaWorkspaceRefId: settings.workspaceRefs.find((ref) => ref.machineId === 'machine-a')?.id,

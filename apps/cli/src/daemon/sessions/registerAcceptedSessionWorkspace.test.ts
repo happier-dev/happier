@@ -43,7 +43,8 @@ describe('accepted Session workspace registration', () => {
     { name: 'settles accepted-workspace status reads after in-flight registration', checkStatus: true },
     { name: 'registers true SCM roots and joins only a unique proven hosting anchor without resurrecting Hide', checkStatus: false },
     { name: 'links an accepted managed Git clone to its Project', checkStatus: false, managedCase: true },
-    { name: 'links a Session in a copied folder to the Project it was copied from', checkStatus: false, copyCase: true },
+    { name: 'links a Session in a copied folder to the Project it was copied from', checkStatus: false, copyCase: 'once' },
+    { name: 'links a Session in a synced folder to the Project it is synced with', checkStatus: false, copyCase: 'sync' },
     { name: 'publishes the accepted remote checkout for a controller Agent', checkStatus: false, controllerCase: 'exact' },
     { name: 'leaves checkout occupancy unproved for a controller Agent whose accepted address changed', checkStatus: false, controllerCase: 'changed' },
   ])('$name', async ({ checkStatus, managedCase, copyCase, controllerCase }) => {
@@ -260,7 +261,8 @@ describe('accepted Session workspace registration', () => {
             recipe: { execution: { machineId: 'machine-a', directory: { kind: 'path', path: '/managed/copy' } },
               organization: { folderId: null, tagIds: [] },
               agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-              projectFilesOrigin: { sourceWorkspace, targetWorkspace: workspaceAddressFromRefV1(copy) } },
+              ...(copyCase === 'sync' ? { projectFiles: { kind: 'sync', mode: 'keep_synced' } }
+                : { projectFilesOrigin: { sourceWorkspace, targetWorkspace: workspaceAddressFromRefV1(copy) } }) },
           }) }), 'accepted-session');
         expect(metadataPatches.at(-1)).toMatchObject({ projectKey: 'copied-from',
           ownerMetadata: { t: 'plain', v: { workspace: { workspaceId: 'copied-to', projectId: 'copied-from' } } } });

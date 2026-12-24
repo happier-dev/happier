@@ -457,8 +457,10 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
           input.onEffectsIssued?.('prepare');
           const relationshipTransaction = await relationshipOwner.prepareCreate({
             operationId: input.operationId, serverId: accountServerId,
+            // A new target folder joins its source's Project.
+            purpose: 'project_files',
             sourceMachineId: input.sourceMachineId, sourceRootPath: input.sourceRootPath,
-            ...(input.targetManaged ? { targetManaged: input.targetManaged, purpose: 'project_files' as const } : { targetMachineId: input.targetMachineId }),
+            ...(input.targetManaged ? { targetManaged: input.targetManaged } : { targetMachineId: input.targetMachineId }),
             targetRootPath: input.targetRootPath,
             ...(input.sourceWorkspaceRefId ? { sourceWorkspaceRefId: input.sourceWorkspaceRefId } : {}),
             ...(input.targetWorkspaceRefId ? { targetWorkspaceRefId: input.targetWorkspaceRefId } : {}),
@@ -498,9 +500,9 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
           if (!relationshipOwner || !accountServerId) throw adapterError('workspace_ref_not_ready', 'Workspace copy Account Home is unavailable');
           input.onEffectsIssued?.('prepare');
           const endpoints = await relationshipOwner.materializeEndpoints({
-            serverId: accountServerId, sourceMachineId: input.sourceMachineId, sourceRootPath: input.sourceRootPath,
-            ...(input.managedCopySource ? { sourceAddress: workspaceAddressFromRefV2(input.managedCopySource), purpose: 'project_files' as const } : {}),
-            ...(input.targetManaged ? { targetManaged: input.targetManaged, purpose: 'project_files' as const } : { targetMachineId: input.targetMachineId }),
+            serverId: accountServerId, purpose: 'project_files', sourceMachineId: input.sourceMachineId, sourceRootPath: input.sourceRootPath,
+            ...(input.managedCopySource ? { sourceAddress: workspaceAddressFromRefV2(input.managedCopySource) } : {}),
+            ...(input.targetManaged ? { targetManaged: input.targetManaged } : { targetMachineId: input.targetMachineId }),
             targetRootPath: input.targetRootPath,
             ...(input.sourceWorkspaceRefId ? { sourceWorkspaceRefId: input.sourceWorkspaceRefId } : {}),
             ...(input.targetWorkspaceRefId ? { targetWorkspaceRefId: input.targetWorkspaceRefId } : {}),
