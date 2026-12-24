@@ -116,8 +116,46 @@ describe('resolveNonSteerableSendPlan (G4 busy-send preflight)', () => {
         expect(alertAsyncMock).not.toHaveBeenCalled();
     });
 
-    it('requires an explicit busy-input choice when fallback catalog state lacks exact transition authority', async () => {
+    it('before the first answer, asks about a choice that differs from the published model', async () => {
         const plan = await resolvePlanWithChoice(
+            {
+                session: busyModeChangeSession({
+                    permissionMode: 'default',
+                    permissionModeUpdatedAt: now - 10,
+                    metadata: {
+                        flavor: 'claude',
+                        modelSelectionIntentV1: {
+                            v: 1,
+                            updatedAt: 10,
+                            selection: {
+                                agentTargetKey: 'agent:happier.agent.claude/claude',
+                                providerConnectionId: null,
+                                modelId: 'claude-opus-4-7',
+                            },
+                        },
+                        sessionModelsV1: {
+                            v: 1,
+                            agentId: 'claude',
+                            updatedAt: 20,
+                            currentModelId: 'claude-sonnet-4-6',
+                            availableModels: [
+                                { id: 'claude-opus-4-7', name: 'Fallback Opus 4.7' },
+                                { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6' },
+                            ],
+                        },
+                    },
+                }),
+                currentRunnerProcessIdentity: null,
+            },
+            'agentInput.nonSteerableSend.queueForAfterTurn',
+        );
+
+        expect(plan).toEqual({ kind: 'proceed' });
+        expect(alertAsyncMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('before the first answer, asks nothing about a choice that equals the published model', async () => {
+        const plan = await resolvePlan(
             {
                 session: busyModeChangeSession({
                     permissionMode: 'default',
@@ -140,17 +178,17 @@ describe('resolveNonSteerableSendPlan (G4 busy-send preflight)', () => {
                             currentModelId: 'claude-opus-4-7',
                             availableModels: [
                                 { id: 'claude-opus-4-7', name: 'Fallback Opus 4.7' },
+                                { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6' },
                             ],
                         },
                     },
                 }),
                 currentRunnerProcessIdentity: null,
             },
-            'agentInput.nonSteerableSend.queueForAfterTurn',
         );
 
         expect(plan).toEqual({ kind: 'proceed' });
-        expect(alertAsyncMock).toHaveBeenCalledTimes(1);
+        expect(alertAsyncMock).not.toHaveBeenCalled();
     });
 
     it('admits steer when exact active selection matches the proposal on the current process', async () => {

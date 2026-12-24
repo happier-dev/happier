@@ -281,6 +281,25 @@ describe('resolveSessionModelSelectionDisposition', () => {
         })).toEqual({ kind: 'sessionAgent' });
     });
 
+    it.each([
+        ['the chosen model', 'claude-haiku-4-5', null, false],
+        ['a model picked while starting', 'claude-sonnet-4-6', null, true],
+        ['the same model on another connection', 'claude-haiku-4-5', 'pc-new', true],
+    ] as const)('before the first answer, compares %s with the published one', (_label, modelId, providerConnectionId, pending) => {
+        const { sessionModelsV1: models, ...applied } = appliedConnectedClaudeMetadata();
+        const { activeSelectionV1: _proof, ...published } = models!;
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        for (const currentRunnerProcessIdentity of [null, { pid: 42, processStartTimeMs: 10 }]) {
+            expect(resolveSessionModelSelectionDisposition({
+                agentId: 'claude', agentTargetKey, sessionActive: true, currentRunnerProcessIdentity,
+                metadata: { ...applied, sessionModelsV1: published, modelSelectionIntentV1: { v: 1, updatedAt: 13,
+                    selection: ProviderBoundModelRefSchema.parse({ agentTargetKey, providerConnectionId, modelId }) } },
+            })).toMatchObject({ selectionTransitionPending: pending,
+                // The published name proves nothing about the running process or its context.
+                activeSelection: null, contextSelection: null, lastAppliedSelection: null, reportedSelectionStatus: 'last_reported' });
+        }
+    });
+
     it('does not treat an incoherent historical selection as an applied proposal', () => {
         const metadata = appliedConnectedClaudeMetadata();
         expect(resolveSessionModelSelectionDisposition({

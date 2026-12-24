@@ -154,6 +154,9 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
     const activeRouteSelection = params.sessionActive ? exactRouteSelection : null;
     const lastAppliedRouteSelection = exactFact ? exactRouteSelection : routeSelection(lastAppliedFact);
     const proposedConnectedModel = proposedSelectionV2?.ref.source === 'connected_account' ? proposedSelectionV2.ref : null;
+    // Before the first answer only the published model says what runs. It settles an equal
+    // choice, and stays out of the active and context facts.
+    const settledSelection = lastAppliedFact ? lastAppliedSelection : fallbackSelection;
     const selectionTransitionPending = params.sessionActive
         && (
             teamIntent
@@ -169,11 +172,11 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
                             // Leave active/context authority unknown until the producer publishes it.
                             && sessionModels !== null
                             && (
-                                lastAppliedSelection === null
+                                settledSelection === null
                                 || proposedSelection === null
-                                || lastAppliedSelection.agentTargetKey !== proposedSelection.agentTargetKey
-                                || lastAppliedSelection.providerConnectionId !== proposedSelection.providerConnectionId
-                                || lastAppliedSelection.modelId !== proposedSelection.modelId
+                                || settledSelection.agentTargetKey !== proposedSelection.agentTargetKey
+                                || settledSelection.providerConnectionId !== proposedSelection.providerConnectionId
+                                || settledSelection.modelId !== proposedSelection.modelId
                             )
                         )
                     )
