@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { actionStartTargetUnavailableV1 } from './executor/actionStartDiagnostics.js';
 
 import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
-import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
+import type { ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
+import { createActionExecutorWithEmptyAutomationPort } from './executor/actionAutomationAdmission.testkit.js';
 import { createProfileOperations } from '../profiles/profileOperations.js';
 import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
@@ -2673,3 +2675,57 @@ describe('run start readiness admission', () => {
     expect((await start({ signIn: { status: 'signedOut', loginSupport: 'login_terminal' } }, 'connected')).starts).toBe(1);
   });
 });
+
+const MODE_LIMITED_PRESET_ID = 'mode-limited-preset';
+it.each([
+  { name: 'a Run naming a wider mode', permissionMode: 'yolo', limit: ['read-only'], refused: true },
+  { name: 'a delegation leaving the mode to its default', actionId: 'subagents.delegate.start', limit: ['read-only'], refused: true },
+  { name: 'a Preset setting the mode', actionId: 'subagents.delegate.start', preset: true, limit: ['safe-yolo'], refused: true },
+  { name: 'a Preset setting an allowed mode', actionId: 'subagents.delegate.start', preset: true, limit: ['read-only'], started: 'read_only' },
+  { name: 'a delegation by default', actionId: 'subagents.delegate.start', limit: ['acceptEdits'], started: 'workspace_write' },
+  { name: 'a Run without tools', permissionMode: 'no_tools', limit: ['yolo'], started: 'no_tools' },
+  { name: 'an unlimited token', permissionMode: 'yolo', limit: null, started: 'yolo' },
+] as const)('keeps $name inside the API token permission modes', async testCase => {
+  const actionId = 'actionId' in testCase ? testCase.actionId : 'execution.run.start';
+  const deps = createDeps({ profileActionExecute: createRunPresetActionPort(MODE_LIMITED_PRESET_ID,
+    () => ({ agentTargetKey: START_TARGET_KEY, permission: 'read-only' })) });
+  const result = await createActionExecutorWithEmptyAutomationPort(deps).execute(actionId, actionId === 'execution.run.start'
+    ? { ...RUN_START_BASE, permissionMode: 'permissionMode' in testCase ? testCase.permissionMode : undefined }
+    : { sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'Do the work',
+      ...('preset' in testCase ? { launchProfileId: MODE_LIMITED_PRESET_ID } : {}) }, tokenContext(actionId, { permissionModes: testCase.limit }));
+  if ('refused' in testCase) {
+    expect(JSON.stringify(result)).toContain('permission_mode_not_granted');
+    expect(deps.executionRunStart).not.toHaveBeenCalled();
+    return;
+  }
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+  expect(vi.mocked(deps.executionRunStart!).mock.calls.map(call => call[1])).toMatchObject([{ permissionMode: testCase.started }]);
+});
+
+it.each([
+  { commitModelId: 'granted-model', started: true },
+  { commitModelId: 'other-model' },
+  { commitModelId: undefined },
+] as const)('keeps the Voice commit model $commitModelId inside the API token models', async testCase => {
+  const deps = createDeps();
+  const result = await createActionExecutorWithEmptyAutomationPort(deps).execute('voice_agent.start', {
+    sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'Talk', chatModelId: 'granted-model',
+    ...(testCase.commitModelId ? { commitModelId: testCase.commitModelId } : {}),
+  }, tokenContext('voice_agent.start', { models: [{ agentTargetKey: START_TARGET_KEY, providerConnectionId: null, modelId: 'granted-model' }] }));
+  if ('started' in testCase) {
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+    expect(deps.executionRunStart).toHaveBeenCalledOnce();
+    return;
+  }
+  expect(JSON.stringify(result)).toContain('model_not_granted');
+  expect(deps.executionRunStart).not.toHaveBeenCalled();
+});
+
+function tokenContext(actionId: string, limits: Partial<Pick<ApiTokenGrantV1, 'models' | 'permissionModes'>>): ActionExecutorContext {
+  return { surface: 'api', authority: 'account_automation', defaultSessionId: 's1',
+    serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
+    externalActionCredential: { accountId: 'account', principalId: 'token', credentialId: 'token', grant: {
+      v: 1, actions: { families: [], ids: [actionId] }, targets: { sessions: ['s1'], machines: [] }, approve: false,
+      origins: [], models: null, permissionModes: null, create: null, ...limits,
+    } } };
+}

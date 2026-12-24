@@ -16,7 +16,7 @@ import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructions
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
 import { resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
 import { createActionExecutor } from '../actionExecutor.js';
-import { refuseExecutionRunStartOutsideCallerModelsV1 } from './executionRuns.js';
+import { refuseExecutionRunStartOutsideCallerGrantV1 } from './executionRuns.js';
 
 const nativeTarget = { kind: 'agent' as const, identity: { pluginId: 'native.agent', localId: 'agent' } };
 const roleTarget = { kind: 'agent' as const, identity: { pluginId: 'role.agent', localId: 'agent' } };
@@ -102,11 +102,11 @@ describe('canonical Action agent-start adapter', () => {
     const input = { backendTarget: roleTarget, runnerAgentTarget: nativeTarget, modelId: 'runner-model',
       intent: 'review', instructions: 'Review', permissionMode: 'no_tools', retentionPolicy: 'ephemeral',
       runClass: 'bounded', ioMode: 'request_response' };
-    expect(refuseExecutionRunStartOutsideCallerModelsV1(input, { callerInputConstraints: {
+    expect(refuseExecutionRunStartOutsideCallerGrantV1(input, { callerInputConstraints: {
       models: [{ agentTargetKey: 'agent:native.agent/agent', providerConnectionId: null, modelId: 'runner-model' }],
       permissionModes: null,
     } })).toBeNull();
-    expect(refuseExecutionRunStartOutsideCallerModelsV1(input, { callerInputConstraints: {
+    expect(refuseExecutionRunStartOutsideCallerGrantV1(input, { callerInputConstraints: {
       models: [{ agentTargetKey: 'agent:role.agent/agent', providerConnectionId: null, modelId: 'runner-model' }],
       permissionModes: null,
     } })).toMatchObject({ errorCode: 'model_not_granted' });

@@ -12,6 +12,7 @@ import { ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol/scm/di
 
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { removeTempDir } from '@/testkit/fs/tempDir';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
@@ -87,6 +88,7 @@ describe('restricted API-token constraints on nested Run starts', () => {
           sidechainId: 'sidechain',
         }));
         const executor = createActionExecutor({
+          actionAutomations: createEmptyActionAutomationPort('account'),
           scmActionExecute: ({
             actionId,
             input,

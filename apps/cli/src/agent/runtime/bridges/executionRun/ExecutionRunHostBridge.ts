@@ -39,7 +39,7 @@ import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetRefV
 import { ExecutionRunApprovalProfileSetInputSchema, ExecutionRunScmDiffSummaryInputV1Schema, SessionTitleTaskInputV1Schema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { refuseExecutionRunStartOutsideCallerModelsV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
+import { refuseExecutionRunStartOutsideCallerGrantV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE, crewRowNamesOwnSelection,
   executionRunChildSelectionNeedsAppliedParent, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
@@ -1774,7 +1774,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       roleId: undefined, resolvedRole: undefined, launchProfileId: undefined, profileId: undefined,
       initialContext: undefined, initialInput: undefined, structuredInput: undefined, resultContract: undefined,
     } satisfies ExecutionRunManagerStartParams;
-    const denied = callerConstraints && refuseExecutionRunStartOutsideCallerModelsV1(prepared, callerConstraints);
+    const denied = callerConstraints && refuseExecutionRunStartOutsideCallerGrantV1(prepared, callerConstraints);
     if (denied) throw createActionExecuteFailureError(denied);
     return prepared;
   }

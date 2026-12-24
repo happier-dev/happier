@@ -1,7 +1,7 @@
 import { readExecutionRunMissingMethodRefusal } from '../../../execution/runs/protocolSupport.js';
 import { DEFAULT_EXECUTION_RUN_SEND_DELIVERY } from '../../../execution/runs/runPrimitives.js';
 import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, withoutExecutionRunScope, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
-import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerModelsV1 } from '../executionRuns.js';
+import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerGrantV1 } from '../executionRuns.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
 import { normalizeConnectedServiceSelectionInput } from '../../../connect/normalizeConnectedServiceSelectionInput.js';
 import { actionInputIssueFailure } from '../actionInputValidation.js';
@@ -402,8 +402,6 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             if (!capability.ok) return capability;
             dispatchOpts = capability.opts;
             start = { ...start, launchOrigin: resolveExecutionRunLaunchOrigin(ctx) };
-            const modelNotGranted = refuseExecutionRunStartOutsideCallerModelsV1(start, ctx);
-            if (modelNotGranted) return modelNotGranted;
             const executionRunPermission = resolveAgentExecutionRunPermission(
               ctx,
               start.permissionMode,
@@ -419,6 +417,8 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             if (permissionDecision?.ok === true) {
               start = { ...start, permissionMode: permissionDecision.requestedMode };
             }
+            const notGranted = refuseExecutionRunStartOutsideCallerGrantV1(start, ctx);
+            if (notGranted) return notGranted;
             if (executionRunPermission.causalPermissionAuthority) {
               dispatchOpts = {
                 ...(dispatchOpts ?? {}),

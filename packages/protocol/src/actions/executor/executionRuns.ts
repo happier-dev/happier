@@ -1,6 +1,7 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { readHostAdmittedReviewedChildV1 } from './deploymentRoleChild.js';
 import { ExecutionRunLaunchOriginSchema, type ExecutionRunLaunchOrigin } from '../../execution/runs/startRequest.js';
+import type { ExecutionRunIntent } from '../../execution/runs/runPrimitives.js';
 import { DiscussionSelectionSourceV1Schema } from '../../discussions/content.js';
 import { SessionInputSourceSessionV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
 import { normalizeId } from './inputReading.js';
@@ -27,7 +28,7 @@ import { createSavedSecretProviderErrorV1 } from '../../providers/errors.js';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '../../account/settings/personalSavedSecretActionsV1.js';
 import type { SessionSetupConnectedAccountsV1 } from '../../sessions/creation/sessionStartConnectedServicesV1.js';
 import { carryActionFailureDiagnostic } from './actionFailureDiagnostic.js';
-import { isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '../../auth/apiTokenGrant.js';
+import { isModelRefGrantedByConstraintsV1, isPermissionModeGrantedV1, type CallerInputConstraintsV1 } from '../../auth/apiTokenGrant.js';
 import { resolveBackendTargetKeyV2, type BackendTargetRefV2Input } from '../../backends/targets/backendTargetRefV2.js';
 import type { ProviderBoundModelRef } from '../../providers/selection/v1.js';
 import { PersonalSessionModelRefSchema, projectSessionModelRefToExecutionModelSelection } from '../../providers/selection/v2.js';
@@ -309,8 +310,8 @@ export async function startExecutionRunWithSelectionV1(
     backendTarget: input.backendTarget,
   }, context);
   if (notReady) return notReady;
-  const modelNotGranted = refuseExecutionRunStartOutsideCallerModelsV1(admitted, context);
-  if (modelNotGranted) return modelNotGranted;
+  const notGranted = refuseExecutionRunStartOutsideCallerGrantV1(admitted, context);
+  if (notGranted) return notGranted;
   return deps.executionRunStart(sessionId, admitted, { ...opts,
     ...(current ? { agentStartContext: current } : {}),
     ...(context.startedCrewRunRow ? { startedCrewRow: context.startedCrewRunRow, startedCrewRole: context.startedCrewRunRole } : {}),
@@ -342,20 +343,37 @@ function readExecutionRunStartModelRefV1(request: Readonly<Record<string, unknow
   }
 }
 
+/** Every model a Start request uses. Voice also commits with a second model, which an omission leaves to the host. */
+function readExecutionRunStartModelRefsV1(request: Readonly<Record<string, unknown>>) {
+  if (request.intent !== 'voice_agent') return [readExecutionRunStartModelRefV1(request)];
+  const voice = readRecord(request.intentInput);
+  return [
+    readExecutionRunStartModelRefV1({ ...request, modelId: request.modelId ?? request.chatModelId }),
+    readExecutionRunStartModelRefV1({ backendTarget: request.backendTarget, runnerAgentTarget: request.runnerAgentTarget,
+      modelId: request.commitModelId, modelSelection: voice.commitModelSelection, teamCredentialModel: voice.commitTeamCredentialModel }),
+  ];
+}
+
 /**
- * The admitted caller's model allowlist binds every Run its invocation starts,
- * including a nested Start whose model a host resolved from a saved setting.
+ * The admitted caller's model and permission limits bind every Run its invocation starts,
+ * including a nested Start whose model a host resolved from a saved setting. The mode is the
+ * one the Run gets, after its Preset and default; a Run without tools needs no mode at all.
  */
-export function refuseExecutionRunStartOutsideCallerModelsV1(
+export function refuseExecutionRunStartOutsideCallerGrantV1(
   request: Readonly<Record<string, unknown>>,
   context: Pick<ActionExecutorContext, 'callerInputConstraints' | 'externalActionCredential'>,
 ): ActionExecuteFailure | null {
   const constraints = [context.callerInputConstraints, context.externalActionCredential?.grant]
-    .filter((value): value is CallerInputConstraintsV1 => value !== undefined && value.models !== null);
-  if (constraints.length === 0) return null;
-  if (isModelRefGrantedByConstraintsV1(constraints, readExecutionRunStartModelRefV1(request))) return null;
-  return { ok: false, errorCode: 'model_not_granted', error: 'model_not_granted',
-    details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+    .filter((value): value is CallerInputConstraintsV1 => value !== undefined);
+  const refuse = (errorCode: 'model_not_granted' | 'permission_mode_not_granted'): ActionExecuteFailure => ({
+    ok: false, errorCode, error: errorCode, details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') });
+  if (constraints.some(value => value.models !== null)
+    && !readExecutionRunStartModelRefsV1(request).every(ref => isModelRefGrantedByConstraintsV1(constraints, ref))) return refuse('model_not_granted');
+  const mode = normalizeId(request.permissionMode) || defaultExecutionRunPermissionMode(request.intent as ExecutionRunIntent);
+  if (mode !== 'no_tools' && !constraints.every(value => isPermissionModeGrantedV1(value, executionRunPermissionIntentV1(mode)))) {
+    return refuse('permission_mode_not_granted');
+  }
+  return null;
 }
 
 export function resolveExecutionRunLaunchOrigin(ctx: ActionExecutorContext): ExecutionRunLaunchOrigin {
