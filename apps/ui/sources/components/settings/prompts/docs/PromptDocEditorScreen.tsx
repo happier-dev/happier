@@ -36,6 +36,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import { useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { Modal } from '@/modal';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -407,12 +408,21 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     router.replace(pendingHref as never);
   }, [allowSavedNavigation, pendingHref, router]);
 
+  const operations = useArtifactOperations(currentArtifact ?? null, undefined, editingScope ?? undefined);
+  const { canShare } = operations;
+  const shareRef = React.useRef(operations.shareArtifact);
+  shareRef.current = operations.shareArtifact;
   const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => {
     if (!props.artifactId) {
       return [{ id: 'discard', testID: 'promptDoc.discard', title: t('common.discard'), onSelect: () => { discard(); leave(); } }];
     }
     const artifactId = props.artifactId;
     return [
+      ...(canShare ? [{ id: 'share', testID: 'promptDoc.share', title: t('artifacts.browser.actions.share'), opensChooser: true,
+        onSelect: (intent: Parameters<PageHeaderMenuAction['onSelect']>[0]) => {
+          const saved = documentRef.current;
+          if (saved) shareRef.current({ ...saved.artifact, title: saved.title }, intent?.anchor);
+        } }] : []),
       ...(editingScope && currentArtifact ? [{ id: 'copyTo', testID: 'promptDoc.copyTo', title: t('artifacts.browser.actions.copyTo'), opensChooser: true,
         onSelect: (intent: Parameters<PageHeaderMenuAction['onSelect']>[0]) => showArtifactCopyDestinationSheet({
           scope: editingScope, copy: (owner, action) => entryActions.duplicate(artifactId, owner, action.execute),
@@ -431,7 +441,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         },
       }] : []),
     ];
-  }, [currentArtifact, deletingAllowed, discard, editingScope, entryActions, leave, props.artifactId]);
+  }, [canShare, currentArtifact, deletingAllowed, discard, editingScope, entryActions, leave, props.artifactId]);
 
   if (notFound) return <ItemList><ArtifactNotFound testID="promptDoc.notFound" ownPage={false} /></ItemList>;
 

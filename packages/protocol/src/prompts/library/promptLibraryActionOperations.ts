@@ -172,7 +172,8 @@ export async function readSkillInLibrary(params: Readonly<{
   const lock: SkillLockV1 = bundled ? { provenance: bundled.provenance, updatePolicy: 'manual' } : readSkillLockV1(artifact?.header);
   const result: SkillReadResultV1 = {
     skillId, name, skillMd,
-    ...(artifact?.owner?.kind === 'team' ? { owner: artifact.owner, access: artifact.access, canDelete: artifact.canDelete } : {}),
+    ...(artifact?.owner?.kind === 'team' ? { owner: artifact.owner, canDelete: artifact.canDelete } : {}),
+    ...(artifact?.access ? { access: artifact.access } : {}),
     ...(artifact?.provenance?.skillCreator ? { creator: artifact.provenance.skillCreator } : {}),
     revision: bundled ? bundled.digest : encodeSkillRevisionV1(artifact!.revision), provenance: lock.provenance, modified: isSkillModifiedV1(lock, content.digest),
     ...(lock.upstream ? { upstream: lock.upstream } : {}), trust: deriveSkillTrustV1(body.entries), cost: estimateSkillCostV1(skillMd), rules: [...(params.rules ?? [])],

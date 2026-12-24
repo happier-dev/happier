@@ -40,7 +40,8 @@ vi.mock('expo-router', async () => {
 });
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-  return createTextModuleMock({ translate: key => key });
+  return createTextModuleMock({ translate: (key, params) =>
+    key === 'shareSheet.documents.shareTitle' ? `Share ${String(params?.name)}` : key });
 });
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -237,6 +238,20 @@ describe('PromptDocEditorScreen', () => {
     expect(screen.findByTestId('promptDoc.readFailed')).toBeNull();
   });
 
+  it('shares the saved prompt from its own page', async () => {
+    await home();
+    const id = await createPromptDoc({ title: 'Release review', markdown: 'Review the release.' });
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('share');
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId={id} />);
+    await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Release review'); });
+    try {
+      const share = (screen.findByType(PageHeaderMenu).props.actions as readonly PageHeaderMenuAction[]).find(action => action.id === 'share');
+      await act(async () => { await share?.onSelect(); });
+      expect(show).toHaveBeenCalledWith(expect.objectContaining({ chrome: expect.objectContaining({ title: 'Share Release review' }),
+        props: expect.objectContaining({ artifactId: id, kind: 'prompt_doc.v2' }) }));
+    } finally { show.mockRestore(); await screen.unmount(); }
+  });
+
   it('exports the saved Markdown through the editor menu without changing its unsaved draft', async () => {
     const f = await home();
     const markdown = '# Saved instructions\n\nReview the change.\n';
@@ -391,7 +406,7 @@ describe('PromptDocEditorScreen', () => {
     expect(screen.findAllByTestId('promptDoc.link.0')).toHaveLength(0);
     expect(screen.findAllByTestId('promptDoc.manageExternalAssets')).toHaveLength(0);
     expect(screen.findAllByType(PageHeaderMenu)[0]?.props.actions.map((action: PageHeaderMenuAction) => action.id))
-      .toEqual(['copyTo', 'export', 'delete']);
+      .toEqual(['share', 'copyTo', 'export', 'delete']);
     expect(screen.findAll(node => Array.isArray(node.props.meta)
       && node.props.meta.some((fact: Readonly<{ key: string }>) => fact.key === 'exports'))).toHaveLength(0);
     expect(catalog.read('external-links')).toMatchObject({ value: { links: [{ id: 'link', assetTypeId: 'claude.command' }] } });

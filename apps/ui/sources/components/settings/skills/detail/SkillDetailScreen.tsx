@@ -38,6 +38,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
+import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { PROMPT_BUNDLE_ARTIFACT_KIND_V2 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import {
@@ -185,6 +187,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
   const hostOwned = provenance ? isReadOnlySkillProvenanceV1(provenance) : false;
   const access = readArtifactAccessCapabilities(read);
   const canEdit = !hostOwned && access.canEdit;
+  const canShare = read !== null && read !== undefined && !hostOwned && access.canShare;
   const canRemove = !hostOwned && (read?.owner?.kind !== 'team' || access.canManage);
   const [removing, setRemoving] = React.useState(false);
   const [copy, setCopy] = React.useState<Readonly<{ sourceId: string; receipt: SkillInstallAcknowledgment }> | null>(null);
@@ -226,6 +229,16 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
 
   const menuItems = React.useMemo((): readonly PageHeaderMenuAction[] => {
     const items: PageHeaderMenuAction[] = [
+      ...(canShare ? [{
+        id: 'share',
+        testID: 'skill.detail.share',
+        title: t('artifacts.browser.actions.share'),
+        opensChooser: true,
+        onSelect: (intent: Parameters<PageHeaderMenuAction['onSelect']>[0]) => showDocumentShareSheet({
+          artifactId: skillId, kind: PROMPT_BUNDLE_ARTIFACT_KIND_V2, kindLabel: t('capabilities.store.kindWord.skill'), name, linkPath: skillHref(skillId),
+          ...(detail.library.scope ? { scope: detail.library.scope } : {}), ...(intent?.anchor ? { anchor: intent.anchor } : {}),
+        }),
+      }] : []),
       {
         id: 'duplicate',
         testID: 'skill.detail.duplicate',
@@ -309,7 +322,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
         },
       });
     return items;
-  }, [canEdit, copying, detail, hostOwned, listItem?.folderId, pendingCopy, provenance, router, skillId, writeClipboard]);
+  }, [canEdit, canShare, copying, detail, hostOwned, listItem?.folderId, name, pendingCopy, provenance, router, skillId, writeClipboard]);
 
   const repairCopy = async () => {
     if (!pendingCopy || repairingCopy) return;

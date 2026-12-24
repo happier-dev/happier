@@ -268,9 +268,11 @@ export function StorePublishSheet(
       kind: 'card',
       header: 'question',
       screenKey: published ? 'published' : 'draft',
-      title: published ? t('capabilities.store.community.publish.liveTitle', { name: title }) : t('capabilities.store.community.publish.title'),
+      title: published ? t('capabilities.store.community.publish.liveTitle', { name: title })
+        : t(toFile ? 'capabilities.store.community.publish.destinationFile' : 'capabilities.store.community.publish.title'),
       subtitle: published
         ? t('capabilities.store.community.publish.liveSubtitle')
+        : toFile ? t('capabilities.store.community.publish.destinationFileHint')
         : t('capabilities.store.community.publish.subtitle', { name: props.name }),
       footer: (
         <CorePluginUiPresentationScope inherit>

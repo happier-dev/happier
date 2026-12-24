@@ -124,6 +124,22 @@ it('honors native clipboard policy for the skill source link', async () => {
   } finally { await screen.unmount(); await home.dispose(); }
 });
 
+it('shares a saved skill from its own page', async () => {
+  const home = await seededHome('https://skill-share.test');
+  const { SkillDetailScreen } = await import('./SkillDetailScreen');
+  const { CapabilityDetailHeader } = await import('@/components/capabilities/detail/CapabilityDetailHeader');
+  const { Modal } = await import('@/modal');
+  const show = vi.spyOn(Modal, 'show').mockReturnValue('share');
+  const screen = await renderScreen(<SkillDetailScreen skillId="release-notes" />);
+  const share = () => screen.findByType(CapabilityDetailHeader).props.menuItems.find((item: { id: string }) => item.id === 'share');
+  try {
+    await vi.waitFor(() => expect(share()).toBeDefined());
+    await act(async () => { await share().onSelect(); });
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+      artifactId: 'release-notes', kind: 'prompt_bundle.v2' }) }));
+  } finally { show.mockRestore(); await screen.unmount(); await home.dispose(); }
+});
+
 it('the existing new route guards an edited Write draft and keeps its text when departure is cancelled', async () => {
   const home = await seededHome('https://skill-new-exit.test');
   const { SkillDetailScreen } = await import('./SkillDetailScreen');
