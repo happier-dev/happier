@@ -449,6 +449,8 @@ export const managedMachinesEn = {
             keepOpen: ({ name }: { name: string }) => `Keep Happier open until ${name} joins.`,
             sendsOriginal: "Your original request is sent. Your edits stay as a draft.",
             stopping: "If the computer already exists, you decide next whether to keep it.",
+            cancelAndDelete: "Cancel and delete",
+            deleted: ({ name }: { name: string }) => `${name} was deleted.`,
             startedTooLateTitle: "The Session had already started",
             startedTooLateBody: "It couldn’t be cancelled anymore, so it’s open now. You can stop it there. Its computer stays.",
             unreadTitle: ({ name }: { name: string }) => `Can’t check ${name} right now`,
@@ -545,7 +547,6 @@ export const managedMachinesEn = {
             /** The provider reported it gone: Delete ends only what this Home still keeps for it. */
             helpEnded: "The provider no longer has this machine, so nothing is deleted there. Deleting ends its access to this Home. Checked configuration references stay unchanged.",
             /** A start that never got its computer to join: nothing can refer to it yet. */
-            unfinishedStart: ({ name }: { name: string }) => `This deletes ${name}. Your message stays here.`,
             activeSessions: "Deleting ends any active sessions on this machine. Wait for work to finish if you want to keep it running.",
             busySessions: ({ sessions }: { sessions: string }) => `Deleting ends these working sessions: ${sessions}. Wait for work to finish before deleting if you want to keep it running.`,
             empty: "No references were found in your checked configuration.",

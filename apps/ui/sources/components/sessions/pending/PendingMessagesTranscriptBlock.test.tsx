@@ -1196,6 +1196,13 @@ describe('PendingMessagesTranscriptBlock', () => {
             await failed.unmount();
         });
 
+        it.each([null, 'installation_failed'])('names what Cancel does when its producer says so (failure %s)', async cause => {
+            const screen = await renderWithRun({ kind: 'run', rowId: 'p1', title: 'Starting box', mark: null, steps, activeStepStartedAtMs: null,
+                failure: cause ? { cause } : null, busy: false, onCancel: vi.fn(), cancelLabel: 'Cancel and delete' }, ['p1']);
+            expect(screen.findByTestId('pendingMessages.managedRun.cancel')?.props.accessibilityLabel).toBe('Cancel and delete');
+            await screen.unmount();
+        });
+
         it('says one-stage work (a wake) as one status line whose Cancel withdraws the message', async () => {
             const onCancel = vi.fn();
             const screen = await renderWithRun({ kind: 'line', rowId: 'p1', label: 'Starting gpu-box', startedAtMs: null, busy: false, onCancel }, ['p1']);

@@ -48,6 +48,8 @@ export type ManagedRunPresentation =
       busy: boolean;
       /** Running: stop the work. Failed: leave it (a draft keeps its text and drops the machine). */
       onCancel?: () => void;
+      /** What `onCancel` does, where "Cancel" says too little. */
+      cancelLabel?: string;
       onRetry?: () => void;
       /** Retry is the composer's own Send, so it carries the draft as it is now; the composer binds it. */
       retrySends?: true;
@@ -166,7 +168,7 @@ function ManagedRunSurface(
             <TextLinkButton
               size="meta"
               tone="quiet"
-              label={t('common.cancel')}
+              label={run.cancelLabel ?? t('common.cancel')}
               disabled={run.busy}
               onPress={run.onCancel}
               testID="pendingMessages.managedRun.cancel"
@@ -189,7 +191,7 @@ function ManagedRunFailureActions(props: Readonly<{ run: Extract<ManagedRunPrese
   const { run } = props;
   const skip = run.onContinueWithoutSetup;
   const text = [
-    run.onCancel ? { label: t('common.cancel'), onPress: run.onCancel, testID: 'pendingMessages.managedRun.cancel' } : null,
+    run.onCancel ? { label: run.cancelLabel ?? t('common.cancel'), onPress: run.onCancel, testID: 'pendingMessages.managedRun.cancel' } : null,
     run.onEditSettings ? { label: t('managedMachines.creation.editSettings'), onPress: run.onEditSettings,
       testID: 'pendingMessages.managedRun.editSettings' } : null,
     run.onChooseAnother ? { label: t('managedMachines.creation.changeMachine'), onPress: run.onChooseAnother,

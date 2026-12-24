@@ -43,10 +43,4 @@ describe('the question before a computer is deleted', () => {
         const { resource: _resource, ...unmade } = joined;
         expect(await question({ deleteKeepsWorkspace: true }, { ...unmade, allocation: 'may-exist' })).not.toContain('Studio');
     });
-
-    it('says in one sentence what goes when the start never got its computer to join', async () => {
-        expect(await question({ deleteKeepsWorkspace: true }, made)).toBe(t('managedMachines.dependencies.unfinishedStart', { name: 'Box' }));
-        expect(await question({}, { ...made, enrolledMachineId: 'guest' })).toContain(t('managedMachines.dependencies.empty'));
-        expect(await question({}, made, [{ kind: 'board', id: 'board-1', name: 'Release board' }] as never)).toContain('Release board');
-    });
 });

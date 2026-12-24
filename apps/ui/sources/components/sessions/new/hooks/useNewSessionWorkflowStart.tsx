@@ -30,7 +30,7 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { managedCreationThrownFailure, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import { runNewManagedWorkflowCreation, type AcceptedManagedWorkflowCreation } from '../modules/newManagedWorkflowCreation';
-import { confirmManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
+import { confirmManagedMachineDeleteReview, presentDeletedManagedMachine } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import type { NewSessionManagedMachineDraftModel } from './newSessionScreenModelTypes';
 import { presentNewSessionManagedRun } from './screenModel/newSessionManagedRun';
 import { ManagedMachineCreationScopeContext } from '../components/machineSelection/ManagedMachineSelectionOffers';
@@ -252,6 +252,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                     onAccepted: value => { activeAttempt.accepted = value; },
                 });
                 if (isCurrent() && result.kind === 'delete_requested') {
+                    presentDeletedManagedMachine(draft, result.managedId);
                     retireManagedAttempt();
                     managed.retire?.();
                     return;

@@ -224,7 +224,7 @@ import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionR
 import { getSessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import { managedCreationThrownFailure, runManagedMachineCreation, settleEarlierManagedCreation, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
-import { confirmManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
+import { confirmManagedMachineDeleteReview, presentDeletedManagedMachine } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { prepareNewSessionSpaceMembership } from '../organization/prepareNewSessionSpaceMembership';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -1288,6 +1288,7 @@ export function useCreateNewSession(params: Readonly<{
                 });
                 managedCancelRef.current = null;
                 if (isCurrent() && result.kind === 'delete_requested') {
+                    presentDeletedManagedMachine(managedDraft, result.managedId);
                     // The composer now shown holds the draft; it reads from the row that the computer goes.
                     if (!mountedRef.current) { reportAfterCreatedSettlement({ status: 'rejected' }); return; }
                     // Ordinary Delete owns the resource; retire only this composer's existing continuation.

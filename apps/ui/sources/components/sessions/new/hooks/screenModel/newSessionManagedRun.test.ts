@@ -301,9 +301,32 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
       run.onCancel?.();
     }
     expect(cancel).toHaveBeenCalledTimes(3);
-    const stopping = presentNewSessionManagedRun(draft({ cancel, progress: { kind: 'acquiring', stopping: true } }));
+    // Nothing is asked about a computer that never joined, so nothing is announced.
+    expect(presentNewSessionManagedRun(draft({ cancel, progress: { kind: 'acquiring', stopping: true } }))).not.toHaveProperty('note');
+    const stopping = presentNewSessionManagedRun(draft({ cancel, progress: { kind: 'acquiring', stopping: true },
+      retainedMachine: { machine: { ...row, enrolledMachineId: 'guest' } } }));
     // The title stays short enough for a phone; what happens next stands below it.
     expect(stopping).toMatchObject({ busy: true, title: t('runs.stop.stoppingLabel'), note: { text: t('managedMachines.creation.stopping') } });
+  });
+
+  it('says on the button that Cancel deletes a computer that never joined', () => {
+    const label = (overrides: Partial<NewSessionManagedMachineDraftModel>) => {
+      const run = presentNewSessionManagedRun(draft({ cancel: vi.fn(), ...overrides }));
+      if (run?.kind !== 'run') throw new Error('Expected the run surface');
+      return run.cancelLabel;
+    };
+    const joined = { machine: { ...row, enrolledMachineId: 'guest' } };
+    const both = t('managedMachines.creation.cancelAndDelete');
+    expect(label({ progress: { kind: 'acquiring' } })).toBe(both);
+    expect(label({ progress: { kind: 'enrollment_pending', managedId: row.id }, retainedMachine: { machine: row } })).toBe(both);
+    // One that joined is asked about first, and before the approval nothing is made.
+    expect(label({ progress: { kind: 'enrollment_pending', managedId: row.id, joined: true } })).toBeUndefined();
+    expect(label({ progress: { kind: 'acquiring' }, retainedMachine: joined })).toBeUndefined();
+    expect(label({ progress: { kind: 'approval' } })).toBeUndefined();
+    // Nothing runs anymore: what is left is deleted.
+    expect(label({ progress: { kind: 'failed', code: 'installation_failed', managedId: row.id } })).toBe(t('common.delete'));
+    expect(label({ selection: selectionFor(), retainedMachine: { machine: row } })).toBe(t('common.delete'));
+    expect(label({ progress: { kind: 'failed', code: 'home_not_guest_reachable' } })).toBeUndefined();
   });
 
   it('shows no card for a computer the person already deleted', () => {

@@ -610,7 +610,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     }
     if (deletes) {
         if (input.reviewEnrolledDelete && !machine.enrolledMachineId) return fail('intent_changed');
-        // Cancel removes what the creation allocated (owner ruling 2026-12-05), once the person says so.
+        // Cancel removes what the creation allocated (owner ruling 2026-12-05); one that joined only once the person says so.
         let answered: ReturnType<typeof readManagedMachineDeleteSubject> | undefined;
         let currentMachine = machine;
         let deleted: Awaited<ReturnType<typeof executeConfirmed>>;
@@ -625,15 +625,15 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
             currentMachine = sent.machine;
             if (sent.kind === 'sent') { deleted = sent.value; break; }
             const subject = readManagedMachineDeleteSubject(input.scope, currentMachine);
+            // Nothing ran on a computer that never joined, so the press is the answer.
+            if (!subject.enrolledMachineId) { answered = subject; continue; }
             const census = await executeConfirmed('machines.managed.references.get', { homeId: machine.homeId, managedId: machine.id });
             if (!current()) return fail('continuation_retired');
             if (census.kind === 'failed') return fail(census.code, undefined, undefined, census.failure);
             const review = qualifyManagedMachineDeleteReview(currentMachine, census.value);
             if (!review) return fail('managed_response_invalid');
             if (!input.reviewDelete) return fail('review_required');
-            // A request nobody submitted made no computer, so there is nothing to ask about.
-            const confirmed = !input.reviewEnrolledDelete && currentMachine.allocation === 'unsubmitted'
-                || await input.reviewDelete(review.census, currentMachine);
+            const confirmed = await input.reviewDelete(review.census, currentMachine);
             if (!current()) return fail('continuation_retired');
             if (!confirmed) {
                 // The person stopped work that ran; only work that had failed before keeps its own cause.

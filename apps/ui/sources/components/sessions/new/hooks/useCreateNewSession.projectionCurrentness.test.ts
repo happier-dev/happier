@@ -2151,7 +2151,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const tooLate = choice.startsWith('is too late');
         const closes = choice.endsWith('after the composer closed');
         const deletes = choice.startsWith('deletes the computer');
-        const answer = createDeferred<boolean>();
+        const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        retirePresentationNotice();
         managedStop = { requests: [], settled: createDeferred<void>(), ...(tooLate ? { childSessionId: 'created-session' } : {}) };
         managedDeleteSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.delete': ['ui'] } });
         managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
@@ -2172,8 +2173,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { Modal } = await import('@/modal');
         const { t } = await import('@/text');
         vi.mocked(Modal.alert).mockClear();
-        vi.mocked(Modal.confirm).mockReturnValue(answer.promise);
-        if (!closes) answer.resolve(deletes);
+        const { readManagedMachineSelectionName } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+        const deletedNotice = t('managedMachines.creation.deleted', { name: readManagedMachineSelectionName(selection) ?? t('managedMachines.picker.newMachine') });
+        vi.mocked(Modal.confirm).mockResolvedValue(false);
         const retired = vi.fn();
         const enrolled = vi.fn(async () => {});
         const hook = await mount(inputs, false, {
@@ -2189,6 +2191,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 await act(async () => { send = startCreation(hook, { inputTextOverride: 'Held prompt' }); });
                 await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'acquiring', managedId: 'cancel-paid' }));
             }
+            // Only a computer that joined is asked about.
+            if (choice === 'keeps the computer') managedMachine = { ...made, enrolledMachineId: 'm1' };
             await act(async () => { hook.getCurrent().cancelManagedMachineCreation(); });
             await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'acquiring', stopping: true }));
             // Writing on while it stops keeps the stop.
@@ -2197,12 +2201,11 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(Modal.confirm).not.toHaveBeenCalled();
             expect(retired).not.toHaveBeenCalled();
             if (closes) {
-                // A narrower window shows another composer, and the old one goes: here while it stops or while it asks.
-                if (!deletes) await hook.unmount();
-                await act(async () => { managedStop!.settled.resolve(); });
-                await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledOnce());
-                if (deletes) await hook.unmount();
-                await act(async () => { answer.resolve(true); await send; });
+                // A narrower window shows another composer, and the old one goes while it stops.
+                await hook.unmount();
+                await act(async () => { managedStop!.settled.resolve(); await send; });
+                expect(Modal.confirm).not.toHaveBeenCalled();
+                expect(readPresentationNotices().map(notice => notice.message)).toEqual(deletes ? [deletedNotice] : []);
                 expect(managedDeleteRequests).toHaveLength(1);
                 expect(vi.mocked(Modal.alert).mock.calls).toEqual(deletes ? [] : [[expect.any(String), expect.any(String)]]);
                 expect(spawnRequests).toEqual([]);
@@ -2220,8 +2223,11 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 expect(enrolled).toHaveBeenCalledOnce();
                 return;
             }
-            expect(Modal.confirm).toHaveBeenCalledExactlyOnceWith(t('managedMachines.actions.deleteMachine'), expect.any(String),
+            if (deletes) expect(Modal.confirm).not.toHaveBeenCalled();
+            else expect(Modal.confirm).toHaveBeenCalledExactlyOnceWith(t('managedMachines.actions.deleteMachine'), expect.any(String),
                 expect.objectContaining({ cancelText: t('common.keep'), confirmText: t('common.delete') }));
+            // The card is gone, so the person is told what went with it.
+            expect(readPresentationNotices().map(notice => notice.message)).toEqual(deletes ? [deletedNotice] : []);
             expect(managedDeleteRequests).toHaveLength(choice === 'deletes the computer' ? 1 : 0);
             expect(retired).toHaveBeenCalledTimes(choice === 'deletes the computer' ? 1 : 0);
             expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject(choice === 'deletes the computer'
@@ -2229,7 +2235,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(enrolled).not.toHaveBeenCalled();
             expect(hook.params.promptStore.getPrompt()).toBe('Held prompt, edited');
         } finally {
-            answer.resolve(false);
+            retirePresentationNotice();
             managedStop.settled.resolve();
             spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
             await act(async () => { await send; });

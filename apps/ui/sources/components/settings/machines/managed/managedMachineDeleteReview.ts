@@ -14,6 +14,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { randomUUID } from '@/platform/randomUUID';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { Modal } from '@/modal';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { readManagedMachineSelectionName, type ManagedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { t } from '@/text';
 import { managedMachineSandboxController } from './hostMachineSandboxes';
@@ -114,14 +115,19 @@ export function buildManagedMachineDeleteInput(machine: ManagedMachineReadSnapsh
         when: 'now', expectedRevision: machine.intentRevision, intent: 'delete', reviewedDependencies: true });
 }
 
+/** The card goes with its computer, so a notice names what was deleted. Without an id there was no computer. */
+export function presentDeletedManagedMachine(draft: ManagedMachineCreationIntent, managedId: string | undefined): void {
+    if (!managedId) return;
+    publishPresentationNotice({ key: `managed-machine-deleted:${managedId}`, severity: 'info', message: t('managedMachines.creation.deleted',
+        { name: readManagedMachineSelectionName(draft) ?? t('managedMachines.picker.newMachine') }) });
+}
+
 /** Composer presentation of the same reviewed Delete contract as Machines. */
 export function confirmManagedMachineDeleteReview(
     draft: ManagedMachineCreationIntent, scope: ServerAccountScope, census: MachineReferenceCensusV1, machine: ManagedMachineReadSnapshotV1,
 ): Promise<boolean> {
     const name = readManagedMachineSelectionName(draft) ?? t('managedMachines.picker.newMachine');
-    // Never joined and named nowhere: only what goes and what stays is news.
-    return Modal.confirm(t('managedMachines.actions.deleteMachine'), !machine.enrolledMachineId && census.references.length === 0
-        ? t('managedMachines.dependencies.unfinishedStart', { name }) : [
+    return Modal.confirm(t('managedMachines.actions.deleteMachine'), [
         name,
         describeManagedMachineDeleteEffect(scope.serverId, machine,
             ('receipt' in draft ? draft.receipt : machine.reviewedFacts)?.retentionCapabilities),

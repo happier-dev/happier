@@ -1056,17 +1056,15 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                     { id: 'managed-1', allocation: 'bound', observation: { availability: 'unavailable' } },
                 ] } });
                 if (cleanupAction) {
-                    let reviewed = false;
                     const deleted = await runManagedMachineCreation({
                         draft: { selection: input.selection, receipt: reviewedFacts, enrollmentIdentity }, acquisition,
                         scope: lifetime.scope, signal: new AbortController().signal, setupRecovery: 'delete',
-                        reviewDelete: async census => { expect(census.machineId).toBeNull(); reviewed = true; return true; },
+                        reviewDelete: async () => { throw new Error('A computer that never joined is not asked about'); },
                         isCurrent: () => lifetime.isCurrent(), onAcquisitionChange: value => { acquisition = value; },
                         onProgress: value => { progress.push(value); },
                         onApprovalPending: () => { throw new Error('The in-page Delete review must be sufficient'); },
                     });
                     expect(deleted, JSON.stringify(deleted)).toEqual({ kind: 'delete_requested', managedId: 'managed-1' });
-                    expect(reviewed).toBe(true);
                     expect(managed).toMatchObject({ allocation: 'confirmed-absent', observation: { availability: 'absent' } });
                     expect(managed?.controller).toBeUndefined();
                     expect({ allocations, admissions, stops, deletes }).toEqual({ allocations: 1, admissions: 1, stops: 1, deletes: 1 });

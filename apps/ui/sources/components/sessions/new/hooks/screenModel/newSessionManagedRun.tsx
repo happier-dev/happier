@@ -94,12 +94,16 @@ export function presentNewSessionManagedRun(
   });
   // No controller: the app that pressed Send creates, installs and joins it, so this device must stay open (58d U5).
   const device = receipt && !receipt.controller ? readMachineAddDevice() : null;
+  const made = draft.retainedMachine?.machine;
   // A failed or interrupted creation's Cancel removes what it allocated; the draft keeps its text either way.
   const editSettings = draft.editSettings;
   const forward = {
     onChooseAnother: draft.changeMachine,
     onEditSettings: editSettings ? () => editSettings(draft.creationScope) : undefined,
     onCancel: draft.cancel,
+    // Nothing runs anymore, so what the button does is delete the computer that is left.
+    ...((made ? made.allocation === 'bound' || made.allocation === 'may-exist' : progress.kind === 'failed' && progress.managedId)
+      ? { cancelLabel: t('common.delete') } : {}),
   };
   if (progress.kind === 'idle') {
     // A creation retained with nothing running for it (the app that did the work was closed, 58b L4).
@@ -147,9 +151,11 @@ export function presentNewSessionManagedRun(
   );
   if (!run) return null;
   const stopping = progress.kind === 'acquiring' && progress.stopping === true;
+  // One that joined is asked about first; before the approval nothing is made.
+  const joined = Boolean(made?.enrolledMachineId) || progress.kind === 'setup_pending' || progress.kind === 'enrollment_pending' && progress.joined === true;
   // A stop says what comes next. A Start goes out as it was first sent, so the person sees that their edits are not in it.
   const removing = progress.kind === 'acquiring' && progress.removing === true;
-  const note = removing ? {} : stopping ? { note: { text: t('managedMachines.creation.stopping'), icon: 'clock' as const } }
+  const note = removing || stopping && !joined ? {} : stopping ? { note: { text: t('managedMachines.creation.stopping'), icon: 'clock' as const } }
     : (progress.kind === 'acquiring' || progress.kind === 'failed') && progress.keepsEdits
     ? { note: { text: t('managedMachines.creation.sendsOriginal'), icon: 'pencil-simple' as const } } : {};
   if (run.failure) {
@@ -168,7 +174,6 @@ export function presentNewSessionManagedRun(
         : undefined;
     // The owner's diagnostic, or the code alone: said once, under Technical details.
     const details = (progress.kind === 'failed' ? progress.diagnosticDetail : undefined) ?? run.failure.details;
-    const made = draft.retainedMachine?.machine;
     // What a failed start left behind: a stop already says it, so only its cost is new there.
     const left = progress.kind !== 'failed' || progress.stateUnread || made?.allocation !== 'bound' ? null
       : funding?.kind !== 'home' && mayBill(made, receipt) ? t('managedMachines.creation.interruptedMayBill') : t('managedMachines.creation.stoppedCause');
@@ -200,6 +205,7 @@ export function presentNewSessionManagedRun(
     failure: null,
     busy: stopping,
     onCancel: draft.cancel,
+    ...(joined || progress.kind === 'approval' ? {} : { cancelLabel: t('managedMachines.creation.cancelAndDelete') }),
     ...note,
     ...(localRecipe && device && !stopping
       ? {
