@@ -11,6 +11,8 @@ import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemon
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createRunnerExecutionRunSnapshotResolver } from './runnerExecutionRunSnapshot';
+import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
+import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { projectRunnerDaemonPluginServicesFailure } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -103,6 +105,8 @@ describe('Runner pinned Execution Run snapshot', () => {
   });
   it.each([
     { title: 'Team refusal', refusal: { code: 'team_credential_provider_selection_not_current', message: 'PRIVATE_REFUSAL' } },
+    { title: 'Team access refusal', reason: 'access_removed',
+      refusal: projectRunnerDaemonPluginServicesFailure(new SessionTeamCredentialBindingRejectedError('access_removed')) },
     { title: 'unexpected exception', refusal: projectRunnerDaemonPluginServicesFailure(new TypeError('PRIVATE_REFUSAL')) },
     { title: 'typed source failure', refusal: projectRunnerDaemonPluginServicesFailure(new PluginError({
         code: 'managed_source_refused', message: 'PRIVATE_REFUSAL',
@@ -151,6 +155,8 @@ describe('Runner pinned Execution Run snapshot', () => {
         expect(failure).toMatchObject({ cause: refusal.cause, details: { cause: refusal.cause } });
       }
       expect(String(failure)).not.toContain('PRIVATE_REFUSAL');
+      // The Run says why the Team refused, not only that it did.
+      if ('reason' in testCase) expect(projectExecutionRunError(failure).details).toEqual({ reason: testCase.reason });
     } finally {
       server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));

@@ -152,10 +152,12 @@ function readExecutionRunFailureCause(error: unknown, providerError?: ProviderEr
 }
 
 export function readTeamCredentialRefusal(error: unknown) {
-  if (!error || typeof error !== 'object' || !('reason' in error)) return undefined;
+  if (!error || typeof error !== 'object') return undefined;
+  // A refusal the daemon answered carries the reason in its closed cause.
+  const cause = readExecutionRunFailureCause(error);
   const parsed = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
     code: readExecutionRunErrorCode(error),
-    reason: error.reason,
+    reason: 'reason' in error ? error.reason : cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined,
   });
   return parsed.success ? parsed.data : undefined;
 }

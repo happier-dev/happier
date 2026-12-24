@@ -1,5 +1,6 @@
 import { createManagedProviderAuthorityError, readManagedProviderAuthorityRefusalSite } from './managedProviderAuthorityError';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readTeamCredentialRefusal } from '@/agent/runtime/bridges/executionRun/errors';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { readAgentIsolationLaunchMaterialFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { randomUUID } from 'node:crypto';
@@ -142,11 +143,12 @@ export function projectRunnerDaemonPluginServicesFailure(
         : { code: causeCode.success ? causeCode.data : code,
             stage: preparationStage ?? 'dispatch' };
     const retryable = pluginError?.retryable ?? providerError?.retryable;
+    const teamRefusal = readTeamCredentialRefusal(error);
     return {
         code,
         message: `Runner PluginServices ${preparationStage ? 'preparation' : 'operation'} failed (${cause.stage}: ${cause.code})`,
         cause,
-        failureCause: actionCause,
+        failureCause: teamRefusal && !('kind' in actionCause) ? { ...actionCause, nativeErrorReason: teamRefusal.reason } : actionCause,
         ...(retryable === undefined ? {} : { retryable }),
         ...(options?.preserveProviderError && providerError ? { providerError } : {}),
     };
