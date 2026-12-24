@@ -155,6 +155,7 @@ export const bundledContentJa = {
                 prepareTheSelectedNeonProjectLink: "選択したNeonプロジェクトのリンクを準備",
                 createANeonProject: "Neonプロジェクトを作成",
                 createThisNeonDatabaseProjectQuestion: "このNeonデータベースプロジェクトを作成しますか？",
+                createThisNeonDatabaseProjectBody: "このリクエストで他の人が指定されていない限り、Happierは接続を自分だけに保存します。",
                 readNeonBranchesAndOperationStatus: "Neonのブランチと操作の状態を読み取る",
                 createANeonPreviewBranch: "Neonのプレビューブランチを作成",
                 createThisPreviewDatabaseBranchQuestion: "このプレビュー用データベースブランチを作成しますか？",

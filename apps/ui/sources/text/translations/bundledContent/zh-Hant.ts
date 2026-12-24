@@ -155,6 +155,7 @@ export const bundledContentZhHant = {
                 prepareTheSelectedNeonProjectLink: "準備所選 Neon 專案的連結",
                 createANeonProject: "建立 Neon 專案",
                 createThisNeonDatabaseProjectQuestion: "建立此 Neon 資料庫專案？",
+                createThisNeonDatabaseProjectBody: "除非此請求指定了其他人，否則 Happier 只為你儲存該連線。",
                 readNeonBranchesAndOperationStatus: "讀取 Neon 分支和作業狀態",
                 createANeonPreviewBranch: "建立 Neon 預覽分支",
                 createThisPreviewDatabaseBranchQuestion: "建立此預覽資料庫分支？",

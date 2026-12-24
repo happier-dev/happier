@@ -400,6 +400,17 @@ async function captureCreated(body: RecordValue, projectId: string, branchId: st
       if (connections[name]) throw new PluginError({ code: 'provider_response_invalid' });
       connections[name] = raw;
     }
+    // Neon usually returns one address and names the other host beside it.
+    const other = connections.DATABASE_URL ? 'DIRECT_URL' : 'DATABASE_URL';
+    if (selected.length === 1) {
+      const { host, pooler_host: poolerHost } = record(selected[0]!.connection_parameters);
+      const otherHost = other === 'DATABASE_URL' ? poolerHost : host;
+      if (typeof otherHost === 'string' && otherHost) {
+        const address = new URL(uri(selected[0]!.connection_uri));
+        address.hostname = otherHost;
+        connections[other] = address.href;
+      }
+    }
     const roles = selected.length ? [] : list(body.roles ?? []).map(record)
       .filter(role => role.branch_id === branchId && role.name === input.role && role.password !== undefined);
     if (roles.length > 1) throw new PluginError({ code: 'provider_response_invalid' });

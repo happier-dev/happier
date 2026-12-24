@@ -1001,7 +1001,7 @@ describe('activated Neon managed data target', () => {
           databases: [{ name: 'neondb', owner_name: 'owner', branch_id: mainBranch.id, created_at: timestamp, updated_at: timestamp }],
           endpoints: [endpoint(pair.endpointId, mainBranch.id)], operations: [nativeOperation(projectOperationId, mainBranch.id)],
           connection_uris: [{ connection_uri: 'postgresql://owner:created-private@example/neondb',
-            connection_parameters: { database: 'neondb', role: 'owner', password: 'created-private', host: 'example', pooler_host: 'example-pooler' } }] };
+            connection_parameters: { database: 'neondb', role: 'owner', password: 'created-private', host: 'example' } }] };
       }
       if (request.method === 'GET' && pathname === branchPath && recordedAnnotation) {
         return { branch: mainBranch, annotation: { object: { type: 'console/branch', id: mainBranch.id }, value: recordedAnnotation } };
@@ -1290,6 +1290,22 @@ describe('activated Neon managed data target', () => {
         annotations: { [branchA.id]: { object: { type: 'branch', id: branchA.id }, value: { 'happier.environment': 'environment', 'happier.operation': 'reviewed-request' } } },
       });
       expect(await pending).toMatchObject({ status: 'provisioned', providerProjectId: 'project-a', branchId: 'br-a', recovered: true });
+    } finally { await h.kit.dispose(); }
+  });
+
+  it('saves both connections when Neon returns only the direct one with its pooled host', async () => {
+    const h = await host(request => request.method === 'POST' ? { project, branch: mainBranch, operations: [],
+      endpoints: [endpoint('ep-1', mainBranch.id)],
+      connection_uris: [{ connection_uri: 'postgresql://owner:created%2Fprivate@ep-1.example.neon.tech/neondb?sslmode=require',
+        connection_parameters: { database: 'neondb', role: 'owner', host: 'ep-1.example.neon.tech', pooler_host: 'ep-1-pooler.example.neon.tech' } }] }
+      : request.url.includes('/regions') ? { regions: [region] } : organization);
+    try {
+      expect(await h.kit.invokeAction('projects-provision', { ...base, ...projectSaveIntent, name: 'Example',
+        regionId: project.region_id, requestKey: 'one-address' })).toMatchObject({ connectionSave: { status: 'complete', incomplete: [] } });
+      expect(h.saved.map(item => item.value)).toEqual([
+        'postgresql://owner:created%2Fprivate@ep-1-pooler.example.neon.tech/neondb?sslmode=require',
+        'postgresql://owner:created%2Fprivate@ep-1.example.neon.tech/neondb?sslmode=require',
+      ]);
     } finally { await h.kit.dispose(); }
   });
 

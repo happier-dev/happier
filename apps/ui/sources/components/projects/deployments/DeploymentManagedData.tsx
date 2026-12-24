@@ -136,8 +136,11 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
       setResults(current => ({ 'projects.provision': current['projects.provision']! }));
       return;
     }
-    // Reviewed creation options belong to these operands; uncertain effects and saved halves remain visible.
-    setResults(current => Object.fromEntries(Object.entries(current).filter(([, entry]) => {
+    // Creation options stay read until one of their own operands changes; uncertain effects and saved halves remain visible.
+    const optionsCurrent = optionsOperation !== undefined && managedDataFields(optionsOperation, seeded).every(field =>
+      getValueAtPath(seeded, field.path) === getValueAtPath(patched.values, field.path));
+    setResults(current => Object.fromEntries(Object.entries(current).filter(([role, entry]) => {
+      if (optionsCurrent && role === 'projects.provisionOptions') return true;
       const savedConnections = isRecord(entry.value) && isRecord(entry.value.connectionSave) ? entry.value.connectionSave : entry.value;
       return isRecord(entry.value) && (entry.value.status === 'outcome_unknown'
         || isRecord(savedConnections) && savedConnections.status === 'partial');

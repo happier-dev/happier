@@ -155,6 +155,7 @@ export const bundledContentPt = {
                 prepareTheSelectedNeonProjectLink: "Preparar o vínculo do projeto do Neon selecionado",
                 createANeonProject: "Criar um projeto do Neon",
                 createThisNeonDatabaseProjectQuestion: "Criar este projeto de banco de dados do Neon?",
+                createThisNeonDatabaseProjectBody: "O Happier salva a conexão só para você, a menos que esta solicitação indique outras pessoas.",
                 readNeonBranchesAndOperationStatus: "Ler branches do Neon e status das operações",
                 createANeonPreviewBranch: "Criar uma branch de prévia do Neon",
                 createThisPreviewDatabaseBranchQuestion: "Criar esta branch de banco de dados de prévia?",

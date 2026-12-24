@@ -155,6 +155,7 @@ export const bundledContentRu = {
                 prepareTheSelectedNeonProjectLink: "Подготовить связь с выбранным проектом Neon",
                 createANeonProject: "Создать проект Neon",
                 createThisNeonDatabaseProjectQuestion: "Создать этот проект базы данных Neon?",
+                createThisNeonDatabaseProjectBody: "Happier сохраняет подключение только для вас, если в этом запросе не указаны другие люди.",
                 readNeonBranchesAndOperationStatus: "Читать ветки Neon и состояние операции",
                 createANeonPreviewBranch: "Создать ветку предпросмотра Neon",
                 createThisPreviewDatabaseBranchQuestion: "Создать эту ветку базы данных для предпросмотра?",

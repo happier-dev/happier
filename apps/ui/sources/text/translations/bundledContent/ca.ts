@@ -155,6 +155,7 @@ export const bundledContentCa = {
                 prepareTheSelectedNeonProjectLink: "Prepara el vincle del projecte de Neon seleccionat",
                 createANeonProject: "Crea un projecte de Neon",
                 createThisNeonDatabaseProjectQuestion: "Vols crear aquest projecte de base de dades de Neon?",
+                createThisNeonDatabaseProjectBody: "Happier desa la connexió només per a tu, tret que aquesta sol·licitud indiqui altres persones.",
                 readNeonBranchesAndOperationStatus: "Llegeix les branques de Neon i l’estat de les operacions",
                 createANeonPreviewBranch: "Crea una branca de previsualització de Neon",
                 createThisPreviewDatabaseBranchQuestion: "Vols crear aquesta branca de base de dades de previsualització?",

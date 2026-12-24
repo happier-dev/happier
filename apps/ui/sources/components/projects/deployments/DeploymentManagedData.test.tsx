@@ -251,6 +251,7 @@ it('reviews native creation options, retains an ambiguous create and continues t
       state: { type: 'string' }, status: { type: 'string' }, recovery: { type: 'string' },
       plan: { type: 'string' }, price: { type: 'string' } } } as const,
     connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'manage' }] };
+  const createSchema = roleSchema('projects.provision');
   const plugin = definePlugin({ id: pluginId, version: '1.0.0', displayName: 'Database',
     hostAccess: { required: [{ id: 'manage', capability: 'connectedAccounts', reason: 'Manage a database',
       scope: { serviceRefs: [service], operations: ['use'], materializationKinds: ['httpHeaders'] } }], optional: [] },
@@ -260,7 +261,8 @@ it('reviews native creation options, retains an ambiguous create and continues t
       options: { ...common, title: 'Options', dangerLevel: 'safe', readOnly: true,
         inputSchema: roleSchema('projects.provisionOptions'), run: async () => ({}) },
       create: { ...common, title: 'Create', dangerLevel: 'writesRemote', readOnly: false, confirmation: { title: 'Create database?' },
-        inputSchema: roleSchema('projects.provision'), run: async () => ({}) },
+        inputHints: { fields: [...common.inputHints.fields, { path: 'name', title: 'Name', widget: 'text' }] },
+        inputSchema: { ...createSchema, properties: { ...createSchema.properties, name: { type: 'string' } } }, run: async () => ({}) },
       link: { ...common, title: 'Inspect project', dangerLevel: 'safe', readOnly: true,
         inputSchema: roleSchema('projects.link'), run: async () => ({}) },
     }, deploymentTargets: { database: { role: 'data', title: 'Database', targetKind: 'database', icon: 'server-outline',
@@ -314,6 +316,8 @@ it('reviews native creation options, retains an ambiguous create and continues t
     expect(calls).toEqual([]);
     await act(async () => run()!.props.onPress());
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(calls).toEqual(['options']); expect(run()!.props.loading).toBe(false); });
+    // Naming the database afterwards leaves the options as read: the next press creates.
+    await act(async () => organizationField().props.onPatch({ name: 'orders' }));
     await act(async () => run()!.props.onPress());
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(calls).toEqual(['options', 'create']);
       expect(screen.findAllByType(SurfaceStateCard).some(node => node.props.testID === 'managed-data.unknown')).toBe(true); });
