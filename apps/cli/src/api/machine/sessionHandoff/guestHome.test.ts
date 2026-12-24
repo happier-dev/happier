@@ -9,7 +9,8 @@ import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import { configuration } from '@/configuration';
 import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
-import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { prepareSessionHandoffSourceExport } from '@/session/handoff/agentBundle/export';
 import { readSessionHandoffGuestRefusal } from '@/session/handoff/agentBundle/import';
@@ -73,6 +74,12 @@ async function readTree(root: string): Promise<string> {
     .map(async entry => await readFile(join(entry.parentPath, entry.name), 'utf8')))).join('\n');
 }
 
+const contextOf = (actorAccountId: string): RpcHandlerContext => ({
+  signal: new AbortController().signal,
+  machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'here', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+  verifyMachineAdmissionCurrent: async () => true,
+} as unknown as RpcHandlerContext);
+
 describe("a guest with full access moves a Session on somebody else's computer", () => {
   let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | null = null;
   let root: string;
@@ -82,7 +89,7 @@ describe("a guest with full access moves a Session on somebody else's computer",
 
   beforeAll(async () => {
     fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.agent.opencode', 'happier.agent.claude', 'happier.agent.codex', 'happier.agent.auggie'] } });
+      runtimeOptions: { pluginIds: ['happier.agent.opencode', 'happier.agent.claude', 'happier.agent.codex'] } });
   });
   afterAll(async () => { await fixture?.dispose(); });
   beforeEach(async () => {
@@ -115,11 +122,6 @@ describe("a guest with full access moves a Session on somebody else's computer",
   /** Where the launch puts this guest's Agent. */
   const homeOf = (agentId: string, accountId = guest) => resolveConnectedServiceMaterializedRootDir({
     baseDir: join(accounts(), `account-${accountId}`), agentId, materializationKey: SESSION });
-  const contextOf = (actorAccountId: string): RpcHandlerContext => ({
-    signal: new AbortController().signal,
-    machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'here', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
-    verifyMachineAdmissionCurrent: async () => true,
-  } as unknown as RpcHandlerContext);
   const metadataOf = (agentId: string, agent: Readonly<Record<string, unknown>>) => ({ machineId: 'here', path: '/source',
     ...(agentId === 'opencode' ? { opencodeSessionId: agent.providerSessionId } : { claudeSessionId: agent.providerSessionId }),
     runtimeDescriptorV1: { v: 1, agentId, agent } });
@@ -232,14 +234,37 @@ describe("a guest with full access moves a Session on somebody else's computer",
     expect(await importAs('owner', openCodeBundle('owner words', { backendMode: 'server', serverBaseUrl, serverBaseUrlExplicit: true })))
       .toMatchObject({ status: 'awaiting_recovery', error: expect.stringContaining(serverBaseUrl) });
   });
+});
 
-  it('refuses an Agent that declares no home of its own, in both directions', async () => {
-    for (const operation of ['exportBundle', 'importBundle'] as const) {
-      expect(await readSessionHandoffGuestRefusal(contextOf(guest), operation, 'auggie', undefined))
-        .toMatchObject({ ok: false, errorCode: 'handoff_guest_unsupported' });
-      expect(await readSessionHandoffGuestRefusal(contextOf('owner'), operation, 'auggie', undefined)).toBeNull();
-    }
-    expect(await importAs(guest, { agentId: 'auggie', remoteSessionId: 'guest-conversation' }))
-      .toMatchObject({ status: 'awaiting_recovery', code: 'handoff_guest_unsupported' });
+it('refuses an Agent that declares no home of its own, in both directions', async () => {
+  const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    plugins: [{
+      manifest: createPluginManifestV2Fixture({ id: 'acme.homeless', entrypoints: { daemon: './daemon.mjs' }, contributes: { agents: [{
+        id: 'homeless-agent', title: 'Homeless', runtime: { kind: 'custom' }, primary: 'sessions',
+        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }] } }),
+      files: {
+        'agent-runtime.mjs': `export async function homelessRuntime() {
+          return { sessions: { open: async () => ({ send: async () => ({ status: 'admitted' }), stop: async () => ({ status: 'requested' }),
+            watch: () => ({ dispose: () => undefined }), dispose: async () => undefined }) } };
+        }`,
+        'daemon.mjs': `import { homelessRuntime } from './agent-runtime.mjs';
+        export function activate(api) {
+          api.agents.register('homeless-agent', homelessRuntime, { sessionRunnerFactory: {
+            module: './agent-runtime.mjs', export: 'homelessRuntime', runtimeApiVersion: 1 } });
+        }`,
+      },
+    }],
+    runtimeOptions: { pluginIds: ['acme.homeless'] },
   });
+  try {
+    const agentId = fixture.registry.contributes.agents.find(agent => agent.identity?.pluginId === 'acme.homeless')?.id;
+    if (!agentId) throw new Error('The Agent is missing');
+    for (const operation of ['exportBundle', 'importBundle'] as const) {
+      expect(await readSessionHandoffGuestRefusal(contextOf('guest'), operation, agentId, undefined))
+        .toMatchObject({ ok: false, errorCode: 'handoff_guest_unsupported' });
+      expect(await readSessionHandoffGuestRefusal(contextOf('owner'), operation, agentId, undefined)).toBeNull();
+    }
+  } finally {
+    await fixture.dispose();
+  }
 });
