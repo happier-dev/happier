@@ -1192,7 +1192,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       qualityReviewerCount={round?.reviewerIds.length ?? 0}
       qualityAction={newRound.retry && unfinishedReviewers.length > 0 ? <TextLinkButton size="meta"
         testID="review-detail:partial:retry"
-        label={unfinishedReviewers.length === 1 ? t('reviewWalkthrough.detail.retryReviewer', { name: unfinishedReviewers[0]!.name })
+        // The same Agent and model would stop again on its limit or sign-in; the press opens the round where another one is picked.
+        label={stoppedEngines.length > 0 && stoppedEngines.length === unfinishedReviewers.length ? t('reviewWalkthrough.detail.chooseAnotherModel')
+          : unfinishedReviewers.length === 1 ? t('reviewWalkthrough.detail.retryReviewer', { name: unfinishedReviewers[0]!.name })
           : t('reviewWalkthrough.detail.retryUnfinished', { count: unfinishedReviewers.length })}
         onPress={() => newRound.retry?.(unfinishedReviewers)} /> : null}
       notice={<>

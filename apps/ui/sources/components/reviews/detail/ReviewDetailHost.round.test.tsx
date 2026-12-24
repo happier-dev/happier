@@ -272,7 +272,8 @@ it('keeps the step-2 name in round 2 and says why it did not finish (U8 R5 P7, r
     // The header stands beside the round's number, so it says when that round started, not the Review.
     expect(screen.findByType(ReviewDetailView).props.meta).toContainEqual({ key: 'started', startedAt: second.startedAt });
     expect(screen.findHostByTestId('review-detail:partial')).toBeNull();
-    expect(textOf('review-detail:partial:retry')).toContain(t('reviewWalkthrough.detail.retryReviewer', { name: stepTwo }));
+    // Its model can't be found, so the same reviewer again would stop again.
+    expect(textOf('review-detail:partial:retry')).toContain(t('reviewWalkthrough.detail.chooseAnotherModel'));
     await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('runs'));
     expect(textOf('review-detail:run:run-2')).toContain(stepTwo);
     expect(textOf('review-detail:run:run-2')).toContain(t('settingsProviders.errors.modelNotFoundDescription'));
