@@ -13,6 +13,9 @@ import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createAccountArtifactStore, createCredentialedAccountArtifactStore } from './accountArtifactStore';
 import type { StoredCredentials } from '@/persistence';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createArtifactOwnerRecipientFixture } from './accountArtifactStore.testkit';
 
 const healthSwitchContext = { credentialHealthSwitchLeases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry<import("@happier-dev/protocol").QualifiedConnectedAccountServiceRef>(), };
 
@@ -27,7 +30,10 @@ async function withHome(mode: 'plain' | 'e2ee', options: Readonly<{ supported?: 
     bodyReads: string[]; approvalHints: unknown[]; credentials: StoredCredentials; serverUrl: string; remaining(): number;
     featureDecisions(): number; setAccountMode(mode: 'plain' | 'e2ee'): void }>) => Promise<void>) {
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
-  const credentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(21) } };
+  const homeId = 'srv_query_hints';
+  const accountSecret = new Uint8Array(32).fill(21);
+  const recipient = mode === 'plain' ? null : await createArtifactOwnerRecipientFixture({ homeId, accountId: 'owner', accountSecret });
+  const credentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret: accountSecret } };
   const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey));
@@ -73,6 +79,8 @@ async function withHome(mode: 'plain' | 'e2ee', options: Readonly<{ supported?: 
       await options.onFeaturesRequest?.();
       return send({ features: options.supported === false ? {} : { artifacts: { queryHints: { enabled: true } } }, capabilities: {} });
     }
+    if (recipient && `${url.pathname}${url.search}` === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)
+      return send({ ...createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }), ...recipient });
     if (url.pathname === '/v1/account/encryption') return send({ mode: accountMode, updatedAt: 0 });
     if (url.pathname === '/v1/account/encryption/currentness') return send({ mode: accountMode, version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 });
@@ -118,6 +126,10 @@ async function withHome(mode: 'plain' | 'e2ee', options: Readonly<{ supported?: 
       return row ? send({ revisions: [{ bodyVersion: 1, body: row.body, createdAt: 1, sizeBytes: 8 }], retentionCount: 10 })
         : send({ error: 'not_found' }, 404);
     }
+    if (request.method === 'GET' && url.pathname.endsWith('/revisions/1')) {
+      const row = rows.find(row => row.id === decodeURIComponent(url.pathname.split('/')[3]!));
+      return row ? send({ bodyVersion: 1, body: row.body, createdAt: 1, sizeBytes: 8 }) : send({ error: 'not_found' }, 404);
+    }
     if (request.method === 'POST' && url.pathname === '/v1/artifacts') {
       let body = '';
       for await (const chunk of request) body += String(chunk);
@@ -141,7 +153,7 @@ async function withHome(mode: 'plain' | 'e2ee', options: Readonly<{ supported?: 
     if (!address || typeof address === 'string') throw new Error('missing_address');
     const serverUrl = `http://127.0.0.1:${address.port}`;
     await runWithServerHttpBaseUrl(serverUrl, async () => {
-      const input = { credentials, getAccountEncryptionMode: async () => mode,
+      const input = { credentials, serverIdentityId: homeId, getAccountEncryptionMode: async () => mode,
         resolveServerFeaturesSnapshot: () => { featureDecisions++; return fetchServerFeaturesSnapshot({ serverUrl }); } };
       await run({ store: createAccountArtifactStore(input), requests, batches, bodyReads, approvalHints, credentials, serverUrl, remaining,
         featureDecisions: () => featureDecisions, setAccountMode: value => { accountMode = value; } });
