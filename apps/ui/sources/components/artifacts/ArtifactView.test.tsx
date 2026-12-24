@@ -1683,7 +1683,7 @@ describe('Artifact composed view reads', () => {
         { state: 'completed', total: 7, needsDecision: 2, sentence: 'reviewWalkthrough.detail.glanceToDecide(count=2)', countFact: false },
         { state: 'completed', total: 7, needsDecision: 0, sentence: 'reviewWalkthrough.detail.glanceAllDecided', countFact: false },
         { state: 'completed', total: 0, needsDecision: 0, sentence: 'reviewWalkthrough.detail.glanceNoFindings', countFact: false },
-        { state: 'running', total: 7, needsDecision: 2, sentence: 'reviewWalkthrough.detail.glanceToDecide(count=2)', countFact: false },
+        { state: 'running', total: 7, needsDecision: 2, sentence: 'reviewWalkthrough.detail.glanceRunning', countFact: false },
         { state: 'failed', total: 7, needsDecision: 2, sentence: 'reviewWalkthrough.detail.glanceToDecide(count=2)', countFact: false },
         { state: 'completed', total: null, needsDecision: 0, sentence: 'Stored round summary', countFact: false },
     ] as const)('renders the Review owner count verdict for $state ($total findings, $needsDecision undecided)', async testCase => {

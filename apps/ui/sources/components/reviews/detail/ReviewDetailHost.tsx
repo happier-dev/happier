@@ -89,7 +89,9 @@ import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenEx
 import { Item } from '@/components/ui/lists/Item';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { PageHeader, type PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -859,7 +861,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       // What it read: a branch Review by its refs ("04996b5 vs main", U8 R5 L1), a PR or repository by its subject word.
       ...(subjectFact ? [{ key: 'subject', ...subjectFact }] : []),
       ...(record.rounds.length > 0 ? [{ key: 'round', text: t('reviewWalkthrough.detail.round', { round: lastOrdinal }) }] : []),
-      ...(record.rounds[0] ? [{ key: 'started', startedAt: record.rounds[0].startedAt }] : []),
+      ...record.rounds.slice(-1).map(shown => ({ key: 'started', startedAt: shown.startedAt })),
       ...(requesterByline === null ? [] : [{ key: 'requester', text: requesterByline }]),
       // Who it reaches, once it reaches anyone (the Artifact audience owner's words); a private Review says nothing.
       ...(audience?.shared ? [{ key: 'audience', icon: 'users' as const, text: audience.team
@@ -1418,19 +1420,21 @@ export function ReviewRoundRuns(props: Readonly<{
         const didntFinish = unfinished.has(reviewer.reviewerId);
         const failure = reviewer.failure ? presentActionExecutionFailure(reviewer.failure) : null;
         return <Item key={reviewer.reviewerId} testID={`review-detail:run:${reviewer.runId ?? reviewer.reviewerId}`}
-          title={joinHappierFacts(reviewer.name, model)} icon={<ReviewerMark reviewer={reviewer} size={20} />}
+          // The mark is the reviewer's, so it stands level with the name also when a reason runs over several lines.
+          title={joinHappierFacts(reviewer.name, model)} icon={<ReviewerMark reviewer={reviewer} size={20} />} contentAlign="start"
           // How it ended and, when it didn't finish, why ("Didn't finish · Usage limit reached"), from the outcome owner.
-          subtitle={failure ? <SurfaceStateCard kind="error" size="line" title={reviewer.reason ?? failure.reason}
-            diagnosticCode={reviewer.failure?.errorCode}
-            diagnosticDetail={failure.technicalDetails.filter(detail => detail.key !== 'code')
-              .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined} /> : joinHappierFacts(reviewer.outcome === null ? unfinished.has(reviewer.reviewerId)
+          subtitle={failure ? reviewer.reason ?? failure.reason : joinHappierFacts(reviewer.outcome === null ? unfinished.has(reviewer.reviewerId)
             ? reviewRoundReviewerOutcomeLabel('partial') : null : reviewRoundReviewerStateLabel(reviewer), reviewer.outcome === 'failed' ? null : reviewer.reason) || undefined}
+          // The details are a control of their own, so they stand under the row's press, inside its card.
+          {...(failure ? { bottomElement: <ItemGroupRowPositionBoundary><TechnicalDetailsDisclosure title={t('approvals.technicalDetails')}
+            testID={`review-detail:run-details:${reviewer.reviewerId}`} lines={failure.technicalDetails} /></ItemGroupRowPositionBoundary>,
+            bottomElementInset: 'text' as const, bottomElementOutsidePressable: true } : {})}
           // Its findings and how long it took sit in the row's right-aligned meta column (lab `detail-runs`).
           detail={joinHappierFacts(reviewer.findingsCount === null ? null
             : t('reviewWalkthrough.detail.findingsCount', { count: reviewer.findingsCount }), duration) || undefined}
           {...(didntFinish ? { subtitleStyle: { color: theme.colors.state.danger.textForeground } } : {})}
           // Lab `detail-runs`: a reviewer that didn't finish offers Retry at its row's end.
-          {...(props.onRetry && didntFinish ? { rightElement: <RoundButton size="small" display="secondary"
+          {...(props.onRetry && didntFinish ? { rightElementOutsidePressable: true, rightElement: <RoundButton size="small" display="secondary"
             testID={`review-detail:run-retry:${reviewer.reviewerId}`} title={t('common.retry')}
             accessibilityLabel={t('reviewWalkthrough.detail.retryReviewer', { name: reviewer.name })}
             onPress={() => props.onRetry?.([reviewer])} /> } : {})}

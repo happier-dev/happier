@@ -247,7 +247,7 @@ it('keeps the step-2 name in round 2 and says why it did not finish (U8 R5 P7, r
   const first = twoStepRound.rounds[0]!;
   const second = { ...first, ordinal: 2, startedAt: first.finishedAt + 1, finishedAt: first.finishedAt + 9000,
     reviewerIds: ['step-2-reviewer-1'], reviewerDisplayNames: { 'step-2-reviewer-1': 'claude' },
-    runs: [{ kind: 'workflow', runId: '22222222-2222-4222-8222-222222222222' }],
+    runs: [{ kind: 'workflow', runId: '22222222-2222-4222-8222-222222222222' }, { kind: 'execution', machineId: 'm1', runId: 'run-2' }],
     reviewerOutcomes: [{ reviewerId: 'step-2-reviewer-1', displayName: 'claude', outcome: 'failed', runId: 'run-2',
       startedAt: first.finishedAt + 2, finishedAt: first.finishedAt + 8000, reason: { run: 'launch_failed', errorCode: 'provider_model_not_found',
         requestId: 'settled-reviewer-request', details: { reason: 'model_not_found' }, failureCause: { phase: 'review.start',
@@ -269,15 +269,22 @@ it('keeps the step-2 name in round 2 and says why it did not finish (U8 R5 P7, r
   try {
     await vi.waitFor(() => expect(textOf('review-detail:participant:step-2-reviewer-1')).toContain(stepTwo));
     expect(screen.findByType(ReviewDetailView).props.rounds[1].groups[0].participants[0].tone).toBe('failed');
+    // The header stands beside the round's number, so it says when that round started, not the Review.
+    expect(screen.findByType(ReviewDetailView).props.meta).toContainEqual({ key: 'started', startedAt: second.startedAt });
     expect(screen.findHostByTestId('review-detail:partial')).toBeNull();
     expect(textOf('review-detail:partial:retry')).toContain(t('reviewWalkthrough.detail.retryReviewer', { name: stepTwo }));
     await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('runs'));
     expect(textOf('review-detail:run:run-2')).toContain(stepTwo);
     expect(textOf('review-detail:run:run-2')).toContain(t('settingsProviders.errors.modelNotFoundDescription'));
-    const refusal = screen.findAllByType((await import('@/components/ui/surfaces/SurfaceStateCard')).SurfaceStateCard)
-      .find(node => node.props.diagnosticCode === 'provider_model_not_found');
-    expect(refusal?.props.diagnosticDetail).toContain('settled-reviewer-request');
-    expect(refusal?.props.diagnosticDetail).toContain('review.start');
+    // The row opens the run; its technical details are a second control, beside the row's press and never inside it.
+    const row = screen.findByTestId('review-detail:run:run-2');
+    expect(row?.props.onPress ?? row?.props.onClick).toBeTypeOf('function');
+    const details = screen.findHostByTestId('review-detail:run-details:step-2-reviewer-1');
+    expect(details).not.toBeNull();
+    expect(row!.findAll(node => node === details)).toEqual([]);
+    await screen.pressByTestIdAsync('review-detail:run-details:step-2-reviewer-1');
+    const shown = screen.getTextContent();
+    for (const value of ['provider_model_not_found', 'settled-reviewer-request', 'review.start']) expect(shown).toContain(value);
     expect(textOf('review-detail:participant:step-2-reviewer-1')).toContain(t('settingsProviders.errors.modelNotFoundDescription'));
   } finally { await screen.unmount(); }
 });
@@ -311,25 +318,23 @@ it('says Stopped once for every reviewer a stopped round withdrew, and keeps the
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
   const { ReviewDetailView } = await import('./ReviewDetailView');
-  const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
   const { joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
   const { t } = await import('@/text');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   const textOf = (id: string) => screen.findByTestId(id)?.findAll(node => typeof node.type === 'string')
     .flatMap(node => node.children).filter((child): child is string => typeof child === 'string').join(' ') ?? '';
   const stopped = t('reviewWalkthrough.collection.stateCancelled');
-  const errorCodes = (id: string) => screen.findByTestId(`review-detail:run:${id}`)?.findAllByType(SurfaceStateCard)
-    .map(card => card.props.diagnosticCode);
+  const hasDetails = (id: string) => screen.findHostByTestId(`review-detail:run-details:${id}`) !== null;
   try {
     await vi.waitFor(() => expect(textOf('review-detail:participant:agent')).toContain(stopped));
     await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('runs'));
     expect(textOf('review-detail:run:failed')).toContain(t('settingsProviders.errors.modelNotFoundDescription'));
-    expect(errorCodes('failed')).toEqual(['provider_model_not_found']);
-    // The outcome is the whole story: no error card for the withdrawn input, and the word once.
+    expect(hasDetails('failed')).toBe(true);
+    // The outcome is the whole story: no technical details for the withdrawn input, and the word once.
     for (const id of ['agent', 'engine']) {
       expect.soft(textOf(`review-detail:run:${id}`)).toContain(stopped);
       expect.soft(textOf(`review-detail:run:${id}`)).not.toContain(joinHappierFacts(stopped, stopped));
-      expect.soft(errorCodes(id)).toEqual([]);
+      expect.soft(hasDetails(id)).toBe(false);
     }
   } finally { await screen.unmount(); }
 });
@@ -423,7 +428,6 @@ it.each(['linked failure', 'unreachable', 'denied', 'settled'] as const)('reopen
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
   const { ReviewDetailView } = await import('./ReviewDetailView');
-  const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
   const { t } = await import('@/text');
   const screen = await fixture.render(<ReviewDetailHost reviewId={reviewId} />);
   try {
@@ -451,11 +455,12 @@ it.each(['linked failure', 'unreachable', 'denied', 'settled'] as const)('reopen
     expect(view().props.rounds[0].state).toBe('failed');
     await vi.waitFor(() => expect(view().props.primaryAction?.title).toBe(t('reviewWalkthrough.detail.newRound')), { timeout: 5000 });
     await act(async () => { view().props.onSelectTab('runs'); });
-    const refusal = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.diagnosticCode === error.code);
-    await vi.waitFor(() => expect(refusal()?.props.diagnosticDetail).toContain(error.failureCause.errorCode), { timeout: 5000 });
-    expect(refusal()?.props.title).toBe(t('settingsAccount.encryptionMachineKeyUnavailable', {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:run-details:opencode')).not.toBeNull(), { timeout: 5000 });
+    await screen.pressByTestIdAsync('review-detail:run-details:opencode');
+    const shown = screen.getTextContent();
+    for (const value of [error.code, error.failureCause.errorCode, t('settingsAccount.encryptionMachineKeyUnavailable', {
       name: t('machine.thisMachineInSentence'),
-    }));
+    })]) expect(shown).toContain(value);
     await act(async () => { view().props.onSelectTab('activity'); });
     await vi.waitFor(() => expect(screen.findHostByTestId('review-activity:round:1:end')).not.toBeNull(), { timeout: 5000 });
     expect(fixture.artifacts.readPlainBody(reviewId)).toBe(artifact.body);
