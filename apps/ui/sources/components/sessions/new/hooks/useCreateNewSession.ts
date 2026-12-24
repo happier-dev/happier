@@ -2395,7 +2395,7 @@ export function useCreateNewSession(params: Readonly<{
                             directory: current.inheritsPresetDirectory !== true,
                             permission: current.permissionModeExplicit === true,
                             transcriptStorage: current.transcriptStorageExplicit === true,
-                            engineOptions: current.engineOptionsInherited !== true,
+                            engineOptions: current.engineOptionsInherited === undefined ? undefined : !current.engineOptionsInherited,
                             modelSelection: current.modelSelectionForPersistence === undefined
                                 && current.startDefaultsLeaveOpen?.model && !poolSuppliesLaunchRoute
                                 ? spawnModelSelection ?? undefined : current.modelSelectionForPersistence,

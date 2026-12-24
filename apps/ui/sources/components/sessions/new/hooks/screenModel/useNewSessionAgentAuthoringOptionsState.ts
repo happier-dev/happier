@@ -44,6 +44,9 @@ type TargetScopedState<Value> = Readonly<{
     value: Value;
 }>;
 
+/** No option at all, said over a Preset's: a draft that stores nothing would follow the Preset again. */
+const NO_OPTIONS: AcpConfigOptionOverridesV1 = buildAcpConfigOptionOverridesV1({ updatedAt: 0, overrides: {} });
+
 function useTargetScopedAuthoringState<Value>(backendTargetKey: string | null, resolvedValue: Value) {
     const signature = JSON.stringify(resolvedValue);
     const [source, setSource] = React.useState(() => ({ backendTargetKey, signature }));
@@ -264,8 +267,9 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     setEngineSelectionForBackendTarget: (backendTargetKey: string, selection: TargetScopedEngineSelection) => void;
     /** The mode and effort chosen in this composer; an inherited or remembered value is absent. */
     authoredEngineOptions: Readonly<{ acpSessionModeId?: string | null; sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1 | null }>;
-    /** Mode and options are the ones the Preset or Crew row brings: nothing chosen here or in the draft. */
-    engineOptionsInherited: boolean;
+    /** Whether mode and options are still the ones the Preset or Crew row brings: nothing chosen here or in the draft, and
+     *  none taken away because another model doesn't have it. Absent without a Preset or row. */
+    engineOptionsInherited: boolean | undefined;
     setAcpConfigOptionOverride: (configId: string, value: string) => void;
     capabilitySelection: SessionCapabilitySelectionV1;
     setCapabilitySelection: React.Dispatch<React.SetStateAction<SessionCapabilitySelectionV1>>;
@@ -460,6 +464,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         });
     }, [currentBackendTargetKey, resolvedAcpSessionModeId]);
 
+    const clearedOptions = params.inheritedStartConfiguration ? NO_OPTIONS : null;
     const initialSessionConfigOptionOverrides = React.useMemo(() => {
         if (targetScopedTempAuthoringDraft && 'sessionConfigOptionOverrides' in targetScopedTempAuthoringDraft) {
             return targetScopedTempAuthoringDraft.sessionConfigOptionOverrides ?? null;
@@ -500,8 +505,8 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     }, [currentBackendTargetKey, initialSessionConfigOptionOverrides]);
 
     const correctSessionConfigOptionOverrides = React.useCallback((value: AcpConfigOptionOverridesV1 | null) => {
-        correctSessionConfigOptionOverridesState(() => ({ backendTargetKey: currentBackendTargetKey, value }));
-    }, [correctSessionConfigOptionOverridesState, currentBackendTargetKey]);
+        correctSessionConfigOptionOverridesState(() => ({ backendTargetKey: currentBackendTargetKey, value: value ?? clearedOptions }));
+    }, [clearedOptions, correctSessionConfigOptionOverridesState, currentBackendTargetKey]);
 
     const setEngineSelectionForBackendTarget = React.useCallback((
         backendTargetKey: string,
@@ -538,9 +543,9 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         });
         setSessionConfigOptionOverridesState({
             backendTargetKey: targetKey,
-            value: selection.sessionConfigOptionOverrides,
+            value: selection.sessionConfigOptionOverrides ?? clearedOptions,
         });
-    }, []);
+    }, [clearedOptions]);
 
     const resolvedCapabilitySelection = React.useMemo(() => {
         return SessionCapabilitySelectionV1Schema.parse(
@@ -588,9 +593,10 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         ...(acpSessionModeAuthored ? { acpSessionModeId } : {}),
         ...(sessionConfigOptionsAuthored ? { sessionConfigOptionOverrides } : {}),
     }), [acpSessionModeAuthored, acpSessionModeId, sessionConfigOptionOverrides, sessionConfigOptionsAuthored]);
-    const engineOptionsInherited = Boolean(params.inheritedStartConfiguration) && !acpSessionModeAuthored && !sessionConfigOptionsAuthored
+    const engineOptionsInherited = params.inheritedStartConfiguration ? !acpSessionModeAuthored && !sessionConfigOptionsAuthored
+        && JSON.stringify(sessionConfigOptionOverrides) === JSON.stringify(initialSessionConfigOptionOverrides)
         && ![targetScopedTempAuthoringDraft, targetScopedPersistedAuthoringDraft].some(draft => draft
-            && (draft.acpSessionModeId != null || draft.sessionConfigOptionOverrides != null));
+            && (draft.acpSessionModeId != null || draft.sessionConfigOptionOverrides != null)) : undefined;
 
     return {
         modelMode: teamCredentialModelRequirement.ready ? modelMode : 'default',

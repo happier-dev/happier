@@ -712,16 +712,26 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
         expect(hook.getCurrent()).toMatchObject({ sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'high' } } },
             engineOptionsInherited: false });
 
+        // Another model without a thinking level takes it off the screen: the start then isn't the Preset's any more.
+        const switched = await renderHook(() => useNewSessionAgentAuthoringOptionsState(props));
+        await act(async () => { switched.getCurrent().correctSessionConfigOptionOverrides(null); });
+        const none = switched.getCurrent().sessionConfigOptionOverrides;
+        expect(none).toMatchObject({ overrides: {} });
+        expect(switched.getCurrent().engineOptionsInherited).toBe(false);
+        await act(async () => { switched.getCurrent().setEngineSelectionForBackendTarget(props.backendTargetKey!, {
+            modelMode: 'default', acpSessionModeId: 'plan', sessionConfigOptionOverrides: null }); });
+        expect(switched.getCurrent()).toMatchObject({ sessionConfigOptionOverrides: none, engineOptionsInherited: false });
+
         // A reopened draft keeps what was chosen in it, and follows the Preset when nothing was.
-        for (const [chosen, shown, inherited] of [[effort('high', 300), effort('high', 300), false], [null, effort('low', 200), true]] as const) {
+        for (const [chosen, shown, inherited] of [[effort('high', 300), effort('high', 300), false], [none, none, false], [null, effort('low', 200), true]] as const) {
             const reopened = await renderHook(() => useNewSessionAgentAuthoringOptionsState({ ...props,
                 hydratedPersistedAuthoringDraft: { agentTarget, acpSessionModeId: null, sessionConfigOptionOverrides: chosen } }));
             expect(reopened.getCurrent()).toMatchObject({ acpSessionModeId: 'plan', sessionConfigOptionOverrides: shown, engineOptionsInherited: inherited });
         }
         // A Preset that says nothing about them leaves the last used ones.
         const silent = await renderHook(() => useNewSessionAgentAuthoringOptionsState({ ...props, inheritedStartConfiguration: undefined }));
-        expect(silent.getCurrent()).toMatchObject({ acpSessionModeId: 'build', sessionConfigOptionOverrides: effort('high', 100),
-            engineOptionsInherited: false });
+        expect(silent.getCurrent()).toMatchObject({ acpSessionModeId: 'build', sessionConfigOptionOverrides: effort('high', 100) });
+        expect(silent.getCurrent().engineOptionsInherited).toBeUndefined();
     });
 
     it('applies implicit profile model intent only to the target it names when the person picks another Agent', async () => {

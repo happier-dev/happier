@@ -667,9 +667,9 @@ describe('sessionAuthoringDraftAdapters', () => {
             connectedServices: null,
         });
         const params = { draft, permissionMode: 'default', configurationUpdatedAtMs: 23, creationKey: 'preset-model', initialMessage: 'Start here' };
-        const start = (picked: SessionModelSelection | null | undefined, engineOptions = true) => buildSessionSpawnNewInputV2FromAuthoringDraft({
+        const start = (picked: SessionModelSelection | null | undefined, engineOptions?: boolean, shown = draft) => buildSessionSpawnNewInputV2FromAuthoringDraft({
             ...params,
-            draft: { ...draft, executionTarget: { kind: 'machine', target: { serverId: 'home', machineId: 'enrolled' } } },
+            draft: { ...shown, executionTarget: { kind: 'machine', target: { serverId: 'home', machineId: 'enrolled' } } },
             authoredFields: { directory: true, permission: false, transcriptStorage: false, modelSelection: picked, engineOptions },
         });
         const chosen = (input: Parameters<typeof readSessionSpawnModelChoice>[0]) => readSessionSpawnModelChoice(input, agentTarget);
@@ -679,6 +679,10 @@ describe('sessionAuthoringDraftAdapters', () => {
         expect(chosen(inherited)).toBeUndefined();
         // Options that came with the Preset stay with it, together with the rest of its configuration.
         expect(start(undefined, false).configuration).toBeUndefined();
+        // Options taken off the screen are sent as none, so the Preset's don't come back; without a Preset nothing is said.
+        const without = { ...draft, sessionConfigOptionOverrides: null };
+        expect(start(presetModel, true, without).configuration).toMatchObject({ options: {} });
+        expect(start(presetModel, undefined, without).configuration).toBeUndefined();
         expect(chosen(start(null))).toBeNull();
         expect(chosen(start(presetModel))).toEqual(presetModel);
         // A start on a new computer sends the settled selection itself, so its connection stays.
