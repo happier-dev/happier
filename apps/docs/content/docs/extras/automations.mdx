@@ -449,19 +449,22 @@ in this order:
 3. the trigger's profile.
 
 If you chose nothing, how the run started decides. Runs that something outside
-Happier starts, such as a GitHub event, a webhook, a pull request comment, a failed
-check or a Channel message, use the built-in **External / Restricted** profile. They
+Happier starts, such as a GitHub event, a webhook, a pull request comment or a failed
+check, use the built-in **External / Restricted** profile. They
 ask before making changes or reading sensitive data, except for a fixed step you
-wrote yourself. Runs you start yourself and
-scheduled runs, and runs a [check on your Home](/extras/monitoring#check-from-your-home)
+wrote yourself. Runs you start yourself, scheduled runs, runs a Channel message
+starts, and runs a [check on your Home](/extras/monitoring#check-from-your-home)
 starts, follow your approval settings, or the Machine's default profile when
 a step creates a Session on a Machine that has one.
 
-In current 0.3 development source, a fixed step such as the command `npm test`
-doesn't ask again when you start a Workflow that you or your Agent saved, or when
-your trigger runs a version you saved. It still asks when you chose **Ask** for
-that Action or trigger, when another person saved the version, or when an outside
-event supplies one of the step's values.
+In current 0.3 development source, the steps of a Workflow that you or your Agent
+saved don't ask again when you start it, or when a trigger you turned on does. A
+step still asks when you chose **Ask** for its Action or trigger, when another
+person saved the version, or when it stands in a Workflow this one calls or in a
+Workflow file from a repository. A deployment follows the choice on its trigger.
+When something outside Happier starts the run, only a fixed step such as the
+command `npm test` runs without asking. A run an Agent starts on its own still
+asks for commands and webhooks.
 
 In current 0.3 development source, you can see and change this in four places:
 

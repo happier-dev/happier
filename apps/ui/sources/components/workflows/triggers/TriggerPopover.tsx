@@ -862,6 +862,11 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     ) : null}
                                 </>
                             ) : null}
+                            {/* Outside events name their own approval profile above; every other start is the person's yes for the steps. */}
+                            {props.manual || observationOnly || then.kind === 'sendPrompt'
+                                || when.kind === 'pluginEvent' || when.kind === 'prComment' || when.kind === 'ciFailed' ? null
+                                : <Item testID={`${props.testID}-steps-dont-ask`} mode="info" title={t('workflows.triggers.popover.stepsDontAsk')}
+                                    titleLines={0} showChevron={false} />}
                             {typeof props.afterRows === 'function' ? props.afterRows(when) : props.afterRows ?? null}
                             </> : null}
                         </ItemGroup>

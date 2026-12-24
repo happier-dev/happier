@@ -13025,8 +13025,9 @@ field.
 ## Channels source approval profiles (unreleased 0.3)
 
 A Channel binding can set `defaultApprovalProfileId` to a saved Approval Profile or to
-`null` to use Account defaults. Omission selects the built-in External / Restricted
-profile for new external input. The Channel freezes the selection for the input it
+`null` to use Account defaults. Omission also uses Account defaults, because a
+conversation takes messages only from people its owner allowed. For a GitHub pull
+request, omission selects the built-in External / Restricted profile. The Channel freezes the selection for the input it
 admits, including retries. The receiving Session's Actions use that source profile
 for the admitted turn when the Session has no captured profile. A Session profile
 or its explicit Account-default selection takes precedence.

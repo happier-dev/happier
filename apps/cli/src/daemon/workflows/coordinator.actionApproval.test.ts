@@ -13,7 +13,7 @@ import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator }
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
 import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { AutomationRunCauseSchema } from '@happier-dev/protocol';
+import { AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -241,6 +241,51 @@ describe('workflow built-in Action approval holds', () => {
     expect(result).toMatchObject(held ? { state: 'paused', reason: 'approval_required' } : { state: 'succeeded' });
     expect(effects).toBe(held ? 0 : 1);
     expect(approval?.actionId).toBe(held ? 'machines.list' : undefined);
+  });
+  const alice = { kind: 'person' as const, accountId: 'alice' };
+  const bob = { kind: 'person' as const, accountId: 'bob' };
+  it.each([
+    { version: 'Alice saved', savedBy: alice, nested: false, held: false },
+    { version: "Alice's Agent saved", savedBy: { kind: 'agent' as const, accountId: 'alice' }, nested: false, held: false },
+    { version: 'Bob saved in the Workflow they share', savedBy: bob, nested: false, held: true },
+    { version: 'nobody is named for', savedBy: null, nested: false, held: true },
+    { version: 'stands in a Workflow inside hers', savedBy: alice, nested: true, held: true },
+  ])("lets Alice's schedule run a webhook in a version that $version (asks: $held)", async ({ savedBy, nested, held }) => {
+    let calls = 0;
+    let approval: ApprovalRequestV2 | undefined;
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      webhookCall: async () => { calls++; return { status: 200, body: '' }; },
+      approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'webhook-approval' }; },
+      approvalsGet: async () => approval ?? null,
+    });
+    const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
+    const calling = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [{ kind: 'action', id: 'call', actionId: 'webhooks.call',
+      input: { url: { kind: 'literal', value: 'https://hooks.example.test/run' }, body: { kind: 'literal', value: null } } }] });
+    const childId = '22222222-2222-4222-8222-222222222222';
+    const definition = nested ? WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
+      blocks: [{ kind: 'workflow', id: 'child', workflowRef: childId, input: {} }] }) : calling;
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+      context: { source: { kind: 'automation', automationId: 'nightly', definitionId: '11111111-1111-4111-8111-111111111111',
+        revision: { headerVersion: 2, bodyVersion: 2 }, savedBy }, inputs: {}, machineId: workspace.machineId,
+        executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+        origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'nightly-run', requester: { serverId: 'home', accountId: 'alice' } } },
+        authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+        readWorkflowDefinition: async () => ({ definition: calling, sourceKey: childId }),
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const coordinator = createTestWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(),
+      executeStep: async () => { throw new Error('Action has no Agent step'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }), action: { executor,
+        buildContext: async input => ({ ...buildWorkflowActionContext(input),
+          serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'alice' }),
+        observeRun: async () => { throw new Error('A webhook has no child Run'); } } });
+    const result = await coordinator.run({ ...accepted.snapshot, runId: 'nightly-run', automationCause: AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerId: 'nightly', triggerKind: 'schedule', triggerRevision: 0, occurredAt: 1, evidence: { scheduledFor: 1 },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'nightly', evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }) }) });
+    expect(result, JSON.stringify(result)).toMatchObject(held ? { state: 'paused', reason: 'approval_required' } : { state: 'succeeded' });
+    expect(calls).toBe(held ? 0 : 1);
+    expect(approval?.actionId).toBe(held ? 'webhooks.call' : undefined);
   });
   it.each([
     { defaultProfile: undefined, stepProfile: undefined, held: true },

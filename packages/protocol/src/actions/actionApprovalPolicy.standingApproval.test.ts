@@ -9,6 +9,7 @@ import { WorkflowApprovedOperationV1Schema, matchesApprovedOperationStepV1 } fro
 import { bindWorkflowApprovedOperationSteps } from './executor/workflowRunActions.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './approvalProfileIdV1.js';
 
 describe('Workflow exact-input standing approval', () => {
   const actionId = 'machines.setup.apply';
@@ -61,6 +62,46 @@ describe('Workflow exact-input standing approval', () => {
       approvedOperation: { ...operation, steps: [{ actionId: deploymentActionId, input: materializedInput }] } });
     expect(resolveMaterialized(materializedInput).required).toBe(false);
     expect(resolveMaterialized({ ...materializedInput, sha: 'b'.repeat(40) }).required).toBe(true);
+  });
+});
+
+describe('Workflow steps under the default question', () => {
+  const run = { kind: 'workflowRun', runId: 'run', stepSavedByOwner: true, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } as const;
+  const cause = { kind: 'trigger', triggerId: 'hourly', triggerKind: 'schedule', occurredAt: 1, evidence: {} } as never;
+  const triggered = { ...run, automation: { automationId: 'automation', cause } };
+  const started = { ...run, authenticatedStarterPolicySurface: 'ui' } as const;
+  const none = { v: 1, actions: {} } as const;
+  const asks = (actionId: 'machines.command.run' | 'webhooks.call' | 'deployments.deploy',
+    actionCaller: NonNullable<Parameters<typeof resolveActionApprovalRouting>[0]['context']>['actionCaller'],
+    settings: Parameters<typeof normalizeActionsSettingsV1>[0] = none, extra: object = {}) =>
+    resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), input: {}, settings: normalizeActionsSettingsV1(settings),
+      context: { surface: 'agent', authority: 'account_automation', actionCaller, ...extra } }).required;
+
+  it.each(['machines.command.run', 'webhooks.call'] as const)('runs %s without a question when a person started the Run or a trigger did', actionId => {
+    expect(asks(actionId, started)).toBe(false);
+    expect(asks(actionId, triggered)).toBe(false);
+    // An Agent's own call and a Run an Agent started itself keep the question.
+    expect(asks(actionId, { kind: 'host' })).toBe(true);
+    expect(asks(actionId, run)).toBe(true);
+    expect(asks(actionId, { ...run, automation: { automationId: 'automation', cause: { kind: 'manual', invokedAt: 1 } } })).toBe(true);
+  });
+
+  it('asks for a step in a version another person saved', () => {
+    for (const caller of [started, triggered]) expect(asks('machines.command.run', { ...caller, stepSavedByOwner: undefined })).toBe(true);
+  });
+
+  it('keeps an Ask the person set for the Action and a restricted profile', () => {
+    const actionId = 'machines.command.run' as const;
+    const ask = { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent' as const] } } } as const;
+    for (const caller of [started, triggered]) {
+      expect(asks(actionId, caller, ask)).toBe(true);
+      expect(asks(actionId, caller, none, { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID })).toBe(true);
+    }
+  });
+
+  it('deploys without a question in a Run a person started, and leaves it to the choice on the trigger otherwise', () => {
+    expect(asks('deployments.deploy', started)).toBe(false);
+    expect(asks('deployments.deploy', triggered)).toBe(true);
   });
 });
 

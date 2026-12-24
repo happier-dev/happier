@@ -542,6 +542,8 @@ export type ActionWorkflowRunCaller = Readonly<{
   authenticatedStarterV1?: NonNullable<import('../../workflows/workflowDefinitionV1.js').WorkflowAcceptedOriginV1['authenticatedStarterV1']>;
   /** The admitted person's Session Action policy, without present-person authority. */
   authenticatedStarterPolicySurface?: Extract<keyof ActionSurfaces, 'cli' | 'ui'>;
+  /** This step stands in a version that the Run's owner or their own Agent saved. Live only, never stored. */
+  stepSavedByOwner?: true;
   /** Host-owned contained invitation; the Workflow retains ordinary Session startup. */
   discussionModelReservation?: Readonly<{ discussionId: string; participantSlotId: string; policySurface?: keyof ActionSurfaces }>;
 }>;

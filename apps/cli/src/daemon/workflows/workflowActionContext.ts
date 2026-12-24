@@ -13,7 +13,7 @@ import {
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import type { WorkflowActionAdmission } from './workflowActionAdmission';
+import { isWorkflowVersionOfOwner, type WorkflowActionAdmission } from './workflowActionAdmission';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { admitAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 
@@ -29,6 +29,8 @@ export function describeWorkflowCallerLimits({ callerLimits }: Pick<WorkflowAcce
 export function buildWorkflowActionContext(execution: Readonly<{
   runId: string;
   source?: WorkflowAcceptedSnapshotV1['source'];
+  /** Where the step stands: `$root`, or the Workflow inside this one that holds it. */
+  sourceKey?: string;
   invocationRecordId?: string;
   workDepth?: number;
   authorization: WorkflowAcceptedAuthorizationV1;
@@ -77,6 +79,9 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const approvalProfileChange = !personStarted && execution.approvalProfileId !== undefined
     && (execution.approvalProfileId !== inheritedApprovalProfileId
       || execution.origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true);
+  // The Run doesn't record who saved a Workflow inside it or a repository file, so their steps ask as before.
+  const stepSavedByOwner = execution.sourceKey === '$root' && starter !== undefined && execution.source !== undefined
+    && execution.source.kind !== 'repo' && isWorkflowVersionOfOwner(execution.source, starter.requester.accountId);
   const attribution = execution.origin?.actionRequestAttributionV1 ?? (starter && originSessionId
     ? { ...starter, persona: { serverId: starter.requester.serverId, sessionId: originSessionId }, origin: null }
     : undefined);
@@ -114,6 +119,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
       ...(execution.source && 'definitionId' in execution.source && execution.source.definitionId
         ? { workflowId: execution.source.definitionId } : {}),
       authorization: execution.authorization,
+      ...(stepSavedByOwner ? { stepSavedByOwner: true as const } : {}),
       ...(starter && !execution.origin?.actionRequestAttributionV1 ? {
         authenticatedStarterV1: starter,
         ...(personStarted && (starterSurface === 'cli' || starterSurface === 'ui')
@@ -207,7 +213,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     && leaf.sourceKey === structure.sourceKey && leaf.blockId === blockId && leaf.actionId === execution.actionId);
   if (!frozen) return null;
   const selected = resolveWorkflowAcceptedStepSelectionV1(frozen, structure.frame.item?.value, structure.inputs);
-  const executionContext = { runId: admission.run.id, source: accepted.source, invocationRecordId: invocation.index.id,
+  const executionContext = { runId: admission.run.id, source: accepted.source, sourceKey: structure.sourceKey, invocationRecordId: invocation.index.id,
     workDepth: accepted.workDepth, authorization: accepted.authorization,
     workspace: accepted.workspaceTarget.project,
     ...(admission.run.origin.kind === 'automation' && admission.run.origin.cause
@@ -267,6 +273,8 @@ export function createWorkflowActionContextResolver(
 ): (execution: Readonly<{
   runId: string;
   source?: WorkflowAcceptedSnapshotV1['source'];
+  /** Where the step stands: `$root`, or the Workflow inside this one that holds it. */
+  sourceKey?: string;
   invocationRecordId?: string;
   authorization: WorkflowAcceptedAuthorizationV1;
   workspace: WorkflowProjectTargetV1;

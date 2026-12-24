@@ -303,6 +303,13 @@ function requiresDefaultApprovalFloor(
     && !readBuiltInSettingsPermissionChangingV1(input) && isNonConsequentialSettingDeclaration(readRecord(input).anchor)) {
     return false;
   }
+  // A Run a person started, or a trigger they switched on, is their yes for the steps they or their Agent saved.
+  // Another person's version keeps the question, and so do a Run an Agent started itself and a triggered deployment:
+  // its trigger page has the person's own choice.
+  const workflowRun = ctx?.actionCaller?.kind === 'workflowRun' ? ctx.actionCaller : undefined;
+  const cause = workflowRun?.automation?.cause;
+  if (workflowRun?.stepSavedByOwner && (workflowRun.authenticatedStarterPolicySurface !== undefined
+    || cause !== undefined && cause.kind !== 'manual' && actionId !== 'deployments.deploy')) return false;
   if (safety === 'danger') {
     if (surface.kind === 'ambiguous') return true;
     // A command that the person typed themselves is their yes; a command line without a present person still asks.

@@ -381,7 +381,7 @@ export type WorkflowActionExecutor = Readonly<{
     workflowTarget?: Readonly<{ runId: string; qualifiedActionId: string }>;
     authorization?: WorkflowAcceptedAuthorizationV1; signal: AbortSignal }>) => Promise<ActionExecuteResult>;
   buildContext: (params: Readonly<{ runId: string; invocationRecordId?: string; authorization: WorkflowAcceptedAuthorizationV1;
-    source?: WorkflowAcceptedSnapshotV1['source'];
+    source?: WorkflowAcceptedSnapshotV1['source']; sourceKey?: string;
     workDepth: number; originSessionId?: string; workspace: WorkflowWorkspaceDescriptorV1;
     origin?: WorkflowAcceptedOriginV1;
     automationId?: string;
@@ -2769,7 +2769,7 @@ async function executeCodeBlock(
       runId: context.runId,
       invocationRecordId: admitted!.recordId,
       authorization: context.authorization,
-      source: context.source,
+      source: context.source, sourceKey: context.sourceKey,
       workDepth: context.workDepth,
       workspace,
       ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
@@ -3332,7 +3332,7 @@ async function executeActionBlock(
     const reviewVerification = await resolveWorkflowReviewVerification(leaf, runtime);
     const boardSourceReceipts: Promise<WorkflowPaidWorkSourceV1 | undefined>[] = [];
     const builtActionContext: WorkflowActionApprovalContext = { ...await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
-      source: context.source,
+      source: context.source, sourceKey: context.sourceKey,
       workDepth: context.workDepth, workspace: actionWorkspace, ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
       ...(context.origin ? { origin: context.origin } : {}),
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),

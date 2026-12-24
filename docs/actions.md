@@ -11811,8 +11811,17 @@ starts and triggers, and what a Preset, Role or Crew row filled in. A request an
 Agent files with `approval.request.create` needs the same person as its direct call.
 `APPROVAL_PROFILE_CHOICE_FIELDS_V1` names the two fields that choose a profile; a
 test walks every Action input schema and fails when another field appears.
+A Workflow Run a person started, or that a trigger they switched on started, doesn't
+get the default question for the steps they or their own Agent saved:
+`requiresDefaultApprovalFloor` reads the start the Run already carries. A version another
+person saved keeps the question, and so do steps in a Workflow inside this one or from a
+repository file, because the Run doesn't record who saved those. A Run an Agent
+started itself keeps that question, and so does a triggered `deployments.deploy`, whose trigger page has the person's own choice. An
+explicit Ask first, an approval profile and person-only Actions hold in every Run.
 Work an outside event starts (a pull request, a failed check, a plugin event) runs
-under External / Restricted unless a person chose otherwise. A check the Home runs
+under External / Restricted unless a person chose otherwise. A Channel conversation
+takes messages only from people its owner allowed, so it follows the owner's approval
+settings; a pull request conversation stays restricted. A check the Home runs
 itself counts like a schedule instead: only the Home writes its event
 (`isHomeMonitorEventV1`), with fixed values and nothing from the checked site.
 `resolveWorkflowTriggerSourceKindV1` decides this for every reader. For an outside trigger any

@@ -548,6 +548,7 @@ export const en = {
         editEvent: 'Edit event',
         saveAsWorkflow: 'Save as workflow',
         saveAsWorkflowDescription: 'Opens these steps as a new workflow to review. Once you save it, this trigger runs that workflow.',
+        stepsDontAsk: 'Commands and webhooks in the steps run without asking you, unless you set them to “Ask first”.',
         when: 'When',
         newTrigger: 'New trigger',
         addTrigger: 'Add trigger',

@@ -38,7 +38,8 @@ import {
   type AutomationConversationAdmitResultV1,
   type AutomationConversationResultDeliveryV1,
 } from '@happier-dev/plugin-sdk/automations';
-import { projectSessionSpawnNewActionInputV2, renderSessionInputContextPromptV1, resolveDefaultSessionApprovalProfileIdForSource, SessionInputForgeEvidenceV1Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/plugin-sdk/sessions';
+import { resolveChannelApprovalProfileId } from './channelApprovalProfile.js';
+import { projectSessionSpawnNewActionInputV2, renderSessionInputContextPromptV1, SessionInputForgeEvidenceV1Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/plugin-sdk/sessions';
 import { hasReviewCommentPublicationMarkerV1 } from '@happier-dev/plugin-sdk/reviews';
 import {
   areConversationEndpointIdentitiesEqual,
@@ -1789,12 +1790,10 @@ async function bindingsForThreadObservation(input: Readonly<{
       creationKey: `channel-thread:${router.value.id}:${shell.endpoint.id}`,
       attestedContext: { externalPrincipalId: principalId, sourceMessageId: shell.message.id },
     });
-    const approvalProfileId = resolveDefaultSessionApprovalProfileIdForSource({
-      sourceKind: 'external_channel',
-      defaultApprovalProfileId: spawnInput.approvalProfileId === undefined
+    const approvalProfileId = resolveChannelApprovalProfileId(router.value.payload.endpoint.kind,
+      spawnInput.approvalProfileId === undefined
         ? router.value.payload.defaultApprovalProfileId
-        : spawnInput.approvalProfileId,
-    });
+        : spawnInput.approvalProfileId);
     assertCurrentConnection({ connection: connection.value, source: input.source, observation: shell });
     const spawned = await context.services.actions.execute(
       'session.spawn_new',
@@ -1849,10 +1848,7 @@ function frozenTargetForBinding(input: Readonly<{
   };
   if (binding.payload.target.kind === 'session') {
     const approvals = binding.payload.target.policy.approvals;
-    const approvalProfileId = resolveDefaultSessionApprovalProfileIdForSource({
-      sourceKind: 'external_channel',
-      defaultApprovalProfileId: binding.payload.defaultApprovalProfileId,
-    });
+    const approvalProfileId = resolveChannelApprovalProfileId(binding.payload.endpoint.kind, binding.payload.defaultApprovalProfileId);
     const target: FrozenSessionTarget = {
       kind: 'session',
       sessionId: binding.payload.target.sessionId,

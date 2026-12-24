@@ -135,6 +135,13 @@ export function readWrittenWorkflowSteps(accepted: Pick<WorkflowAcceptedSnapshot
     unreviewedValues: accepted.origin?.outsideStartSourceKind === undefined ? 'own' : 'fixed' });
 }
 
+/** Whether the owner or their own Agent saved this version. Somebody else with access to a shared Workflow may have changed it. */
+export function isWorkflowVersionOfOwner(source: WorkflowAcceptedSnapshotV1['source'], ownerAccountId: string): boolean {
+  const savedBy = source.kind === 'saved' || source.kind === 'automation' && source.definitionId !== undefined ? source.savedBy ?? null
+    : source.kind === 'inline' && source.sourceArtifactId !== undefined ? source.sourceSavedBy ?? null : undefined;
+  return savedBy === undefined || savedBy?.accountId === ownerAccountId;
+}
+
 /**
  * What this Run's owner already said yes to: the review stored with the Run, or their own press on Start.
  * The press covers a version they or their own Agent saved. One that another person saved asks at its steps.
@@ -143,9 +150,7 @@ export function readWorkflowRunConsent(run: WorkflowRunSummaryV1, accepted: Work
   if (accepted.approvedOperation) return accepted.approvedOperation;
   const { source, origin } = accepted;
   if (run.origin.kind !== 'direct' || origin?.authenticatedStarterV1?.requester.accountId !== run.ownerAccountId) return undefined;
-  const savedBy = source.kind === 'saved' || source.kind === 'automation' && source.definitionId !== undefined ? source.savedBy ?? null
-    : source.kind === 'inline' && source.sourceArtifactId !== undefined ? source.sourceSavedBy ?? null : undefined;
-  if (savedBy !== undefined && savedBy?.accountId !== run.ownerAccountId) return undefined;
+  if (!isWorkflowVersionOfOwner(source, run.ownerAccountId)) return undefined;
   const steps = readWrittenWorkflowSteps(accepted);
   return steps.length === 0 ? undefined
     : { parent: { actionId: 'workflow.run.start', input: {} }, approvedBy: { accountId: run.ownerAccountId }, steps };

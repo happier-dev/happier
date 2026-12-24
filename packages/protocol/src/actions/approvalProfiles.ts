@@ -160,7 +160,9 @@ export function resolveAutomationRunSourceKindV1(cause: AutomationRunCause | und
   if (cause?.kind === 'trigger') {
     return resolveWorkflowTriggerSourceKindV1(cause.triggerKind, cause.triggerKind === 'pluginEvent' ? cause.evidence.eventRef : undefined);
   }
-  return cause?.kind === 'conversation' ? 'external_channel' : 'interactive';
+  // A conversation takes messages only from people its owner allowed. With a trigger it is a pull request's
+  // comment or failed check, where anybody may have written.
+  return cause?.kind === 'conversation' && cause.triggerId !== undefined ? 'external_channel' : 'interactive';
 }
 
 export function resolveWorkflowOutsideStartSourceKindV1(cause: AutomationRunCause | null): OutsideWorkflowStartSourceKindV1 | undefined {

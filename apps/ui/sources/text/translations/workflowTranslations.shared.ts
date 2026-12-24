@@ -1041,7 +1041,7 @@ export const en = {
             codeDefaultLimit: "30 seconds",
             codeLimitExplain: "How long the code may run. Leave empty for 30 seconds.",
             codeUses: "Uses",
-            codeUsesNote: "Each call still asks for its usual approval.",
+            codeUsesNote: "Each call still follows your approval settings.",
             codeUsesNone: "No Happier or MCP calls yet",
         },
         debugInEditor: "Debug in editor",

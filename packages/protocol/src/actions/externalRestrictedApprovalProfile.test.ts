@@ -10,6 +10,7 @@ import {
   EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1,
   getBuiltInApprovalProfileV1,
   isExternalRestrictedApprovalProfileIdV1,
+  resolveAutomationRunSourceKindV1,
   resolveDefaultSessionApprovalProfileIdForSource,
 } from './approvalProfiles.js';
 import { buildSessionSpawnNewArgs } from './executor/sessionSpawn.js';
@@ -31,6 +32,12 @@ describe('External / Restricted built-in ApprovalProfileV1 preset (U2)', () => {
     expect(route(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).toMatchObject({
       required: true, approvalProfileSource: 'outside_start',
     });
+  });
+
+  it('restricts a pull request trigger but not a conversation whose people the owner chose', () => {
+    const cause = { kind: 'conversation', occurrenceKey: 'telegram:update:1', occurredAt: 1 } as const;
+    expect(resolveAutomationRunSourceKindV1(cause)).toBe('interactive');
+    expect(resolveAutomationRunSourceKindV1({ ...cause, triggerId: 'pull-request-comments' })).toBe('external_channel');
   });
 
   it('exposes a schema-valid built-in preset and resolves it without affecting legacy missing IDs', () => {

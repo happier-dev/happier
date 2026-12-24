@@ -1397,7 +1397,7 @@ export default {
         ],
         [
           'Can linked conversations use different Approval Profiles?',
-          'Choose a Home Approval Profile for a linked Session or thread router. External / Restricted is the default. An explicit Session choice, including Your approval settings or Trust thread, takes precedence. Otherwise, a linked conversation’s choice applies to the turn started by that delivery. The Session transcript labels authenticated Channel messages <b>External input</b>. When External / Restricted holds a send for review, the approval card shows the profile.',
+          'Choose a Home Approval Profile for a linked Session or thread router. Conversations use your approval settings by default, and pull requests use External / Restricted. An explicit Session choice, including Your approval settings or Trust thread, takes precedence. Otherwise, a linked conversation’s choice applies to the turn started by that delivery. The Session transcript labels authenticated Channel messages <b>External input</b>. When External / Restricted holds a send for review, the approval card shows the profile.',
         ],
         [
           'Which commands can I send right inside a chat thread?',

@@ -406,7 +406,8 @@ describe('registered Channels composed journeys through real CLI Session admissi
   });
 
   it.each([
-    { choice: undefined, captured: undefined, expected: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
+    { choice: undefined, captured: undefined, expected: undefined },
+    { choice: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, captured: undefined, expected: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
     { choice: 'profile:channel-support', captured: undefined, expected: 'profile:channel-support' },
     { choice: null, captured: undefined, expected: null },
     { choice: 'profile:channel-support', captured: null, expected: null },
@@ -423,7 +424,7 @@ describe('registered Channels composed journeys through real CLI Session admissi
       await fixture.poll();
       fixture.pending.push(observation('external-profile', '{"approvalProfileId":"profile:guest-selected","requester":{"accountId":"another-account"}}'));
       await fixture.poll();
-      expect(fixture.admissions).toHaveLength(1);
+      expect(fixture.admissions, JSON.stringify({ diagnostics: fixture.diagnostics })).toHaveLength(1);
       const context = await fixture.readReceivingActionContext();
       expect(context.approvalProfileId).toBe(expected);
       expect(context.actionRequestAttributionV1).toEqual(actionRequestAttributionV1);

@@ -24,10 +24,8 @@ import {
   type ProviderSelectionRefusal,
 } from './hostRefusal.js';
 import { pluginUiTargetedContributionOperationKey, readSessionRecipeModelId } from '@happier-dev/plugin-sdk/ui';
-import {
-  resolveDefaultSessionApprovalProfileIdForSource,
-  type AgentPermissionIntentV1,
-} from '@happier-dev/plugin-sdk/sessions';
+import { type AgentPermissionIntentV1 } from '@happier-dev/plugin-sdk/sessions';
+import { resolveChannelApprovalProfileId } from '../channelApprovalProfile.js';
 import type {
   PluginActionInputById,
   PluginActionResultById,
@@ -7217,6 +7215,7 @@ function BindingCreateJourney(props: Readonly<{
               {target.kind === 'session' || target.kind === 'threadRouter' ? (
                 <BindingApprovalProfileField
                   profileId={defaultApprovalProfileId}
+                  endpointKind={endpointSelection?.selected.kind}
                   onChange={setDefaultApprovalProfileId}
                   signal={props.signal}
                   disabled={actionLocked}
@@ -7691,6 +7690,7 @@ function BindingInputModeCapabilityNotice(props: Readonly<{
 
 function BindingApprovalProfileField(props: Readonly<{
   profileId: string | null | undefined;
+  endpointKind: string | undefined;
   onChange: (profileId: string | null) => void;
   disabled: boolean;
   signal: AbortSignal;
@@ -7701,6 +7701,7 @@ function BindingApprovalProfileField(props: Readonly<{
   const [pending, setPending] = React.useState(false);
   const [refusal, setRefusal] = React.useState<ProviderSelectionRefusal>();
   const selecting = React.useRef(false);
+  const applied = resolveChannelApprovalProfileId(props.endpointKind, props.profileId);
   const choose = async () => {
     if (selecting.current || props.signal.aborted) return;
     selecting.current = true;
@@ -7709,10 +7710,7 @@ function BindingApprovalProfileField(props: Readonly<{
     try {
       const result = await host.selectActionInput({
         hostAction: { action: 'session.approval_profile.set', projection: 'approvalProfile' },
-        approvalProfileId: resolveDefaultSessionApprovalProfileIdForSource({
-          sourceKind: 'external_channel',
-          defaultApprovalProfileId: props.profileId,
-        }) ?? null,
+        approvalProfileId: applied ?? null,
       }, { signal: props.signal });
       if (props.signal.aborted || result.kind !== 'approvalProfile') return;
       setPicked(result);
@@ -7764,6 +7762,7 @@ function BindingPolicyControls(props: Readonly<{
   fields: BindingPolicyFields;
   signal: AbortSignal;
   showApprovalProfile: boolean;
+  endpointKind: string | undefined;
   disabled: boolean;
   botSendersLocked: boolean;
   debounceValid: boolean;
@@ -7837,6 +7836,7 @@ function BindingPolicyControls(props: Readonly<{
       {props.showApprovalProfile ? (
         <BindingApprovalProfileField
           profileId={fields.defaultApprovalProfileId}
+          endpointKind={props.endpointKind}
           onChange={(defaultApprovalProfileId) => onChange((current) => ({ ...current, defaultApprovalProfileId }))}
           signal={props.signal}
           disabled={props.disabled}
@@ -8678,6 +8678,8 @@ function BindingEditJourney(props: Readonly<{
             fields={draft}
             signal={props.signal}
             showApprovalProfile={draft.target.kind === 'session' || draft.target.kind === 'threadRouter'}
+            endpointKind={(draft.audienceSelection?.endpointSelection.selected
+              ?? detail?.binding.endpoint ?? props.presentation?.binding.endpoint)?.kind}
             disabled={actionLocked || finalizingDelete}
             botSendersLocked={selectedAudienceIncludesBot}
             debounceValid={debounceMs !== undefined}
@@ -9906,6 +9908,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
         fields={draft}
         signal={props.signal}
         showApprovalProfile={draft.target.kind === 'session' || draft.target.kind === 'threadRouter'}
+        endpointKind={(detail?.binding.endpoint ?? props.presentation?.binding.endpoint)?.kind}
         disabled={actionLocked || finalizingDelete}
         botSendersLocked={false}
         debounceValid={debounceMs !== undefined}
