@@ -39,5 +39,6 @@
   "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "Selecione a conta ou organização que deve ser proprietária das sandboxes no [painel do Boat].",
   "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "Crie uma chave de API com sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (ou sandbox.delete-own para sandboxes criadas por esta chave), ssh, exec, file.write, snapshot.read, snapshot.write e account.read.",
   "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "Verifique se a chave pode acessar as sandboxes e os instantâneos de origem selecionados. Chaves ci mais antigas podem não ter resume ou ssh; confira account.read explicitamente. Copie a chave e cole-a aqui.",
-  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "As novas chaves de API do Boat começam com boat_. Chaves box_ existentes também são aceitas."
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "As novas chaves de API do Boat começam com boat_. Chaves box_ existentes também são aceitas.",
+  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "O Happier vai configurar o SSH, verificar a chave de host e instalar o serviço daemon comum."
 }

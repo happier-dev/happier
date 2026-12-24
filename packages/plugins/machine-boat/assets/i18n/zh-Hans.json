@@ -39,5 +39,6 @@
   "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "在 [Boat 控制台]中选择要拥有这些沙盒的账户或组织。",
   "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "创建具有以下权限的 API 密钥：sandbox.create、sandbox.read、sandbox.update、sandbox.stop、sandbox.resume、sandbox.fork、sandbox.delete（或仅针对此密钥所创建沙盒的 sandbox.delete-own）、ssh、exec、file.write、snapshot.read、snapshot.write 和 account.read。",
   "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "确保该密钥可以访问所选的源沙盒和快照。较旧的 ci 密钥可能缺少 resume 或 ssh；请务必单独确认 account.read。复制密钥并粘贴到此处。",
-  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "新的 Boat API 密钥以 boat_ 开头。也支持现有的 box_ 密钥。"
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "新的 Boat API 密钥以 boat_ 开头。也支持现有的 box_ 密钥。",
+  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "Happier 将配置 SSH、验证主机密钥，并安装常规的守护进程服务。"
 }

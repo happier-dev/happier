@@ -39,5 +39,6 @@
   "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "Wybierz w [panelu Boat] konto lub organizację, do której mają należeć piaskownice.",
   "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "Utwórz klucz API z sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (lub sandbox.delete-own dla piaskownic utworzonych tym kluczem), ssh, exec, file.write, snapshot.read, snapshot.write i account.read.",
   "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "Upewnij się, że klucz ma dostęp do wybranych źródłowych piaskownic i migawek. Starsze klucze ci mogą nie mieć resume lub ssh; osobno sprawdź account.read. Skopiuj klucz i wklej go tutaj.",
-  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Nowe klucze API Boat zaczynają się od boat_. Istniejące klucze box_ też są obsługiwane."
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Nowe klucze API Boat zaczynają się od boat_. Istniejące klucze box_ też są obsługiwane.",
+  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "Happier skonfiguruje SSH, zweryfikuje klucz hosta i zainstaluje zwykłą usługę demona."
 }

@@ -39,5 +39,6 @@
   "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "Sélectionne le compte ou l’organisation à qui doivent appartenir les bacs à sable dans le [tableau de bord Boat].",
   "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "Crée une clé API avec sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (ou sandbox.delete-own pour les bacs à sable créés par cette clé), ssh, exec, file.write, snapshot.read, snapshot.write et account.read.",
   "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "Assure-toi que la clé peut accéder aux bacs à sable et aux instantanés sources sélectionnés. Les anciennes clés ci peuvent ne pas avoir resume ou ssh ; vérifie explicitement account.read. Copie la clé et colle-la ici.",
-  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Les nouvelles clés API Boat commencent par boat_. Les clés box_ existantes sont aussi prises en charge."
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Les nouvelles clés API Boat commencent par boat_. Les clés box_ existantes sont aussi prises en charge.",
+  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "Happier configure SSH, vérifie la clé d’hôte et installe le service daemon habituel."
 }
