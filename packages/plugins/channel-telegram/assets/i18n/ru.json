@@ -28,5 +28,11 @@
   "plugins.channel.telegram.actions.telegram.inspect-connection": "Проверить подключение канала Telegram",
   "plugins.channel.telegram.actions.telegram.choose-chat": "Определить чат получателя в Telegram",
   "plugin.channelTelegram.name": "Каналы Telegram",
-  "plugin.channelTelegram.description": "Связывает беседы ботов Telegram с каналами Happier."
+  "plugin.channelTelegram.description": "Связывает беседы ботов Telegram с каналами Happier.",
+  "channels.telegram.provider.description": "Бот в чате, группе или канале. Нужен токен бота от @BotFather.",
+  "channels.telegram.guide.open": "Откройте подтверждённого BotFather в Telegram",
+  "channels.telegram.guide.create": "Создайте бота и укажите имя и имя пользователя, когда BotFather их запросит",
+  "channels.telegram.guide.command": "команда BotFather",
+  "channels.telegram.guide.token": "Вставьте токен бота в подключённую учётную запись бота Telegram, затем выберите её и проверьте подключение",
+  "channels.telegram.guide.topics": "Только для бесед, которые начинает рабочий процесс: в группе-форуме сделайте бота администратором с правом «Manage Topics»"
 }

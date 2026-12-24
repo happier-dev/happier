@@ -32,5 +32,19 @@
   "plugins.channel.email.actions.channel.endpoint-resolve-v1": "查找邮箱目标",
   "plugins.channel.email.actions.channel.principal-resolve-v1": "查找邮件账户",
   "plugin.channelEmail.name": "电子邮件频道",
-  "plugin.channelEmail.description": "将已验证的邮箱连接到 Happier 频道。"
+  "plugin.channelEmail.description": "将已验证的邮箱连接到 Happier 频道。",
+  "channels.email.provider.description": "供他人来信的邮箱。需要它的 IMAP 和 SMTP 登录信息。",
+  "channels.email.guide.resend.forward": "在配对邮箱中保留原始邮件，并将副本转发到 Resend，同时保留 From 和 Message-ID。",
+  "channels.email.guide.resend.key": "将 Resend API 密钥保存到你的电子邮件 IMAP + SMTP 已连接账户。",
+  "channels.email.guide.resend.webhook": "将 Resend 的 email.received Webhook 指向连接端点，并配置 Resend 签发的签名密钥。",
+  "channels.email.guide.hosts": "向邮件管理员索取邮箱地址以及 IMAP 和 SMTP 主机名",
+  "channels.email.guide.tls": "使用经过验证的 TLS：IMAP 使用隐式 TLS，SMTP 按主机支持使用 STARTTLS 或隐式 TLS",
+  "channels.email.guide.imapPort": "IMAP TLS 端口",
+  "channels.email.guide.starttlsPort": "SMTP STARTTLS 端口",
+  "channels.email.guide.implicitPort": "SMTP 隐式 TLS 端口",
+  "channels.email.guide.save": "将主机、端口、TLS 模式和邮箱认证保存到电子邮件 IMAP + SMTP 已连接账户；如主机要求，请提供自定义 CA 证书",
+  "channels.email.guide.trust": "选择收件服务器支持并保护的信任策略",
+  "channels.email.guide.authResults": "Authentication-Results 策略",
+  "channels.email.guide.exchange": "Exchange 策略",
+  "channels.email.guide.authserv": "将收件服务器实际的 authserv-id 复制到 authservId，或将其 Exchange AuthSource 复制到 authSource；切勿猜测这些值"
 }

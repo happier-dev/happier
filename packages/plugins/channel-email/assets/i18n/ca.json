@@ -32,5 +32,19 @@
   "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Resol la bústia de destinació",
   "plugins.channel.email.actions.channel.principal-resolve-v1": "Identifica el compte de correu",
   "plugin.channelEmail.name": "Canals de correu",
-  "plugin.channelEmail.description": "Connecta bústies de correu autenticades amb els canals de Happier."
+  "plugin.channelEmail.description": "Connecta bústies de correu autenticades amb els canals de Happier.",
+  "channels.email.provider.description": "Una bústia a la qual la gent escriu. Necessites el seu accés IMAP i SMTP.",
+  "channels.email.guide.resend.forward": "Conserva els missatges originals a la bústia aparellada i reenvia’n una còpia a Resend, mantenint From i Message-ID.",
+  "channels.email.guide.resend.key": "Desa la clau API de Resend al teu compte connectat de correu IMAP + SMTP.",
+  "channels.email.guide.resend.webhook": "Dirigeix el webhook email.received de Resend a l’adreça de la connexió i configura el secret de signatura que dona Resend.",
+  "channels.email.guide.hosts": "Demana a qui administra el correu l’adreça de la teva bústia i els noms d’amfitrió IMAP i SMTP",
+  "channels.email.guide.tls": "Fes servir TLS verificat: TLS implícit per a IMAP i STARTTLS o TLS implícit per a SMTP, segons el teu servidor",
+  "channels.email.guide.imapPort": "el port IMAP TLS",
+  "channels.email.guide.starttlsPort": "el port SMTP STARTTLS",
+  "channels.email.guide.implicitPort": "el port SMTP amb TLS implícit",
+  "channels.email.guide.save": "Desa els amfitrions, ports, mode TLS i accés de la bústia en un compte connectat de correu IMAP + SMTP; afegeix un certificat CA propi si el teu servidor ho exigeix",
+  "channels.email.guide.trust": "Tria una estratègia de confiança que el teu servidor de recepció admeti i protegeixi",
+  "channels.email.guide.authResults": "l’estratègia Authentication-Results",
+  "channels.email.guide.exchange": "l’estratègia d’Exchange",
+  "channels.email.guide.authserv": "Copia l’authserv-id real del servidor de recepció a authservId, o el seu AuthSource d’Exchange a authSource; no endevinis mai aquests valors"
 }

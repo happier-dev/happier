@@ -364,5 +364,10 @@
   "plugin.social.workflows.socialTimedAutoPlug.title": "Programa una resposta de seguiment",
   "plugin.social.workflows.socialEvergreen.title": "Revisa i torna a publicar un esborrany atemporal",
   "plugin.social.workflows.socialWeeklyLearning.title": "Escriu el resum social de la setmana",
-  "plugin.social.skills.socialPosting": "Redacta, publica i programa publicacions o respostes per a un compte social connectat. Per a anuncis, novetats i la safata social."
+  "plugin.social.skills.socialPosting": "Redacta, publica i programa publicacions o respostes per a un compte social connectat. Per a anuncis, novetats i la safata social.",
+  "plugins.social.settings.guide.instagram": "Connecta un compte professional amb permís per publicar contingut.",
+  "plugins.social.settings.guide.facebook-pages": "Connecta el compte que administra la pàgina i introdueix l’ID de la pàgina.",
+  "plugins.social.settings.guide.threads": "Connecta una aplicació OAuth amb permís per publicar contingut.",
+  "plugins.social.settings.guide.mastodon": "Introdueix l’URL de la teva instància i un testimoni d’accés amb permisos de lectura i escriptura.",
+  "plugins.social.settings.guide.devto": "Crea una clau API personal i introdueix-la per publicar articles."
 }

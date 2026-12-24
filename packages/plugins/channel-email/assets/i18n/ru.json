@@ -32,5 +32,19 @@
   "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Определить почтовый ящик получателя",
   "plugins.channel.email.actions.channel.principal-resolve-v1": "Определить учётную запись по адресу почты",
   "plugin.channelEmail.name": "Каналы электронной почты",
-  "plugin.channelEmail.description": "Связывает почтовые ящики с каналами Happier."
+  "plugin.channelEmail.description": "Связывает почтовые ящики с каналами Happier.",
+  "channels.email.provider.description": "Почтовый ящик, на который пишут люди. Нужны его данные входа IMAP и SMTP.",
+  "channels.email.guide.resend.forward": "Оставляйте исходные письма в связанном ящике и пересылайте копию в Resend, сохраняя From и Message-ID.",
+  "channels.email.guide.resend.key": "Сохраните ключ API Resend в подключённой учётной записи почты IMAP + SMTP.",
+  "channels.email.guide.resend.webhook": "Направьте вебхук email.received из Resend на адрес подключения и укажите секрет подписи, выданный Resend.",
+  "channels.email.guide.hosts": "Узнайте у администратора почты адрес ящика и имена хостов IMAP и SMTP",
+  "channels.email.guide.tls": "Используйте проверенный TLS: неявный TLS для IMAP и STARTTLS или неявный TLS для SMTP, в зависимости от хоста",
+  "channels.email.guide.imapPort": "порт IMAP TLS",
+  "channels.email.guide.starttlsPort": "порт SMTP STARTTLS",
+  "channels.email.guide.implicitPort": "порт SMTP с неявным TLS",
+  "channels.email.guide.save": "Сохраните хосты, порты, режим TLS и данные входа в подключённой учётной записи почты IMAP + SMTP; укажите свой сертификат CA, если этого требует хост",
+  "channels.email.guide.trust": "Выберите стратегию доверия, которую поддерживает и защищает ваш принимающий почтовый сервер",
+  "channels.email.guide.authResults": "стратегия Authentication-Results",
+  "channels.email.guide.exchange": "стратегия Exchange",
+  "channels.email.guide.authserv": "Скопируйте настоящий authserv-id принимающего сервера в authservId или его AuthSource из Exchange в authSource; никогда не угадывайте эти значения"
 }

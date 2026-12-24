@@ -28,5 +28,11 @@
   "plugins.channel.telegram.actions.telegram.inspect-connection": "Telegram-Kanalverbindung testen",
   "plugins.channel.telegram.actions.telegram.choose-chat": "Telegram-Chat als Ziel ermitteln",
   "plugin.channelTelegram.name": "Telegram-Kanäle",
-  "plugin.channelTelegram.description": "Verbindet Unterhaltungen mit Telegram-Bots mit Happier-Kanälen."
+  "plugin.channelTelegram.description": "Verbindet Unterhaltungen mit Telegram-Bots mit Happier-Kanälen.",
+  "channels.telegram.provider.description": "Ein Bot in einem Chat, einer Gruppe oder einem Kanal. Du brauchst ein Bot-Token von @BotFather.",
+  "channels.telegram.guide.open": "Öffne den verifizierten BotFather in Telegram",
+  "channels.telegram.guide.create": "Erstelle deinen Bot und gib Name und Benutzername ein, wenn BotFather danach fragt",
+  "channels.telegram.guide.command": "BotFather-Befehl",
+  "channels.telegram.guide.token": "Füge das Bot-Token in einen Connected Account für den Telegram-Bot ein, wähle ihn aus und teste die Verbindung",
+  "channels.telegram.guide.topics": "Nur für Unterhaltungen, die ein Workflow startet: Mach den Bot in einer Forengruppe zum Administrator mit dem Recht „Manage Topics“"
 }

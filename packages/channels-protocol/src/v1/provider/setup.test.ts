@@ -42,6 +42,16 @@ describe('Channels V1 provider setup outcomes', () => {
         });
     });
 
+    it('accepts a provider line, step and copy label as the plugin text form, and never without its English', () => {
+        const text = { key: 'channels.example.line', fallback: 'A line' };
+        const descriptor = { v: 1, displayName: 'Provider', description: text, setupGuidance: {
+            externalUrl: 'https://provider.example.test/install', requiredPermissionsLabel: 'Read messages',
+            steps: [{ title: text, copyableValues: [{ label: text, value: 'read' }] }],
+        } };
+        expect(ConversationProviderDescriptorV1Schema.parse(descriptor)).toEqual(descriptor);
+        expect(ConversationProviderDescriptorV1Schema.safeParse({ ...descriptor, description: { key: 'channels.example.line' } }).success).toBe(false);
+    });
+
     it('keeps setup facts structural while setup admission owns durable transport compatibility', () => {
         const durablePush = {
             v: 1,

@@ -364,5 +364,10 @@
   "plugin.social.workflows.socialTimedAutoPlug.title": "Запланировать последующий ответ",
   "plugin.social.workflows.socialEvergreen.title": "Проверить и снова опубликовать вечнозелёный черновик",
   "plugin.social.workflows.socialWeeklyLearning.title": "Написать итоги недели в соцсетях",
-  "plugin.social.skills.socialPosting": "Пишет, публикует и планирует посты и ответы для подключённого аккаунта соцсети. Для анонсов, новостей о выпусках и входящих из соцсетей."
+  "plugin.social.skills.socialPosting": "Пишет, публикует и планирует посты и ответы для подключённого аккаунта соцсети. Для анонсов, новостей о выпусках и входящих из соцсетей.",
+  "plugins.social.settings.guide.instagram": "Подключите профессиональный аккаунт с правом публикации контента.",
+  "plugins.social.settings.guide.facebook-pages": "Подключите аккаунт, который управляет Страницей, и введите её ID.",
+  "plugins.social.settings.guide.threads": "Подключите приложение OAuth с правом публикации контента.",
+  "plugins.social.settings.guide.mastodon": "Введите адрес своего сервера и токен доступа с правами чтения и записи.",
+  "plugins.social.settings.guide.devto": "Создайте личный ключ API и введите его, чтобы публиковать статьи."
 }

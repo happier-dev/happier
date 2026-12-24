@@ -28,5 +28,11 @@
   "plugins.channel.telegram.actions.telegram.inspect-connection": "测试 Telegram 通道连接",
   "plugins.channel.telegram.actions.telegram.choose-chat": "查找 Telegram 聊天目标",
   "plugin.channelTelegram.name": "Telegram 频道",
-  "plugin.channelTelegram.description": "将 Telegram 机器人对话连接到 Happier 频道。"
+  "plugin.channelTelegram.description": "将 Telegram 机器人对话连接到 Happier 频道。",
+  "channels.telegram.provider.description": "聊天、群组或频道中的机器人。需要从 @BotFather 获取机器人令牌。",
+  "channels.telegram.guide.open": "在 Telegram 中打开已认证的 BotFather",
+  "channels.telegram.guide.create": "创建机器人，并按 BotFather 的提示填写名称和用户名",
+  "channels.telegram.guide.command": "BotFather 命令",
+  "channels.telegram.guide.token": "将机器人令牌粘贴到 Telegram 机器人的已连接账户，然后选择该账户并测试连接",
+  "channels.telegram.guide.topics": "仅用于由工作流发起的对话：在论坛群组中，将机器人设为拥有“Manage Topics”权限的管理员"
 }

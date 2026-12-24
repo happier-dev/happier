@@ -17,5 +17,11 @@
   "plugins.channel.discord.actions.discord.choose-channel": "Ustal miejsce dostarczania w Discordzie",
   "plugins.channel.discord.actions.discord.resolve-user": "Znajdź członka serwera Discord",
   "plugin.channelDiscord.name": "Kanały Discord",
-  "plugin.channelDiscord.description": "Łączy rozmowy z Discord z kanałami Happier."
+  "plugin.channelDiscord.description": "Łączy rozmowy z Discord z kanałami Happier.",
+  "channels.discord.provider.description": "Bot na kanale serwera lub w wiadomościach prywatnych. Potrzebujesz aplikacji Discord.",
+  "channels.discord.guide.create": "Utwórz aplikację w Discord Developer Portal",
+  "channels.discord.guide.token": "Utwórz lub zresetuj token bota i wklej go do połączonego konta bota Discord",
+  "channels.discord.guide.invite": "Zaproś bota na swój serwer z wymaganymi uprawnieniami",
+  "channels.discord.guide.permissions": "wymagane uprawnienia",
+  "channels.discord.guide.bitfield": "pole bitowe uprawnień"
 }

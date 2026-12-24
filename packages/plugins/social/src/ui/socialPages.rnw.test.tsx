@@ -14,6 +14,7 @@ import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collect
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { SOCIAL_ACTIONS, socialActionId } from '../actionIds.js';
+import germanTexts from '../i18n/de.json' with { type: 'json' };
 import * as social from '../manifest.js';
 import { scheduledPosts } from '../postRecords.js';
 import { activateAccount as activateSeoAccount } from '../../../seo/src/accountRuntime.js';
@@ -121,6 +122,7 @@ const SETTINGS_INTENTS = [
 async function mount(
   element: () => ReactNode,
   platform: 'web' | 'ios' = 'web',
+  translations?: Readonly<Record<string, string>>,
 ) {
   let fixture!: PluginUiTestkit;
   await act(async () => {
@@ -131,6 +133,7 @@ async function mount(
       surfaceContext: createSurfaceContextFixture({
         locale: 'en-US',
         platform,
+        ...(translations === undefined ? {} : { translations }),
       }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
     });
@@ -1205,7 +1208,7 @@ function publishedLabel(): string {
 const PROVIDERS = nativeProviders.map((provider) => ({ ...provider, service: { pluginId: 'happier.social', localId: provider.id } }));
 
 describe('Settings → Social', () => {
-  async function settingsPage(initialSetup?: SocialNetwork) {
+  async function settingsPage(initialSetup?: SocialNetwork, translations?: Readonly<Record<string, string>>) {
     const calls: Called = [];
     const intents = recorder<SocialSettingsIntents>(SETTINGS_INTENTS, calls);
     const page = await mount(() => (
@@ -1218,7 +1221,7 @@ describe('Settings → Social', () => {
         intents={intents}
         {...(initialSetup === undefined ? {} : { initialSetup })}
       />
-    ));
+    ), 'web', translations);
     return { page, calls };
   }
 
@@ -1235,6 +1238,18 @@ describe('Settings → Social', () => {
     expect(text).not.toContain('Dark mode that finally matches');
     await page.press(await page.getByRole('button', { name: 'Reconnect' }));
     expect(calls).toEqual([['reconnect', LINKEDIN_ACCOUNT]]);
+  });
+
+  it('says what a network needs before connecting in the App language', async () => {
+    const german: Readonly<Record<string, string>> = germanTexts;
+    for (const { id, connectGuide } of nativeProviders) {
+      if (connectGuide === undefined || id === 'x' || id === 'linkedin' || id === 'bluesky') continue;
+      const { page } = await settingsPage(id, german);
+      const line = german[`plugins.social.settings.guide.${id}`];
+      expect(line, id).toBeDefined();
+      expect(byTestId(`social.settings.setup.${id}`)?.textContent).toContain(line);
+      await page.dispose();
+    }
   });
 
   it('lists all eight networks from the provider catalog with what each supports, where it posts from, and its connection', async () => {

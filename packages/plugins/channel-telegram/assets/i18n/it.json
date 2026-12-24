@@ -28,5 +28,11 @@
   "plugins.channel.telegram.actions.telegram.inspect-connection": "Verifica la connessione del canale Telegram",
   "plugins.channel.telegram.actions.telegram.choose-chat": "Individua la chat Telegram di destinazione",
   "plugin.channelTelegram.name": "Canali Telegram",
-  "plugin.channelTelegram.description": "Collega le conversazioni dei bot Telegram ai canali di Happier."
+  "plugin.channelTelegram.description": "Collega le conversazioni dei bot Telegram ai canali di Happier.",
+  "channels.telegram.provider.description": "Un bot in una chat, un gruppo o un canale. Ti serve un token bot da @BotFather.",
+  "channels.telegram.guide.open": "Apri il BotFather verificato in Telegram",
+  "channels.telegram.guide.create": "Crea il tuo bot e indica nome e nome utente quando BotFather li chiede",
+  "channels.telegram.guide.command": "il comando di BotFather",
+  "channels.telegram.guide.token": "Incolla il token del bot in un account connesso del bot Telegram, poi selezionalo e prova la connessione",
+  "channels.telegram.guide.topics": "Solo per le conversazioni avviate da un flusso di lavoro: in un gruppo forum, rendi il bot amministratore con «Manage Topics»"
 }

@@ -364,5 +364,10 @@
   "plugin.social.workflows.socialTimedAutoPlug.title": "Programar una respuesta de seguimiento",
   "plugin.social.workflows.socialEvergreen.title": "Revisar y volver a publicar un borrador atemporal",
   "plugin.social.workflows.socialWeeklyLearning.title": "Escribir el resumen social de la semana",
-  "plugin.social.skills.socialPosting": "Redacta, publica y programa publicaciones o respuestas para una cuenta social conectada. Para anuncios, novedades y la bandeja social."
+  "plugin.social.skills.socialPosting": "Redacta, publica y programa publicaciones o respuestas para una cuenta social conectada. Para anuncios, novedades y la bandeja social.",
+  "plugins.social.settings.guide.instagram": "Conecta una cuenta profesional con permiso para publicar contenido.",
+  "plugins.social.settings.guide.facebook-pages": "Conecta la cuenta que administra la página e introduce el ID de la página.",
+  "plugins.social.settings.guide.threads": "Conecta una aplicación OAuth con permiso para publicar contenido.",
+  "plugins.social.settings.guide.mastodon": "Introduce la URL de tu instancia y un token de acceso con permisos de lectura y escritura.",
+  "plugins.social.settings.guide.devto": "Crea una clave API personal e introdúcela para publicar artículos."
 }

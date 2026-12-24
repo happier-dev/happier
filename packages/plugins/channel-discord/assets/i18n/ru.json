@@ -17,5 +17,11 @@
   "plugins.channel.discord.actions.discord.choose-channel": "Определить место доставки в Discord",
   "plugins.channel.discord.actions.discord.resolve-user": "Найти участника Discord",
   "plugin.channelDiscord.name": "Каналы Discord",
-  "plugin.channelDiscord.description": "Связывает беседы Discord с каналами Happier."
+  "plugin.channelDiscord.description": "Связывает беседы Discord с каналами Happier.",
+  "channels.discord.provider.description": "Бот в канале сервера или в личных сообщениях. Нужно приложение Discord.",
+  "channels.discord.guide.create": "Создайте приложение в Discord Developer Portal",
+  "channels.discord.guide.token": "Создайте или сбросьте токен бота и вставьте его в подключённую учётную запись бота Discord",
+  "channels.discord.guide.invite": "Пригласите бота на свой сервер с необходимыми правами",
+  "channels.discord.guide.permissions": "необходимые права",
+  "channels.discord.guide.bitfield": "битовое поле прав"
 }

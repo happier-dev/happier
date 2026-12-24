@@ -218,18 +218,18 @@ describe('email core with an external contributed raw transport', () => {
     try {
       await expect(f.invoke(ids.setup, { ...config, credentialRef: { service: { pluginId: 'acme.email.fixture', localId: 'mail' }, accountId: mailbox } }))
         .resolves.toMatchObject({ providerConnectionKey: `email:${mailbox}`, setupGuidance: { steps: [
-          { title: expect.any(String) },
-          { title: expect.any(String), copyableValues: [
-            { label: expect.any(String), value: '993' },
-            { label: expect.any(String), value: '587' },
-            { label: expect.any(String), value: '465' },
+          { title: expect.objectContaining({ fallback: expect.any(String) }) },
+          { title: expect.objectContaining({ fallback: expect.any(String) }), copyableValues: [
+            { label: expect.objectContaining({ fallback: expect.any(String) }), value: '993' },
+            { label: expect.objectContaining({ fallback: expect.any(String) }), value: '587' },
+            { label: expect.objectContaining({ fallback: expect.any(String) }), value: '465' },
           ] },
-          { title: expect.any(String) },
-          { title: expect.any(String), copyableValues: [
-            { label: expect.any(String), value: 'authenticationResults' },
-            { label: expect.any(String), value: 'exchangeOrganization' },
+          { title: expect.objectContaining({ fallback: expect.any(String) }) },
+          { title: expect.objectContaining({ fallback: expect.any(String) }), copyableValues: [
+            { label: expect.objectContaining({ fallback: expect.any(String) }), value: 'authenticationResults' },
+            { label: expect.objectContaining({ fallback: expect.any(String) }), value: 'exchangeOrganization' },
           ] },
-          { title: expect.any(String), externalUrl: 'https://www.rfc-editor.org/rfc/rfc8601.html' },
+          { title: expect.objectContaining({ fallback: expect.any(String) }), externalUrl: 'https://www.rfc-editor.org/rfc/rfc8601.html' },
         ] } });
     } finally { await f.dispose(); }
   });

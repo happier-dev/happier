@@ -28,5 +28,11 @@
   "plugins.channel.telegram.actions.telegram.inspect-connection": "Prova la connexió del canal de Telegram",
   "plugins.channel.telegram.actions.telegram.choose-chat": "Resol el xat de Telegram de destinació",
   "plugin.channelTelegram.name": "Canals de Telegram",
-  "plugin.channelTelegram.description": "Connecta converses de bots de Telegram amb els canals de Happier."
+  "plugin.channelTelegram.description": "Connecta converses de bots de Telegram amb els canals de Happier.",
+  "channels.telegram.provider.description": "Un bot en un xat, grup o canal. Necessites un testimoni de bot de @BotFather.",
+  "channels.telegram.guide.open": "Obre el BotFather verificat a Telegram",
+  "channels.telegram.guide.create": "Crea el teu bot i indica’n el nom i el nom d’usuari quan BotFather els demani",
+  "channels.telegram.guide.command": "l’ordre de BotFather",
+  "channels.telegram.guide.token": "Enganxa el testimoni del bot en un compte connectat de bot de Telegram; després selecciona’l i prova la connexió",
+  "channels.telegram.guide.topics": "Només per a converses iniciades per un flux de treball: en un grup amb fòrum, fes el bot administrador amb «Manage Topics»"
 }

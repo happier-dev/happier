@@ -30,6 +30,7 @@ import {
     ConversationIntegrationPrincipalV1ProtocolSchema,
 } from './lifecycle.js';
 import { ConversationEndpointDisplayLabelV1ProtocolSchema } from './resolution.js';
+import { ConversationProviderTextV1ProtocolSchema } from './text.js';
 import { ConversationProviderFailureV1ProtocolSchema } from '../diagnostics.js';
 
 const ConversationPluginContributionRefV1ProtocolSchema = PluginContributionIdentityV1Schema;
@@ -64,10 +65,10 @@ export const ConversationProviderSetupGuidanceV1ProtocolSchema = defineProtocolO
     externalUrl: conversationSetupExternalUrlV1,
     requiredPermissionsLabel: ConversationEndpointDisplayLabelV1ProtocolSchema,
     steps: defineProtocolArray(defineProtocolObject({
-        title: ConversationEndpointDisplayLabelV1ProtocolSchema,
+        title: ConversationProviderTextV1ProtocolSchema,
         externalUrl: conversationSetupExternalUrlV1.optional(),
         copyableValues: defineProtocolArray(defineProtocolObject({
-            label: ConversationEndpointDisplayLabelV1ProtocolSchema,
+            label: ConversationProviderTextV1ProtocolSchema,
             value: defineProtocolString({ minLength: 1 }),
         }, { policy: 'closed' }), { minItems: 1 }).optional(),
     }, { policy: 'closed' }), { minItems: 1 }).optional(),

@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { ConversationProviderSetupGuidanceV1ProtocolSchema } from './setup.js';
+import { ConversationProviderTextV1ProtocolSchema } from './text.js';
 import { ScmHostingProviderKindProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 
 /** Provider presentation, independent of the contributing plugin's brand. */
@@ -12,7 +13,7 @@ export const ConversationProviderDescriptorV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
     displayName: defineProtocolString({ minLength: 1, pattern: '\\S' }),
     /** One sentence: what the provider connects and what a person needs first ("You need a bot token from @BotFather"). */
-    description: defineProtocolString({ minLength: 1, pattern: '\\S' }).optional(),
+    description: ConversationProviderTextV1ProtocolSchema.optional(),
     /** Static, credential-free instructions available before setup invocation. */
     setupGuidance: ConversationProviderSetupGuidanceV1ProtocolSchema.optional(),
     /** Native PR facts; the host retains relation, watch and caller-origin policy. */

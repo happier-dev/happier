@@ -150,11 +150,13 @@ function GuidedSetup(
           {
             key: 'prepare',
             title: t('plugins.social.settings.guide.prepare', 'Before you connect'),
-            detail: provider.connectGuide ?? t(
-              'plugins.social.settings.guide.contributed',
-              'The plugin that adds {network} explains what it needs when you connect.',
-              { network: name },
-            ),
+            detail: provider.connectGuide === undefined
+              ? t(
+                  'plugins.social.settings.guide.contributed',
+                  'The plugin that adds {network} explains what it needs when you connect.',
+                  { network: name },
+                )
+              : t(`plugins.social.settings.guide.${network}`, provider.connectGuide),
             ...(portal ? { action: portal } : {}),
           },
           {

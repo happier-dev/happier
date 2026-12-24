@@ -17,5 +17,11 @@
   "plugins.channel.discord.actions.discord.choose-channel": "Identificar destino no Discord",
   "plugins.channel.discord.actions.discord.resolve-user": "Identificar membro no Discord",
   "plugin.channelDiscord.name": "Canais do Discord",
-  "plugin.channelDiscord.description": "Liga conversas do Discord aos canais do Happier."
+  "plugin.channelDiscord.description": "Liga conversas do Discord aos canais do Happier.",
+  "channels.discord.provider.description": "Um bot em um canal do servidor ou por mensagem direta. Você precisa de um aplicativo do Discord.",
+  "channels.discord.guide.create": "Crie um aplicativo no Discord Developer Portal",
+  "channels.discord.guide.token": "Crie ou redefina o token do bot e cole-o em uma conta conectada de bot do Discord",
+  "channels.discord.guide.invite": "Convide o bot para o seu servidor com as permissões necessárias",
+  "channels.discord.guide.permissions": "as permissões necessárias",
+  "channels.discord.guide.bitfield": "o campo de bits de permissões"
 }

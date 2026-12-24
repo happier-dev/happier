@@ -32,5 +32,19 @@
   "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Ustal docelową skrzynkę pocztową",
   "plugins.channel.email.actions.channel.principal-resolve-v1": "Ustal konto powiązane z adresem e-mail",
   "plugin.channelEmail.name": "Kanały e-mail",
-  "plugin.channelEmail.description": "Łączy uwierzytelnione skrzynki pocztowe z kanałami Happier."
+  "plugin.channelEmail.description": "Łączy uwierzytelnione skrzynki pocztowe z kanałami Happier.",
+  "channels.email.provider.description": "Skrzynka, na którą piszą ludzie. Potrzebujesz jej logowania IMAP i SMTP.",
+  "channels.email.guide.resend.forward": "Zachowaj oryginalne wiadomości w sparowanej skrzynce i przekazuj kopię do Resend, zachowując From i Message-ID.",
+  "channels.email.guide.resend.key": "Zapisz klucz API Resend w połączonym koncie e-mail IMAP + SMTP.",
+  "channels.email.guide.resend.webhook": "Skieruj webhook email.received z Resend na adres połączenia i ustaw sekret podpisu wydany przez Resend.",
+  "channels.email.guide.hosts": "Uzyskaj od administratora poczty adres skrzynki oraz nazwy hostów IMAP i SMTP",
+  "channels.email.guide.tls": "Użyj zweryfikowanego TLS: niejawnego TLS dla IMAP oraz STARTTLS lub niejawnego TLS dla SMTP, zależnie od hosta",
+  "channels.email.guide.imapPort": "port IMAP TLS",
+  "channels.email.guide.starttlsPort": "port SMTP STARTTLS",
+  "channels.email.guide.implicitPort": "port SMTP z niejawnym TLS",
+  "channels.email.guide.save": "Zapisz hosty, porty, tryb TLS i dane logowania skrzynki w połączonym koncie e-mail IMAP + SMTP; dodaj własny certyfikat CA, jeśli host tego wymaga",
+  "channels.email.guide.trust": "Wybierz strategię zaufania obsługiwaną i chronioną przez serwer odbierający pocztę",
+  "channels.email.guide.authResults": "strategię Authentication-Results",
+  "channels.email.guide.exchange": "strategię Exchange",
+  "channels.email.guide.authserv": "Skopiuj rzeczywisty authserv-id serwera odbierającego do authservId albo jego AuthSource z Exchange do authSource; nigdy nie zgaduj tych wartości"
 }

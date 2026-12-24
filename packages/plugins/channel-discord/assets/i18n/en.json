@@ -17,5 +17,11 @@
   "plugins.channel.discord.actions.discord.choose-channel": "Resolve Discord destination",
   "plugins.channel.discord.actions.discord.resolve-user": "Resolve Discord member",
   "plugin.channelDiscord.name": "Discord Channels",
-  "plugin.channelDiscord.description": "Connects Discord conversations to Happier Channels."
+  "plugin.channelDiscord.description": "Connects Discord conversations to Happier Channels.",
+  "channels.discord.provider.description": "A bot in a server channel or DM. You need a Discord application.",
+  "channels.discord.guide.create": "Create an application in the Discord Developer Portal",
+  "channels.discord.guide.token": "Create or reset its bot token and paste it into a Discord Bot Connected Account",
+  "channels.discord.guide.invite": "Invite the bot to your server with the required permissions",
+  "channels.discord.guide.permissions": "Required permissions",
+  "channels.discord.guide.bitfield": "Permissions bitfield"
 }

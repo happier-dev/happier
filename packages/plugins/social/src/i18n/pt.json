@@ -364,5 +364,10 @@
   "plugin.social.workflows.socialTimedAutoPlug.title": "Agendar uma resposta de seguimento",
   "plugin.social.workflows.socialEvergreen.title": "Rever e republicar um rascunho intemporal",
   "plugin.social.workflows.socialWeeklyLearning.title": "Escrever o resumo social da semana",
-  "plugin.social.skills.socialPosting": "Escreve, publica e agenda publicações ou respostas para uma conta social ligada. Para anúncios, novidades e a caixa de entrada social."
+  "plugin.social.skills.socialPosting": "Escreve, publica e agenda publicações ou respostas para uma conta social ligada. Para anúncios, novidades e a caixa de entrada social.",
+  "plugins.social.settings.guide.instagram": "Conecte uma conta profissional com permissão para publicar conteúdo.",
+  "plugins.social.settings.guide.facebook-pages": "Conecte a conta que administra a Página e insira o ID da Página.",
+  "plugins.social.settings.guide.threads": "Conecte um aplicativo OAuth com permissão para publicar conteúdo.",
+  "plugins.social.settings.guide.mastodon": "Insira a URL da sua instância e um token de acesso com permissões de leitura e escrita.",
+  "plugins.social.settings.guide.devto": "Crie uma chave de API pessoal e insira-a para publicar artigos."
 }

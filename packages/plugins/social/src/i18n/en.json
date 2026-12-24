@@ -364,5 +364,10 @@
   "plugin.social.workflows.socialTimedAutoPlug.title": "Schedule a timed follow-up reply",
   "plugin.social.workflows.socialEvergreen.title": "Review and republish an evergreen draft",
   "plugin.social.workflows.socialWeeklyLearning.title": "Write weekly Social takeaways",
-  "plugin.social.skills.socialPosting": "Draft, publish, and schedule posts or replies for a connected social account. Use for launch announcements, release updates, and social inbox work."
+  "plugin.social.skills.socialPosting": "Draft, publish, and schedule posts or replies for a connected social account. Use for launch announcements, release updates, and social inbox work.",
+  "plugins.social.settings.guide.instagram": "Connect a professional account with content publishing permission.",
+  "plugins.social.settings.guide.facebook-pages": "Connect the account that manages the Page and enter the Page ID.",
+  "plugins.social.settings.guide.threads": "Connect an OAuth application with content publishing permission.",
+  "plugins.social.settings.guide.mastodon": "Enter your instance URL and an access token with read and write permissions.",
+  "plugins.social.settings.guide.devto": "Create a personal API key and enter it to publish articles."
 }

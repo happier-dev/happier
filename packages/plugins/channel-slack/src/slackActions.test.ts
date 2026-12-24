@@ -149,14 +149,14 @@ describe('Slack provider Actions', () => {
       integrationPrincipal: { id: 'slack:T1:user:U1' }, supportedTransports: ['socket'], replayContinuity: 'sessionBound', providerConfig: identity });
     expect(JSON.stringify(result)).not.toContain('xapp-');
     expect(result.setupGuidance?.steps).toEqual([
-      { title: expect.any(String), externalUrl: 'https://api.slack.com/apps' },
-      { title: expect.any(String), externalUrl: expect.any(String) },
-      { title: expect.any(String), externalUrl: expect.any(String), copyableValues: [{ label: expect.any(String), value: 'connections:write' }] },
-      { title: expect.any(String), externalUrl: expect.any(String), copyableValues: [
-        { label: expect.any(String), value: 'chat:write, files:read, files:write, users:read, channels:read, channels:history, groups:read, groups:history, im:read, im:history, mpim:read, mpim:history' },
-        { label: expect.any(String), value: 'message.channels, message.groups, message.im, message.mpim' },
+      { title: expect.objectContaining({ fallback: expect.any(String) }), externalUrl: 'https://api.slack.com/apps' },
+      { title: expect.objectContaining({ fallback: expect.any(String) }), externalUrl: expect.any(String) },
+      { title: expect.objectContaining({ fallback: expect.any(String) }), externalUrl: expect.any(String), copyableValues: [{ label: expect.objectContaining({ fallback: expect.any(String) }), value: 'connections:write' }] },
+      { title: expect.objectContaining({ fallback: expect.any(String) }), externalUrl: expect.any(String), copyableValues: [
+        { label: expect.objectContaining({ fallback: expect.any(String) }), value: 'chat:write, files:read, files:write, users:read, channels:read, channels:history, groups:read, groups:history, im:read, im:history, mpim:read, mpim:history' },
+        { label: expect.objectContaining({ fallback: expect.any(String) }), value: 'message.channels, message.groups, message.im, message.mpim' },
       ] },
-      { title: expect.any(String) },
+      { title: expect.objectContaining({ fallback: expect.any(String) }) },
     ]);
     expect(b.materialize).toHaveBeenCalledWith('slack-credentials', { kind: 'environment', keys: ['SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN'] },
       { signal: b.context.signal, expectedAccount: credentialRef });

@@ -32,5 +32,19 @@
   "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Resolve mailbox destination",
   "plugins.channel.email.actions.channel.principal-resolve-v1": "Resolve email principal",
   "plugin.channelEmail.name": "Email Channels",
-  "plugin.channelEmail.description": "Connects authenticated mailbox conversations to Happier Channels."
+  "plugin.channelEmail.description": "Connects authenticated mailbox conversations to Happier Channels.",
+  "channels.email.provider.description": "A mailbox people write to. You need its IMAP and SMTP sign-in.",
+  "channels.email.guide.resend.forward": "Keep original messages in the paired mailbox and forward a copy to Resend, preserving From and Message-ID.",
+  "channels.email.guide.resend.key": "Save the Resend API key with your Email IMAP + SMTP Connected Account.",
+  "channels.email.guide.resend.webhook": "Point the Resend email.received webhook to the connection endpoint and configure its provider-issued signing secret.",
+  "channels.email.guide.hosts": "Get your mailbox address and IMAP and SMTP host names from your mail administrator",
+  "channels.email.guide.tls": "Use verified TLS: IMAP implicit TLS, and SMTP STARTTLS or implicit TLS as supported by your host",
+  "channels.email.guide.imapPort": "IMAP TLS port",
+  "channels.email.guide.starttlsPort": "SMTP STARTTLS port",
+  "channels.email.guide.implicitPort": "SMTP implicit TLS port",
+  "channels.email.guide.save": "Save the hosts, ports, TLS mode and mailbox authentication in an Email IMAP + SMTP Connected Account; supply a custom CA certificate when your host requires it",
+  "channels.email.guide.trust": "Choose a trust strategy supported and protected by your receiving mail server",
+  "channels.email.guide.authResults": "Authentication-Results strategy",
+  "channels.email.guide.exchange": "Exchange strategy",
+  "channels.email.guide.authserv": "Copy the actual receiving server’s authserv-id into authservId, or its Exchange AuthSource into authSource; never guess these values"
 }

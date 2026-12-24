@@ -32,5 +32,19 @@
   "plugins.channel.email.actions.channel.endpoint-resolve-v1": "メールボックスの送信先を特定",
   "plugins.channel.email.actions.channel.principal-resolve-v1": "メールの認証主体を特定",
   "plugin.channelEmail.name": "メールチャンネル",
-  "plugin.channelEmail.description": "認証済みのメールボックスを Happier のチャンネルにつなぎます。"
+  "plugin.channelEmail.description": "認証済みのメールボックスを Happier のチャンネルにつなぎます。",
+  "channels.email.provider.description": "みんなからメールが届くメールボックスです。IMAP と SMTP のログイン情報が必要です。",
+  "channels.email.guide.resend.forward": "元のメッセージはペアのメールボックスに残し、From と Message-ID を保ったままコピーを Resend に転送する。",
+  "channels.email.guide.resend.key": "Resend の API キーをメール（IMAP + SMTP）の接続済みアカウントに保存する。",
+  "channels.email.guide.resend.webhook": "Resend の email.received Webhook を接続のエンドポイントに向け、Resend が発行した署名シークレットを設定する。",
+  "channels.email.guide.hosts": "メール管理者にメールアドレスと IMAP・SMTP のホスト名を確認する",
+  "channels.email.guide.tls": "検証済みの TLS を使う：IMAP は暗黙的 TLS、SMTP はホストに応じて STARTTLS または暗黙的 TLS",
+  "channels.email.guide.imapPort": "IMAP TLS ポート",
+  "channels.email.guide.starttlsPort": "SMTP STARTTLS ポート",
+  "channels.email.guide.implicitPort": "SMTP 暗黙的 TLS ポート",
+  "channels.email.guide.save": "ホスト、ポート、TLS モード、メールボックスの認証情報をメール（IMAP + SMTP）の接続済みアカウントに保存する。ホストが求める場合は独自の CA 証明書も指定する",
+  "channels.email.guide.trust": "受信メールサーバーが対応し保護している信頼方式を選ぶ",
+  "channels.email.guide.authResults": "Authentication-Results 方式",
+  "channels.email.guide.exchange": "Exchange 方式",
+  "channels.email.guide.authserv": "受信サーバーの実際の authserv-id を authservId に、または Exchange の AuthSource を authSource にコピーする。推測で入力しない"
 }

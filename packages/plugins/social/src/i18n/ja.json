@@ -364,5 +364,10 @@
   "plugin.social.workflows.socialTimedAutoPlug.title": "後追いの返信を予約",
   "plugin.social.workflows.socialEvergreen.title": "定番の下書きを見直して再公開",
   "plugin.social.workflows.socialWeeklyLearning.title": "1 週間の SNS のまとめを書く",
-  "plugin.social.skills.socialPosting": "接続した SNS アカウントの投稿や返信を作成、公開、予約します。告知、リリースのお知らせ、SNS の受信対応に。"
+  "plugin.social.skills.socialPosting": "接続した SNS アカウントの投稿や返信を作成、公開、予約します。告知、リリースのお知らせ、SNS の受信対応に。",
+  "plugins.social.settings.guide.instagram": "コンテンツの公開権限があるプロアカウントを接続します。",
+  "plugins.social.settings.guide.facebook-pages": "ページを管理するアカウントを接続し、ページ ID を入力します。",
+  "plugins.social.settings.guide.threads": "コンテンツの公開権限がある OAuth アプリケーションを接続します。",
+  "plugins.social.settings.guide.mastodon": "インスタンスの URL と、読み取り・書き込み権限のあるアクセストークンを入力します。",
+  "plugins.social.settings.guide.devto": "個人用 API キーを作成して入力すると、記事を公開できます。"
 }

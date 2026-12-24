@@ -364,5 +364,10 @@
   "plugin.social.workflows.socialTimedAutoPlug.title": "Zaplanuj późniejszą odpowiedź",
   "plugin.social.workflows.socialEvergreen.title": "Sprawdź i opublikuj ponownie ponadczasowy szkic",
   "plugin.social.workflows.socialWeeklyLearning.title": "Napisz tygodniowe wnioski z mediów społecznościowych",
-  "plugin.social.skills.socialPosting": "Pisze, publikuje i planuje posty lub odpowiedzi dla połączonego konta społecznościowego. Do ogłoszeń, nowości i skrzynki społecznościowej."
+  "plugin.social.skills.socialPosting": "Pisze, publikuje i planuje posty lub odpowiedzi dla połączonego konta społecznościowego. Do ogłoszeń, nowości i skrzynki społecznościowej.",
+  "plugins.social.settings.guide.instagram": "Połącz konto profesjonalne z uprawnieniem do publikowania treści.",
+  "plugins.social.settings.guide.facebook-pages": "Połącz konto zarządzające stroną i wpisz ID strony.",
+  "plugins.social.settings.guide.threads": "Połącz aplikację OAuth z uprawnieniem do publikowania treści.",
+  "plugins.social.settings.guide.mastodon": "Wpisz adres swojej instancji i token dostępu z prawem odczytu i zapisu.",
+  "plugins.social.settings.guide.devto": "Utwórz osobisty klucz API i wpisz go, aby publikować artykuły."
 }

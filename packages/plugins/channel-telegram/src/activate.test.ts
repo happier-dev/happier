@@ -102,8 +102,8 @@ describe('Telegram Channel plugin activation', () => {
         { externalUrl: 'https://t.me/BotFather' },
         { externalUrl: 'https://core.telegram.org/bots/tutorial#obtain-your-bot-token',
           copyableValues: [{ value: '/newbot' }] },
-        { title: expect.any(String) },
-        { title: expect.stringContaining('Manage Topics') },
+        { title: expect.objectContaining({ fallback: expect.any(String) }) },
+        { title: expect.objectContaining({ fallback: expect.stringContaining('Manage Topics') }) },
       ],
     } });
     expect(JSON.stringify(descriptor)).not.toMatch(/credentialRef|providerConfig|integrationPrincipal|pairingDeepLinkTemplate/);
@@ -416,11 +416,11 @@ describe('Telegram Channel plugin activation', () => {
           externalUrl: 'https://t.me/BotFather',
           requiredPermissionsLabel: expect.any(String),
           steps: [
-            { title: expect.any(String), externalUrl: 'https://t.me/BotFather' },
-            { title: expect.any(String), externalUrl: 'https://core.telegram.org/bots/tutorial#obtain-your-bot-token',
-              copyableValues: [{ label: expect.any(String), value: '/newbot' }] },
-            { title: expect.any(String) },
-            { title: expect.stringContaining('Manage Topics') },
+            { title: expect.objectContaining({ fallback: expect.any(String) }), externalUrl: 'https://t.me/BotFather' },
+            { title: expect.objectContaining({ fallback: expect.any(String) }), externalUrl: 'https://core.telegram.org/bots/tutorial#obtain-your-bot-token',
+              copyableValues: [{ label: expect.objectContaining({ fallback: expect.any(String) }), value: '/newbot' }] },
+            { title: expect.objectContaining({ fallback: expect.any(String) }) },
+            { title: expect.objectContaining({ fallback: expect.stringContaining('Manage Topics') }) },
           ],
         },
         pairingDeepLinkTemplate: 'https://t.me/HappierBot?start={{token}}',

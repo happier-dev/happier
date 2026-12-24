@@ -1383,6 +1383,37 @@ describe('Channels mounted provider setup recovery', () => {
     }
   });
 
+  it("shows a provider's line in the App language, and its English without a translation", async () => {
+    for (const [translations, line] of [
+      [{ 'channels.comet.line': 'Ein Bot in deinem Chat.' }, 'Ein Bot in deinem Chat.'],
+      [{}, 'A bot in your chat.'],
+    ] as const) {
+      const surfaceContext = createChannelsSurfaceContext();
+      Object.assign(surfaceContext, { translations });
+      Object.assign(surfaceContext.targetedContributions!.points[0]!.protocols[0]!.contributions[0]!, {
+        descriptor: { v: 1, displayName: 'Comet Chat', description: { key: 'channels.comet.line', fallback: 'A bot in your chat.' } },
+      });
+      const fixture = await createPluginUiTestkit({
+        identity: { instanceId: `provider-line-${line}`, mountNonce: `provider-line-${line}` },
+        authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+        surface: renderSurface,
+        surfaceContext,
+        adapter: createChannelsSemanticAdapter(),
+        handlers: {
+          selectActionInput: async () => ({ kind: 'cancelled' as const }),
+          readResource: async (input) => resourceFixtureLocalId(input.resource) === CONNECTIONS_RESOURCE.localId
+            ? jsonResource({ connections: [] }, '7') : bindingResourceReader()(input),
+        },
+      });
+      try {
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-provider-setup-picker"]')?.textContent)
+          .toContain(line));
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  });
+
   it.each(['empty provider snapshot', 'Account presentation without an occurrence'] as const)(
     'offers a next step instead of an empty surface with %s', async (scope) => {
     // A fresh Account, or a machine with no conversation integration enabled,
@@ -1869,11 +1900,12 @@ describe('Channels mounted provider setup recovery', () => {
             externalUrl: 'https://provider.example.test/apps',
             requiredPermissionsLabel: 'Read messages, Send messages',
             steps: [
-              { title: 'Create an app for this workspace', externalUrl: 'https://provider.example.test/apps' },
+              { title: { key: 'channels.example.step', fallback: 'Create an app for this workspace' },
+                externalUrl: 'https://provider.example.test/apps' },
               {
                 title: 'Configure bot scopes and events',
                 copyableValues: [
-                  { label: 'Bot scopes', value: 'chat:write, channels:history' },
+                  { label: { key: 'channels.example.scopes', fallback: 'Bot scopes' }, value: 'chat:write, channels:history' },
                   { label: 'Bot events', value: 'message.channels' },
                 ],
               },

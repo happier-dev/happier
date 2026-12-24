@@ -28,5 +28,11 @@
   "plugins.channel.telegram.actions.telegram.inspect-connection": "Telegram チャンネルへの接続をテスト",
   "plugins.channel.telegram.actions.telegram.choose-chat": "Telegram のチャット送信先を特定",
   "plugin.channelTelegram.name": "Telegram チャンネル",
-  "plugin.channelTelegram.description": "Telegram ボットの会話を Happier のチャンネルにつなぎます。"
+  "plugin.channelTelegram.description": "Telegram ボットの会話を Happier のチャンネルにつなぎます。",
+  "channels.telegram.provider.description": "チャット、グループ、チャンネルで使う Bot です。@BotFather の Bot トークンが必要です。",
+  "channels.telegram.guide.open": "Telegram で認証済みの BotFather を開く",
+  "channels.telegram.guide.create": "Bot を作成し、BotFather の案内に従って名前とユーザー名を入力する",
+  "channels.telegram.guide.command": "BotFather コマンド",
+  "channels.telegram.guide.token": "Bot トークンを Telegram Bot の接続済みアカウントに貼り付け、選択して接続をテストする",
+  "channels.telegram.guide.topics": "ワークフローが始める会話の場合のみ：フォーラムグループで Bot を「Manage Topics」権限付きの管理者にする"
 }

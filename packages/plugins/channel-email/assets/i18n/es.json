@@ -32,5 +32,19 @@
   "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Resolver buzón de destino",
   "plugins.channel.email.actions.channel.principal-resolve-v1": "Identificar cuenta de correo",
   "plugin.channelEmail.name": "Canales de correo",
-  "plugin.channelEmail.description": "Conecta buzones de correo autenticados con los canales de Happier."
+  "plugin.channelEmail.description": "Conecta buzones de correo autenticados con los canales de Happier.",
+  "channels.email.provider.description": "Un buzón al que la gente escribe. Necesitas su acceso IMAP y SMTP.",
+  "channels.email.guide.resend.forward": "Conserva los mensajes originales en el buzón emparejado y reenvía una copia a Resend, manteniendo From y Message-ID.",
+  "channels.email.guide.resend.key": "Guarda la clave API de Resend en tu cuenta conectada de correo IMAP + SMTP.",
+  "channels.email.guide.resend.webhook": "Dirige el webhook email.received de Resend a la dirección de la conexión y configura el secreto de firma que da Resend.",
+  "channels.email.guide.hosts": "Pide a quien administra el correo la dirección de tu buzón y los nombres de host IMAP y SMTP",
+  "channels.email.guide.tls": "Usa TLS verificado: TLS implícito para IMAP y STARTTLS o TLS implícito para SMTP, según tu servidor",
+  "channels.email.guide.imapPort": "el puerto IMAP TLS",
+  "channels.email.guide.starttlsPort": "el puerto SMTP STARTTLS",
+  "channels.email.guide.implicitPort": "el puerto SMTP con TLS implícito",
+  "channels.email.guide.save": "Guarda los hosts, puertos, modo TLS y acceso del buzón en una cuenta conectada de correo IMAP + SMTP; añade un certificado CA propio si tu servidor lo exige",
+  "channels.email.guide.trust": "Elige una estrategia de confianza que tu servidor de recepción admita y proteja",
+  "channels.email.guide.authResults": "la estrategia Authentication-Results",
+  "channels.email.guide.exchange": "la estrategia de Exchange",
+  "channels.email.guide.authserv": "Copia el authserv-id real del servidor de recepción en authservId, o su AuthSource de Exchange en authSource; nunca adivines estos valores"
 }

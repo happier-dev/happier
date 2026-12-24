@@ -32,5 +32,19 @@
   "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Identificar caixa de correio de destino",
   "plugins.channel.email.actions.channel.principal-resolve-v1": "Identificar conta de e-mail",
   "plugin.channelEmail.name": "Canais de e-mail",
-  "plugin.channelEmail.description": "Liga caixas de correio autenticadas aos canais do Happier."
+  "plugin.channelEmail.description": "Liga caixas de correio autenticadas aos canais do Happier.",
+  "channels.email.provider.description": "Uma caixa de correio para a qual as pessoas escrevem. Você precisa do acesso IMAP e SMTP dela.",
+  "channels.email.guide.resend.forward": "Mantenha as mensagens originais na caixa pareada e encaminhe uma cópia ao Resend, preservando From e Message-ID.",
+  "channels.email.guide.resend.key": "Salve a chave de API do Resend na sua conta conectada de e-mail IMAP + SMTP.",
+  "channels.email.guide.resend.webhook": "Aponte o webhook email.received do Resend para o endereço da conexão e configure o segredo de assinatura fornecido pelo Resend.",
+  "channels.email.guide.hosts": "Peça ao administrador de e-mail o endereço da sua caixa e os nomes de host IMAP e SMTP",
+  "channels.email.guide.tls": "Use TLS verificado: TLS implícito para IMAP e STARTTLS ou TLS implícito para SMTP, conforme o seu servidor",
+  "channels.email.guide.imapPort": "a porta IMAP TLS",
+  "channels.email.guide.starttlsPort": "a porta SMTP STARTTLS",
+  "channels.email.guide.implicitPort": "a porta SMTP com TLS implícito",
+  "channels.email.guide.save": "Salve hosts, portas, modo TLS e autenticação da caixa em uma conta conectada de e-mail IMAP + SMTP; informe um certificado CA próprio se o servidor exigir",
+  "channels.email.guide.trust": "Escolha uma estratégia de confiança aceita e protegida pelo seu servidor de recebimento",
+  "channels.email.guide.authResults": "a estratégia Authentication-Results",
+  "channels.email.guide.exchange": "a estratégia do Exchange",
+  "channels.email.guide.authserv": "Copie o authserv-id real do servidor de recebimento para authservId, ou o AuthSource do Exchange para authSource; nunca adivinhe esses valores"
 }

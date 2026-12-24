@@ -28,5 +28,11 @@
   "plugins.channel.telegram.actions.telegram.inspect-connection": "Sprawdź połączenie kanału Telegrama",
   "plugins.channel.telegram.actions.telegram.choose-chat": "Ustal docelowy czat w Telegramie",
   "plugin.channelTelegram.name": "Kanały Telegram",
-  "plugin.channelTelegram.description": "Łączy rozmowy botów Telegram z kanałami Happier."
+  "plugin.channelTelegram.description": "Łączy rozmowy botów Telegram z kanałami Happier.",
+  "channels.telegram.provider.description": "Bot w czacie, grupie lub kanale. Potrzebujesz tokenu bota od @BotFather.",
+  "channels.telegram.guide.open": "Otwórz zweryfikowanego BotFather w Telegramie",
+  "channels.telegram.guide.create": "Utwórz bota i podaj jego nazwę oraz nazwę użytkownika, gdy BotFather o nie poprosi",
+  "channels.telegram.guide.command": "polecenie BotFather",
+  "channels.telegram.guide.token": "Wklej token bota do połączonego konta bota Telegram, a potem wybierz to konto i przetestuj połączenie",
+  "channels.telegram.guide.topics": "Tylko dla rozmów rozpoczynanych przez przepływ pracy: w grupie z forum nadaj botowi rolę administratora z uprawnieniem „Manage Topics”"
 }

@@ -657,12 +657,12 @@ export const TELEGRAM_SETUP_GUIDANCE: NonNullable<ConversationProviderSetupResul
   externalUrl: 'https://t.me/BotFather',
   requiredPermissionsLabel: 'Create a bot with BotFather and store its token in a Telegram Bot Connected Account.',
   steps: [
-    { title: 'Open the verified BotFather in Telegram', externalUrl: 'https://t.me/BotFather' },
-    { title: 'Create your bot and follow BotFather’s name and username prompts',
+    { title: { key: 'channels.telegram.guide.open', fallback: 'Open the verified BotFather in Telegram' }, externalUrl: 'https://t.me/BotFather' },
+    { title: { key: 'channels.telegram.guide.create', fallback: 'Create your bot and follow BotFather’s name and username prompts' },
       externalUrl: 'https://core.telegram.org/bots/tutorial#obtain-your-bot-token',
-      copyableValues: [{ label: 'BotFather command', value: '/newbot' }] },
-    { title: 'Paste the bot token into a Telegram Bot Connected Account, then select it and test the connection' },
-    { title: 'Only for workflow-started conversations: in a forum group, make the bot an administrator with Manage Topics' },
+      copyableValues: [{ label: { key: 'channels.telegram.guide.command', fallback: 'BotFather command' }, value: '/newbot' }] },
+    { title: { key: 'channels.telegram.guide.token', fallback: 'Paste the bot token into a Telegram Bot Connected Account, then select it and test the connection' } },
+    { title: { key: 'channels.telegram.guide.topics', fallback: 'Only for workflow-started conversations: in a forum group, make the bot an administrator with Manage Topics' } },
   ],
 };
 

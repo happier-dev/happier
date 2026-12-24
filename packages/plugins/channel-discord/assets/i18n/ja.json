@@ -17,5 +17,11 @@
   "plugins.channel.discord.actions.discord.choose-channel": "Discord の送信先を特定",
   "plugins.channel.discord.actions.discord.resolve-user": "Discord のメンバーを特定",
   "plugin.channelDiscord.name": "Discord チャンネル",
-  "plugin.channelDiscord.description": "Discord の会話を Happier のチャンネルにつなぎます。"
+  "plugin.channelDiscord.description": "Discord の会話を Happier のチャンネルにつなぎます。",
+  "channels.discord.provider.description": "サーバーのチャンネルや DM で使う Bot です。Discord アプリケーションが必要です。",
+  "channels.discord.guide.create": "Discord Developer Portal でアプリケーションを作成する",
+  "channels.discord.guide.token": "Bot トークンを作成またはリセットし、Discord Bot の接続済みアカウントに貼り付ける",
+  "channels.discord.guide.invite": "必要な権限を付けて Bot をサーバーに招待する",
+  "channels.discord.guide.permissions": "必要な権限",
+  "channels.discord.guide.bitfield": "権限のビットフィールド"
 }

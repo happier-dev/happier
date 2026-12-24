@@ -6,6 +6,7 @@ import { ConnectionWaitingBanner, useConnectionWaiting, useUntakenWebhookMessage
 import { HomeChannelAppPlaceSheet, HomeChannelAppProgress } from './homeChannelApp.js';
 import { useExplicitFreshRereadAfterUnknownOutcome } from './useExplicitFreshRereadAfterUnknownOutcome.js';
 import {
+  readConversationProviderText,
   useConversationProviderDescriptionResolver,
   useConversationProviderDisplayName,
   useConversationProviderDisplayNameResolver,
@@ -12841,7 +12842,7 @@ function providerSetupChoiceKey(choice: ProviderSetupChoice): string {
 
 function useProviderSetupChoicePresentation(t: Translate) {
   const resolveName = useConversationProviderDisplayNameResolver();
-  const resolveDescription = useConversationProviderDescriptionResolver();
+  const resolveDescription = useConversationProviderDescriptionResolver(t);
   return (choice: ProviderSetupChoice) => {
     const { pluginId, contributionId } = choice.operation.contributor;
     const provider = resolveName(pluginId) ?? t('plugins.channels.surface.providerFallback', 'Integration provider');
@@ -14238,15 +14239,17 @@ function ProviderSetupGuidanceSteps(props: Readonly<{
       : t('plugins.channels.surface.setupGuidanceOpenHost', 'Open {host}', { host });
     return {
       key: `provider-${index}`,
-      title: step.title,
+      title: readConversationProviderText(t, step.title) ?? '',
       ...(step.copyableValues === undefined ? {} : {
         body: (
           <Stack gap="xsmall">
             {step.copyableValues.map((copyable) => (
               <CodeBlock
-                key={copyable.label}
+                key={copyable.value}
                 code={copyable.value}
-                copyLabel={t('plugins.channels.surface.setupGuidanceCopyValue', 'Copy {label}', { label: copyable.label })}
+                copyLabel={t('plugins.channels.surface.setupGuidanceCopyValue', 'Copy {label}', {
+                  label: readConversationProviderText(t, copyable.label) ?? '',
+                })}
               />
             ))}
           </Stack>

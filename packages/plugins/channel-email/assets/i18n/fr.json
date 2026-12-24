@@ -32,5 +32,19 @@
   "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Rechercher la boîte mail de destination",
   "plugins.channel.email.actions.channel.principal-resolve-v1": "Identifier un compte e-mail",
   "plugin.channelEmail.name": "Canaux e-mail",
-  "plugin.channelEmail.description": "Relie les boîtes e-mail authentifiées aux canaux Happier."
+  "plugin.channelEmail.description": "Relie les boîtes e-mail authentifiées aux canaux Happier.",
+  "channels.email.provider.description": "Une boîte mail à laquelle on écrit. Il te faut ses identifiants IMAP et SMTP.",
+  "channels.email.guide.resend.forward": "Garde les messages originaux dans la boîte associée et transfères-en une copie à Resend, en conservant From et Message-ID.",
+  "channels.email.guide.resend.key": "Enregistre la clé API Resend avec ton compte connecté E-mail IMAP + SMTP.",
+  "channels.email.guide.resend.webhook": "Fais pointer le webhook email.received de Resend vers l’adresse de la connexion et configure le secret de signature fourni par Resend.",
+  "channels.email.guide.hosts": "Demande à l’administrateur de messagerie l’adresse de ta boîte et les noms d’hôte IMAP et SMTP",
+  "channels.email.guide.tls": "Utilise un TLS vérifié : TLS implicite pour IMAP, STARTTLS ou TLS implicite pour SMTP selon ton hébergeur",
+  "channels.email.guide.imapPort": "le port IMAP TLS",
+  "channels.email.guide.starttlsPort": "le port SMTP STARTTLS",
+  "channels.email.guide.implicitPort": "le port SMTP TLS implicite",
+  "channels.email.guide.save": "Enregistre les hôtes, les ports, le mode TLS et l’authentification de la boîte dans un compte connecté E-mail IMAP + SMTP ; fournis un certificat CA personnalisé si ton hébergeur l’exige",
+  "channels.email.guide.trust": "Choisis une stratégie de confiance prise en charge et protégée par ton serveur de réception",
+  "channels.email.guide.authResults": "la stratégie Authentication-Results",
+  "channels.email.guide.exchange": "la stratégie Exchange",
+  "channels.email.guide.authserv": "Copie l’authserv-id réel du serveur de réception dans authservId, ou son AuthSource Exchange dans authSource ; ne devine jamais ces valeurs"
 }

@@ -364,5 +364,10 @@
   "plugin.social.workflows.socialTimedAutoPlug.title": "安排定时跟进回复",
   "plugin.social.workflows.socialEvergreen.title": "检查并重新发布常青草稿",
   "plugin.social.workflows.socialWeeklyLearning.title": "撰写每周社交总结",
-  "plugin.social.skills.socialPosting": "为已连接的社交账户起草、发布和安排帖子或回复。适用于发布公告、版本更新和社交收件箱。"
+  "plugin.social.skills.socialPosting": "为已连接的社交账户起草、发布和安排帖子或回复。适用于发布公告、版本更新和社交收件箱。",
+  "plugins.social.settings.guide.instagram": "连接具有内容发布权限的专业账户。",
+  "plugins.social.settings.guide.facebook-pages": "连接管理该主页的账户，并输入主页 ID。",
+  "plugins.social.settings.guide.threads": "连接具有内容发布权限的 OAuth 应用。",
+  "plugins.social.settings.guide.mastodon": "输入你的实例网址和具有读写权限的访问令牌。",
+  "plugins.social.settings.guide.devto": "创建个人 API 密钥并输入，即可发布文章。"
 }

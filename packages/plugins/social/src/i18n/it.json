@@ -364,5 +364,10 @@
   "plugin.social.workflows.socialTimedAutoPlug.title": "Programma una risposta successiva",
   "plugin.social.workflows.socialEvergreen.title": "Rivedi e ripubblica una bozza sempre valida",
   "plugin.social.workflows.socialWeeklyLearning.title": "Scrivi il riepilogo social della settimana",
-  "plugin.social.skills.socialPosting": "Scrive, pubblica e programma post o risposte per un account social collegato. Per annunci, novità e posta social."
+  "plugin.social.skills.socialPosting": "Scrive, pubblica e programma post o risposte per un account social collegato. Per annunci, novità e posta social.",
+  "plugins.social.settings.guide.instagram": "Connetti un account professionale con il permesso di pubblicare contenuti.",
+  "plugins.social.settings.guide.facebook-pages": "Connetti l’account che gestisce la Pagina e inserisci l’ID della Pagina.",
+  "plugins.social.settings.guide.threads": "Connetti un’applicazione OAuth con il permesso di pubblicare contenuti.",
+  "plugins.social.settings.guide.mastodon": "Inserisci l’URL della tua istanza e un token di accesso con permessi di lettura e scrittura.",
+  "plugins.social.settings.guide.devto": "Crea una chiave API personale e inseriscila per pubblicare articoli."
 }
