@@ -17,6 +17,7 @@ import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/acti
 import { useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 
 import {
     loadDaemonMergedProjectionCacheEntry,
@@ -232,6 +233,15 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
         });
     }, [accountLifetime, hasProjectionScope, machineId, observes, readObservedCacheState, serverId, setState]);
 
+    // A short disconnect leaves the Machine's published revision as it was, so a failed read waits for the reconnect itself.
+    const [recovery, recover] = React.useReducer((count: number) => count + 1, 0);
+    const failed = state.phase === 'error';
+    const recoveryAccountId = accountLifetime?.scope.accountId;
+    React.useEffect(() => {
+        if (!failed || !hasProjectionScope || params.load === false) return;
+        return subscribeMachineRpcRecovery({ machineId, serverId: serverId || null, expectedAccountId: recoveryAccountId }, () => recover());
+    }, [failed, hasProjectionScope, machineId, params.load, recoveryAccountId, serverId]);
+
     React.useEffect(() => {
         const refreshRequested = refreshKeyRef.current !== params.refreshKey;
         const authorityRevision = machineId ? getMachineContributionRegistryProjectionAuthorityRevision({ machineId, serverId: serverId || null }) : 0;
@@ -397,6 +407,7 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
         params.retainInputsAcrossScopeChange,
         projectionRevision,
         readObservedCacheState,
+        recovery,
         serverId,
         staleMs,
         sections,

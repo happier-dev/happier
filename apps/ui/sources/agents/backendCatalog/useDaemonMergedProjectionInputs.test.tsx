@@ -36,6 +36,7 @@ const { publishMachineContributionRegistryProjectionInvalidation } = await impor
 const { clearDaemonMergedProjectionCacheForTests, loadDaemonMergedProjectionCacheEntry, captureDaemonMergedProjectionReader } = await import('./loadDaemonMergedProjectionInputs');
 const { useDaemonMergedProjectionInputs, useDaemonMergedProjectionSummary } = await import('./useDaemonMergedProjectionInputs');
 const { storage } = await import('@/sync/domains/state/storage');
+const { clearMachineRequestReachabilityForMachine } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
 const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
@@ -1209,6 +1210,21 @@ describe('useDaemonMergedProjectionInputs', () => {
         expect(hook.getCurrent().failureReason).toBeUndefined();
         expect(hook.getCurrent().inputs?.pluginProjectionV2?.generation).toBe(1);
         expect(daemonDescribe).toHaveBeenCalledTimes(2);
+    });
+    it('reads again by itself once the computer that dropped its connection is back', async () => {
+        daemonDescribe.mockRejectedValueOnce(new RpcError('Private transport details', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE));
+        const hook = await renderHook(() => useDaemonMergedProjectionInputs({ sections: 'complete', machineId: 'machine-1', serverId }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().failureReason).toBe('transport-unavailable'));
+            const accountId = captureActiveServerAccountScopeLifetime()!.scope.accountId;
+            await act(async () => { clearMachineRequestReachabilityForMachine({ serverId, accountId }, 'another-machine'); });
+            expect(daemonDescribe).toHaveBeenCalledTimes(1);
+            await act(async () => { clearMachineRequestReachabilityForMachine({ serverId, accountId }, 'machine-1'); });
+            await vi.waitFor(() => expect(hook.getCurrent().phase).toBe('ready'));
+            // A later reconnect asks nothing: the answer it holds is still current.
+            await act(async () => { clearMachineRequestReachabilityForMachine({ serverId, accountId }, 'machine-1'); });
+            expect(daemonDescribe).toHaveBeenCalledTimes(2);
+        } finally { await hook.unmount(); }
     });
     it('settles an interrupted Event catalog read while its reader stays mounted', async () => {
         daemonDescribe.mockRejectedValueOnce(Object.assign(new Error('Machine RPC aborted'), {
