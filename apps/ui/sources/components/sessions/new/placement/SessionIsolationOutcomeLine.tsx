@@ -14,7 +14,7 @@ import { Typography } from '@/constants/Typography';
 import { formatRequesterRunsOn } from '@/components/machines/managed/requesterDisclosureNotice';
 import { t } from '@/text';
 import { NewSessionLaunchApprovalNotice } from '../components/NewSessionLaunchApprovalNotice';
-import { ProjectFilesOutcomeChoice } from './ProjectFilesOutcomeChoice';
+import { bringsProjectFiles, ProjectFilesOutcomeChoice } from './ProjectFilesOutcomeChoice';
 import { RemoteWorkspaceAgentChoice } from './RemoteWorkspaceAgentChoice';
 import { RemoteWorkspaceProviderMark } from './RemoteWorkspaceProviderMark';
 import type { SessionIsolationOutcome } from './sessionIsolationOutcome';
@@ -91,12 +91,14 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
       />
     );
   };
+  const bringsFiles = props.projectFiles !== undefined
+    && bringsProjectFiles(props.projectFiles.source, props.projectFiles.override ?? preset?.projectFiles);
   const name = preset?.name ?? t('machineDetailPage.isolation.summary.unnamed');
   switch (outcome.kind) {
     case 'agentEnvironment':
       return <OutcomeRow testID={testID} glyph="cloud" link={null} text={outcome.text} />;
     case 'newMachine':
-      return sandboxRow(props.projectFiles, (both) => t(both ? 'machineDetailPage.projectFiles.withNew'
+      return sandboxRow(props.projectFiles, (both) => t(both || props.projectFiles && !bringsFiles ? 'machineDetailPage.projectFiles.withNew'
         : 'machineDetailPage.projectFiles.intoNew', { name }), null);
     case 'offline':
       return <OutcomeRow testID={testID} glyph="cloud-slash" text={outcome.text} link={null} />;
@@ -124,7 +126,9 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
         ? 'newSession.checkout.newWorktree' : 'newSession.checkout.existingWorktree')} · ${outcome.worktree.name}`} />;
   }
   const { fresh, machine } = outcome;
-  return sandboxRow(props.projectFiles, (both) => props.projectFiles
+  // On the person's own Machine the folder field names where the work runs, so a start that copies nothing only says where.
+  const projectFiles = bringsFiles || props.projectFiles?.override?.kind === 'none' ? props.projectFiles : undefined;
+  return sandboxRow(projectFiles, (both) => projectFiles
     ? t(fresh ? (both ? 'machineDetailPage.projectFiles.withFresh' : 'machineDetailPage.projectFiles.intoFresh')
       : (both ? 'machineDetailPage.projectFiles.withKept' : 'machineDetailPage.projectFiles.intoKept'), { name, machine })
     : t(fresh ? 'machineDetailPage.isolation.outcome.fresh' : 'machineDetailPage.isolation.outcome.kept', { name, machine }),

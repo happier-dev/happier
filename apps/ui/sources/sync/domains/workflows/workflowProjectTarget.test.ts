@@ -151,12 +151,11 @@ describe('a workflow placed on a cloud preset (J6)', () => {
     it('saves the chosen preset with the workflow and keeps its folder', () => {
         expect(setWorkflowProjectSessionPlacement(current, preset)).toEqual({ ...current, sessionPlacement: preset });
     });
-    it('retains the source Machine before workflow preset routing changes the Run host', () => {
-        expect(setWorkflowProjectSessionPlacement(current, preset, 'source-home')).toMatchObject({
-            sessionPlacement: { ...preset, projectFilesSource: {
-                target: { serverId: 'source-home', machineId: current.machineId }, directory: current.directory,
-            } },
-        });
+    it('takes no folder along to a cloud preset until one is chosen', () => {
+        for (const directory of ['~', '/home/dev/last-used']) {
+            expect(setWorkflowProjectSessionPlacement({ machineId: 'machine-1', directory }, preset, 'source-home'))
+                .toEqual({ machineId: 'machine-1', directory, sessionPlacement: preset });
+        }
     });
 
     it('saves an explicit repository and branch without a source Machine folder', () => {
@@ -170,20 +169,32 @@ describe('a workflow placed on a cloud preset (J6)', () => {
             { kind: 'git_clone', source, branch: 'feature/cloud' }));
         expect(withRepository.sessionPlacement).toEqual({ ...preset,
             projectFiles: { kind: 'git_clone', source, branch: 'feature/cloud' } });
-        const withCopy = WorkflowProjectTargetV1Schema.parse(setWorkflowProjectFiles(withRepository,
-            { kind: 'copy_once' }, 'source-home'));
-        expect(withCopy.sessionPlacement).toMatchObject({ ...preset, projectFiles: { kind: 'copy_once' },
-            projectFilesSource: { target: { serverId: 'source-home', machineId: current.machineId }, directory: current.directory } });
+        // A way to bring a folder needs a folder: none was chosen, so there is still none.
+        expect(setWorkflowProjectFiles(withRepository, { kind: 'copy_once' }, 'source-home')).toEqual(selected);
     });
 
-    it('saves No folder without the laptop source and restores it when Copy once is chosen', () => {
-        const selected = setWorkflowProjectSessionPlacement(current, preset, 'source-home');
-        const empty = WorkflowProjectTargetV1Schema.parse(setWorkflowProjectFiles(selected, { kind: 'none' }));
-        expect(empty.sessionPlacement).toEqual({ ...preset, projectFiles: { kind: 'none' } });
-        const copy = WorkflowProjectTargetV1Schema.parse(setWorkflowProjectFiles(empty,
-            { kind: 'copy_once' }, 'source-home'));
-        expect(copy.sessionPlacement).toMatchObject({ ...preset, projectFiles: { kind: 'copy_once' },
-            projectFilesSource: { target: { serverId: 'source-home', machineId: current.machineId }, directory: current.directory } });
+    it('drops the chosen folder when No folder is chosen', () => {
+        const selected = setWorkflowProjectFilesSource(setWorkflowProjectSessionPlacement(current, preset, 'source-home'),
+            { id: 'selected-project', serverId: 'home-1', machineId: 'project-machine', rootPath: '/projects/selected' });
+        expect(WorkflowProjectTargetV1Schema.parse(setWorkflowProjectFiles(selected, { kind: 'none' })).sessionPlacement)
+            .toEqual({ ...preset, projectFiles: { kind: 'none' } });
+    });
+    it('shows and copies the Workflow folder in a sandbox on its own Machine, but never the home folder', () => {
+        const target = { serverId: 'source-home', machineId: 'machine-1' };
+        const sandbox = { kind: 'machine' as const, target, configuredSandbox: {
+            kind: 'sandbox' as const, configuredSandboxId: 'kept-config', presetId: 'kept-preset', lifecycle: 'shared-kept' as const,
+            provisioner: { pluginId: 'example.sandboxes', localId: 'sandbox' },
+        } };
+        expect(setWorkflowProjectSessionPlacement(current, sandbox, 'source-home'))
+            .toMatchObject({ sessionPlacement: { projectFilesSource: { target, directory: current.directory } } });
+        expect(setWorkflowProjectSessionPlacement({ machineId: 'machine-1', directory: '~' }, sandbox, 'source-home'))
+            .toEqual({ machineId: 'machine-1', directory: '~', sessionPlacement: sandbox });
+        for (const home of ['/home/me', '/Users/me', 'C:\\Users\\me']) {
+            expect(setWorkflowProjectSessionPlacement({ machineId: 'machine-1', directory: home }, sandbox, 'source-home', home))
+                .toEqual({ machineId: 'machine-1', directory: home, sessionPlacement: sandbox });
+            expect(setWorkflowProjectSessionPlacement({ machineId: 'machine-1', directory: `${home}2` }, sandbox, 'source-home', home))
+                .toMatchObject({ sessionPlacement: { projectFilesSource: { target, directory: `${home}2` } } });
+        }
     });
 
     it('saves a selected Project folder as the exact Copy once source', () => {
@@ -203,7 +214,8 @@ describe('a workflow placed on a cloud preset (J6)', () => {
             provisioner: { pluginId: 'example.sandboxes', localId: 'sandbox' },
         } },
     ] as const)('saves and clears a Project files override for $kind placement', placement => {
-        const selected = setWorkflowProjectSessionPlacement(current, placement, 'source-home');
+        const selected = setWorkflowProjectSessionPlacement(current, { ...placement, projectFilesSource: {
+            target: { serverId: 'source-home', machineId: current.machineId }, directory: current.directory } }, 'source-home');
         const projectFiles = { kind: 'sync', mode: 'keep_both_in_sync' } as const;
         const edited = WorkflowProjectTargetV1Schema.parse(setWorkflowProjectFiles(selected, projectFiles));
         expect(edited).toEqual({ ...current, sessionPlacement: { ...placement, projectFiles, projectFilesSource: {

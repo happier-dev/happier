@@ -192,15 +192,19 @@ async function prepareManagedWorkflowProject({ input, issued, binding, authored,
     import('@/session/creation/managedSessionDirectories'),
     import('@/session/creation/prepareEnrolledSessionProjectFiles'),
   ]);
-  const { directory } = createManagedSessionDirectories().prepareForCreation({
-    sessionCreationTag: JSON.stringify([WORKFLOW_RUN_START_ACTION_ID_V1, managedId, placement]),
-  });
+  const directories = createManagedSessionDirectories();
+  const allocation = { sessionCreationTag: JSON.stringify([WORKFLOW_RUN_START_ACTION_ID_V1, managedId, placement]) };
+  const { directory } = directories.prepareForCreation(allocation);
   const files = await prepareEnrolledSessionProjectFiles({ placement, executionTarget, targetDirectory: directory,
     invokeReviewedChild: port.invoke, signal: issued.signal });
   if (!files.ok) return files;
-  if (!files.workspace) return { ok: false as const, errorCode: 'source_unavailable', error: 'source_unavailable' };
+  if (!files.workspace) {
+    // A Workflow kept in a repository is read from its folder. Any other Run starts in an empty directory.
+    if (child.source.kind === 'repo') return { ok: false as const, errorCode: 'source_unavailable', error: 'source_unavailable' };
+    await directories.materializeForFreshSpawn(allocation);
+  }
   return { ok: true as const, project: { machineId: binding.machineId, directory: files.directory,
-    ...(child.source.kind === 'repo' ? { workspaceRefId: files.workspace.workspaceId } : {}),
+    ...(files.workspace && child.source.kind === 'repo' ? { workspaceRefId: files.workspace.workspaceId } : {}),
     sessionPlacement: { kind: 'machine' as const, target: executionTarget } } };
 }
 

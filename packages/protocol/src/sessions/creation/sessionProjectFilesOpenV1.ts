@@ -13,7 +13,15 @@ import { isResolvedSessionProjectFilesV1 } from '../../machines/machineIsolation
 
 type ProjectFilesRoot = ExternalActionExecutionAuthorizationV1['binding'];
 
-/** An explicit repository is the source; only folder modes capture the saved Machine folder. */
+/** A Machine's home folder is where work starts by default. A start that only names it has chosen no folder to bring. */
+export function namesMachineHomeFolderV1(directory: string): boolean {
+  return directory.trim().replace(/[\\/]+$/, '') === '~';
+}
+
+/**
+ * `projectFilesSource` is the folder somebody chose; without one a new computer starts without a folder. A Workflow
+ * that names a way to bring its folder has named the folder itself, and an explicit repository is its own source.
+ */
 export function captureManagedWorkflowProjectFilesSourceV1(project: WorkflowProjectTargetV1): WorkflowProjectTargetV1 {
   const placement = project.sessionPlacement;
   if (placement?.kind !== 'preset') return project;
@@ -25,7 +33,7 @@ export function captureManagedWorkflowProjectFilesSourceV1(project: WorkflowProj
     const { projectFilesSource: _unused, ...repositoryPlacement } = placement;
     return { ...project, sessionPlacement: repositoryPlacement };
   }
-  if (placement.projectFilesSource) return project;
+  if (placement.projectFilesSource || !placement.projectFiles || namesMachineHomeFolderV1(project.directory)) return project;
   return { ...project, sessionPlacement: { ...placement, projectFilesSource: {
     target: { serverId: placement.homeId, machineId: project.machineId }, directory: project.directory,
   } } };
@@ -44,12 +52,7 @@ export function readManagedWorkflowProjectFilesPlacementV1(binding: ProjectFiles
     || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return undefined;
   const project = binding.target.project;
   return project?.machineId === binding.machineId && project.directory === '~'
-    && project.sessionPlacement?.kind === 'preset'
-    && (project.sessionPlacement.projectFilesSource
-      || project.sessionPlacement.projectFiles?.kind === 'none'
-      || project.sessionPlacement.projectFiles?.kind === 'git_clone'
-        && isResolvedSessionProjectFilesV1(project.sessionPlacement.projectFiles))
-    ? project.sessionPlacement : undefined;
+    && project.sessionPlacement?.kind === 'preset' ? project.sessionPlacement : undefined;
 }
 
 export const SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 = {
@@ -72,7 +75,8 @@ export function needsEnrolledSessionProjectFilesOpenV1(input: Readonly<{
   executionTarget: SessionExecutionTargetV1;
 }>): boolean {
   const { projectFiles, projectFilesSource: source } = readSessionPlacementProjectFilesV1(input.placement, input.projectFiles);
-  if (projectFiles?.kind === 'git_clone') return true;
+  // A clone that names no repository takes the folder's own, so it needs a folder as well.
+  if (projectFiles?.kind === 'git_clone') return source !== undefined || isResolvedSessionProjectFilesV1(projectFiles);
   return source !== undefined && ('workspace' in source || source.target.machineId !== input.executionTarget.machineId
     || source.target.serverId !== input.executionTarget.serverId);
 }

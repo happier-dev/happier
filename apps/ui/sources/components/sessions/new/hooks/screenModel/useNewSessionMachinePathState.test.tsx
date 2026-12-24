@@ -415,6 +415,53 @@ describe('useNewSessionMachinePathState', () => {
             expect(hook.getCurrent()).toMatchObject({ projectFilesSource });
         } finally { await hook.unmount(); }
     });
+    it('brings no folder to a cloud machine when the person chose none', async () => {
+        const draft = createManagedMachineSelectionDraft({
+            selection: { kind: 'preset', homeId: 'home-a', id: 'preset-a', revision: 1 },
+            receipt: { launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+                optionStatus: 'current', prerequisites: [],
+                billing: { location: 'cloud', stoppedBilling: 'unknown' }, retentionCapabilities: { supportedIntents: ['delete'] },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+        });
+        for (const recentMachinePaths of [[], [{ machineId: 'host', path: '/source/last-used' }]]) {
+            const hook = await renderMachinePathState({ machines: toMachines({ id: 'host' }), recentMachinePaths,
+                machineIdParam: 'host', pathParam: undefined });
+            try {
+                const before = hook.getCurrent().selectedPath;
+                expect(before).not.toBe('');
+                await act(async () => hook.getCurrent().setManagedMachineTarget(draft));
+                expect(hook.getCurrent()).toMatchObject({ projectFilesSource: undefined, directoryKind: 'managed', selectedPath: '' });
+                await act(async () => hook.getCurrent().setSelectedMachineId('host'));
+                expect(hook.getCurrent()).toMatchObject({ directoryKind: 'path', selectedPath: before });
+            } finally { await hook.unmount(); }
+        }
+        // A reopened draft names its folder as chosen, or it wasn't.
+        const target = { serverId: 'server-a', machineId: 'host' };
+        const lastUsed = { target, directory: '/source/last-used' };
+        const project = { kind: 'managed' as const, workspace: { v: 2 as const, kind: 'managed' as const, serverId: 'server-a', workspaceId: 'guest-ref',
+            managedId: 'guest-id', controller: { machineId: 'host', installationId: 'installation' }, rootPath: '/project' } };
+        for (const [persistedProjectFilesSource, persistedPath, projectFilesSource] of [
+            [lastUsed, '', undefined], [lastUsed, lastUsed.directory, lastUsed], [project, '', project],
+            [{ target, directory: '/home/host' }, '/home/host', undefined],
+        ] as const) {
+            const hook = await renderMachinePathState({ machines: toMachines({ id: 'host', metadata: { homeDir: '/home/host' } }), recentMachinePaths: [{ machineId: 'host', path: '/source/last-used' }],
+                machineIdParam: undefined, pathParam: undefined, persistedPath, persistedProjectFilesSource, requestedManagedMachineSelection: draft });
+            try {
+                expect(hook.getCurrent().projectFilesSource).toEqual(projectFilesSource);
+                expect(hook.getCurrent().directoryKind).toBe(projectFilesSource ? 'path' : 'managed');
+            } finally { await hook.unmount(); }
+        }
+    });
+    it('never saves another Machine\'s default folder as the one the route named', async () => {
+        const hook = await renderMachinePathState({ machines: toMachines({ id: 'host' }, { id: 'other' }),
+            recentMachinePaths: [{ machineId: 'other', path: '/other/last-used' }], machineIdParam: 'host', pathParam: '/route' });
+        try {
+            expect(hook.getCurrent().placementForPersistence.selectedPath).toBe('/route');
+            await act(async () => hook.getCurrent().setSelectedMachineId('other'));
+            expect(hook.getCurrent().selectedPath).toBe('/other/last-used');
+            expect(hook.getCurrent().placementForPersistence.selectedPath).toBe('');
+        } finally { await hook.unmount(); }
+    });
     it('uses the reviewed locked preset through enrollment without discarding its creation receipt', async () => {
         const draft = createManagedMachineSelectionDraft({
             selection: { kind: 'preset', homeId: 'home-a', id: 'preset-a', revision: 1 },

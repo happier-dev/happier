@@ -28,6 +28,27 @@ describe('Session Project files source admission', () => {
         projectFiles: { kind: 'none' }, projectFilesSource: source },
     } })).toBe(false);
   });
+  it('copies nothing for a cloud preset until a folder was chosen', () => {
+    const project = { machineId: 'laptop', directory: '~', sessionPlacement: {
+      kind: 'preset' as const, homeId: 'home', presetId: 'cloud' } };
+    expect(captureManagedWorkflowProjectFilesSourceV1(project)).toEqual(project);
+    const guest = projectManagedWorkflowGuestProjectV1(project, 'home', 'guest');
+    expect(guest).toEqual({ machineId: 'guest', directory: '~', sessionPlacement: project.sessionPlacement });
+    // A preset's own files setting needs a folder too. Without one there is nothing to open, whatever it says.
+    for (const projectFiles of [undefined, { kind: 'copy_once' }, { kind: 'sync', mode: 'keep_synced' }, { kind: 'git_clone' }] satisfies
+      (SessionProjectFilesV1 | undefined)[]) {
+      expect(needsEnrolledSessionProjectFilesOpenV1({ placement: guest!.sessionPlacement, projectFiles,
+        executionTarget: { serverId: 'home', machineId: 'guest' } })).toBe(false);
+    }
+  });
+  it('takes the folder from a Workflow that names both a folder and how to bring it, but never the home folder', () => {
+    const project = { machineId: 'laptop', directory: '/chosen/project', sessionPlacement: {
+      kind: 'preset' as const, homeId: 'home', presetId: 'cloud', projectFiles: { kind: 'copy_once' as const } } };
+    expect(captureManagedWorkflowProjectFilesSourceV1(project).sessionPlacement).toMatchObject({
+      projectFilesSource: { target: { serverId: 'home', machineId: 'laptop' }, directory: '/chosen/project' } });
+    expect(captureManagedWorkflowProjectFilesSourceV1({ ...project, directory: '~' }).sessionPlacement)
+      .not.toHaveProperty('projectFilesSource');
+  });
   it('carries an explicit repository checkout to a managed Workflow without a source Machine folder', () => {
     const projectFiles: SessionProjectFilesV1 = { kind: 'git_clone', branch: 'feature/cloud', source: {
       provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },

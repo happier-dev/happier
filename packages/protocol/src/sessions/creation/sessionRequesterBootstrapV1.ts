@@ -737,9 +737,11 @@ export function openManagedCreationActionCodecV1(input: OpenManagedCreationActio
         const { workspaceRefId: _previousWorkspace, ...project } = parent.target.project;
         if (!externalActionTargetsEqualV1(root.target, envelope.target)) return null;
         if (readManagedWorkflowProjectFilesPlacementV1(root)) {
-          // Home already matched the captured source to the retained request. When
-          // that source is public in the original binding, preserve it in the codec too.
-          if (project.sessionPlacement?.kind === 'preset' && project.sessionPlacement.projectFilesSource
+          // Home already matched the captured source to the retained request. Unless
+          // it was captured after signing, the original binding states it too.
+          const guestPlacement = root.target.kind === 'machine' ? root.target.project?.sessionPlacement : undefined;
+          if (project.sessionPlacement?.kind === 'preset' && (project.sessionPlacement.projectFilesSource
+            || guestPlacement?.kind === 'preset' && !guestPlacement.projectFilesSource)
             && !sameStrictJsonValue(root.target.project, projectManagedWorkflowGuestProjectV1(project,
               root.serverIdentityId, input.machineId))) return null;
         } else if (!externalActionTargetsEqualV1({ kind: 'machine', machineId: input.machineId,

@@ -31,7 +31,8 @@ describe('fixed-controller preset origination', () => {
         const start = WorkflowRunStartRequestV1Schema.parse({ runId: '4dd2b33b-50f2-4c62-9edf-59a3d6afef28',
             source: { kind: 'saved', definitionId: 'workflow', revision: { headerVersion: 1, bodyVersion: 1 } } });
         const project = { machineId: 'source', directory: '/source/repo',
-            sessionPlacement: { kind: 'preset' as const, homeId: selection.homeId, presetId: selection.id } };
+            sessionPlacement: { kind: 'preset' as const, homeId: selection.homeId, presetId: selection.id,
+                projectFiles: { kind: 'copy_once' as const } } };
         const prepared = await prepareManagedWorkflowPlacementV1({ start, project, accountId: 'owner',
             accountEncryptionMode: 'e2ee', authentication: { kind: 'account', tokenEpoch: 0 }, readRetained: async () => null,
             bindPreset: async () => ({ kind: 'bound', input, controllerAccess }) });

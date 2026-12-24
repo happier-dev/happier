@@ -170,7 +170,9 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
         if (!placement || inPlace) return undefined;
         const source = projectFilesOverride?.kind === 'none' || projectFilesOverride?.kind === 'git_clone' && projectFilesOverride.source && projectFilesOverride.branch
             ? undefined : currentEdit?.sourceOverride ?? (managedProject ? { kind: 'managed' as const, workspace: managedProject }
-            : input.projectFilesSource ?? (placement.kind === 'machine' ? undefined : matchingHydrated?.projectFilesSource));
+            : input.projectFilesSource ?? (placement.kind === 'machine'
+                // A saved folder without a chosen way to bring it may be a default nobody chose.
+                || !matchingHydrated?.projectFiles ? undefined : matchingHydrated.projectFilesSource));
         if (!matchingHydrated && !source && projectFilesOverride === undefined) return undefined;
         const { projectFiles: _previousChoice, projectFilesSource: _previousSource, ...base } = matchingHydrated ?? placement;
         return {

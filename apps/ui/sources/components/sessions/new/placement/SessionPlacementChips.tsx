@@ -277,12 +277,17 @@ export function SessionPlacementChips(
   // The folder reads home-relative, as New Session's own (whose paths already are).
   const folderHome = props.machineHomeDir ?? props.machine?.metadata?.homeDir ?? undefined;
   const path = props.path.trim();
-  const folderState: AgentInputFolderChipState = !machineKnown
+  // A new machine brings a repository, a folder, or nothing: never the folder its managing Machine would start in.
+  const broughtRepository = props.cloudCode?.selected?.source.repository.nameWithOwner;
+  const broughtFolder = props.cloudCode?.selectedFolder ? 'directory' in props.cloudCode.selectedFolder
+    ? props.cloudCode.selectedFolder.directory : props.cloudCode.selectedFolder.workspace.rootPath : undefined;
+  const folderState: AgentInputFolderChipState = props.cloudCode
+    ? broughtRepository ? { kind: 'code', repository: broughtRepository }
+      : broughtFolder ? { kind: 'folder', path: broughtFolder } : { kind: 'none' }
+    : !machineKnown
     ? { kind: 'machine_required' }
     : path ? { kind: 'folder', path: formatPathRelativeToHome(path, folderHome) } : { kind: 'none' };
-  const folderLabel = props.cloudCode ? props.cloudCode.selected?.source.repository.nameWithOwner
-    ?? (props.cloudCode.selectedFolder && 'directory' in props.cloudCode.selectedFolder ? props.cloudCode.selectedFolder.directory : null)
-    ?? t('newSession.folder.noFolder')
+  const folderLabel = props.cloudCode ? broughtRepository ?? broughtFolder ?? t('newSession.folder.noFolder')
     : !machineKnown ? t('newSession.folder.chooseMachineFirst')
     : path ? formatPathRelativeToHome(path, folderHome, { homeLabel: t('workspacePresentation.homeFolder') })
       : t('newSession.folder.noFolder');

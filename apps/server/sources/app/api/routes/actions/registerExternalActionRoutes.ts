@@ -660,8 +660,7 @@ function requireManagedCreationChild(row: StoredManagedMachine, actionId: string
         if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
             const signedProject = original.binding.target.kind === 'machine' ? original.binding.target.project : undefined;
             const authored = original.envelope.v === 1 ? original.envelope.workflowPreparation?.project
-                : signedProject?.sessionPlacement?.kind === 'preset' && signedProject.sessionPlacement.projectFilesSource
-                    ? signedProject : undefined;
+                : signedProject;
             const guest = body.envelope.target?.kind === 'machine' ? body.envelope.target.project : undefined;
             const expected = projectManagedWorkflowGuestProjectV1(authored, row.homeId, body.machineId);
             if (!guest || !signedProject || !sameManagedInput(guest, expected)) {

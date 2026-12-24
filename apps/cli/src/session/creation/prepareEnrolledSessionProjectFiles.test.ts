@@ -1,4 +1,7 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -8,7 +11,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
-import { prepareEnrolledSessionProjectFiles } from './prepareEnrolledSessionProjectFiles';
+import { prepareEnrolledSessionProjectFiles, resolveSessionProjectFiles } from './prepareEnrolledSessionProjectFiles';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 const target = { serverId: 'home', machineId: 'remote' };
@@ -82,6 +85,16 @@ describe('enrolled remote Session Project files', () => {
       executionTarget: target, targetDirectory: targetWorkspace.rootPath,
     });
     expect(prepared).toEqual({ ok: true, directory: targetWorkspace.rootPath });
+  });
+  it('starts without files when a computer clones the folder and nobody chose a folder', async () => {
+    expect(await resolveSessionProjectFiles({ projectFiles: { kind: 'git_clone' },
+      placement: { kind: 'preset', homeId: 'home', presetId: 'sandbox' } })).toEqual({ ok: true, projectFiles: { kind: 'none' } });
+    const start = (directory: SessionDirectoryIntentV1) => resolveSessionProjectFiles({ projectFiles: { kind: 'git_clone' }, directory });
+    for (const directory of [{ kind: 'managed' }, { kind: 'path', path: '~' }, { kind: 'path', path: homedir() }] as const) {
+      expect(await start(directory)).toEqual({ ok: true, projectFiles: { kind: 'none' } });
+    }
+    // A named folder the clone can't be taken from is refused, never ignored.
+    expect(await start({ kind: 'path', path: join(homedir(), 'project') })).toMatchObject({ ok: false, errorCode: 'source_unavailable' });
   });
   it.each(['copy_once', 'sync'] as const)('uses the selected Included policy through reviewed %s materialization', async kind => {
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: ['private/**'], extraIncludePatterns: ['build/result.txt'] };

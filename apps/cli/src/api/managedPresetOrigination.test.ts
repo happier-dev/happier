@@ -27,7 +27,7 @@ it('binds an authored saved preset address to its current revision before root s
         return { status: 200, data: { kind: 'resolved', controller, controllerAccess } };
     });
     const project = { machineId: 'authored-machine', directory: '~/repo',
-        sessionPlacement: { kind: 'preset' as const, homeId, presetId: preset.id } };
+        sessionPlacement: { kind: 'preset' as const, homeId, presetId: preset.id, projectFiles: { kind: 'copy_once' as const } } };
     const result = await prepareOriginalAccountWorkflowPlacement({
         start: WorkflowRunStartRequestV1Schema.parse({ runId: '11111111-1111-4111-8111-111111111111',
             source: { kind: 'saved', definitionId: 'definition', revision: { headerVersion: 1, bodyVersion: 1 } } }),

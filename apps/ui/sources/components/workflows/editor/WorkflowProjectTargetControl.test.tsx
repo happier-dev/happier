@@ -601,8 +601,45 @@ describe('workflow project target control', () => {
                 controller: { machineId: 'machine-2', installationId: 'installation-2' } }, archiveEffect: 'keep',
         }); });
         expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-2', directory: '/home/me/service',
-            sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud',
-                projectFilesSource: { target: { serverId: HOME_ID, machineId: 'machine-2' }, directory: '/home/me/service' } } });
+            sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud' } });
+    });
+    it('says No folder in the field and on the line until a folder is chosen, then names that folder in both', async () => {
+        const preset = { kind: 'preset' as const, homeId: HOME_ID, presetId: 'boat-node-22' };
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const line = (screen: Awaited<ReturnType<typeof renderControl>>) => {
+            const node = screen.findByTestId('session-placement-isolation-outcome');
+            if (!node) throw new Error('Expected the outcome line');
+            return screen.getTextContent();
+        };
+        const field = (screen: Awaited<ReturnType<typeof renderControl>>) =>
+            String(screen.findByTestId('agent-input-path-chip')?.props.accessibilityLabel);
+        const empty = await renderControl({ target: { machineId: 'machine-1', directory: '~', sessionPlacement: preset }, onChange: vi.fn() });
+        expect(line(empty)).toContain(t('newSession.folder.noFolder'));
+        expect(field(empty)).toBe(t('newSession.folder.a11y.none'));
+        expect(line(empty)).not.toContain(t('machineDetailPage.projectFiles.homeFolder'));
+        expect(empty.findAllByType(DropdownMenu).some(menu =>
+            menu.props.testID === 'session-placement-isolation-outcome.project-files')).toBe(false);
+        await empty.unmount();
+        const chosen = await renderControl({ target: { machineId: 'machine-1', directory: '/repo/payments', sessionPlacement: { ...preset,
+            projectFilesSource: { target: { serverId: HOME_ID, machineId: 'machine-1' }, directory: '/repo/payments' } } }, onChange: vi.fn() });
+        expect(line(chosen)).not.toContain(t('newSession.folder.noFolder'));
+        expect(line(chosen)).toContain(t('machineDetailPage.projectFiles.copies', { folder: '/repo/payments' }));
+        expect(field(chosen)).not.toBe(t('newSession.folder.a11y.none'));
+        await chosen.unmount();
+    });
+    it('keeps the chosen folder when another cloud preset is chosen', async () => {
+        const { SessionPlacementChips } = await import('@/components/sessions/new/placement/SessionPlacementChips');
+        const onChange = vi.fn();
+        const files = { projectFiles: { kind: 'copy_once' as const },
+            projectFilesSource: { target: { serverId: HOME_ID, machineId: 'machine-1' }, directory: '/repo/payments' } };
+        const screen = await renderControl({ target: { machineId: 'machine-1', directory: '/repo/payments',
+            sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'boat-node-22', ...files } }, onChange });
+        await act(async () => { screen.findAllByType(SessionPlacementChips)[0]!.props.onSelectManagedMachine({ deferredAuthorPreset: true,
+            selection: { kind: 'preset', homeId: HOME_ID, id: 'cloud', revision: 1 },
+            presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Cloud' } } },
+            presetOrigin: { id: 'cloud', homeId: HOME_ID, revision: 1 }, archiveEffect: 'keep' }); });
+        expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/repo/payments',
+            sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud', ...files } });
     });
 
     it('starts a newly selected Machine in its default folder without the previous binding', async () => {

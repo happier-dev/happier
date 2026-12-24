@@ -271,6 +271,14 @@ describe('Project files authoring in the current placement', () => {
         await hook.unmount();
     });
 
+    it('reopens a cloud draft without a folder when nothing says the person chose one', async () => {
+        const hook = await renderHook(() => useNewSessionProjectFilesPlacement({ draftKey: 'draft', executionTarget: null,
+            managedMachineSelection: { selection: ManagedCreationSelectionV1Schema.parse({ kind: 'preset', homeId: 'home', id: 'preset', revision: 1 }) },
+            hydratedPlacement: { kind: 'preset', homeId: 'home', presetId: 'preset',
+                projectFilesSource: { target: { serverId: 'home', machineId: 'source' }, directory: '/last-used' } } }));
+        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'preset', homeId: 'home', presetId: 'preset' });
+        await hook.unmount();
+    });
     it('keeps the chosen method and its Included policy when restoring a draft', async () => {
         const policy = { v: 1 as const, selection: 'all_files' as const,
             extraIgnorePatterns: ['private/**'], extraIncludePatterns: ['build/result.txt'] };

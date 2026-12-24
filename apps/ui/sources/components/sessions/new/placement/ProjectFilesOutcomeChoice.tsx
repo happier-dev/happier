@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 
+import { isResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useProjectFilesChoices } from '@/components/machines/projectFiles/projectFilesChoices';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -45,13 +46,19 @@ function verbPhrase(
         })
       : t('machineDetailPage.projectFiles.clonesFolder', { folder });
   }
-  if (value?.kind === 'none') return t('promptLibrary.surface.noFolder');
+  if (value?.kind === 'none') return t('newSession.folder.noFolder');
   if (value?.kind === 'sync') {
     return value.mode === 'keep_both_in_sync'
       ? t('machineDetailPage.projectFiles.syncsBothWays', { folder })
       : t('machineDetailPage.projectFiles.syncsOneWay', { folder });
   }
   return t('machineDetailPage.projectFiles.copies', { folder });
+}
+
+/** Whether the start brings files: a chosen folder, or a repository named on its own. */
+export function bringsProjectFiles(source: SessionProjectFilesSourceV1 | undefined, value: SessionProjectFilesV1 | undefined): boolean {
+  if (value?.kind === 'none') return false;
+  return source !== undefined || value?.kind === 'git_clone' && isResolvedSessionProjectFilesV1(value);
 }
 
 /**
@@ -113,7 +120,9 @@ export function ProjectFilesOutcomeChoice(
   const description = t(projectFilesOption(props.presetDefault).forSessionKey, {
     preset: presetName,
   });
-  if (effective?.kind === 'none') return <Text>{t('promptLibrary.surface.noFolder')}</Text>;
+  if (!bringsProjectFiles(props.source, effective)) return <Text>{t('newSession.folder.noFolder')}</Text>;
+  // A repository brought without a folder leaves nothing for the other ways to bring.
+  if (!props.source) return <Text>{label}</Text>;
   return (
     <DropdownMenu
       testID={props.testID}

@@ -2031,6 +2031,7 @@ export async function executeSpawnSessionRequest(
                         workspace: { hostRoot: directory,
                             targetRoot: effectiveOptionsForSpawn.managedTargetPlacement.workspaceRoot },
                         ...(projectFiles === null ? {} : { projectFiles: { selection: projectFiles,
+                            ...(retainedOrigin ? { retainedCopy: true as const } : {}),
                             activeServerDir: configuration.activeServerDir,
                             ...(projectFiles?.kind === 'git_clone' && projectFiles.gitHubApp ? {
                                 acquireGitHubAppCloneToken: async (selection, signal) => {
@@ -2110,7 +2111,8 @@ export async function executeSpawnSessionRequest(
                             } };
                         }
                     }
-                    if (!sessionTargetOrigin && committedLaunchSession
+                    // Without a copied folder there is no origin to bring changes back to.
+                    if (!sessionTargetOrigin && committedLaunchSession && launch.workspace.targetRoot !== managedPlacement.workspaceRoot
                         && !managedPlacement.projectFilesSource && !managedPlacement.projectFilesSourceWorkspace
                         && (projectFiles === undefined || projectFiles?.kind === 'copy_once')) {
                         const bootstrap = requesterRuntime?.bootstrap;

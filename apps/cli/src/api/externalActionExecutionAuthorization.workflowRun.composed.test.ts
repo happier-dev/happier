@@ -90,6 +90,8 @@ describe('guest Workflow Run through public external Action ingress', () => {
     ...(['plain', 'e2ee'] as const).flatMap(mode => (['managed-project-files', 'managed-project-files-override'] as const)
       .map(transport => [mode, transport] as const)),
     ['e2ee', 'managed-without-project-files'] as const,
+    ...(['plain', 'e2ee'] as const).flatMap(mode => (['managed-folder-not-chosen', 'managed-no-folder'] as const)
+      .map(transport => [mode, transport] as const)),
     ['plain', 'signed-saved-shared-machine'] as const,
     ['plain', 'managed-typed-refusal'] as const,
     ['plain', 'managed-relay-disconnected'] as const,
@@ -105,7 +107,8 @@ describe('guest Workflow Run through public external Action ingress', () => {
     })();
     const projectFilesCase = selectedTransport === 'managed-project-files' || selectedTransport === 'managed-project-files-override';
     const withoutProjectFiles = selectedTransport === 'managed-without-project-files';
-    const transport = signedSaved ? 'direct' : projectFilesCase || withoutProjectFiles ? 'managed' : selectedTransport;
+    const noFolder = selectedTransport === 'managed-folder-not-chosen' || selectedTransport === 'managed-no-folder';
+    const transport = signedSaved ? 'direct' : projectFilesCase || withoutProjectFiles || noFolder ? 'managed' : selectedTransport;
     const currentness = await createRequesterCurrentnessSocketHarness();
     onTestFinished(() => currentness.close());
     const secret = new Uint8Array(32).fill(63);
@@ -123,12 +126,14 @@ describe('guest Workflow Run through public external Action ingress', () => {
       ? { kind: 'available', material: crypto, witness: { mode: 'e2ee', version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(crypto.contentPublicKeyFingerprint) } }
       : { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
-    const cloudProject = { ...target.project,
+    const cloudProject = { ...target.project, ...(noFolder ? { machineId: 'source', directory: '~' } : {}),
       sessionPlacement: { kind: 'preset' as const, homeId: 'srv_home', presetId: 'preset',
-        projectFilesSource: { target: { serverId: 'srv_home', machineId: 'source' }, directory: '/source/repo' },
+        ...(noFolder ? {} : { projectFilesSource: { target: { serverId: 'srv_home', machineId: 'source' }, directory: '/source/repo' } }),
+        ...(selectedTransport === 'managed-no-folder' ? { projectFiles: { kind: 'none' as const } } : {}),
         ...(selectedTransport === 'managed-project-files-override' ? { projectFiles: { kind: 'sync' as const, mode: 'keep_synced' as const } } : {}) } };
     const authoredProject = structuredClone(cloudProject);
-    const preparedProject = { machineId: 'guest', directory: '/guest/checkout',
+    // Without a folder the Run works in the directory prepared for it on the new Machine.
+    const preparedProject = { machineId: 'guest', directory: noFolder ? expect.stringContaining('session-directories') as string : '/guest/checkout',
       sessionPlacement: { kind: 'machine', target: { serverId: 'srv_home', machineId: 'guest' } } };
     const projectFilesOpens: string[] = [];
     let enterWorkspace: (() => void) | undefined;
@@ -186,7 +191,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
       prepareWorkspace: async ({ projectTarget }) => {
         workspaceEntries += 1;
         expect(projectTarget).toEqual(transport === 'direct' ? target.project : preparedProject);
-        if (transport !== 'direct') expect(projectFilesOpens).toEqual(['source:attach', 'guest:sync']);
+        if (transport !== 'direct') expect(projectFilesOpens).toEqual(noFolder ? [] : ['source:attach', 'guest:sync']);
         if (transport === 'managed' || transport === 'managed-workspace-failure') {
           enterWorkspace?.();
           await workspaceReleased;
@@ -293,7 +298,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
       executeWorkflowStart: async (start, project, context, machine) => {
         expect(project).toEqual({ machineId: 'guest', directory: '~', sessionPlacement: authoredProject.sessionPlacement });
         expect(context.workflowPreparation?.project).toEqual(authoredProject);
-        if (projectFilesCase) expect(start.managedProjectFiles).toEqual({ kind: 'copy_once' });
+        if (projectFilesCase || noFolder) expect(start.managedProjectFiles).toEqual({ kind: 'copy_once' });
         boundaryTrace.push('enrolled-continuation');
         const reviewedParent = readHostReviewedParentV1(context);
         boundaryTrace.push(JSON.stringify({ callbackParent: reviewedParent?.actionId,

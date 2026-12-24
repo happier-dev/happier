@@ -64,7 +64,7 @@ describe('session isolation outcome line', () => {
         const outcome = proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined;
         const screen = await renderScreen(<SessionIsolationOutcomeLine serverId={serverId}
             outcome={describeSessionIsolationOutcome({ machineName: 'devbox', snapshot: stored, outcome })}
-            projectFiles={{ source: undefined, override: undefined, onChange: () => {} }} />);
+            projectFiles={{ source: { target: { serverId, machineId: 'devbox' }, directory: '/work/app' }, override: undefined, onChange: () => {} }} />);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('machineDetailPage.projectFiles.withFresh'));
         expect(homes.requests.filter(request => request.path.startsWith('/v1/machines/presets/'))
             .map(({ path, body }) => ({ path, body }))).toEqual([

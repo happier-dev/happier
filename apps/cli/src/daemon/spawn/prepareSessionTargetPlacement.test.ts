@@ -1,10 +1,11 @@
 import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { execFile as execFileCallback, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Duplex, PassThrough } from 'node:stream';
 
@@ -346,6 +347,37 @@ describe('Session placement on a managed target at spawn', () => {
             projectFiles: { activeServerDir: '/unused', projectFilesSourceWorkspace: sourceWorkspace,
                 projectFilesSource: { target: { serverId: 'home', machineId: 'original-machine' }, directory: sourceWorkspace.rootPath } } }))
             .rejects.toMatchObject({ code: 'workspace_source_operation_unavailable' });
+    });
+
+    it.each([undefined, { kind: 'copy_once' }, { kind: 'sync', mode: 'keep_synced' }] as const)(
+        'never copies the home folder when only the start folder names it (%j)', async selection => {
+        const target = { ...(await fakeCustody().open({} as ManagedSessionTargetRequest)), openChannel: () => { throw new Error('No files may leave'); } };
+        const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'home-folder', runnerEnvironment: {},
+            materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
+            workspace: { hostRoot: homedir(), targetRoot: '/g/home-folder' }, onSessionEnd: () => undefined,
+            projectFiles: { selection, activeServerDir: '/unused', resolveScmRegistry: async () => createScmBackendRegistry([]),
+                prepareSync: async () => { throw new Error('No files may leave'); } } });
+        expect(launch.workspace).toEqual({ hostRoot: homedir(), targetRoot: '/g/home-folder' });
+    });
+
+    it('resumes an older Session in the folder its home folder was copied to', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'stp-older-')); directories.push(root);
+        const target = { ...(await fakeCustody().open({} as ManagedSessionTargetRequest)), home: root,
+            exec: async (command: string, signal: AbortSignal) => {
+                try { return { status: 0, ...await promisify(execFileCallback)('sh', ['-c', command], { signal }) }; }
+                catch (error) { const result = error as { code?: number; stdout?: string; stderr?: string };
+                    return { status: result.code ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }; }
+            },
+            openChannel: () => { throw new Error('No files may leave'); } };
+        const copied = join(root, '.happier', 'workspaces', createHash('sha256').update(await realpath(homedir())).digest('hex'));
+        await mkdir(copied, { recursive: true });
+        await writeFile(join(copied, 'work.txt'), 'older work');
+        const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'older', runnerEnvironment: {},
+            materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
+            workspace: { hostRoot: homedir(), targetRoot: homedir() }, onSessionEnd: () => undefined,
+            projectFiles: { activeServerDir: root, retainedCopy: true, resolveScmRegistry: async () => createScmBackendRegistry([]) } });
+        expect(launch.workspace?.targetRoot).toBe(copied);
+        expect(await readFile(join(copied, 'work.txt'), 'utf8')).toBe('older work');
     });
 
     it('delivers the chosen project before launching and maps the Session to its materialized guest root', async () => {

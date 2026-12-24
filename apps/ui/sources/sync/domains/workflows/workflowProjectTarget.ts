@@ -7,6 +7,7 @@ import { classifyMachineWorkspaceCheckout, type MachineWorkspaceRefV1, type Mana
 import { resolveWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { normalizeWorkspaceRootPath } from '@/sync/domains/workspaces/workspaceScope';
+import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 
 /**
  * The one owner of the authored Workflow project target.
@@ -155,21 +156,40 @@ export function setWorkflowProjectDirectory(input: Readonly<{
     return withWorkspaceRefId({ ...target, ...(sessionPlacement ? { sessionPlacement } : {}) }, workspaceRefId);
 }
 
+type WorkflowPresetPlacement = Extract<WorkflowProjectTargetV1['sessionPlacement'], { kind: 'preset' }>;
+
+/** A resolved repository or no files need no folder of a computer. */
+function needsNoFolder(files: SessionProjectFilesV1 | undefined): boolean {
+    return files?.kind === 'none' || files?.kind === 'git_clone' && isResolvedSessionProjectFilesV1(files);
+}
+
+/** The files a cloud preset is given: a repository or none as chosen, otherwise only a folder the person chose. */
+function presetPlacementFiles(placement: WorkflowPresetPlacement): WorkflowPresetPlacement {
+    const { projectFiles, projectFilesSource, ...preset } = placement;
+    if (needsNoFolder(projectFiles)) return { ...preset, projectFiles };
+    return projectFilesSource ? placement : preset;
+}
+
 /**
  * The Workflow's explicit Session placement from the shared Machine picker, saved with the Workflow.
  * An absent selection follows the Machine's policy. The folder and checkout stay.
+ *
+ * `projectFilesSource` is the folder that is copied, and the folder the fields show. A sandbox on the Workflow's own
+ * Machine works in the Workflow's folder, so it takes that one, except the home folder. A cloud preset runs on another
+ * Machine: the Workflow's folder may only be this Machine's default, so nothing is copied until a folder is chosen.
  */
 export function setWorkflowProjectSessionPlacement(current: WorkflowAuthoringTarget,
-    placement: WorkflowProjectTargetV1['sessionPlacement'], sourceServerId?: string | null): WorkflowAuthoringTarget {
+    placement: WorkflowProjectTargetV1['sessionPlacement'], sourceServerId?: string | null, machineHomeDir?: string | null): WorkflowAuthoringTarget {
     if (!isWorkflowProjectTarget(current)) return current;
     const { sessionPlacement: previous, ...rest } = current;
     if (placement === undefined) return previous === undefined ? current : rest;
-    if (placement.kind !== 'in_place' && (placement.projectFiles?.kind === 'none'
-        || placement.projectFiles?.kind === 'git_clone' && isResolvedSessionProjectFilesV1(placement.projectFiles))) {
+    if (placement.kind === 'preset') return { ...rest, sessionPlacement: presetPlacementFiles(placement) };
+    if (placement.kind !== 'in_place' && needsNoFolder(placement.projectFiles)) {
         const { projectFilesSource: _previousSource, ...repositoryPlacement } = placement;
         return { ...rest, sessionPlacement: repositoryPlacement };
     }
-    return { ...rest, sessionPlacement: placement.kind !== 'in_place' && sourceServerId && !placement.projectFilesSource
+    return { ...rest, sessionPlacement: placement.kind === 'machine' && sourceServerId && !placement.projectFilesSource
+        && formatPathRelativeToHome(current.directory, machineHomeDir || '~') !== '~'
         ? { ...placement, projectFilesSource: {
             target: { serverId: sourceServerId, machineId: current.machineId }, directory: current.directory,
         } } : placement };
@@ -180,11 +200,12 @@ export function setWorkflowProjectFiles(
     current: WorkflowAuthoringTarget,
     projectFiles: SessionProjectFilesV1 | undefined,
     sourceServerId?: string | null,
+    machineHomeDir?: string | null,
 ): WorkflowAuthoringTarget {
     if (!isWorkflowProjectTarget(current) || !current.sessionPlacement || current.sessionPlacement.kind === 'in_place') return current;
     const { projectFiles: previous, ...placement } = current.sessionPlacement;
     if (previous === projectFiles) return current;
-    return setWorkflowProjectSessionPlacement(current, projectFiles === undefined ? placement : { ...placement, projectFiles }, sourceServerId);
+    return setWorkflowProjectSessionPlacement(current, projectFiles === undefined ? placement : { ...placement, projectFiles }, sourceServerId, machineHomeDir);
 }
 
 /** A selected Project folder becomes both the Workflow binding and its exact Copy once source. */

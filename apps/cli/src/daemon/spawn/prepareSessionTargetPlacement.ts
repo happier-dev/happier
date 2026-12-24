@@ -3,6 +3,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createReadStream } from 'node:fs';
 import { readdir, realpath, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { text as readStreamText } from 'node:stream/consumers';
@@ -401,6 +402,8 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     workspace: Readonly<{ hostRoot: string; targetRoot: string }>;
     /** The admitted Project files choice; absent selection means Copy once. */
     projectFiles?: Readonly<{ selection?: SessionProjectFilesV1; activeServerDir: string;
+        /** This Session already works in a copy made at its creation. */
+        retainedCopy?: true;
         resolveScmRegistry?(signal: AbortSignal): Promise<ScmBackendRegistry>;
         acquireGitHubAppCloneToken?: (selection: NonNullable<Extract<SessionProjectFilesV1, { kind: 'git_clone' }>['gitHubApp']>, signal: AbortSignal) => Promise<string>;
         onProgress?(progress: ActionOperationProgressUpdate): void;
@@ -574,13 +577,24 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         workspace, runtimeHome: base, lockPath: posix.join(base, '.live'), lockExecutable: input.target.helperPath };
 }
 
+/**
+ * The home folder is where a start lands without a choice, so only a source that names it brings its files.
+ * A Session whose files were already copied keeps working in that copy.
+ */
+async function startsInHomeFolderOnly(files: NonNullable<Parameters<typeof deliverSessionTargetLaunch>[0]['projectFiles']>,
+    hostRoot: string): Promise<boolean> {
+    if (files.retainedCopy || files.projectFilesSource || files.projectFilesSourceWorkspace || files.selection?.kind === 'git_clone') return false;
+    return await realpath(hostRoot) === await realpath(homedir());
+}
+
 async function prepareSessionTargetWorkspace(
     input: Pick<Parameters<typeof deliverSessionTargetLaunch>[0], 'target' | 'workspace' | 'projectFiles' | 'sessionKey'>,
     signal: AbortSignal,
 ): Promise<NonNullable<SessionTargetLaunch['workspace']>> {
     signal.throwIfAborted();
     let workspace = input.workspace;
-    if (input.projectFiles && input.projectFiles.selection?.kind !== 'none') {
+    if (input.projectFiles && input.projectFiles.selection?.kind !== 'none'
+        && !await startsInHomeFolderOnly(input.projectFiles, workspace.hostRoot)) {
         if (input.projectFiles.selection?.kind === 'sync' && !input.projectFiles.prepareSync) {
             throw refusal('project_files_mode_unavailable', 'This Project files mode is unavailable for the target');
         }

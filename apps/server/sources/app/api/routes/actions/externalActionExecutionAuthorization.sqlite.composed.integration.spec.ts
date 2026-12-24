@@ -20778,7 +20778,8 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it.each(['plain', 'e2ee'] as const)('retains the original %s Workflow transport when its reviewed enrolled Acquire is admitted', async mode => {
+    it.each([['plain', 'folder'], ['e2ee', 'folder'], ['plain', 'no folder'], ['e2ee', 'no folder']] as const)(
+        'retains the original %s Workflow transport with %s when its reviewed enrolled Acquire is admitted', async (mode, files) => {
         const { fixture, homeId, controller, input: oneOff } = await createManagedNativeAuthFixture();
         const { storeOpaquePresetLaunch } = await import('@/app/machines/managed/managedRows');
         const { ManagedAcquireInputV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
@@ -20817,8 +20818,8 @@ describe("external Action execution authorization", () => {
         const target = { kind: 'machine' as const, machineId: controller.machineId,
             project: { machineId: controller.machineId, directory: '/workspace',
                 sessionPlacement: { kind: 'preset' as const, homeId, presetId: preset.id,
-                    projectFiles: { kind: 'copy_once' as const },
-                    projectFilesSource: { target: { serverId: homeId, machineId: controller.machineId }, directory: '/workspace' } } } };
+                    ...(files === 'folder' ? { projectFiles: { kind: 'copy_once' as const },
+                        projectFilesSource: { target: { serverId: homeId, machineId: controller.machineId }, directory: '/workspace' } } : {}) } } };
         const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: crypto.randomUUID(), target,
             input: rootInput, workflowPreparation: { project: target.project, acquisition } });
         const envelope = mode === 'plain' ? plainEnvelope : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),

@@ -1471,7 +1471,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         const projectFilesChoice = acquired?.projectFiles ?? projectFiles?.projectFiles ?? effectiveProjectFiles
           ?? (acquired ? { kind: 'copy_once' as const } : undefined);
         const resolvedProjectFiles = projectFilesChoice ? await resolveSessionProjectFiles({
-          projectFiles: projectFilesChoice, placement: sessionPlacement,
+          projectFiles: projectFilesChoice, placement: sessionPlacement, directory,
           invokeReviewedChild: context?.hostReviewedChild?.invoke, ...(signal ? { signal } : {}),
         }) : undefined;
         if (resolvedProjectFiles && !resolvedProjectFiles.ok) throw createActionExecuteFailureError(resolvedProjectFiles);

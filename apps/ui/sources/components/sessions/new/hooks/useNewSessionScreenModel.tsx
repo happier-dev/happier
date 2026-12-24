@@ -1408,6 +1408,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedMachine,
         selectedMachineDisplay,
         machineHomeDir: requesterMachineHomeDir,
+        homeFolderNotChosen,
         ownIsolation,
         directoryPreflight,
         managedWake,
@@ -2743,7 +2744,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         executionTarget,
         managedMachineSelection,
         hydratedPlacement: hydratedSessionPlacement,
-        projectFilesSource,
+        projectFilesSource: homeFolderNotChosen ? undefined : projectFilesSource,
         controllerAgent: controllerAgentSupport,
         agentEnvironmentSelected: cloudSelected,
     });
@@ -3747,9 +3748,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 ? { source: projectFilesPlacement.projectFilesOverride.source, branch: projectFilesPlacement.projectFilesOverride.branch,
                     ...(projectFilesPlacement.projectFilesOverride.gitAccount ? { gitAccount: projectFilesPlacement.projectFilesOverride.gitAccount } : {}),
                     ...(projectFilesPlacement.projectFilesOverride.gitHubApp ? { gitHubApp: projectFilesPlacement.projectFilesOverride.gitHubApp } : {}) } : null,
-            selectedFolder: projectFilesPlacement.projectFilesOverride?.kind === 'copy_once'
-                ? projectFilesPlacement.sessionPlacement?.kind !== 'in_place'
-                    ? projectFilesPlacement.sessionPlacement?.projectFilesSource ?? null : null : null,
+            selectedFolder: projectFilesPlacement.sessionPlacement?.kind !== 'in_place'
+                ? projectFilesPlacement.sessionPlacement?.projectFilesSource ?? null : null,
             noFolderSelected: projectFilesPlacement.projectFilesOverride?.kind === 'none',
             onSelectRepository: choice => {
                 if (choice.branch) projectFilesPlacement.selectCloudRepository({ source: choice.source, branch: choice.branch,
@@ -5238,7 +5238,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         resolveNewSessionFolderChipState({
         broughtCode: !cloudUsesCheckout && cloudCode ? {
             repository: cloudCode.selected?.source.repository.nameWithOwner,
-            folder: cloudCode.selectedFolder && 'directory' in cloudCode.selectedFolder ? cloudCode.selectedFolder.directory : undefined,
+            folder: cloudCode.selectedFolder ? 'directory' in cloudCode.selectedFolder
+                ? cloudCode.selectedFolder.directory : cloudCode.selectedFolder.workspace.rootPath : undefined,
         } : undefined,
         directoryKind: launchDirectoryKind,
         selectedPath,

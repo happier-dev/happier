@@ -12,6 +12,8 @@ import type { ManagedWorkspaceRefV2, WorkspaceAddressV2 } from '@happier-dev/pro
 import type { SessionProjectFilesOriginV1, SessionManagedGitCheckoutV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
+import { canonicalAbsolutePathsEqual, expandHomeDirPath, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { ScmRepositoryCloneSourceV1 } from '@happier-dev/protocol/scm/repositoryClone';
 import { isResolvedSessionProjectFilesV1, type ResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 
@@ -44,11 +46,19 @@ export async function prepareSessionProjectFilesSource(input: Readonly<{
 export async function resolveSessionProjectFiles(input: Readonly<{
   projectFiles: SessionProjectFilesV1;
   placement?: SessionPlacementSelectionV1;
+  /** The folder the start names on this Machine. */
+  directory?: SessionDirectoryIntentV1;
   invokeReviewedChild?: HostReviewedChildPortV1['invoke'];
   signal?: AbortSignal;
 }>): Promise<Readonly<{ ok: true; projectFiles: ResolvedSessionProjectFilesV1 }> | ActionExecuteFailure> {
   const choice = input.projectFiles;
   if (isResolvedSessionProjectFilesV1(choice)) return { ok: true, projectFiles: choice };
+  // A clone that names no repository takes the chosen folder's own. Without a chosen folder there is nothing to bring;
+  // the home folder is only where work starts.
+  if (!choice.source && !readSessionPlacementProjectFilesV1(input.placement).projectFilesSource && (input.directory?.kind !== 'path'
+    || canonicalAbsolutePathsEqual(expandHomeDirPath(input.directory.path), resolveHomeDirFromEnvironment()))) {
+    return { ok: true, projectFiles: { kind: 'none' } };
+  }
   const result = await prepareSessionProjectFilesSource({ ...input, cloneSource: true });
   if (!result.ok) return result;
   const repository = choice.source ?? result.cloneSource?.source;

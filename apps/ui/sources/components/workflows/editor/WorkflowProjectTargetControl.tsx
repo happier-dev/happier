@@ -478,8 +478,8 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
             kind: 'machine',
             target: { machineId: target.machineId, serverId },
             configuredSandbox,
-        } : undefined, serverId));
-    }, [onChange, sandboxPlacement, serverId, target]);
+        } : undefined, serverId, machineHomeDir));
+    }, [machineHomeDir, onChange, sandboxPlacement, serverId, target]);
     const selectManagedMachine = React.useCallback(async (draft: ManagedMachineSelectionDraft) => {
         // Only a saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
         if (!onChange || target === null || draft.selection.kind !== 'preset') return;
@@ -500,9 +500,10 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
                     machines, recentPaths: resolveRecentPathsForMachine(controllerId), ownStatus }),
                 serverId, workspaceRefs });
         }
+        // A folder or repository already chosen for a cloud preset stays chosen for the next one.
         onChange(setWorkflowProjectSessionPlacement(projectTarget,
-            { kind: 'preset', homeId: draft.selection.homeId, presetId: draft.selection.id }, serverId));
-    }, [machines, onChange, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
+            { ...presetPlacement, kind: 'preset', homeId: draft.selection.homeId, presetId: draft.selection.id }, serverId));
+    }, [machines, onChange, presetPlacement, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
     const latest = React.useRef({ target, serverId, workspaceRefs, onChange });
     latest.current = { target, serverId, workspaceRefs, onChange };
     const moveToDirectory = React.useCallback((openedFor: WorkflowAuthoringTarget, directory: string) => {
@@ -537,7 +538,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
                 branch: filesPlacement.projectFiles.branch,
                 ...(filesPlacement.projectFiles.gitAccount ? { gitAccount: filesPlacement.projectFiles.gitAccount } : {}),
                 ...(filesPlacement.projectFiles.gitHubApp ? { gitHubApp: filesPlacement.projectFiles.gitHubApp } : {}) } : null,
-        selectedFolder: filesPlacement.projectFiles?.kind === 'copy_once' ? filesPlacement.projectFilesSource ?? null : null,
+        selectedFolder: filesPlacement.projectFilesSource ?? null,
         noFolderSelected: filesPlacement.projectFiles?.kind === 'none',
         onSelectRepository: selected => {
             const current = latest.current.target;
@@ -569,7 +570,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
         override: filesPlacement.projectFiles,
         onChange: (value: SessionProjectFilesV1 | undefined) => {
             const current = latest.current.target;
-            if (current !== null) latest.current.onChange?.(setWorkflowProjectFiles(current, value, latest.current.serverId));
+            if (current !== null) latest.current.onChange?.(setWorkflowProjectFiles(current, value, latest.current.serverId, machineHomeDir));
         },
     } : undefined;
     return { choice: cloudCode ? { ...choice, cloudCode } : choice, serverId, machineHomeDir, machinePlatform, moveToDirectory, latest, projectFiles };
