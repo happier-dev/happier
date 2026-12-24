@@ -1185,12 +1185,15 @@ describe('isApprovalRequiredByActionsSettings', () => {
   });
 
   it.each([
+    'reviews.comments.create',
     'reviews.comments.transition',
     'reviews.comments.bulkTransition',
     'reviews.comments.edit',
     'reviews.comments.reply',
+    'reviews.comments.setDisposition',
+    'reviews.comments.attachEvidence',
   ] as const)(
-    'admits reversible %s directly on UI while honoring Settings confirmation',
+    'runs reversible %s without a question for people and Agents while honoring Settings confirmation',
     (actionId) => {
       const spec = getActionSpec(actionId);
       const context = { surface: 'ui', authority: 'present_user' } as const;
@@ -1206,8 +1209,25 @@ describe('isApprovalRequiredByActionsSettings', () => {
             settings,
             context: { surface: 'agent', authority: 'account_automation' },
           }).required,
-        ).toBe(true);
+        ).toBe(false);
       }
+      // An outside assistant writes in the person's own name.
+      expect(
+        resolveActionApprovalRouting({
+          actionId, spec, settings: EMPTY_SETTINGS,
+          context: { surface: 'mcp', authority: 'account_automation' },
+        }).required,
+      ).toBe(true);
+      const askAgents = normalizeActionsSettingsV1({
+        v: 1,
+        actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
+      });
+      expect(
+        resolveActionApprovalRouting({
+          actionId, spec, settings: askAgents,
+          context: { surface: 'agent', authority: 'account_automation' },
+        }).required,
+      ).toBe(true);
       const ask = normalizeActionsSettingsV1({
         v: 1,
         actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } },

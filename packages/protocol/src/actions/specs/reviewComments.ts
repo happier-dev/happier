@@ -78,8 +78,9 @@ const REVIEW_COMMENT_REFERENCE_PATHS: ReadonlySet<string> = new Set(['commentId'
 
 export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1): PreNormalizedActionSpec {
   const isRead = actionId === 'reviews.comments.list' || actionId === 'reviews.comments.get';
-  const isReversibleMutation = actionId === 'reviews.comments.transition' || actionId === 'reviews.comments.bulkTransition'
-    || actionId === 'reviews.comments.edit' || actionId === 'reviews.comments.reply';
+  // Everything else stays inside Happier and can be changed back, so neither a person nor their Agent is asked first.
+  // An outside assistant writes in the person's own name, so it asks unless the person allowed it.
+  const isDangerous = actionId === 'reviews.comments.redact' || actionId === 'reviews.comments.claimPublicationDispatch';
   const isPublicCommentAction = actionId !== 'reviews.comments.claimPublicationDispatch';
   return {
     // A publication handler awaits its claim correlations before
@@ -90,8 +91,8 @@ export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1)
     executionPlacement: 'account',
     ...REVIEW_COMMENT_ACTION_PRESENTATION[actionId],
     description: REVIEW_COMMENT_ACTION_SUMMARIES[actionId],
-    safety: isRead || isReversibleMutation ? 'safe' : 'danger',
-    ...(isReversibleMutation ? { approvalPolicy: { agentDefault: 'authority' as const } } : {}),
+    safety: isDangerous ? 'danger' : 'safe',
+    ...(isRead || isDangerous ? {} : { approvalPolicy: { requiredSurfaces: ['mcp' as const] } }),
     placements: [],
     bindings: {
       rpcMethod: REVIEW_COMMENT_ACTION_RPC_METHODS[actionId],

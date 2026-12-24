@@ -642,6 +642,8 @@ describe('createActionExecutor (review comments)', () => {
       runtimeAccountId: 'account', actionRequestId: 'request', defaultSessionId: 'session', defaultSessionMachineId: 'machine',
       actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
       reviewCommentPrincipal: { actor: { kind: 'agent', agentId: 'acme.external/agent', sessionId: 'session' } },
+      // This person wants to be asked before their Agents change a comment.
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }),
     })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(comment.serverRevision).toBe(1);
     const result = await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' }, {
