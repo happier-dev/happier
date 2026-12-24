@@ -11,7 +11,7 @@ import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/prof
 import { USAGE_SOURCE_GET_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { FeaturesResponseSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
 import { resolveExternalSessionsSourceKey } from '@happier-dev/protocol/sessions/external/sourceCatalog';
-import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageEventIngestRequestSchema, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageEventIngestRequestSchema, UsageNativeEventIngestBatchRequestSchema, type UsageNativeSourceCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { configuration } from '@/configuration';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
@@ -330,7 +330,7 @@ describe('native usage daemon lifetime', () => {
                 legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
         const published: unknown[] = [];
         let lookups = 0;
-        const ingest: Array<{ count: number; coverage?: 'partial' | 'complete' }> = [];
+        const ingest: Array<{ count: number; coverage?: UsageNativeSourceCoverage['status'] }> = [];
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = new URL(url).pathname;
             if (path === '/v2/sessions/lookup-by-tags') {

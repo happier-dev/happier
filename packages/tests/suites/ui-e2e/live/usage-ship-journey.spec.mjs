@@ -65,7 +65,8 @@ const home = new URL(values['home-url']);
 const accountMode = values['account-mode'];
 assert.equal(home.protocol, 'https:');
 for (const url of [app, home]) assert(!url.username && !url.password && url.href === `${url.origin}/`);
-assert.match(values['home-sha'] ?? '', /^[0-9a-f]{40}$/u);
+// A Home that runs straight from source names no revision; leave --home-sha out there.
+assert.match(values['home-sha'] ?? '0'.repeat(40), /^[0-9a-f]{40}$/u);
 
 const label = `usage-ship-journey-${accountMode}-${randomUUID()}`;
 const began = performance.now();

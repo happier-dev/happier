@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import type { UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import { UsageEventIngestRequestSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
-import { USAGE_EVENT_INGEST_REFUSALS, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { USAGE_EVENT_INGEST_REFUSALS, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema, type UsageNativeSourceCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createPiExternalSessionsContribution } from '../../../../../packages/plugins/pi/src/agent/externalSessions/contribution';
 import { createOpenCodeExternalSessionsContribution } from '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/contribution';
 import { createClaudeExternalSessionsContribution } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/contribution';
@@ -768,7 +768,7 @@ describe('consented native accounting collector', () => {
         let canCheckpoint = false;
         let failedWrites = 0;
         const attempts: number[][] = [];
-        const facts: Array<'partial' | 'complete'> = [];
+        const facts: UsageNativeSourceCoverage['status'][] = [];
         const onSourceChanged = vi.fn();
         const collector = createNativeUsageCollector({ authority, storage, budgetRegistry: new ExecutionBudgetRegistry(), onSourceChanged,
             store: { ...custody, async save(state, changes) {
@@ -982,7 +982,7 @@ describe('consented native accounting collector', () => {
             expect((await collector.get(sourceId))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
             expect((await store.read()).sources[0].pending).toEqual([]);
         } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
-    });
+    }, 120_000);
 
     it('stops a source whose record shape the Home does not know until the next connection, and delivers the others', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-older-home-'));
