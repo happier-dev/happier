@@ -17182,7 +17182,7 @@ settingsSession: {
 
     setupOnboarding: {
         progressQuietLabel: ({ current, total }: { current: number; total: number }) => `Pas ${current} de ${total}`,
-        relayCloudSubtitle: 'Troba els Homes enllaçats i connecta-t’hi', relayOnThisComputerSubtitle: 'Crea un Home personal en aquesta màquina', relayOnYourComputerSubtitle: 'Crea un Home personal a la teva màquina', relayOnRemoteComputerSubtitle: 'Fes servir SSH per crear-lo en una màquina de confiança', remoteRelayHostInstallTitle: 'Crea un Home personal a la màquina remota',
+        relayCloudSubtitle: 'Un Home a punt per fer servir. No cal instal·lar res', relayOnThisComputerSubtitle: 'Crea un Home personal en aquesta màquina', relayOnYourComputerSubtitle: 'Crea un Home personal a la teva màquina', relayOnRemoteComputerSubtitle: 'Fes servir SSH per crear-lo en una màquina de confiança', remoteRelayHostInstallTitle: 'Crea un Home personal a la màquina remota',
         webRelayHostHandoffTitle: 'Crea un Home personal a la teva màquina', webRelayHostHandoffBody: "Un navegador no pot allotjar el teu Home. Executa una ordre a la màquina que l’allotjarà, o fes servir l’app d’escriptori per a una configuració guiada.",
         webDesktopOnlyPrimary: 'Tinc una adreça de Home',
         preAuthTitle: 'On ha de viure el teu Home?', preAuthBody: 'El Home guarda el teu compte, les sessions i la configuració. Més endavant en pots afegir més.',

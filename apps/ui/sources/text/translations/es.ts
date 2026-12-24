@@ -18165,7 +18165,7 @@ settingsSession: {
 
   setupOnboarding: {
     progressQuietLabel: ({ current, total }: { current: number; total: number }) => `Paso ${current} de ${total}`,
-    relayCloudSubtitle: 'Busca y conecta tus Homes vinculados',
+    relayCloudSubtitle: 'Un Home listo para usar. No hay que instalar nada',
     personalHomeOfferSubtitle: 'Guarda tus datos en este ordenador.',
     relayOnThisComputerSubtitle: 'Crea un Home personal en esta máquina',
     relayOnYourComputerSubtitle: 'Crea un Home personal en tu máquina',

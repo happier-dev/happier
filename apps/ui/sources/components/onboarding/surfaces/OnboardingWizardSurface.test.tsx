@@ -1970,8 +1970,8 @@ describe('OnboardingWizardSurface', () => {
 
     it.each([
         { branch: 'cloud', platform: 'desktop', rowTestID: 'onboarding-wizard-relay:cloud', expectedStepId: 'auth' },
-        { branch: 'cloud', platform: 'web', rowTestID: 'onboarding-wizard-relay:cloud', expectedStepId: 'auth' },
-        { branch: 'cloud', platform: 'native', rowTestID: 'onboarding-wizard-relay:cloud', expectedStepId: 'auth' },
+        { branch: 'cloud', platform: 'web', rowTestID: 'onboarding-wizard-relay:cloud', expectedStepId: 'welcome' },
+        { branch: 'cloud', platform: 'native', rowTestID: 'onboarding-wizard-relay:cloud', expectedStepId: 'welcome' },
         { branch: 'local', platform: 'desktop', rowTestID: 'onboarding-wizard-relay:thisComputer', expectedStepId: 'host_relay_local' },
         { branch: 'local', platform: 'web', rowTestID: 'onboarding-wizard-relay:thisComputer', expectedStepId: 'desktop_handoff' },
         { branch: 'local', platform: 'native', rowTestID: 'onboarding-wizard-relay:thisComputer', expectedStepId: 'desktop_handoff' },

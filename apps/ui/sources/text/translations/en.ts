@@ -20589,7 +20589,7 @@ const enSetupOnboarding = {
     total: number;
   }) => `Step ${current} of ${total}`,
   relayCloudTitle: 'Happier Cloud',
-  relayCloudSubtitle: 'Find and connect your linked Homes',
+  relayCloudSubtitle: 'A Home that’s ready to use. Nothing to install',
   relayOnThisComputerTitle: 'On this machine',
   personalHomeOfferSubtitle: 'Keeps your data on this computer.',
   relayOnThisComputerSubtitle: 'Create a Personal Home on this machine',

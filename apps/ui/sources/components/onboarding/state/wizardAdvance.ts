@@ -43,8 +43,10 @@ function trimmed(value: string | null | undefined): string {
     return typeof value === 'string' ? value.trim() : '';
 }
 
-function authStepFor(state: WizardState): WizardStepId {
-    return state.context.authIntent === 'restore' ? 'auth_restore' : 'auth';
+function signInStepFor(event: WizardAdvanceEvent): WizardStepId {
+    // The `auth` step continues the setup of the computer the desktop App runs on. In a browser or on a phone nothing
+    // is being set up there: the chosen Home is signed in to from the Welcome.
+    return event.isDesktopShell ? 'auth' : 'welcome';
 }
 
 function getNextVisibleStepId(
@@ -91,7 +93,7 @@ function resolveRelaySelectAdvance(
                 locked: selection.locked,
             },
         });
-        return { nextStepId: authStepFor(state), effects };
+        return { nextStepId: state.context.authIntent === 'restore' ? 'auth_restore' : signInStepFor(event), effects };
     }
 
     if (selection.choiceId === 'cloud') {
@@ -111,7 +113,7 @@ function resolveRelaySelectAdvance(
                 locked: false,
             },
         });
-        return { nextStepId: 'auth', effects };
+        return { nextStepId: signInStepFor(event), effects };
     }
 
     if (selection.choiceId === 'thisComputer') {
@@ -125,7 +127,7 @@ function resolveRelaySelectAdvance(
         return { nextStepId: 'host_relay_remote', effects: [] };
     }
 
-    return { nextStepId: 'auth', effects: [] };
+    return { nextStepId: signInStepFor(event), effects: [] };
 }
 
 export function resolveWizardAdvance(

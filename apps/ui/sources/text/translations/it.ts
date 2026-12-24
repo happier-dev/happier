@@ -18551,7 +18551,7 @@ settingsSession: {
           letsStart: 'Iniziamo',
           progressQuietLabel: ({ current, total }: { current: number; total: number }) => `Passaggio ${current} di ${total}`,
 	          relayCloudTitle: 'Happier Cloud',
-          relayCloudSubtitle: 'Trova e connetti i tuoi Home collegati',
+          relayCloudSubtitle: 'Un Home pronto all’uso. Niente da installare',
 	          relayOnThisComputerTitle: 'Su questa macchina',
           personalHomeOfferSubtitle: 'Conserva i tuoi dati su questo computer.',
           relayOnThisComputerSubtitle: 'Crea un Home personale su questa macchina',

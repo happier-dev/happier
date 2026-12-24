@@ -57,8 +57,9 @@ function buildState(params: Readonly<{
 describe('resolveWizardAdvance', () => {
     it.each([
         { platform: 'desktop' as const, nextStepId: 'auth' as const },
-        { platform: 'web' as const, nextStepId: 'auth' as const },
-        { platform: 'native' as const, nextStepId: 'auth' as const },
+        // Only the desktop App sets up the computer it runs on; elsewhere the chosen Home's sign-in is the Welcome.
+        { platform: 'web' as const, nextStepId: 'welcome' as const },
+        { platform: 'native' as const, nextStepId: 'welcome' as const },
     ])('resolves cloud relay selection on $platform with activation effects', ({ platform, nextStepId }) => {
         const result = resolveWizardAdvance(
             buildState({
@@ -70,6 +71,7 @@ describe('resolveWizardAdvance', () => {
             wizardStepRegistry,
             {
                 type: 'primary',
+                isDesktopShell: platform === 'desktop',
                 activeServerMatchesSelectedRelay: false,
                 cloudRelay,
             },
@@ -137,10 +139,10 @@ describe('resolveWizardAdvance', () => {
     });
 
     it.each([
-        { platform: 'desktop' as const },
-        { platform: 'web' as const },
-        { platform: 'native' as const },
-    ])('resolves saved/custom relay selection with URL on $platform', ({ platform }) => {
+        { platform: 'desktop' as const, nextStepId: 'auth' as const },
+        { platform: 'web' as const, nextStepId: 'welcome' as const },
+        { platform: 'native' as const, nextStepId: 'welcome' as const },
+    ])('resolves saved/custom relay selection with URL on $platform', ({ platform, nextStepId }) => {
         const result = resolveWizardAdvance(
             buildState({
                 mode: 'onboarding',
@@ -155,13 +157,14 @@ describe('resolveWizardAdvance', () => {
             wizardStepRegistry,
             {
                 type: 'primary',
+                isDesktopShell: platform === 'desktop',
                 activeServerMatchesSelectedRelay: false,
                 cloudRelay,
             },
         );
 
         expect(result).toEqual({
-            nextStepId: 'auth',
+            nextStepId,
             effects: [
                 {
                     type: 'activateServerUrl',
