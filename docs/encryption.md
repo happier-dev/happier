@@ -118,6 +118,13 @@ details; this list is the overview.
   was shared with it can open the Task once its owner's App has been open again. If another
   person shared the Task on, later members wait until somebody who can share it sends the keys
   again. For such a Task, whose it is stays the Home's answer.
+- **The person who shared a Discussion gives its key to later members.** Somebody who joins a
+  Team after a Discussion was shared with it can open the Discussion once the person who shared
+  it has opened it again. After an owner transfer, or when an admin who shared it leaves, later
+  members wait until somebody who can share it shares it once more. A comment on a Document
+  still reaches everybody the Home lists as a reader of that Document. At the first share of a
+  Discussion whose title doesn't say yet which one it is, such as a review through a link, the
+  Home can put another of your Discussions without such a title in its place.
 - **Turning encryption on takes over what is stored.** Everything the Home had
   stored for the Account until then is encrypted as the person's own content.
 - **Whether an item belongs to a Team is the Home's answer.** Automatic

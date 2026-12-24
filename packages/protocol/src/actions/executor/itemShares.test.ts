@@ -165,6 +165,52 @@ describe('recording whom a Task is shared with', () => {
     expect(w.events).toEqual(['home']);
   });
 });
+describe('recording whom a Discussion is shared with', () => {
+  function discussions(recorded: readonly string[] = [], home: () => unknown = () => ({ ok: 'saved' })) {
+    let value: unknown = { ...empty, itemKind: 'discussion', items: recorded.length ? [{ id: 'talk', audience: audience(recorded) }] : [] };
+    const events: string[] = [];
+    let delivered: ItemSharesV1 | undefined;
+    const store = createItemShareStoreV1('discussion', { read: async () => ({ value: structuredClone(value), version: 0 }),
+      compareAndSet: async next => { events.push('record'); value = structuredClone(next); return { success: true, version: 1 }; } });
+    return { events, delivered: () => delivered, recorded: () => (value as ItemSharesV1).items,
+      press: (actionId: Parameters<typeof executeItemShareActionV1>[0]['actionId'], input: object) => executeItemShareActionV1({ actionId, input,
+        openRecord: async itemKind => { expect(itemKind).toBe('discussion'); return { mode: 'e2ee', store }; },
+        callHome: async shares => { events.push('home'); delivered = shares; return home(); } }) };
+  }
+  const message = { localId: 'first', content: { v: 1, parts: [{ t: 'text', text: 'Ready?' }] } };
+  const participants = [account('bob'), { kind: 'session', sessionId: 'run' }, account('ada')];
+
+  it('records the people a new Discussion starts with under the id it got, and nobody after a refusal', async () => {
+    const w = discussions([], () => ({ v: 1, serverId: 'home', discussion: { id: 'new-talk', title: 'Release' } }));
+    await w.press('discussion.create', { creationLocalId: 'local', title: 'Release', firstMessage: message, participants });
+    expect(w.events).toEqual(['home', 'record']);
+    expect(w.recorded()).toEqual([{ id: 'new-talk', audience: audience(['ada', 'bob']) }]);
+    const refused = discussions([], () => refusal('forbidden'));
+    await refused.press('discussion.create', { creationLocalId: 'local', title: 'Release', firstMessage: message, participants });
+    expect(refused.events).toEqual(['home']);
+  });
+
+  it('adds an invited person or Team after the Home accepted, and takes one out before it is asked', async () => {
+    const w = discussions(['ada']);
+    await w.press('discussion.invite', { discussionId: 'talk', participant: account('bob') });
+    expect(w.events).toEqual(['home', 'record']);
+    expect(['ada', 'bob', 'zoe'].filter(admitItemRecipientsV1(w.delivered()!, 'talk'))).toEqual(['ada', 'bob']);
+    await w.press('discussion.access.grants.set', { discussionId: 'talk', principal: { kind: 'team', teamId: 'crew' }, accessLevel: 'view' });
+    await w.press('discussion.participant.remove', { discussionId: 'talk', participant: account('ada') });
+    await w.press('discussion.access.grants.remove', { discussionId: 'talk', principal: account('bob') });
+    expect(w.events.slice(4)).toEqual(['record', 'home', 'record', 'home']);
+    expect(w.recorded()).toEqual([{ id: 'talk', audience: audience([], ['crew']) }]);
+  });
+
+  it('records nothing for a Session or for a Discussion without named people', async () => {
+    const w = discussions();
+    await w.press('discussion.invite', { discussionId: 'talk', participant: { kind: 'session', sessionId: 'run' } });
+    await w.press('discussion.create', { creationLocalId: 'local', title: 'Release', firstMessage: message });
+    expect(w.events).toEqual(['home', 'home']);
+    expect(w.delivered()).toBeUndefined();
+  });
+});
+
 const allowed = (shares: ItemSharesV1, id: string, people: readonly string[]) => people.filter(admitItemRecipientsV1(shares, id));
 
 describe('recording whom a document is shared with', () => {

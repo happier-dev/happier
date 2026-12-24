@@ -29,6 +29,7 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/models';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createDataKeyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -1110,6 +1111,7 @@ describe('withDefaultActionExecuteContext', () => {
     });
 
     it('creates an encrypted Discussion with the captured data-key Account recipient', async () => {
+        const discussionId = deriveDiscussionIdV1({ createdByAccountId: ACCOUNT_ID, creationLocalId: 'data-key-create' })!;
         const machineKey = new Uint8Array(32).fill(19);
         const recoverySecret = new Uint8Array(32).fill(42);
         const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
@@ -1130,7 +1132,7 @@ describe('withDefaultActionExecuteContext', () => {
             if (request.init?.method === 'GET') return { body: { discussions: [], nextCursor: null } };
             const body = DiscussionCreateRequestV1Schema.parse(input);
             sent.push(body);
-            const firstMessage = { id: 'encrypted-first-message', discussionId: 'encrypted-discussion', localId: body.firstMessage.localId,
+            const firstMessage = { id: 'encrypted-first-message', discussionId, localId: body.firstMessage.localId,
                 seq: 1, authorAccountId: ACCOUNT_ID, accountActor: { v: 1, accountId: ACCOUNT_ID, profile: null }, producerV1: null,
                 content: body.firstMessage.content, mentionedAccountIds: body.firstMessage.mentionedAccountIds, createdAt: 1 };
             const { content: _content, mentionedAccountIds: _mentions, discussionId: _discussion, ...latestMessage } = firstMessage;
@@ -1152,7 +1154,7 @@ describe('withDefaultActionExecuteContext', () => {
             await expect(executeDiscussionActionInAccountContext(account, 'available', { actionId: 'discussion.create',
                 input: { creationLocalId: 'data-key-create', title: 'Encrypted', firstMessage: { localId: 'data-key-first-message', content } },
                 context: { surface: 'ui', serverId } })).resolves.toMatchObject({
-                discussion: { id: 'encrypted-discussion', title: 'Encrypted' }, firstMessage: { content },
+                discussion: { id: discussionId, title: 'Encrypted' }, firstMessage: { content },
             });
             expect(sent).toHaveLength(1);
             expect(sent[0]?.expectedOwnerContentPublicKeyFingerprint).toBe(verified.bindingFingerprint);

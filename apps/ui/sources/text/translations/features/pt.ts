@@ -17591,7 +17591,7 @@ const pt: typeof en = {
         offlineReason: 'Reconecte-se e ela abrirá de onde você parou.',
         errorTitle: 'Não foi possível abrir esta conversa',
         lockedTitle: 'Ainda não é possível abrir esta conversa neste dispositivo',
-        lockedReason: 'Ela é criptografada de ponta a ponta, e a configuração de criptografia deste dispositivo não corresponde à da sessão.',
+        lockedReason: 'Ela é criptografada de ponta a ponta e este dispositivo ainda não consegue abri-la. Se ela acabou de ser compartilhada com você ou com sua equipe, você poderá abri-la quando a pessoa que a compartilhou abri-la novamente.',
         errorReason: 'Verifique sua conexão e tente novamente.',
         revokedTitle: 'Você não tem mais acesso a esta conversa',
         revokedReason: 'Esta sessão não é mais compartilhada com você. As mensagens que você escreveu continuam na sessão.',

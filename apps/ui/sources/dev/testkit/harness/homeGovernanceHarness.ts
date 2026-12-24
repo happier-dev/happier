@@ -70,8 +70,10 @@ export function answerTeamCredentialDiscoveryForTests(homes: HomeGovernanceHarne
 
 /** Stateful HTTP boundary; the real Discussion adapter owns sealing, opening and mutation intent. */
 export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, serverId: string,
-    options: Readonly<{ accountId?: string; mode?: 'plain' | 'e2ee'; loseCreate?: boolean; loseFirstRejoin?: boolean; losePost?: boolean }> = {}) {
+    options: Readonly<{ discussionId?: string; accountId?: string; mode?: 'plain' | 'e2ee'; loseCreate?: boolean; loseFirstRejoin?: boolean; losePost?: boolean }> = {}) {
     const accountId = options.accountId ?? 'alice';
+    // A sealing creator accepts only the id its own request names, so an encrypted create passes that one.
+    const discussionId = options.discussionId ?? 'committed-thread';
     let stored: DiscussionCreateResponseV1 | null = null;
     let loseResponse = options.loseCreate ?? true;
     let loseFirstRejoin = options.loseFirstRejoin ?? true;
@@ -92,7 +94,7 @@ export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, ser
     homes.answer(serverId, 'POST /v1/discussions', { select: input => {
         const request = DiscussionCreateRequestV1Schema.parse(input);
         if (!stored) {
-            const firstMessage = { id: 'committed-root', discussionId: 'committed-thread', localId: request.firstMessage.localId,
+            const firstMessage = { id: 'committed-root', discussionId, localId: request.firstMessage.localId,
                 seq: 1, authorAccountId: accountId, accountActor: { v: 1, accountId, profile: null }, producerV1: null,
                 content: request.firstMessage.content, replyTarget: request.firstMessage.replyTarget,
                 mentionedAccountIds: request.firstMessage.mentionedAccountIds, createdAt: 1,
@@ -100,7 +102,7 @@ export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, ser
             const { discussionId: _discussionId, content: _content, replyTarget: _target,
                 mentionedAccountIds: _mentions, docEditProposalDispositionV1: _disposition, ...latestMessage } = firstMessage;
             stored = DiscussionCreateResponseV1Schema.parse({ discussion: {
-                id: 'committed-thread', ownerAccountId: accountId, encryptionMode: options.mode ?? 'plain', anchor: request.anchor ?? null, access: 'owner',
+                id: discussionId, ownerAccountId: accountId, encryptionMode: options.mode ?? 'plain', anchor: request.anchor ?? null, access: 'owner',
                 keyReadiness: true, dataEncryptionKey: request.dataEncryptionKey ?? null, creationLocalId: request.creationLocalId,
                 titleContent: request.titleContent, latestMessage, messageSeq: 1, lastReadSeq: 0, unreadCount: 1, unreadMentionCount: 0,
                 // Mirror the server's write-time Doc-root fact, including E2EE
@@ -117,12 +119,12 @@ export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, ser
         if (loseResponse) { loseResponse = false; return { dispatchThenFail: true }; }
         return { body: stored };
     } });
-    homes.answer(serverId, '/v1/discussions/committed-thread', { select: () => readDenied
+    homes.answer(serverId, `/v1/discussions/${discussionId}`, { select: () => readDenied
         ? { status: 409, body: { error: 'discussion_content_unavailable' } } : { body: { discussion: stored?.discussion } } });
-    homes.answer(serverId, 'GET /v1/discussions/committed-thread/messages', { select: () => readDenied
+    homes.answer(serverId, `GET /v1/discussions/${discussionId}/messages`, { select: () => readDenied
         ? { status: 409, body: { error: 'discussion_content_unavailable' } }
         : { body: { messages, hasMoreOlder: false, messageSeq: messages.length } } });
-    homes.answer(serverId, 'POST /v1/discussions/committed-thread/messages', { select: input => {
+    homes.answer(serverId, `POST /v1/discussions/${discussionId}/messages`, { select: input => {
         const request = DiscussionPostRequestV1Schema.parse(input);
         if (!stored) throw new Error('No committed root');
         let message = messages.find(row => row.localId === request.localId);

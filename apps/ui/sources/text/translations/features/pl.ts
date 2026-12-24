@@ -17628,7 +17628,7 @@ const pl: typeof en = {
         offlineReason: 'Połącz się ponownie, a otworzy się tam, gdzie skończyłeś.',
         errorTitle: 'Nie udało się otworzyć tej rozmowy',
         lockedTitle: 'Tej rozmowy nie można jeszcze otworzyć na tym urządzeniu',
-        lockedReason: 'Jest szyfrowana end-to-end, a ustawienia szyfrowania tego urządzenia nie pasują do ustawień sesji.',
+        lockedReason: 'Jest szyfrowana end-to-end i to urządzenie nie może jej jeszcze otworzyć. Jeśli właśnie udostępniono ją Tobie lub Twojemu zespołowi, otworzysz ją, gdy osoba, która ją udostępniła, ponownie ją otworzy.',
         errorReason: 'Sprawdź połączenie i spróbuj ponownie.',
         revokedTitle: 'Nie masz już dostępu do tej rozmowy',
         revokedReason: 'Ta sesja nie jest już Ci udostępniona. Napisane przez Ciebie wiadomości zostają w sesji.',

@@ -10,10 +10,11 @@ export class DiscussionCreationRejectedError extends Error {
     }
 }
 
-const DISCUSSION_CREATION_IDENTITY_CONSTRAINT = "Discussion_createdByAccountId_creationLocalId_key";
+/** The retry identity and the id that follows from it. MySQL names every primary key `PRIMARY`. */
+const DISCUSSION_CREATION_IDENTITY_CONSTRAINTS = ["Discussion_createdByAccountId_creationLocalId_key", "Discussion_pkey", "PRIMARY"];
 
 /**
- * Identifies only the database identity used to adjudicate Discussion-create
+ * Identifies only the database identities used to adjudicate Discussion-create
  * replay. Other unique failures are defects and must remain visible rather than
  * being reinterpreted as idempotency races.
  */
@@ -22,9 +23,9 @@ export function isDiscussionCreationIdentityConflict(error: unknown): boolean {
     const constraint = readPrismaUniqueConstraint(error);
     if (constraint === null) return false;
     if (constraint.modelName !== undefined && constraint.modelName !== "Discussion") return false;
-    if (constraint.index !== undefined) return constraint.index === DISCUSSION_CREATION_IDENTITY_CONSTRAINT;
+    if (constraint.index !== undefined) return DISCUSSION_CREATION_IDENTITY_CONSTRAINTS.includes(constraint.index);
     const fields = constraint.fields ?? [];
-    return fields.length === 2 && fields.includes("createdByAccountId") && fields.includes("creationLocalId");
+    return fields.length === 1 && fields[0] === "id" || fields.length === 2 && fields.includes("createdByAccountId") && fields.includes("creationLocalId");
 }
 
 /**
@@ -34,7 +35,6 @@ export function isDiscussionCreationIdentityConflict(error: unknown): boolean {
  */
 export async function reconcileDiscussionCreationIdentityRace<T>(
     operation: () => Promise<T>,
-    taskAnchored = false,
 ): Promise<T | DiscussionResult<never>> {
     const attempt = async () => {
         try { return await operation(); }
@@ -46,10 +46,7 @@ export async function reconcileDiscussionCreationIdentityRace<T>(
     try {
         return await attempt();
     } catch (error) {
-        const constraint = taskAnchored && isPrismaErrorCode(error, 'P2002') ? readPrismaUniqueConstraint(error) : null;
-        const anchorConflict = constraint !== null && (constraint.modelName === undefined || constraint.modelName === 'Discussion')
-            && (constraint.index === 'Discussion_pkey' || (constraint.fields?.length === 1 && constraint.fields[0] === 'id'));
-        if (!isDiscussionCreationIdentityConflict(error) && !anchorConflict) throw error;
+        if (!isDiscussionCreationIdentityConflict(error)) throw error;
         return await attempt();
     }
 }

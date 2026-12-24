@@ -5385,15 +5385,21 @@ function readShareRecordKvKey(actionId: string): string | null {
         case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.previewPlacement:
         case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setPlacement:
         case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.reparent: return buildItemSharesKvKeyV1("artifact");
+        case "discussion.create":
+        case "discussion.invite":
+        case "discussion.participant.remove":
+        case "discussion.access.grants.set":
+        case "discussion.access.grants.remove": return buildItemSharesKvKeyV1("discussion");
         default: return null;
     }
 }
 
-/** A share Action also keeps the sharer's own encrypted record, and only on their own computer. */
+/** A share Action, also one that a second opinion asks for, keeps the sharer's own encrypted record, and only on their own computer. */
 function isShareRecordHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean {
     const { binding, effectActionId } = verified;
-    const key = readShareRecordKvKey(binding.actionId);
-    if (binding.accountId !== binding.custodianAccountId || effectActionId !== binding.actionId || key === null) return false;
+    const key = readShareRecordKvKey(effectActionId);
+    if (binding.accountId !== binding.custodianAccountId || key === null
+        || effectActionId !== binding.actionId && !verified.signedChildPurpose.sibling.secondOpinion) return false;
     if (isAccountEncryptionCurrentnessHttpRead(proof)) return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
     if (proof.method.toUpperCase() === 'GET') return proof.body === undefined && proof.path === `/v1/kv/${encodeURIComponent(key)}`
         && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { key }));

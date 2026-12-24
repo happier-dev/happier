@@ -49,7 +49,8 @@ import * as privacyKit from 'privacy-kit';
 import { resolveTaskAnchorInTx, resolveTaskGrantAccessForAccountsInTx, type TaskAnchorContext } from '@/app/todos/taskGrantStorageAdapter';
 import { promoteTaskResourceInTx } from '@/app/todos/taskAccessService';
 import { lockTaskMutationInTx } from '@/app/todos/taskResourceService';
-import { isManagedTaskDiscussionId, personalExternalTaskDiscussionId, taskDiscussionId } from './taskDiscussionIdentity';
+import { deriveDiscussionIdV1, personalExternalTaskDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
+import { isManagedTaskDiscussionId, taskDiscussionId } from './taskDiscussionIdentity';
 
 type Actor = Readonly<{ actorAccountId: string; authentication: SessionAccessAuthentication }>;
 type ExactDiscussion = Actor & Readonly<{ discussionId: string }>;
@@ -438,7 +439,7 @@ export async function createDiscussionInTx(
                 ref: anchor.entry,
             });
             if (existingExternal.length > 0) return discussionFailure('discussion_task_thread_exists');
-            anchorId = personalExternalTaskDiscussionId(input.actorAccountId, anchor.entry);
+            anchorId = personalExternalTaskDiscussionIdV1(input.actorAccountId, anchor.entry);
         }
         if (await tx.discussion.findUnique({ where: { id: anchorId }, select: { id: true } })) {
             return discussionFailure('discussion_task_thread_exists');
@@ -513,8 +514,10 @@ export async function createDiscussionInTx(
         }
     }
     const now = new Date();
+    // The creator's device derives the same id and sealed it into the title.
+    const id = anchorId ?? deriveDiscussionIdV1({ createdByAccountId: input.actorAccountId, creationLocalId: request.creationLocalId }) ?? undefined;
     const row = await tx.discussion.create({ data: {
-        ...(anchorId ? { id: anchorId } : {}),
+        id,
         ownerAccountId, createdByAccountId: input.actorAccountId, encryptionMode: mode,
         dataEncryptionKey: initial.value.dataEncryptionKey,
         creationLocalId: request.creationLocalId, creationEqualityEvidenceV1: evidence,
@@ -527,7 +530,7 @@ export async function createDiscussionInTx(
             ...(commentedArtifactId === null ? {} : { anchorArtifactId: commentedArtifactId }) } : {}),
     }, select: { id: true } });
     await applyInitialDiscussionGrantsInTx(tx, { actorAccountId: input.actorAccountId, discussionId: row.id, initial: initial.value });
-    // For a generated id, only the initial Account grants contribute to the
+    // For an id without a Task, only the initial Account grants contribute to the
     // Discussion audience. The final publication already includes those readers.
     const deferReaderPublication = anchorId === undefined;
     let publishInitialBindingChanges = false;
@@ -600,7 +603,7 @@ export async function createDiscussion(input: Parameters<typeof createDiscussion
                 };
             },
         });
-    }, input.request.anchor?.kind === 'task');
+    });
 }
 
 /** Ordinary runtime provenance requires membership; a validated Workflow original authorizes its exact execution Session. */

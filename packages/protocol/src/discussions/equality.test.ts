@@ -56,4 +56,10 @@ describe('Discussion resource equality', () => {
       }),
     })).not.toBe(tag);
   });
+  it('leaves the sealed id out of the retry evidence, as the creation identity already says it', () => {
+    const create = (title: { v: 1; title: string; discussionId?: string }) => equality.serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title,
+      firstMessage: { localId: 'first', content: { v: 1, parts: [{ t: 'text', text: 'Question' }] }, mentionedAccountIds: [] } });
+    expect(create({ v: 1, title: 'Title', discussionId: 'discussion-one' })).toBe(create({ v: 1, title: 'Title' }));
+    expect(create({ v: 1, title: 'Other' })).not.toBe(create({ v: 1, title: 'Title' }));
+  });
 });

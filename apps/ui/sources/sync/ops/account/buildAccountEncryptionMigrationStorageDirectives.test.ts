@@ -1067,6 +1067,29 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs, workspace: [] })).rejects.toThrow('record of shared items');
     });
 
+    it('starts the record of shared Discussions with whom a Plain Account shares each one', async () => {
+        const secret = new Uint8Array(32).fill(7);
+        const encryption = await Encryption.create(secret);
+        const homeId = 'srv_discussion_conversion_shares';
+        const owner = await makeSignedAccountResourceRecipient({ homeId, accountId: 'account-a', recoverySecret: secret });
+        const serverId = await saveAccountResourceRecipientTestHome(homeId);
+        const row = (discussionId: string) => ({ discussionId, titleContent: { t: 'plain' as const, v: { v: 1, title: discussionId } },
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, messages: [], recipients: { discussionId, ownerAccountId: 'account-a', encryptionMode: 'plain' as const,
+                access: 'owner' as const, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] } });
+        const inputs = { ...emptyTransitionInventories, machines: [], artifacts: [], sessions: [], todos: [],
+            sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials,
+            fromMode: 'plain' as const, toMode: 'e2ee' as const, sourceEncryption: null, targetEncryption: encryption,
+            scope: { ...emptyTransitionInventories.scope, scope: { ...emptyTransitionInventories.scope.scope, serverId } },
+            targetAccountRecipient: owner.verified,
+            discussionsInventory: { items: [row('private'), { ...row('shared'), audience: { accountIds: ['peer'], teamIds: ['team'], groupIds: [] } }] } };
+        const converted = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, workspace: [{ key: buildItemSharesKvKeyV1('discussion'), version: 2,
+            value: await encodeAccountStoredJsonContent({ mode: 'plain', value: emptyItemSharesV1('discussion'), encryption: null }) }] });
+        if (converted.workspace?.action !== 'migrate') throw new Error('Missing migration');
+        expect(ItemSharesV1Schema.parse(await decodeAccountStoredJsonContent({ encoded: converted.workspace.items[0]!.value, expectedMode: 'e2ee', encryption })))
+            .toEqual({ ...emptyItemSharesV1('discussion'), items: [{ id: 'shared', audience: { accountIds: ['peer'], teamIds: ['team'], groupIds: [] } }] });
+        await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs, workspace: [] })).rejects.toThrow('record of shared items');
+    });
+
     it('converts an existing personal Deployment Environment to an authenticated owner copy', async () => {
         const targetEncryption = await Encryption.create(new Uint8Array(32).fill(7));
         const { environment, content } = createDeploymentEnvironmentDetailV1();

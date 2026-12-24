@@ -9,6 +9,8 @@ import { buildAccountEncryptionDiscussionsDirective } from './buildAccountEncryp
 import { hashBinaryContent, openBinaryContent, createBinaryContentEncryption } from '@/sync/encryption/binaryContent';
 import type { BinaryBlobStoredContentV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { decodeBase64 } from '@/encryption/base64';
+import { openSessionStoredContent } from '@happier-dev/sync-client';
+import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 
 async function prepareDiscussionTransitionTarget() {
     const recoverySecret = new Uint8Array(32).fill(7);
@@ -141,6 +143,10 @@ describe('Account Discussion conversion client', () => {
         expect(converted.titleContent.t).toBe('encrypted');
         const targetBytes = JSON.stringify({ title: converted.titleContent, messages: converted.messages.map(message => message.content) });
         expect(targetBytes).not.toContain('Private title');
+        // From now on the title says which Discussion it belongs to, so a later share can rely on it.
+        const targetKey = await encryption.decryptEncryptionKey(converted.dataEncryptionKey, { ...scope.scope, dataKeyPurpose: 'discussion' });
+        expect(await openSessionStoredContent(resourceStoredContentContext({ mode: 'e2ee', dataKey: targetKey!, dataEncryptionKey: null }), converted.titleContent))
+            .toEqual({ status: 'ready', value: { v: 1, title: 'Private title', discussionId: 'discussion' } });
         expect(targetBytes).not.toContain('Private message');
         const reverseInventory = DiscussionAccountEncryptionInventoryV1Schema.parse({ items: [{ ...original,
             titleContent: converted.titleContent, dataEncryptionKey: converted.dataEncryptionKey,
@@ -150,7 +156,8 @@ describe('Account Discussion conversion client', () => {
         }] });
         const plain = await buildAccountEncryptionDiscussionsDirective({ inventory: reverseInventory, fromMode: 'e2ee', toMode: 'plain',
             sourceEncryption: encryption, targetEncryption: null, scope });
-        expect(plain.items[0]).toMatchObject({ dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, titleContent,
+        expect(plain.items[0]!.titleContent).toEqual(titleContent);
+        expect(plain.items[0]).toMatchObject({ dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             messages: [{ id: 'message', content }], recipientKeyEnvelopes: [] });
         await expect(buildAccountEncryptionDiscussionsDirective({ inventory: reverseInventory, fromMode: 'e2ee', toMode: 'plain',
             sourceEncryption: null, targetEncryption: null, scope })).rejects.toThrow('key unavailable');

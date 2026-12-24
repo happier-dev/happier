@@ -7626,12 +7626,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
           }
         }
-        const result = await deps.discussionAction({
-          actionId: discussionActionId,
-          input: (parsed.data as z.infer<(typeof DISCUSSION_ACTION_INPUT_SCHEMAS_V1)[typeof discussionActionId]>),
-          context: ctx,
-          ...(ctx.signal ? { signal: ctx.signal } : {}),
-        });
+        const discussionAction = deps.discussionAction;
+        const result = await executeItemShareActionV1({ actionId, input: parsed.data,
+          openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
+          callHome: shares => discussionAction({
+            actionId: discussionActionId,
+            input: (parsed.data as z.infer<(typeof DISCUSSION_ACTION_INPUT_SCHEMAS_V1)[typeof discussionActionId]>),
+            context: ctx,
+            ...(ctx.signal ? { signal: ctx.signal } : {}), ...(shares ? { shares } : {}),
+          }) });
         const failure = readActionFailureEnvelope(result);
         if (failure) return failure;
         if (readWorkflowDiscussionReservation(discussionActionId, ctx.actionCaller)) {

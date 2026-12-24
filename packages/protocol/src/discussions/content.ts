@@ -34,6 +34,8 @@ function nfcString() {
 export const DiscussionTitleV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   title: nfcString().check(z.refine((value) => value.trim().length > 0, 'A discussion title must not be blank')),
+  /** Sealed beside the title, so a device can tell which Discussion this key belongs to. A Plain title has none. */
+  discussionId: z.optional(DiscussionIdSchema),
 }));
 export type DiscussionTitleV1 = z.infer<typeof DiscussionTitleV1Schema>;
 export const DiscussionTitleV1StoredSchema = createStoredReadSchema(DiscussionTitleV1Schema);

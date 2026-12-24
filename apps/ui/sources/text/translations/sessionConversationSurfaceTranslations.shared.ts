@@ -7,7 +7,7 @@ export const en = {
         offlineReason: 'Reconnect and it opens where you left off.',
         errorTitle: 'Couldn’t open this conversation',
         lockedTitle: 'Can’t open this conversation on this device yet',
-        lockedReason: 'It’s end-to-end encrypted, and this device’s encryption setup doesn’t match this session’s.',
+        lockedReason: 'It’s end-to-end encrypted, and this device can’t open it yet. If it was just shared with you or your Team, you can open it after the person who shared it opens it again.',
         errorReason: 'Check your connection and try again.',
         revokedTitle: 'You no longer have access to this conversation',
         revokedReason: 'This session isn’t shared with you anymore. Messages you wrote stay with the session.',

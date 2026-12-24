@@ -1,5 +1,4 @@
-import { createHash } from 'node:crypto';
-import { EXTERNAL_TASK_DISCUSSION_ID_PREFIX } from '@happier-dev/protocol/discussions/references';
+import { personalExternalTaskDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { DiscussionAnchorV1Schema } from '@happier-dev/protocol/discussions/replyTargets';
 import { internalTaskAddressFromRefV1, isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { Tx } from '@/storage/inTx';
@@ -19,14 +18,6 @@ export function isManagedTaskDiscussionId(discussionId: string): boolean {
     return taskRowIdForDiscussion(discussionId) !== null;
 }
 
-// External references are identities, not audience assertions. Each creator's
-// thread id stays deterministic under EXTERNAL_TASK_DISCUSSION_ID_PREFIX so
-// unshared Accounts never collide while sharing uses canonical DiscussionGrant.
-export function personalExternalTaskDiscussionId(accountId: string, ref: TriageEntryRefV1): string {
-    const identity = JSON.stringify([accountId, ref.source.pluginId, ref.source.localId, ref.kindId, ref.collisionScope, ref.entryId]);
-    return `${EXTERNAL_TASK_DISCUSSION_ID_PREFIX}${createHash('sha256').update(identity).digest('hex')}`;
-}
-
 export function matchesExternalTaskAnchor(anchorV1: unknown, ref: TriageEntryRefV1): boolean {
     const parsed = DiscussionAnchorV1Schema.safeParse(anchorV1);
     if (!parsed.success || parsed.data.kind !== 'task') return false;
@@ -40,7 +31,7 @@ export function matchesExternalTaskAnchor(anchorV1: unknown, ref: TriageEntryRef
 
 /** Address matching only. The Discussion HTTP operation retains Task grant admission. */
 export async function readTaskDiscussionIdForAnchorInTx(tx: Tx, accountId: string, ref: TriageEntryRefV1): Promise<string | null> {
-    if (!isInternalTaskReferenceV1(ref)) return personalExternalTaskDiscussionId(accountId, ref);
+    if (!isInternalTaskReferenceV1(ref)) return personalExternalTaskDiscussionIdV1(accountId, ref);
     const address = internalTaskAddressFromRefV1(ref, accountId);
     if (!address) return null;
     const row = await tx.userKVStore.findUnique({

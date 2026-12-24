@@ -7,10 +7,12 @@ import { deriveArtifactStoredKindV1 } from "@happier-dev/protocol/artifacts/arti
 import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
+import { deriveDiscussionIdV1 } from "@happier-dev/protocol/discussions/sealedIdentityV1";
 import { buildItemSharesKvKeyV1 } from "@happier-dev/protocol/teams/itemShareRecordV1";
 
 import { readArtifactAccountEncryptionMigrationInventoryInTx } from "./artifactAccountEncryptionMigrationInventory";
 import { mutateArtifactSharedFolderGrantInTx } from "./artifactSharedFolderService";
+import { registerDiscussionRoutes } from "@/app/api/routes/discussions/registerDiscussionRoutes";
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
 import { featuresRoutes } from "@/app/api/routes/features/featuresRoutes";
@@ -74,6 +76,7 @@ describe("the record of a shared Artifact (SQLite integration)", () => {
         artifactsRoutes(app);
         kvRoutes(app);
         taskRoutes(app);
+        registerDiscussionRoutes(app);
         // The CLI reads the Home's id here before it checks a Task recipient.
         featuresRoutes(app);
         const serverHttpBaseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -110,14 +113,16 @@ describe("the record of a shared Artifact (SQLite integration)", () => {
             // The Home alone says that this person may read the item. The owner never chose them.
             await db.artifactGrant.create({ data: { artifactId, principalKind: "account", accountId: unchosen.accountId, accessLevel: "view", createdByAccountId: ownerId } });
 
-            const press = async (actionId: ActionId, input: object) => {
+            const press = async (actionId: ActionId, input: object, surface: "agent" | "cli" = "agent") => {
                 const target = { kind: "machine" as const, machineId: machine.id };
                 const requestId = crypto.randomUUID();
                 const owner = await db.account.findUniqueOrThrow({ where: { id: ownerId } });
                 const root = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId, accountId: ownerId,
                     authentication: { kind: "account", tokenEpoch: owner.tokenEpoch }, actionId, machineId: machine.id, target, requestId,
+                    // As the Home's own route does it: the proof names the one Discussion it is for.
+                    ...("discussionId" in input && typeof input.discussionId === "string" ? { discussionId: input.discussionId } : {}),
                     requestEnvelopeDigest: "a".repeat(43) }, { input });
-                return await createActionExecutor(deps).execute(actionId, input, { surface: "agent", bypassApprovals: true, actionRequestId: requestId,
+                return await createActionExecutor(deps).execute(actionId, input, { surface, bypassApprovals: true, actionRequestId: requestId,
                     serverId: serverIdentityId, serverIdentityId, externalActionTarget: target, externalActionContinuation: true, externalActionExecutionAuthorization: root });
             };
             const shared = await press("artifact.access.grants.set", { artifactId, principal: { kind: "account", accountId: chosen.accountId }, accessLevel: "view" });
@@ -183,6 +188,21 @@ describe("the record of a shared Artifact (SQLite integration)", () => {
             expect(await task("tasks.internal.unshare", { scope, taskId: todo.id, principal: { kind: "account", accountId: chosen.accountId } })).toMatchObject({ ok: true, result: { status: "access" } });
             expect(await task("tasks.internal.share", { ...taskShare, principal: { kind: "account", accountId: unchosen.accountId } })).toMatchObject({ ok: true, result: { status: "applied" } });
             expect(await taskReaders()).toEqual([ownerId, chosen.accountId, unchosen.accountId].sort());
+
+            // And for a Discussion, whose id the device derives before the Home makes it.
+            const talk = await press("discussion.create", { creationLocalId: "talk", title: "Release", participants: [{ kind: "account", accountId: chosen.accountId }],
+                firstMessage: { localId: "first", content: { v: 1, parts: [{ t: "text", text: "Ready?" }] } } }, "cli");
+            const discussionId = deriveDiscussionIdV1({ createdByAccountId: ownerId, creationLocalId: "talk" })!;
+            expect(talk, JSON.stringify({ talk, kvRequests })).toMatchObject({ ok: true, result: { discussion: { id: discussionId, title: "Release" } } });
+            const discussionReaders = async () => (await db.discussionKeyEnvelope.findMany({ where: { discussionId } })).map(key => key.recipientAccountId).sort();
+            expect(await discussionReaders()).toEqual([chosen.accountId]);
+            await db.discussionGrant.create({ data: { discussionId, principalKind: "account", accountId: unchosen.accountId, accessLevel: "view", createdByAccountId: ownerId } });
+            expect(await press("discussion.get", { discussionId })).toMatchObject({ ok: true, result: { discussion: { title: "Release", recipientKeyPreparationRequired: true } } });
+            const alsoInvited = await press("discussion.invite", { discussionId, participant: { kind: "account", accountId: inFolder.accountId } });
+            expect(alsoInvited, JSON.stringify({ alsoInvited, kvRequests })).toMatchObject({ ok: true });
+            expect(await discussionReaders()).toEqual([chosen.accountId, inFolder.accountId].sort());
+            expect(await press("discussion.access.grants.set", { discussionId, principal: { kind: "account", accountId: unchosen.accountId }, accessLevel: "view" })).toMatchObject({ ok: true });
+            expect(await discussionReaders()).toEqual([chosen.accountId, inFolder.accountId, unchosen.accountId].sort());
 
             const row = await db.userKVStore.findFirstOrThrow({ where: { accountId: ownerId, key: buildItemSharesKvKeyV1("artifact") } });
             for (const id of [chosen.accountId, inFolder.accountId, folder.id]) expect(Buffer.from(row.value!).toString("utf8")).not.toContain(id);

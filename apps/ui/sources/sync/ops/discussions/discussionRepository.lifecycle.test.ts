@@ -1,3 +1,4 @@
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement, StrictMode, useEffect, useLayoutEffect } from 'react';
 import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
@@ -120,18 +121,19 @@ describe('shared Discussion repository Account custody', () => {
         const { serverId } = await addSealingAccountHomeForTests(homes, { conversationsEnabled: true, name: 'Cold Discussion', serverUrl: 'https://cold-discussion.test',
             serverIdentityId: 'srv_cold_discussion', accountId: 'alice', currentAccount: true, credentials });
         const scope = { serverId, accountId: 'alice' };
-        const fixture = answerDiscussionThreadForTests(homes, serverId, { mode: 'e2ee', loseCreate: false, loseFirstRejoin: false });
+        const discussionId = deriveDiscussionIdV1({ createdByAccountId: 'alice', creationLocalId: 'cold-thread' })!;
+        const fixture = answerDiscussionThreadForTests(homes, serverId, { discussionId, mode: 'e2ee', loseCreate: false, loseFirstRejoin: false });
         const client = createDiscussionClient({ scope, availability: 'available' });
         expect(await client.create({ creationLocalId: 'cold-thread', messageLocalId: 'cold-root', title: 'Cold encrypted title',
             content: { v: 1, parts: [{ t: 'text', text: 'First decrypted message' }] } })).toMatchObject({ kind: 'succeeded' });
         const started = performance.now();
         const timings: Record<string, number> = {};
-        homes.answer(serverId, 'GET /v1/discussions/committed-thread', { select: () => {
+        homes.answer(serverId, `GET /v1/discussions/${discussionId}`, { select: () => {
             timings.lastHttpResponse = performance.now() - started;
             timings.firstDetailResponse ??= timings.lastHttpResponse;
             return { body: { discussion: fixture.stored()!.discussion } };
         } });
-        homes.answer(serverId, 'GET /v1/discussions/committed-thread/messages', { select: () => {
+        homes.answer(serverId, `GET /v1/discussions/${discussionId}/messages`, { select: () => {
             timings.lastHttpResponse = timings.messagesResponse = performance.now() - started;
             return { body: { messages: fixture.messages, hasMoreOlder: false, messageSeq: fixture.messages.length } };
         } });
@@ -142,10 +144,10 @@ describe('shared Discussion repository Account custody', () => {
             const snapshot = useDiscussionRepositorySnapshot(repository);
             useEffect(() => {
                 const dispose = repository.mount();
-                opening = repository.refreshDiscussion('committed-thread');
+                opening = repository.refreshDiscussion(discussionId);
                 return dispose;
             }, []);
-            const thread = snapshot.threads['committed-thread'];
+            const thread = snapshot.threads[discussionId];
             useLayoutEffect(() => {
                 if (thread?.status === 'ready' && timings.firstMessageCommit === undefined) {
                     timings.firstMessageCommit = performance.now() - started;

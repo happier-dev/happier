@@ -17496,7 +17496,7 @@ const es: typeof en = {
         offlineReason: 'Vuelve a conectarte y se abrirá donde la dejaste.',
         errorTitle: 'No se pudo abrir esta conversación',
         lockedTitle: 'Todavía no se puede abrir esta conversación en este dispositivo',
-        lockedReason: 'Está cifrada de extremo a extremo y la configuración de cifrado de este dispositivo no coincide con la de la sesión.',
+        lockedReason: 'Está cifrada de extremo a extremo y este dispositivo aún no puede abrirla. Si se acaba de compartir contigo o con tu equipo, podrás abrirla cuando la persona que la compartió vuelva a abrirla.',
         errorReason: 'Comprueba tu conexión e inténtalo de nuevo.',
         revokedTitle: 'Ya no tienes acceso a esta conversación',
         revokedReason: 'Esta sesión ya no se comparte contigo. Los mensajes que escribiste se quedan en la sesión.',

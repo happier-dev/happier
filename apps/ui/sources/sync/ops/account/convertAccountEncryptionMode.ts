@@ -40,7 +40,7 @@ import { readTaskSharesOfInventory } from '@/sync/ops/account/buildAccountEncryp
 import { AccountEncryptionMachineKeyUnavailableError, buildAccountEncryptionMigrationStorageDirectives } from '@/sync/ops/account/buildAccountEncryptionMigrationStorageDirectives';
 import { fetchAccountEncryptionMigrationSessionInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationSessionInventory';
 import { fetchAccountEncryptionMigrationArtifactInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationArtifactInventory';
-import { fetchAccountEncryptionMigrationDiscussionInventory } from '@/sync/ops/account/buildAccountEncryptionDiscussionsDirective';
+import { fetchAccountEncryptionMigrationDiscussionInventory, readDiscussionSharesOfInventory } from '@/sync/ops/account/buildAccountEncryptionDiscussionsDirective';
 import { fetchAccountEncryptionMigrationAutomationsInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationAutomationsInventory';
 import { fetchAccountEncryptionMigrationPrivateLabelInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationPrivateLabelInventory';
 import { fetchAccountEncryptionMigrationManagedMachinePresetsInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationManagedMachinePresetsInventory';
@@ -434,7 +434,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         requireCurrentScope();
         // The conversion replaces rows that exist, so an Account that never had this record gets an empty one first.
         const workspaceRows = [...storedWorkspaceRows];
-        for (const record of nextMode === 'e2ee' ? [artifactShares, readTaskSharesOfInventory(accountId, todoRows)] : []) {
+        for (const record of nextMode === 'e2ee' ? [artifactShares, readTaskSharesOfInventory(accountId, todoRows), readDiscussionSharesOfInventory(discussionsInventory)] : []) {
             const key = record && buildItemSharesKvKeyV1(record.itemKind);
             if (!key || workspaceRows.some(row => row.key === key)) continue;
             workspaceRows.push(await createPlainAccountKvRow(key, emptyItemSharesV1(record.itemKind), credentials, homeRequest));

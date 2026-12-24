@@ -17605,7 +17605,7 @@ const it: typeof en = {
         offlineReason: 'Riconnettiti e si riaprirà da dove l’hai lasciata.',
         errorTitle: 'Impossibile aprire questa conversazione',
         lockedTitle: 'Non è ancora possibile aprire questa conversazione su questo dispositivo',
-        lockedReason: 'È crittografata end-to-end e la configurazione di crittografia di questo dispositivo non corrisponde a quella della sessione.',
+        lockedReason: 'È cifrata end-to-end e questo dispositivo non può ancora aprirla. Se è stata appena condivisa con te o con il tuo team, potrai aprirla quando la persona che l’ha condivisa la riaprirà.',
         errorReason: 'Controlla la connessione e riprova.',
         revokedTitle: 'Non hai più accesso a questa conversazione',
         revokedReason: 'Questa sessione non è più condivisa con te. I messaggi che hai scritto restano nella sessione.',

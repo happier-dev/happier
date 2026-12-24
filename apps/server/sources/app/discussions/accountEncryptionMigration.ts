@@ -31,7 +31,7 @@ type ReactionChanges = NonNullable<AccountEncryptionMigrateDiscussionsDirectiveV
 
 async function readRows(tx: Tx, accountId: string) {
     const rows = await tx.discussion.findMany({ where: { ownerAccountId: accountId }, orderBy: { id: 'asc' },
-        select: { id: true, encryptionMode: true, dataEncryptionKey: true, titleContent: true, _count: { select: { grants: true } },
+        select: { id: true, encryptionMode: true, dataEncryptionKey: true, titleContent: true, grants: { select: { accountId: true, teamId: true, teamGroupId: true } },
             messages: { orderBy: { id: 'asc' }, select: { id: true, content: true,
                 attachments: { orderBy: { blobId: 'asc' }, select: { blobId: true, messageId: true, storageKey: true, encryptionMode: true,
                     storedSizeBytes: true, removedByAccountId: true } } } },
@@ -78,14 +78,20 @@ export async function readDiscussionAccountEncryptionInventoryInTx(tx: Tx, input
             }) };
         if (taskRowId !== null) {
             const taskKey = taskKeys.get(taskRowId);
-            if (!taskKey || row._count.grants || row.keyEnvelopes.length
+            if (!taskKey || row.grants.length || row.keyEnvelopes.length
                 || !keyMatchesMode(common.dataEncryptionKey, mode, true, 'stored')) throw new Error('Discussion Task key unavailable');
             items.push({ ...common, taskKey });
         } else {
             const census = await readDiscussionRecipientCensusInTx(tx, { actorAccountId: input.accountId,
                 discussionId: row.id, authentication: input.authentication });
             if (!census.ok) throw new Error(census.error);
-            items.push({ ...common, recipients: census.value });
+            items.push({ ...common, recipients: census.value,
+                // An encrypted Account keeps a record of its own.
+                ...(mode === 'plain' && row.grants.length ? { audience: {
+                    accountIds: row.grants.flatMap(grant => grant.accountId ?? []),
+                    teamIds: row.grants.flatMap(grant => grant.teamId ?? []),
+                    groupIds: row.grants.flatMap(grant => grant.teamGroupId ?? []),
+                } } : {}) });
         }
     }
     return { items };
@@ -161,7 +167,7 @@ export async function matchDiscussionAccountEncryptionMigrationPostStateInTx(tx:
         if (!item || row.encryptionMode !== input.toMode || !isDeepStrictEqual(row.titleContent, item.titleContent)
             || privacyKit.encodeBase64(row.dataEncryptionKey) !== item.dataEncryptionKey) return { status: 'mismatch' };
         const taskRowId = taskRowIdForDiscussion(row.id);
-        if (taskRowId !== null && (!input.managedTasks?.has(taskRowId) || row._count.grants !== 0 || row.keyEnvelopes.length !== 0
+        if (taskRowId !== null && (!input.managedTasks?.has(taskRowId) || row.grants.length !== 0 || row.keyEnvelopes.length !== 0
             || item.recipientKeyEnvelopes.length !== 0 || !keyMatchesMode(item.dataEncryptionKey, input.toMode, true, 'stored'))) return { status: 'mismatch' };
         const messages = new Map(item.messages.map(message => [message.id, message]));
         if (messages.size !== item.messages.length || messages.size !== row.messages.length
@@ -218,7 +224,7 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
             || !keyMatchesMode(item.expectedDataEncryptionKey, input.fromMode, taskOwned, 'stored')
             || !keyMatchesMode(item.dataEncryptionKey, input.toMode, taskOwned, 'write')
             || !matchesMode(row.titleContent, input.fromMode, true) || !matchesMode(item.titleContent, input.toMode, true)) return { status: 'migration_incomplete' };
-        if (taskOwned && (!input.managedTasks?.has(taskRowId) || row._count.grants !== 0 || row.keyEnvelopes.length !== 0
+        if (taskOwned && (!input.managedTasks?.has(taskRowId) || row.grants.length !== 0 || row.keyEnvelopes.length !== 0
             || item.recipientKeyEnvelopes.length !== 0)) return { status: 'migration_incomplete' };
         const messages = new Map(item.messages.map(message => [message.id, message]));
         if (messages.size !== item.messages.length || messages.size !== row.messages.length

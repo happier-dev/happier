@@ -17506,7 +17506,7 @@ const zhHant: typeof en = {
         offlineReason: '重新連線後，會從你離開的地方開啟。',
         errorTitle: '無法開啟此對話',
         lockedTitle: '暫時無法在此裝置上開啟此對話',
-        lockedReason: '它經過端對端加密，而此裝置的加密設定與該工作階段不一致。',
+        lockedReason: '它經過端對端加密，此裝置暫時無法開啟。如果它剛剛共用給你或你的團隊，等共用者再次開啟它後，你就可以開啟它。',
         errorReason: '請檢查網路連線後再試一次。',
         revokedTitle: '你已無法存取此對話',
         revokedReason: '此工作階段已不再與你共用。你寫的訊息會保留在工作階段中。',

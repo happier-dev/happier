@@ -807,10 +807,12 @@ preparation path must replace it. The UI and daemon adapters use that same path
 after an explicit audience mutation. For exact detail reads, the server projects
 the optional non-content `recipientKeyPreparationRequired` demand fact from the
 current audience, recipient bindings and stored envelopes when the caller already
-holds the current Discussion DEK. After actually opening that DEK, a client invokes
-the preparer only when the fact is true, so repeated fully prepared detail refreshes
-issue no recipient-census request. A demanded repair reads the current admitted
-census and commits only missing or stale tuples; list projection, rendering and
+holds the current Discussion DEK. After actually opening that DEK, a client reads its own
+[record of shared Discussions](encryption-sharing.md#the-owners-record-of-shared-items-03-development-contract)
+only when the fact is true, and invokes the preparer only when that record has an entry for the
+Discussion, so repeated fully prepared detail refreshes issue no recipient-census request. A
+demanded repair reads the current admitted census and commits only missing or stale tuples of
+people in the record; list projection, rendering and
 timers never trigger wrapping, and a client that cannot open the DEK performs no
 repair read. The server admits only the existing opaque census/commit phases and
 never receives the plaintext DEK. A failed maintenance attempt leaves the holder's

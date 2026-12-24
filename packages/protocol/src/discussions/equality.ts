@@ -72,7 +72,8 @@ export function serializeDiscussionMutationEqualityIntentV1(
     | Readonly<{ kind: 'post' }> & DiscussionPostEqualityIntentV1,
 ): string {
   if (params.kind === 'create') {
-    const title = DiscussionTitleV1Schema.parse(params.title);
+    // The sealed id follows from the creator and `creationLocalId`; it is no part of what the person asked for.
+    const { discussionId: _discussionId, ...title } = DiscussionTitleV1Schema.parse(params.title);
     const content = DiscussionMessageContentV1Schema.parse(params.firstMessage.content);
     const key = (participant: DiscussionInitialParticipantV1) => participant.kind === 'account'
       ? participant.accountId : `session:${participant.sessionId}`;

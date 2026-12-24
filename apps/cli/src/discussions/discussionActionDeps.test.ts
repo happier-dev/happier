@@ -19,6 +19,8 @@ import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protoco
 import { openResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import tweetnacl from 'tweetnacl';
+import { emptyItemSharesV1, setItemShareAudiencesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { editItemShares } from '@/api/client/readShareRecord';
 import { createActionExecutor, FeaturesResponseSchema, accountSettingsParse, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DiscussionCreateRequestV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionSummaryV1Schema, type DiscussionMessageV1 } from '@happier-dev/protocol/discussions/models';
@@ -58,10 +60,11 @@ import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } fro
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { deriveKey } from '@/utils/deriveKey';
 import { openSessionStoredContent, sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import { createCurrentSessionProjectionRecordFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountSealCurrentnessFixture, createCurrentSessionProjectionRecordFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createDiscussionReplyReturnPublisher } from './discussionReplyReturnPublisher';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
@@ -107,6 +110,8 @@ const createInput = {
   creationLocalId: 'creation-1', title: 'Title',
   firstMessage: { localId: 'message-1', content },
 };
+/** The Home and the creator's device derive the same id. */
+const discussionId = deriveDiscussionIdV1({ createdByAccountId: 'account-1', creationLocalId: createInput.creationLocalId })!;
 let ownerFingerprint: string;
 const currentness = (mode: 'plain' | 'e2ee') => ({
   mode, version: 1, signingKeyFingerprint: mode === 'e2ee' ? 'a'.repeat(64) : null,
@@ -152,9 +157,35 @@ async function discussionCreateFixture(mode: 'plain' | 'e2ee',
   return { caller, homeId, currentnessResponse, bindingFingerprint: recipient?.row.contentPublicKeyFingerprint };
 }
 
+/** What the sharing person's own record names for this Discussion. */
+const sharedWith = (...accountIds: string[]) => setItemShareAudiencesV1(emptyItemSharesV1('discussion'), [{ id: discussionId, audience: { accountIds, teamIds: [], groupIds: [] } }]);
+
+/** The Home keeps the opaque record; its seal, version and reader stay real. */
+async function keepShareRecord(...accountIds: string[]) {
+  const kv = new Map<string, { key: string; value: string; version: number }>();
+  const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, discussionHomeId);
+  const getBefore = axiosGet.getMockImplementation();
+  const postBefore = axiosPost.getMockImplementation();
+  onTestFinished(() => {
+    if (getBefore) axiosGet.mockImplementation(getBefore); else axiosGet.mockReset();
+    if (postBefore) axiosPost.mockImplementation(postBefore); else axiosPost.mockReset();
+  });
+  axiosGet.mockImplementation(async (url: string) => {
+    const { pathname } = new URL(url);
+    if (!pathname.startsWith('/v1/kv/')) return { status: 200, data: sealCurrentness };
+    const row = kv.get(decodeURIComponent(pathname.slice('/v1/kv/'.length)));
+    return row ? { status: 200, data: row } : { status: 404, data: { error: 'not_found' } };
+  });
+  axiosPost.mockImplementation(async (_url: string, body: { mutations: { key: string; value: string; version: number }[] }) => {
+    for (const { key, value, version } of body.mutations) kv.set(key, { key, value, version: version + 1 });
+    return { status: 200, data: { success: true, results: body.mutations.map(({ key, version }) => ({ key, version: version + 1 })) } };
+  });
+  await editItemShares({ credentials, serverBaseUrl: 'https://home.example.test' }, 'discussion', () => sharedWith(...accountIds));
+}
+
 function wireMessage(crypto: SessionStoredContentCryptoContext = plain) {
   return {
-    id: 'message-1', discussionId: 'discussion-1', localId: 'message-1', seq: 1,
+    id: 'message-1', discussionId, localId: 'message-1', seq: 1,
     authorAccountId: 'account-1', accountActor: { v: 1, accountId: 'account-1', profile: null },
     producerV1: null, content: sealSessionStoredContent({ ...crypto, payload: content }),
     mentionedAccountIds: [], createdAt: 1,
@@ -163,9 +194,9 @@ function wireMessage(crypto: SessionStoredContentCryptoContext = plain) {
 
 function wireSummary(crypto: SessionStoredContentCryptoContext = plain, envelope: string | null = null) {
   return DiscussionSummaryV1Schema.parse({
-    id: 'discussion-1', ownerAccountId: 'account-1', encryptionMode: crypto.mode,
+    id: discussionId, ownerAccountId: 'account-1', encryptionMode: crypto.mode,
     anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: envelope,
-    creationLocalId: 'creation-1', titleContent: sealSessionStoredContent({ ...crypto, payload: { v: 1, title: 'Title' } }),
+    creationLocalId: 'creation-1', titleContent: sealSessionStoredContent({ ...crypto, payload: { v: 1, title: 'Title', ...(crypto.mode === 'e2ee' ? { discussionId } : {}) } }),
     latestMessage: { id: 'message-1', localId: 'message-1', seq: 1, authorAccountId: 'account-1',
       accountActor: { v: 1, accountId: 'account-1', profile: null }, producerV1: null, createdAt: 1 },
     messageSeq: 1, lastReadSeq: 0, unreadCount: 1, unreadMentionCount: 0, recentAuthorAccountIds: ['account-1'],
@@ -223,10 +254,10 @@ describe('Home Discussion resource transport', () => {
   it('returns a portable Discussion message reference when replying through a local Home profile', async () => {
     const result = await action({ serverIdentityId: 'srv_home' })({
       actionId: 'discussion.reply',
-      input: { discussionId: 'discussion-1', content, replyTarget: { kind: 'message', messageId: 'parent' } },
+      input: { discussionId, content, replyTarget: { kind: 'message', messageId: 'parent' } },
       context,
     });
-    expect(result).toMatchObject({ message: { content, messageRef: { discussion: { serverId: 'srv_home', discussionId: 'discussion-1' } } } });
+    expect(result).toMatchObject({ message: { content, messageRef: { discussion: { serverId: 'srv_home', discussionId } } } });
   });
 
   it('opens an agent history read by its full Task reference and refuses an ambiguous address', async () => {
@@ -239,8 +270,8 @@ describe('Home Discussion resource transport', () => {
         expect(JSON.parse(url.searchParams.get('anchorTask') ?? 'null')).toEqual(anchorTask);
         return { status: 200, data: { discussions: [{ ...wireSummary(), anchor }], nextCursor: null } };
       }
-      if (url.pathname === '/v1/discussions/discussion-1') return { status: 200, data: { discussion: { ...wireSummary(), anchor } } };
-      if (url.pathname === '/v1/discussions/discussion-1/messages') {
+      if (url.pathname === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: { ...wireSummary(), anchor } } };
+      if (url.pathname === `/v1/discussions/${discussionId}/messages`) {
         expect(new Headers(config.headers).get('accept')).toBeNull();
         expect(Object.fromEntries(url.searchParams)).toEqual(url.searchParams.has('messageId')
           ? { messageId: 'message-1', throughSeq: '1' }
@@ -251,9 +282,9 @@ describe('Home Discussion resource transport', () => {
     });
     const agentContext = { ...context, surface: 'agent' as const };
     expect(await action()({ actionId: 'discussion.read', input: { anchorTask, afterSeq: 0, throughSeq: 1 }, context: agentContext }))
-      .toMatchObject({ discussionId: 'discussion-1', messages: [{ content }], incomplete: false });
+      .toMatchObject({ discussionId, messages: [{ content }], incomplete: false });
     expect(await action()({ actionId: 'discussion.read', input: { anchorTask, messageId: 'message-1', throughSeq: 1 }, context: agentContext }))
-      .toMatchObject({ discussionId: 'discussion-1', messages: [{ content }], incomplete: false });
+      .toMatchObject({ discussionId, messages: [{ content }], incomplete: false });
     expect(await action()({ actionId: 'discussion.read', input: { anchorTask, discussionId: 'other' }, context: agentContext }))
       .toMatchObject({ ok: false, errorCode: 'discussion_invalid_content' });
   });
@@ -284,7 +315,7 @@ describe('Home Discussion resource transport', () => {
         return { v: 1, ok: false, error: 'discussion_task_thread_exists' };
       }
       const post = DiscussionAgentPostRequestV1Schema.parse(raw);
-      expect(post).toMatchObject({ discussionId: 'discussion-1', request: { localId } });
+      expect(post).toMatchObject({ discussionId, request: { localId } });
       return { v: 1, ok: true, value: { message: { ...wireMessage(), localId, seq: 2 }, messageSeq: 2 } };
     };
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.fixture`;
@@ -293,7 +324,7 @@ describe('Home Discussion resource transport', () => {
     const result = await action({ credentials: { ...keyless, token }, postAgentMessage })({
       actionId: 'discussion.post', input: { anchorTask, localId, content }, context: agentContext,
     });
-    expect(result).toMatchObject({ message: { localId, discussionId: 'discussion-1', content }, messageSeq: 2 });
+    expect(result).toMatchObject({ message: { localId, discussionId, content }, messageSeq: 2 });
   });
 
   it('applies the existing Session answer policy to a Task-addressed post', async () => {
@@ -304,9 +335,9 @@ describe('Home Discussion resource transport', () => {
     axiosRequest.mockImplementation(async request => {
       const path = new URL(request.url).pathname;
       if (path === '/v1/discussions') return { status: 200, data: { discussions: [summary], nextCursor: null } };
-      if (path === '/v1/discussions/discussion-1') return { status: 200, data: { discussion: summary } };
-      if (path === '/v1/discussions/discussion-1/participants') return { status: 200, data: {
-        discussionId: 'discussion-1', ownerAccountId: 'account-1', access: 'owner', grants: [],
+      if (path === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: summary } };
+      if (path === `/v1/discussions/${discussionId}/participants`) return { status: 200, data: {
+        discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [],
         participants: [{ participant: { kind: 'session', sessionId }, answerPolicy: 'reads_only', createdAt: 1 }],
       } };
       return fallback(request);
@@ -347,9 +378,9 @@ describe('Home Discussion resource transport', () => {
         expect(JSON.parse(url.searchParams.get('anchorTask')!)).toEqual(anchorTask);
         return { status: 200, data: { discussions: thread === 'first' ? [] : [summary], nextCursor: null } };
       }
-      if (url.pathname === '/v1/discussions/discussion-1') return { status: 200, data: { discussion: summary } };
-      if (url.pathname === '/v1/discussions/discussion-1/participants') return { status: 200, data: {
-        discussionId: 'discussion-1', ownerAccountId: 'account-1', access: 'owner', grants: [],
+      if (url.pathname === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: summary } };
+      if (url.pathname === `/v1/discussions/${discussionId}/participants`) return { status: 200, data: {
+        discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [],
         participants: [{ participant: { kind: 'session', sessionId }, answerPolicy: 'watches_and_speaks_up', createdAt: 1 }],
       } };
       if (url.pathname === '/v1/tasks/account-1/todo-1') return { status: 200, data: {
@@ -397,15 +428,15 @@ describe('Home Discussion resource transport', () => {
     const participantSessionId = 'c123456789012345678901234';
     const sourceSessionId = 'c123456789012345678901235';
     const sourceMessageId = 'source-answer';
-    const discussionAddressing = { discussionId: 'discussion-1', messageId: 'message-1', throughSeq: 1, participantSessionId };
+    const discussionAddressing = { discussionId, messageId: 'message-1', throughSeq: 1, participantSessionId };
     let sourceReadable = true;
     const resourceRequest = axiosRequest.getMockImplementation()!;
     axiosRequest.mockImplementation(async request => {
       const url = new URL(request.url);
-      if (url.pathname === '/v1/discussions/discussion-1') return { status: 200, data: { discussion: {
+      if (url.pathname === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: {
         ...wireSummary(), anchor: { kind: 'session', sessionId: sourceSessionId, messageId: sourceMessageId },
       } } };
-      if (url.pathname === '/v1/discussions/discussion-1/messages') {
+      if (url.pathname === `/v1/discussions/${discussionId}/messages`) {
         expect(url.searchParams.get('messageId')).toBe(discussionAddressing.messageId);
         expect(url.searchParams.get('throughSeq')).toBe('1');
         return sourceReadable ? { status: 200, data: { messages: [wireMessage()], messageSeq: 1, hasMoreOlder: false } }
@@ -471,7 +502,7 @@ describe('Home Discussion resource transport', () => {
 
   it.each(['publish', 'disabled'] as const)('preserves the ordinary terminal-return Action outcome (%s)', async mode => {
     const sessionId = 'c123456789012345678901234';
-    const addressing = { discussionId: 'discussion-1', messageId: 'question', throughSeq: 1, participantSessionId: sessionId };
+    const addressing = { discussionId, messageId: 'question', throughSeq: 1, participantSessionId: sessionId };
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.fixture`;
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ...features.features,
       capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } }));
@@ -491,7 +522,7 @@ describe('Home Discussion resource transport', () => {
     });
     const http = axiosRequest.getMockImplementation()!;
     axiosRequest.mockImplementation(async request => request.url.endsWith('/participants')
-      ? { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: 'account-1', access: 'owner', grants: [],
+      ? { status: 200, data: { discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [],
         participants: [{ participant: { kind: 'session', sessionId }, answerPolicy: 'when_addressed', createdAt: 1 }] } }
       : http(request));
     const rpc = vi.spyOn(sessionRpc, 'callSessionRpc').mockResolvedValue({ v: 1, ok: true, value: {
@@ -570,7 +601,7 @@ describe('Home Discussion resource transport', () => {
     } });
     const input = actionId === 'discussion.create'
       ? { ...createInput, attachmentSources, firstMessage: { ...createInput.firstMessage, content: attached } }
-      : { discussionId: 'discussion-1', localId: 'message-1', content: attached, attachmentSources,
+      : { discussionId, localId: 'message-1', content: attached, attachmentSources,
         ...(actionId === 'discussion.reply' ? { replyTarget: { kind: 'message' as const, messageId: 'parent' } } : {}) };
     const result = await deps({ actionId, input,
       context: { ...context, surface: 'agent', defaultSessionId: 'agent-session',
@@ -605,8 +636,8 @@ describe('Home Discussion resource transport', () => {
     const rootId = 'root';
     const workflow = { runId, invocationRecordId: recordId, invocationAttempt: '0' };
     const inputLocalId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId: recordId });
-    const origin = { discussion: { serverId: 'server-1', discussionId: 'discussion-1' }, messageId: 'message-1', throughSeq: 1 };
-    const addressing = { discussionId: 'discussion-1', messageId: 'message-1', throughSeq: 1, participantSessionId: sessionId };
+    const origin = { discussion: { serverId: 'server-1', discussionId }, messageId: 'message-1', throughSeq: 1 };
+    const addressing = { discussionId, messageId: 'message-1', throughSeq: 1, participantSessionId: sessionId };
     const retiredSession = ['retired_session', 'missing_machine_publisher', 'machine_unavailable', 'machine_ack_lost'].includes(scenario);
     let machineAcknowledged = scenario !== 'machine_ack_lost';
     // A retired receiver has no RPC handler. The installed Machine remains the
@@ -677,7 +708,7 @@ describe('Home Discussion resource transport', () => {
     const defaultRequest = axiosRequest.getMockImplementation()!;
     axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
       if (request.url.endsWith('/participants')) return { status: 200, data: DiscussionParticipantsListResponseV1Schema.parse({
-        discussionId: 'discussion-1', ownerAccountId: accountId, access: 'owner', grants: [],
+        discussionId, ownerAccountId: accountId, access: 'owner', grants: [],
         participants: [{ participant: { kind: 'session', sessionId }, answerPolicy: 'when_addressed', createdAt: 1 }],
       }) };
       return defaultRequest(request);
@@ -783,7 +814,7 @@ describe('Home Discussion resource transport', () => {
           producerV1: publication.producer, content: publication.request.content, replyTarget: publication.request.replyTarget }, messageSeq: 1 } };
       } }),
     })({ kind: 'workflow_invocation', serverId: originHome, workflow,
-      discussion: { discussion: { serverId: originHome, discussionId: 'discussion-1' }, messageId: 'question', throughSeq: 1 },
+      discussion: { discussion: { serverId: originHome, discussionId }, messageId: 'question', throughSeq: 1 },
       producer: { v: 1, kind: 'workflow', ...workflow, execution: { kind: 'action', actionId: 'plugin:external/check' }, outcome: 'answer' },
       content: typedContent });
     if (outcome === 'lost_ack') {
@@ -816,7 +847,7 @@ describe('Home Discussion resource transport', () => {
       ? { status: 200, data: { discussion: wireSummary() } }
       : { status: 403, data: { error: 'present_user_required' } });
     expect(await action()({ actionId: 'discussion.invite', input: {
-      discussionId: 'discussion-1', participant: { kind: 'account', accountId: 'invited' },
+      discussionId, participant: { kind: 'account', accountId: 'invited' },
     }, context: { ...context, authority: 'account_automation' } })).toMatchObject({
       ok: false, errorCode: 'present_user_required',
     });
@@ -825,7 +856,7 @@ describe('Home Discussion resource transport', () => {
   it('reads the captured Home check-in override without keys and holds unavailable or mismatched results', async () => {
     const read = createDiscussionAutonomousCheckInReader({ credentials: keyless, serverId: 'server-1',
       serverHttpBaseUrl: 'https://home.example.test', resolveServerFeaturesSnapshot: () => features });
-    const origin = { serverId: 'server-1', discussionId: 'discussion-1' };
+    const origin = { serverId: 'server-1', discussionId };
     for (const [settings, expected] of [
       [{}, undefined], [{ coordination: { autonomousCheckIn: { afterTurns: null } } }, { afterTurns: null }],
       [{ coordination: { autonomousCheckIn: { afterTurns: 8 } } }, { afterTurns: 8 }],
@@ -870,11 +901,11 @@ describe('Home Discussion resource transport', () => {
           firstMessage: { ...wireMessage(), content: body.firstMessage.content },
         } };
       }
-      if (path === '/v1/discussions/discussion-1') return { status: 200, data: { discussion: wireSummary() } };
-      if (path === '/v1/discussions/discussion-1/messages' && request.method === 'GET') {
+      if (path === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: wireSummary() } };
+      if (path === `/v1/discussions/${discussionId}/messages` && request.method === 'GET') {
         return { status: 200, data: { messages: [wireMessage()], hasMoreOlder: false, messageSeq: 1 } };
       }
-      if (path === '/v1/discussions/discussion-1/messages' && request.method === 'POST') {
+      if (path === `/v1/discussions/${discussionId}/messages` && request.method === 'POST') {
         const body = DiscussionPostRequestV1Schema.parse(JSON.parse(request.data!));
         return { status: 200, data: { message: { ...wireMessage(), content: body.content,
           mentionedAccountIds: body.mentionedAccountIds }, messageSeq: 1 } };
@@ -917,7 +948,7 @@ describe('Home Discussion resource transport', () => {
     axiosRequest.mockImplementation(async request => {
       const path = new URL(request.url).pathname;
       requestedPaths.push(`${request.method} ${path}`);
-      if (path === '/v1/discussions/discussion-1' && access === 'denied') {
+      if (path === `/v1/discussions/${discussionId}` && access === 'denied') {
         return { status: 403, data: { error: 'discussion_access_forbidden' } };
       }
       if (request.method === 'POST' && path.endsWith('/messages')) {
@@ -950,9 +981,9 @@ describe('Home Discussion resource transport', () => {
     });
     const channelContent = { ...content, externalSource: { kind: 'channel' as const,
       providerPluginId: pluginId, conversationDisplayName: 'Support', senderDisplayName: 'Ada' } };
-    const result = service.execute('discussion.post', { discussionId: 'discussion-1', localId: 'external-input-1', content: channelContent });
+    const result = service.execute('discussion.post', { discussionId, localId: 'external-input-1', content: channelContent });
     if (access === 'allowed') {
-      await expect(result, JSON.stringify(requestedPaths)).resolves.toMatchObject({ v: 1, message: { discussionId: 'discussion-1', content: channelContent } });
+      await expect(result, JSON.stringify(requestedPaths)).resolves.toMatchObject({ v: 1, message: { discussionId, content: channelContent } });
       expect(posted).toHaveLength(1);
     } else {
       await expect(result, JSON.stringify(requestedPaths)).rejects.toMatchObject({ code: 'discussion_access_forbidden' });
@@ -978,7 +1009,7 @@ describe('Home Discussion resource transport', () => {
     const requests: string[] = [];
     axiosRequest.mockImplementation(async (request: { url: string; method: string }) => {
       requests.push(request.url);
-      return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: 'account-1', access: 'owner',
+      return { status: 200, data: { discussionId, ownerAccountId: 'account-1', access: 'owner',
         grants: [], participants: [{ participant: { kind: 'session', sessionId: 'participant-session' },
           answerPolicy: 'when_addressed', createdAt: 1 }] } };
     });
@@ -988,13 +1019,13 @@ describe('Home Discussion resource transport', () => {
       sessionSendMessage: async ({ sessionId }) => { received.push(sessionId); return { status: 'accepted', localId: 'input-1' }; },
 
     });
-    const sent = await executor.execute('session.message.send', { sessionId: { selector: 'discussion', discussionId: 'discussion-1' },
+    const sent = await executor.execute('session.message.send', { sessionId: { selector: 'discussion', discussionId },
       message: 'Question' }, { ...context, defaultSessionId: 'origin-session' });
     expect(sent, JSON.stringify(sent))
       .toMatchObject({ ok: true, result: { kind: 'fanout', results: [{ target: { serverId: 'server-1', sessionId: 'participant-session' },
         result: { ok: true, result: { status: 'accepted' } } }] } });
     expect(received).toEqual(['participant-session']);
-    expect(requests).toEqual(['https://home.example.test/v1/discussions/discussion-1/participants']);
+    expect(requests).toEqual([`https://home.example.test/v1/discussions/${discussionId}/participants`]);
   });
 
   it('materializes create and invite selectors before the concrete captured-Home HTTP boundary', async () => {
@@ -1006,8 +1037,8 @@ describe('Home Discussion resource transport', () => {
           { participant: { kind: 'session', sessionId: 'chosen' }, answerPolicy: 'when_addressed', createdAt: 1 },
         ],
       } };
-      if (path === '/v1/discussions/discussion-1/participants/invite') return { status: 200, data: {
-        discussionId: 'discussion-1', ownerAccountId: 'account-1', access: 'owner', grants: [], changed: true,
+      if (path === `/v1/discussions/${discussionId}/participants/invite`) return { status: 200, data: {
+        discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [], changed: true,
       } };
       return original(request);
     });
@@ -1025,14 +1056,14 @@ describe('Home Discussion resource transport', () => {
     }) };
     const created = await executor.execute('discussion.create', { ...createInput, participants: [participant] }, transportContext);
     expect(created.ok, JSON.stringify(created)).toBe(true);
-    expect(created).toMatchObject({ ok: true, result: { discussion: { id: 'discussion-1' } } });
-    expect(await executor.execute('discussion.invite', { discussionId: 'discussion-1', participant }, transportContext))
+    expect(created).toMatchObject({ ok: true, result: { discussion: { id: discussionId } } });
+    expect(await executor.execute('discussion.invite', { discussionId, participant }, transportContext))
       .toMatchObject({ ok: true, result: { changed: true } });
     const writes = axiosRequest.mock.calls.map(([request]) => request)
       .filter(request => request.method === 'POST').map(request => ({ path: new URL(request.url).pathname, body: JSON.parse(request.data) }));
     expect(writes).toMatchObject([
       { path: '/v1/discussions', body: { participants: [{ kind: 'session', sessionId: 'chosen' }] } },
-      { path: '/v1/discussions/discussion-1/participants/invite', body: { participant: { kind: 'session', sessionId: 'chosen' } } },
+      { path: `/v1/discussions/${discussionId}/participants/invite`, body: { participant: { kind: 'session', sessionId: 'chosen' } } },
     ]);
   });
 
@@ -1073,20 +1104,20 @@ describe('Home Discussion resource transport', () => {
       return Response.json(features.features);
     });
     axiosRequest.mockImplementation(async (request: { url: string; headers: Record<string, string> }) => {
-      verify(new Headers(request.headers), '/v1/discussions/discussion-1/participants');
-      return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: 'account-1', access: 'owner',
+      verify(new Headers(request.headers), `/v1/discussions/${discussionId}/participants`);
+      return { status: 200, data: { discussionId, ownerAccountId: 'account-1', access: 'owner',
         grants: [], participants: [] } };
     });
     try {
       expect(await action({ resolveServerFeaturesSnapshot: undefined,
         credentials: { token: 'daemon-token', encryption: null }, serverIdentityId: 'server-1',
         externalActionMachineRequestPrivateKey: keyPair.secretKey, externalActionMachineInstallationId: 'installation-1',
-      })({ actionId: 'discussion.participants.list', input: { discussionId: 'discussion-1' }, context: {
+      })({ actionId: 'discussion.participants.list', input: { discussionId }, context: {
         serverId: 'server-1', surface: 'agent', authority: 'account_automation',
         externalActionCredential: { accountId: 'account-1', principalId: 'principal-1', credentialId: 'credential-1', grant: API_TOKEN_FULL_GRANT_V1 },
         externalActionExecutionAuthorization: authorization, externalActionTarget: target,
-      } })).toMatchObject({ discussionId: 'discussion-1', participants: [] });
-      expect(proofs).toEqual(['/v1/features', '/v1/discussions/discussion-1/participants'].map(path => ({
+      } })).toMatchObject({ discussionId, participants: [] });
+      expect(proofs).toEqual(['/v1/features', `/v1/discussions/${discussionId}/participants`].map(path => ({
         path, bearer: null, effectActionId: rootActionId, valid: true,
       })));
     } finally { vi.unstubAllGlobals(); }
@@ -1142,7 +1173,7 @@ describe('Home Discussion resource transport', () => {
     axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
       const path = new URL(request.url).pathname;
       if (path.endsWith('/encryption/currentness')) return { status: 200, data: currentness(mode) };
-      if (path === '/v1/discussions/discussion-1') return { status: 200, data: { discussion: wireSummary(crypto, key.dataEncryptionKey) } };
+      if (path === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: wireSummary(crypto, key.dataEncryptionKey) } };
       if (path.endsWith('/messages') && request.method === 'POST') {
         const body = DiscussionPostRequestV1Schema.parse(JSON.parse(request.data!));
         posted.push(body);
@@ -1157,7 +1188,7 @@ describe('Home Discussion resource transport', () => {
       throw new Error('Unexpected channel provenance transport request');
     });
     const result = await action({ credentials: caller })({ actionId: 'discussion.post',
-      input: { discussionId: 'discussion-1', localId: 'channel-provenance-1', content: channelContent }, context });
+      input: { discussionId, localId: 'channel-provenance-1', content: channelContent }, context });
     expect(result).toMatchObject({ message: { content: channelContent } });
     expect(posted).toHaveLength(1);
   });
@@ -1185,7 +1216,7 @@ describe('Home Discussion resource transport', () => {
     const reader = action({ credentials: mode === 'plain' ? keyless : credentials });
     axiosRequest.mockResolvedValue({ status: 200, data: { discussions: [stored], nextCursor: null } });
     expect(await reader({ actionId: 'discussion.list', input: { state: 'active', anchorDocArtifactId: 'doc' }, context }))
-      .toMatchObject({ discussions: [{ firstMessage: { content, messageRef: { discussion: { serverId: 'server-1', discussionId: 'discussion-1' } } } }] });
+      .toMatchObject({ discussions: [{ firstMessage: { content, messageRef: { discussion: { serverId: 'server-1', discussionId } } } }] });
     axiosRequest.mockResolvedValueOnce({ status: 200, data: { discussions: [{ ...summary, firstMessage: null }], nextCursor: null } });
     expect(await reader({ actionId: 'discussion.list', input: { state: 'active', anchorDocArtifactId: 'doc' }, context }))
       .toMatchObject({ discussions: [{ firstMessage: null }] });
@@ -1243,10 +1274,10 @@ describe('Home Discussion resource transport', () => {
     const protectedContext = { ...context, surface: 'mcp' as const,
       actionCaller: { kind: 'session' as const, sessionId: 'receiver', starterDepth: 0, turnDepth: 0 }, defaultSessionId: 'receiver',
       sessionInputSource: { sourceSessionId: 'receiver', sourceTurnId: 'turn', sourceInputId: 'input', via: 'action' as const,
-        discussionAddressing: { discussionId: 'discussion-1', messageId: 'message-1', throughSeq: 2, participantSessionId: 'receiver' } },
+        discussionAddressing: { discussionId, messageId: 'message-1', throughSeq: 2, participantSessionId: 'receiver' } },
     };
     for (const actionId of ['discussion.list', 'discussion.get'] as const) {
-      const input = actionId === 'discussion.list' ? {} : { discussionId: 'discussion-1' };
+      const input = actionId === 'discussion.list' ? {} : { discussionId };
       const response = actionId === 'discussion.list' ? { discussions: [newer], nextCursor: null } : { discussion: newer };
       axiosRequest.mockResolvedValueOnce({ status: 200, data: response });
       const result = await reader({ actionId, input, context: protectedContext });
@@ -1264,7 +1295,7 @@ describe('Home Discussion resource transport', () => {
         : { discussion: { latestMessage: { content } } });
     }
     const paths = axiosRequest.mock.calls.map(([request]) => new URL(request.url).pathname);
-    expect(paths.filter(path => path === '/v1/discussions' || path === '/v1/discussions/discussion-1')).toHaveLength(6);
+    expect(paths.filter(path => path === '/v1/discussions' || path === `/v1/discussions/${discussionId}`)).toHaveLength(6);
     expect(paths.filter(path => path.endsWith('/data-key/recipients'))).toHaveLength(0);
     expect(paths.filter(path => path.endsWith('/data-key/envelopes'))).toHaveLength(0);
   });
@@ -1301,18 +1332,19 @@ describe('Home Discussion resource transport', () => {
         expect(body.firstMessage.replyTarget).toEqual({ kind: 'doc_passage', doc: { ref: passage.ref, revision: passage.revision } });
         if (mode === 'e2ee') expect(request.data).not.toContain('Secret');
         creationRequest = body;
-        saved = { discussion: { ...wireSummary(crypto, key.dataEncryptionKey), creationLocalId: body.creationLocalId!, titleContent: body.titleContent },
-          firstMessage: { ...wireMessage(crypto), localId: body.firstMessage.localId!, content: body.firstMessage.content,
+        const id = deriveDiscussionIdV1({ createdByAccountId: 'account-1', creationLocalId: body.creationLocalId!, anchor: body.anchor })!;
+        saved = { discussion: { ...wireSummary(crypto, key.dataEncryptionKey), id, creationLocalId: body.creationLocalId!, titleContent: body.titleContent },
+          firstMessage: { ...wireMessage(crypto), discussionId: id, localId: body.firstMessage.localId!, content: body.firstMessage.content,
             ...('replyTarget' in body.firstMessage ? { replyTarget: body.firstMessage.replyTarget } : {}) } };
         throw new Error('Response lost after commit');
       }
-      if (path === '/v1/discussions/discussion-1') return { status: 200, data: { discussion: saved!.discussion } };
-      if (path === '/v1/discussions/discussion-1/data-key/recipients') return { status: 200, data: { discussionId: 'discussion-1',
+      if (path === `/v1/discussions/${saved?.discussion.id}`) return { status: 200, data: { discussion: saved!.discussion } };
+      if (path === `/v1/discussions/${saved?.discussion.id}/data-key/recipients`) return { status: 200, data: { discussionId: saved!.discussion.id,
         ownerAccountId: 'account-1', encryptionMode: mode, access: 'owner', dataEncryptionKey: saved!.discussion.dataEncryptionKey,
         callerDataEncryptionKey: saved!.discussion.dataEncryptionKey, recipients: [] } };
-      if (path === '/v1/discussions/discussion-1/messages' && request.method === 'GET') return { status: 200,
+      if (path === `/v1/discussions/${saved?.discussion.id}/messages` && request.method === 'GET') return { status: 200,
         data: { messages: [saved!.firstMessage], hasMoreOlder: false, messageSeq: 1 } };
-      if (path === '/v1/discussions/discussion-1/messages' && request.method === 'POST') {
+      if (path === `/v1/discussions/${saved?.discussion.id}/messages` && request.method === 'POST') {
         const body = DiscussionPostRequestV1Schema.parse(JSON.parse(request.data!));
         expect(body.replyTarget).toEqual({ kind: 'message', messageId: 'message-1' });
         expect(body).toMatchObject({ docEditProposal: true });
@@ -1331,10 +1363,10 @@ describe('Home Discussion resource transport', () => {
     expect(await executor.execute('doc.comment.reply', input, docContext)).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
     const result = await executor.execute('doc.comment.reply', input, docContext);
     expect(result).toMatchObject({ ok: true, result: { message: { localId: input.localId, content: comment,
-      messageRef: { kind: 'discussion', discussion: { serverId: homeId, discussionId: 'discussion-1' }, messageId: 'message-1' } } } });
+      messageRef: { kind: 'discussion', discussion: { serverId: homeId, discussionId: saved!.discussion.id }, messageId: 'message-1' } } } });
     expect(new Set(creationIds).size).toBe(1);
-    const proposalInput = { discussionRef: { serverId: 'server-1', discussionId: 'discussion-1' }, target: passage,
-      replyTo: { kind: 'discussion', discussion: { serverId: 'server-1', discussionId: 'discussion-1' }, messageId: 'message-1' },
+    const proposalInput = { discussionRef: { serverId: 'server-1', discussionId: saved!.discussion.id }, target: passage,
+      replyTo: { kind: 'discussion', discussion: { serverId: 'server-1', discussionId: saved!.discussion.id }, messageId: 'message-1' },
       localId: 'doc-proposal-retry', baseRevision: passage.revision, before: 'Secret', after: 'Clear', reason: 'Clarify' };
     expect(await executor.execute('doc.edit.propose', proposalInput, docContext)).toMatchObject({ ok: true,
       result: { message: { docEditProposalDispositionV1: { state: 'open' }, content: { kind: 'doc_edit_proposal', proposal: {
@@ -1342,7 +1374,7 @@ describe('Home Discussion resource transport', () => {
       } }, messageRef: { messageId: 'proposal-1' } } } });
     const postAgentMessage: NonNullable<Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage']> = async raw => {
       const posted = DiscussionAgentPostRequestV1Schema.parse(raw);
-      expect(posted).toMatchObject({ sessionId: 'agent-session', discussionId: 'discussion-1', request: {
+      expect(posted).toMatchObject({ sessionId: 'agent-session', discussionId: saved!.discussion.id, request: {
         localId: 'agent-proposal', replyTarget: { kind: 'message', messageId: 'message-1' }, docEditProposal: true,
       } });
       return { v: 1, ok: true, value: { message: { ...saved!.firstMessage, id: 'agent-proposal', seq: 3,
@@ -1360,15 +1392,15 @@ describe('Home Discussion resource transport', () => {
 
   it('clamps an Agent read to its protected question cutoff while ordinary user reads stay current', async () => {
     const reader = action();
-    const discussionAddressing = { discussionId: 'discussion-1', messageId: 'message-1', throughSeq: 2, participantSessionId: 'receiver' };
-    await reader({ actionId: 'discussion.read', input: { discussionId: 'discussion-1', messageId: 'message-1', throughSeq: 99 },
+    const discussionAddressing = { discussionId, messageId: 'message-1', throughSeq: 2, participantSessionId: 'receiver' };
+    await reader({ actionId: 'discussion.read', input: { discussionId, messageId: 'message-1', throughSeq: 99 },
       context: { ...context, surface: 'agent', defaultSessionId: 'receiver',
         sessionInputSource: { sourceSessionId: 'receiver', sourceTurnId: 'turn', sourceInputId: 'input', via: 'action', discussionAddressing } } });
     const agentRead = axiosRequest.mock.calls.find(([request]) => new URL(request.url).pathname.endsWith('/messages'))![0];
     expect(new URL(agentRead.url).searchParams.get('throughSeq')).toBe('2');
     expect(new URL(agentRead.url).searchParams.get('messageId')).toBe('message-1');
     axiosRequest.mockClear();
-    await reader({ actionId: 'discussion.read', input: { discussionId: 'discussion-1' }, context });
+    await reader({ actionId: 'discussion.read', input: { discussionId }, context });
     const humanRead = axiosRequest.mock.calls.find(([request]) => new URL(request.url).pathname.endsWith('/messages'))![0];
     expect(new URL(humanRead.url).searchParams.has('throughSeq')).toBe(false);
   });
@@ -1376,7 +1408,7 @@ describe('Home Discussion resource transport', () => {
   it.each(['locked', 'refused', 'past_cutoff'] as const)('preserves the typed exact parent failure for %s content', async scenario => {
     const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: new Uint8Array(32).fill(3), encryptionVariant: 'dataKey' as const } };
     axiosRequest.mockImplementation(async ({ url, headers }: { url: string; headers: Record<string, string> }) => {
-      expect(new URL(url).pathname).toBe('/v1/discussions/discussion-1/messages');
+      expect(new URL(url).pathname).toBe(`/v1/discussions/${discussionId}/messages`);
       expect(new Headers(headers).get('accept')).toBe(DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1);
       if (scenario === 'refused') return { status: 404, data: { error: 'discussion_not_found' } };
       return { status: 200, data: DiscussionMessagesResponseV1Schema.parse({
@@ -1385,7 +1417,7 @@ describe('Home Discussion resource transport', () => {
         keyContext: { encryptionMode: 'e2ee', keyReadiness: false, dataEncryptionKey: null },
       }) };
     });
-    expect(await action()({ actionId: 'discussion.read', input: { discussionId: 'discussion-1', messageId: 'message-1', throughSeq: 2 }, context }))
+    expect(await action()({ actionId: 'discussion.read', input: { discussionId, messageId: 'message-1', throughSeq: 2 }, context }))
       .toMatchObject({ ok: false, errorCode: {
         locked: 'encryption_material_unavailable', refused: 'discussion_not_found', past_cutoff: 'discussion_content_unavailable',
       }[scenario] });
@@ -1415,6 +1447,7 @@ describe('Home Discussion resource transport', () => {
     const crypto = { mode: 'e2ee', ctx: { encryptionKey: discussionDataKey, encryptionVariant: 'dataKey' } } as const;
     const anchor = { kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1', accountId) } };
     const summary = DiscussionSummaryV1Schema.parse({ ...wireSummary(crypto), id: 'task-discussion-task-todo-1',
+      titleContent: sealSessionStoredContent({ ...crypto, payload: { v: 1, title: 'Title' } }),
       anchor, taskKey, recipientKeyPreparationRequired: false });
     const standaloneSummary = DiscussionSummaryV1Schema.parse({
       ...wireSummary({ ...crypto, ctx: { ...crypto.ctx, encryptionKey: standalone.dataKey } }, standalone.dataEncryptionKey),
@@ -1506,20 +1539,20 @@ describe('Home Discussion resource transport', () => {
     const summary = wireSummary(crypto, key.dataEncryptionKey);
     const page = { messages: [wireMessage(crypto)], hasMoreOlder: false, messageSeq: 1 };
     const args = { actionId: 'discussion.read' as const,
-      input: { discussionId: 'discussion-1', messageId: 'message-1', throughSeq: 1 }, context };
+      input: { discussionId, messageId: 'message-1', throughSeq: 1 }, context };
     axiosRequest.mockResolvedValueOnce({ status: 200, data: DiscussionMessagesResponseV1Schema.parse({ ...page,
       keyContext: { encryptionMode: key.mode, keyReadiness: true, dataEncryptionKey: key.dataEncryptionKey },
     }) });
     const read = action({ credentials });
     expect(await read(args)).toMatchObject({ messages: [{ content }], incomplete: false });
-    expect(axiosRequest.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual(['/v1/discussions/discussion-1/messages']);
+    expect(axiosRequest.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual([`/v1/discussions/${discussionId}/messages`]);
 
     axiosRequest.mockClear();
     axiosRequest.mockResolvedValueOnce({ status: 200, data: DiscussionMessagesResponseV1Schema.parse(page) });
     axiosRequest.mockResolvedValueOnce({ status: 200, data: { discussion: summary } });
     expect(await read(args)).toMatchObject({ messages: [{ content }], incomplete: false });
     expect(axiosRequest.mock.calls.map(([request]) => new URL(request.url).pathname))
-      .toEqual(['/v1/discussions/discussion-1/messages', '/v1/discussions/discussion-1']);
+      .toEqual([`/v1/discussions/${discussionId}/messages`, `/v1/discussions/${discussionId}`]);
   });
 
   it('intersects exact attachment reads with the protected original cutoff', async () => {
@@ -1533,9 +1566,9 @@ describe('Home Discussion resource transport', () => {
         ] } } }], messageSeq: 2, hasMoreOlder: false,
       } }
       : { status: 200, data: { discussion: wireSummary() } });
-    const discussionAddressing = { discussionId: 'discussion-1', messageId: 'message-1', throughSeq: 2, participantSessionId: 'receiver' };
+    const discussionAddressing = { discussionId, messageId: 'message-1', throughSeq: 2, participantSessionId: 'receiver' };
     const result = await action()({ actionId: 'discussion.attachment.read',
-      input: { discussionId: 'discussion-1', messageId: 'ancestor', blobId, throughSeq: 99 },
+      input: { discussionId, messageId: 'ancestor', blobId, throughSeq: 99 },
       context: { ...context, surface: 'agent', defaultSessionId: 'receiver',
         sessionInputSource: { sourceSessionId: 'receiver', sourceTurnId: 'turn', sourceInputId: 'input', via: 'action', discussionAddressing } } });
     expect(result).toMatchObject({ ...reference, bytesBase64: 'Ynl0ZXM=' });
@@ -1544,19 +1577,19 @@ describe('Home Discussion resource transport', () => {
   });
 
   it('preserves owned Session archive operands when opening the archived Discussion', async () => {
-    const ownedSessions = [{ discussionId: 'discussion-1', participantSlotId: 'model-slot', sessionId: 'owned-reviewer' }];
+    const ownedSessions = [{ discussionId, participantSlotId: 'model-slot', sessionId: 'owned-reviewer' }];
     axiosRequest.mockResolvedValueOnce({ status: 200, data: {
       discussion: { ...wireSummary(), archivedAt: 2 }, ownedSessions,
     } });
-    const result = await action()({ actionId: 'discussion.archive', input: { discussionId: 'discussion-1' }, context });
-    expect(result).toMatchObject({ discussion: { id: 'discussion-1', title: 'Title', archivedAt: 2 }, ownedSessions });
-    expect(axiosRequest.mock.calls[0]?.[0]).toMatchObject({ method: 'POST', url: 'https://home.example.test/v1/discussions/discussion-1/archive' });
+    const result = await action()({ actionId: 'discussion.archive', input: { discussionId }, context });
+    expect(result).toMatchObject({ discussion: { id: discussionId, title: 'Title', archivedAt: 2 }, ownedSessions });
+    expect(axiosRequest.mock.calls[0]?.[0]).toMatchObject({ method: 'POST', url: `https://home.example.test/v1/discussions/${discussionId}/archive` });
   });
 
   it('creates a keyless Home discussion without selecting or fetching a Session', async () => {
     const result = await action()({ actionId: 'discussion.create', input: createInput, context });
     expect(result).toMatchObject({ discussion: { title: 'Title', encryptionMode: 'plain' },
-      firstMessage: { content, messageRef: { kind: 'discussion', discussion: { serverId: 'server-1', discussionId: 'discussion-1' }, messageId: 'message-1' } } });
+      firstMessage: { content, messageRef: { kind: 'discussion', discussion: { serverId: 'server-1', discussionId }, messageId: 'message-1' } } });
     expect(result).not.toHaveProperty('sessionId');
     const write = axiosRequest.mock.calls.find(([request]) => request.method === 'POST')![0];
     expect(write.url).toBe('https://home.example.test/v1/discussions');
@@ -1773,7 +1806,7 @@ describe('Home Discussion resource transport', () => {
       }
       if (url.pathname.endsWith('/data-key/recipients')) {
         steps.push('census');
-        return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
+        return { status: 200, data: { discussionId, ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
           dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope, recipients: [{
             ...recipient.row, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
           }] } };
@@ -1795,10 +1828,13 @@ describe('Home Discussion resource transport', () => {
   });
 
   it.each([
-    { state: 'missing tuple', storedEnvelope: false, storedFingerprint: null, expectedCensusReads: 1, expectedCommits: 1 },
-    { state: 'rotated binding', storedEnvelope: true, storedFingerprint: 'stale', expectedCensusReads: 1, expectedCommits: 1 },
-    { state: 'current tuple', storedEnvelope: true, storedFingerprint: 'current', expectedCensusReads: 0, expectedCommits: 0 },
-  ] as const)('repairs a $state only when a DEK holder opens the Discussion', async testCase => {
+    { state: 'missing tuple', storedEnvelope: false, storedFingerprint: null, chosen: 'account-b', expectedCensusReads: 1, expectedCommits: 1 },
+    { state: 'missing tuple nobody here chose', storedEnvelope: false, storedFingerprint: null, chosen: 'account-c', expectedCensusReads: 1, expectedCommits: 0 },
+    { state: 'missing tuple without a record', storedEnvelope: false, storedFingerprint: null, chosen: null, expectedCensusReads: 0, expectedCommits: 0 },
+    { state: 'rotated binding', storedEnvelope: true, storedFingerprint: 'stale', chosen: 'account-b', expectedCensusReads: 1, expectedCommits: 1 },
+    { state: 'current tuple', storedEnvelope: true, storedFingerprint: 'current', chosen: 'account-b', expectedCensusReads: 0, expectedCommits: 0 },
+  ] as const)('answers a $state only when the person who shared opens the Discussion', async testCase => {
+    if (testCase.chosen) await keepShareRecord(testCase.chosen);
     const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: 'e2ee' });
     if (resource.mode !== 'e2ee') throw new Error('Expected encrypted resource');
     const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: resource.dataKey, encryptionVariant: 'dataKey' as const } };
@@ -1814,13 +1850,13 @@ describe('Home Discussion resource transport', () => {
     axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
       const url = new URL(request.url);
       if (url.pathname === '/v1/discussions') return { status: 200, data: { discussions: [wireSummary(crypto, resource.dataEncryptionKey)], nextCursor: null } };
-      if (url.pathname === '/v1/discussions/discussion-1') return { status: 200, data: { discussion: {
+      if (url.pathname === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: {
         ...wireSummary(crypto, resource.dataEncryptionKey),
         recipientKeyPreparationRequired: recipientEnvelope === null || recipientFingerprint !== fingerprint,
       } } };
       if (url.pathname.endsWith('/data-key/recipients')) {
         censusReads++;
-        return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
+        return { status: 200, data: { discussionId, ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
           dataEncryptionKey: resource.dataEncryptionKey, callerDataEncryptionKey: resource.dataEncryptionKey, recipients: [{
             ...recipient.row, encryptedDataKey: recipientEnvelope, recipientContentPublicKeyFingerprint: recipientFingerprint,
           }] } };
@@ -1838,7 +1874,7 @@ describe('Home Discussion resource transport', () => {
     expect(await action({ credentials, serverIdentityId: discussionHomeId })({ actionId: 'discussion.list', input: {}, context }))
       .toMatchObject({ discussions: [{ title: 'Title' }] });
     expect(censusReads).toBe(0);
-    expect(await action({ credentials, serverIdentityId: discussionHomeId })({ actionId: 'discussion.get', input: { discussionId: 'discussion-1' }, context }))
+    expect(await action({ credentials, serverIdentityId: discussionHomeId })({ actionId: 'discussion.get', input: { discussionId }, context }))
       .toMatchObject({ discussion: { title: 'Title' } });
     expect(censusReads).toBe(testCase.expectedCensusReads);
     expect(commits).toHaveLength(testCase.expectedCommits);
@@ -1846,9 +1882,10 @@ describe('Home Discussion resource transport', () => {
       expect(await openResourceDataKeyEnvelope({ credentials: recipientCredentials, purpose: 'discussion',
         dataEncryptionKey: recipientEnvelope! })).toEqual(resource.dataKey);
     }
-    expect(await action({ credentials, serverIdentityId: discussionHomeId })({ actionId: 'discussion.get', input: { discussionId: 'discussion-1' }, context }))
+    expect(await action({ credentials, serverIdentityId: discussionHomeId })({ actionId: 'discussion.get', input: { discussionId }, context }))
       .toMatchObject({ discussion: { title: 'Title' } });
-    expect(censusReads).toBe(testCase.expectedCensusReads);
+    // Somebody who still waits is looked at again; nobody else is.
+    expect(censusReads).toBe(testCase.expectedCensusReads * (testCase.expectedCommits ? 1 : 2));
     expect(commits).toHaveLength(testCase.expectedCommits);
   });
 
@@ -1870,11 +1907,11 @@ describe('Home Discussion resource transport', () => {
   });
 
   it('uses the resource metadata before reading and produces the exact committed Home reference', async () => {
-    const result = await action()({ actionId: 'discussion.read', input: { discussionId: 'discussion-1' }, context });
+    const result = await action()({ actionId: 'discussion.read', input: { discussionId }, context });
     expect(result).toMatchObject({ messages: [{ content }] });
     const parsed = result as { messages: Array<{ messageRef: unknown }> };
     expect(CoordinationMessageRefV1Schema.parse(parsed.messages[0]!.messageRef)).toEqual({
-      kind: 'discussion', discussion: { serverId: 'server-1', discussionId: 'discussion-1' }, messageId: 'message-1',
+      kind: 'discussion', discussion: { serverId: 'server-1', discussionId }, messageId: 'message-1',
     });
   });
 
@@ -1885,13 +1922,13 @@ describe('Home Discussion resource transport', () => {
         const body = JSON.parse(request.data!);
         expect(body).toEqual({ principal: { kind: 'account', accountId: 'invited' }, accessLevel: 'edit' });
         granted = true;
-        return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: 'account-1', access: 'owner', changed: true,
+        return { status: 200, data: { discussionId, ownerAccountId: 'account-1', access: 'owner', changed: true,
           grants: [{ ...body, createdByAccountId: 'account-1', createdAt: 1, display: { name: null } }] } };
       }
       return { status: 200, data: { discussion: wireSummary() } };
     });
     const result = await action()({ actionId: 'discussion.access.grants.set',
-      input: { discussionId: 'discussion-1', principal: { kind: 'account', accountId: 'invited' }, accessLevel: 'edit' }, context });
+      input: { discussionId, principal: { kind: 'account', accountId: 'invited' }, accessLevel: 'edit' }, context });
     expect(granted).toBe(true);
     expect(result).toMatchObject({ changed: true, grants: [{ principal: { kind: 'account', accountId: 'invited' } }] });
     expect(result).not.toHaveProperty('cursor');
@@ -1920,11 +1957,11 @@ describe('Home Discussion resource transport', () => {
     ]);
     axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
       if (request.url.endsWith('/data-key/recipients')) return { status: 200, data: {
-        discussionId: 'discussion-1', ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
+        discussionId, ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
         dataEncryptionKey: key.dataEncryptionKey, callerDataEncryptionKey: key.dataEncryptionKey, recipients,
       } };
       if (request.method === 'GET') return { status: 200, data: { discussion: wireSummary(crypto, key.dataEncryptionKey) } };
-      expect(new URL(request.url).pathname).toBe('/v1/discussions/discussion-1/owner');
+      expect(new URL(request.url).pathname).toBe(`/v1/discussions/${discussionId}/owner`);
       const sent = DiscussionOwnerTransferRequestV1Schema.parse(JSON.parse(request.data ?? 'null'));
       expect(sent.accountId).toBe('successor');
       const outgoing = sent.e2ee?.outgoingOwnerEnvelope;
@@ -1934,18 +1971,18 @@ describe('Home Discussion resource transport', () => {
       expect(readEncryptedDataKeyEnvelopeV1Base64Tag(outgoing.encryptedDataKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
       expect(await openResourceDataKeyEnvelope({ credentials: owner.caller, dataEncryptionKey: outgoing.encryptedDataKey,
         purpose: 'discussion' })).toEqual(key.dataKey);
-      return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: 'successor', access: 'admin', changed: true, grants: [] } };
+      return { status: 200, data: { discussionId, ownerAccountId: 'successor', access: 'admin', changed: true, grants: [] } };
     });
     expect(await action({ credentials: owner.caller, serverIdentityId: owner.homeId })({
-      actionId: 'discussion.owner.transfer', input: { discussionId: 'discussion-1', accountId: 'successor' }, context,
+      actionId: 'discussion.owner.transfer', input: { discussionId, accountId: 'successor' }, context,
     })).toMatchObject({ ownerAccountId: 'successor', changed: true });
   });
 
   it('does not require a removed caller to reopen content for an idempotent leave', async () => {
-    axiosRequest.mockResolvedValue({ status: 200, data: { discussionId: 'discussion-1', access: null, changed: false } });
-    expect(await action()({ actionId: 'discussion.leave', input: { discussionId: 'discussion-1' }, context }))
-      .toEqual({ discussionId: 'discussion-1', access: null, changed: false });
-    expect(axiosRequest.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual(['/v1/discussions/discussion-1/leave']);
+    axiosRequest.mockResolvedValue({ status: 200, data: { discussionId, access: null, changed: false } });
+    expect(await action()({ actionId: 'discussion.leave', input: { discussionId }, context }))
+      .toEqual({ discussionId, access: null, changed: false });
+    expect(axiosRequest.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual([`/v1/discussions/${discussionId}/leave`]);
   });
 
   it.each(['discussion.invite', 'discussion.access.grants.set'] as const)(
@@ -1957,27 +1994,83 @@ describe('Home Discussion resource transport', () => {
       const effects: string[] = [];
       axiosRequest.mockImplementation(async (request: { url: string; method: string }) => {
         const path = new URL(request.url).pathname;
-        if (path === '/v1/discussions/discussion-1' && request.method === 'GET') return { status: 200, data: { discussion: locked } };
+        if (path === `/v1/discussions/${discussionId}` && request.method === 'GET') return { status: 200, data: { discussion: locked } };
         if (path.endsWith('/data-key/recipients')) return { status: 200, data: {
-          discussionId: 'discussion-1', ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
+          discussionId, ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
           dataEncryptionKey: key.dataEncryptionKey, callerDataEncryptionKey: key.dataEncryptionKey, recipients: [],
         } };
         effects.push(request.method + ' ' + path);
-        return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: 'account-1', access: 'owner', changed: true,
+        return { status: 200, data: { discussionId, ownerAccountId: 'account-1', access: 'owner', changed: true,
           grants: [{ principal: { kind: 'account', accountId: 'invited' }, accessLevel: 'edit',
             createdByAccountId: 'account-1', createdAt: 1, display: { name: null } }] } };
       });
       const input = actionId === 'discussion.invite'
-        ? { discussionId: 'discussion-1', participant: { kind: 'account', accountId: 'invited' } }
-        : { discussionId: 'discussion-1', principal: { kind: 'account', accountId: 'invited' }, accessLevel: 'edit' };
+        ? { discussionId, participant: { kind: 'account', accountId: 'invited' } }
+        : { discussionId, principal: { kind: 'account', accountId: 'invited' }, accessLevel: 'edit' };
       expect(await action()({ actionId, input, context })).toMatchObject({ changed: true, grants: [{ principal: { accountId: 'invited' } }] });
       expect(effects).toEqual([actionId === 'discussion.invite'
-        ? 'POST /v1/discussions/discussion-1/participants/invite' : 'PUT /v1/discussions/discussion-1/access/grants']);
+        ? `POST /v1/discussions/${discussionId}/participants/invite` : `PUT /v1/discussions/${discussionId}/access/grants`]);
       // Server readiness is distinct from this client's absent private key.
-      expect(await action()({ actionId: 'discussion.get', input: { discussionId: 'discussion-1' }, context }))
+      expect(await action()({ actionId: 'discussion.get', input: { discussionId }, context }))
         .toMatchObject({ discussion: { keyReadiness: true, dataEncryptionKey: key.dataEncryptionKey, title: null } });
     },
   );
+
+  it.each([
+    { title: 'without an id', sealedId: undefined, reached: ['invited'], renamed: [discussionId, discussionId] },
+    { title: 'of another Discussion', sealedId: 'discussion-other', reached: [], renamed: [] },
+  ])('shares and renames an encrypted Discussion whose title is $title', async ({ sealedId, reached, renamed }) => {
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: 'e2ee' });
+    if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Discussion');
+    const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };
+    const invited = await enrolledDiscussionReader(discussionHomeId, 'invited', deriveAccountContentRootV2(new Uint8Array(32).fill(8)));
+    let titleContent = sealSessionStoredContent({ ...crypto, payload: { v: 1, title: 'Title', ...(sealedId ? { discussionId: sealedId } : {}) } });
+    const titles: unknown[] = [];
+    const sent: string[] = [];
+    axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/data-key/recipients')) return { status: 200, data: {
+        discussionId, ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
+        dataEncryptionKey: key.dataEncryptionKey, callerDataEncryptionKey: key.dataEncryptionKey,
+        recipients: [{ ...invited.row, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }],
+      } };
+      if (path.endsWith('/data-key/envelopes')) {
+        const ids = DiscussionRecipientKeyEnvelopeCommitInputV1Schema.parse(JSON.parse(request.data!)).recipientKeyEnvelopes.map(row => row.recipientAccountId);
+        sent.push(...ids);
+        return { status: 200, data: { appliedRecipientAccountIds: ids, skippedRecipientAccountIds: [] } };
+      }
+      if (path.endsWith('/participants/invite')) return { status: 200, data: { discussionId, ownerAccountId: 'account-1', access: 'owner', changed: true, grants: [] } };
+      if (request.method === 'PATCH') {
+        titleContent = JSON.parse(request.data!).titleContent;
+        titles.push((openSessionStoredContent({ ...crypto, content: titleContent }) as { discussionId?: string }).discussionId);
+      }
+      return { status: 200, data: { discussion: { ...wireSummary(crypto, key.dataEncryptionKey), titleContent } } };
+    });
+    const run = action({ credentials, serverIdentityId: discussionHomeId });
+    await run({ actionId: 'discussion.invite', input: { discussionId, participant: { kind: 'account', accountId: 'invited' } }, context, shares: sharedWith('invited') });
+    await run({ actionId: 'discussion.rename', input: { discussionId, title: 'New' }, context });
+    expect(sent).toEqual(reached);
+    expect(titles).toEqual(renamed);
+  });
+
+  it('refuses a new encrypted Discussion that the Home gave another id', async () => {
+    const { caller, homeId, currentnessResponse } = await discussionCreateFixture('e2ee');
+    const paths: string[] = [];
+    axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
+      if (readDiscussionCurrentnessFixture(new URL(request.url))) return { status: 200, data: currentnessResponse };
+      if (request.method === 'GET') return { status: 200, data: { discussions: [], nextCursor: null } };
+      paths.push(new URL(request.url).pathname);
+      const body = DiscussionCreateRequestV1Schema.parse(JSON.parse(request.data!));
+      const key = await openResourceDataKey({ credentials: caller, mode: 'e2ee', purpose: 'discussion', dataEncryptionKey: body.dataEncryptionKey! });
+      if (key.mode !== 'e2ee') throw new Error('Expected encrypted resource');
+      const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };
+      return { status: 200, data: { discussion: { ...wireSummary(crypto, key.dataEncryptionKey), id: 'discussion-other', titleContent: body.titleContent },
+        firstMessage: { ...wireMessage(crypto), discussionId: 'discussion-other' } } };
+    });
+    expect(await action({ credentials: caller, serverIdentityId: homeId })({ actionId: 'discussion.create',
+      input: { ...createInput, participants: [{ kind: 'account', accountId: 'invited' }] }, context })).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+    expect(paths).toEqual(['/v1/discussions']);
+  });
 
   it('reports a share as failed when the new person is owed a key this device cannot open', async () => {
     const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: 'e2ee' });
@@ -1986,17 +2079,17 @@ describe('Home Discussion resource transport', () => {
     const invited = await enrolledDiscussionReader(discussionHomeId, 'invited', deriveAccountContentRootV2(new Uint8Array(32).fill(8)));
     axiosRequest.mockImplementation(async (request: { url: string; method: string }) => {
       if (request.url.endsWith('/data-key/recipients')) return { status: 200, data: {
-        discussionId: 'discussion-1', ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
+        discussionId, ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
         dataEncryptionKey: key.dataEncryptionKey, callerDataEncryptionKey: key.dataEncryptionKey,
         recipients: [{ ...invited.row, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }],
       } };
       if (request.method === 'GET') return { status: 200, data: { discussion: wireSummary(crypto, key.dataEncryptionKey) } };
-      return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: 'account-1', access: 'owner', changed: true, grants: [] } };
+      return { status: 200, data: { discussionId, ownerAccountId: 'account-1', access: 'owner', changed: true, grants: [] } };
     });
     // The default action holds no Account key.
     expect(await action()({ actionId: 'discussion.access.grants.set', input: {
-      discussionId: 'discussion-1', principal: { kind: 'account', accountId: 'invited' }, accessLevel: 'edit',
-    }, context })).toMatchObject({ ok: false, errorCode: 'encryption_material_unavailable' });
+      discussionId, principal: { kind: 'account', accountId: 'invited' }, accessLevel: 'edit',
+    }, context, shares: sharedWith('invited') })).toMatchObject({ ok: false, errorCode: 'encryption_material_unavailable' });
   });
 
   it.each([
@@ -2016,11 +2109,11 @@ describe('Home Discussion resource transport', () => {
         discussion: { ...wireSummary(crypto, key.dataEncryptionKey), keyReadiness: false, dataEncryptionKey: null },
       } };
       changed = true;
-      return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: 'account-1', access: 'owner', changed: true, grants: [] } };
+      return { status: 200, data: { discussionId, ownerAccountId: 'account-1', access: 'owner', changed: true, grants: [] } };
     });
     expect(await action()({ actionId: 'discussion.access.grants.set', input: {
-      discussionId: 'discussion-1', principal: { kind: 'account', accountId: 'invited' }, accessLevel: 'edit',
-    }, context })).toMatchObject({ ok: false, errorCode: expected });
+      discussionId, principal: { kind: 'account', accountId: 'invited' }, accessLevel: 'edit',
+    }, context, shares: sharedWith('invited') })).toMatchObject({ ok: false, errorCode: expected });
     expect(changed).toBe(true);
   });
 
@@ -2060,7 +2153,7 @@ describe('Home Discussion resource transport', () => {
       const path = new URL(request.url).pathname;
       if (request.method !== 'GET') stored.writes.push(`${request.method} ${path}`);
       const body = request.data === undefined ? undefined : JSON.parse(request.data);
-      if (path.endsWith('/data-key/recipients')) return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: accountId,
+      if (path.endsWith('/data-key/recipients')) return { status: 200, data: { discussionId, ownerAccountId: accountId,
         encryptionMode: 'e2ee', access: 'owner', dataEncryptionKey: stored.envelope, callerDataEncryptionKey: stored.envelope,
         recipients: stored.granted ? [{ ...invited.row, encryptedDataKey: stored.invited, recipientContentPublicKeyFingerprint: null }] : [] } };
       if (path.endsWith('/data-key/envelopes')) {
@@ -2075,7 +2168,7 @@ describe('Home Discussion resource transport', () => {
       }
       if (path.endsWith('/access/grants')) {
         stored.granted = true;
-        return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: accountId, access: 'owner', changed: true, grants: [] } };
+        return { status: 200, data: { discussionId, ownerAccountId: accountId, access: 'owner', changed: true, grants: [] } };
       }
       if (request.method === 'POST') return { status: 200, data: { message: { ...wireMessage(crypto), localId: body.localId, content: body.content }, messageSeq: 2 } };
       return { status: 200, data: { discussion: wireSummary(crypto, stored.envelope) } };
@@ -2084,17 +2177,17 @@ describe('Home Discussion resource transport', () => {
     const before = stored.envelope;
 
     // Reading changes nothing.
-    expect(await run({ actionId: 'discussion.get', input: { discussionId: 'discussion-1' }, context })).toMatchObject({ discussion: { title: 'Title' } });
+    expect(await run({ actionId: 'discussion.get', input: { discussionId }, context })).toMatchObject({ discussion: { title: 'Title' } });
     expect(stored.envelope === before).toBe(true);
     expect(stored.writes).toEqual([]);
 
-    expect(await run({ actionId: 'discussion.post', input: { discussionId: 'discussion-1', localId: 'post-1', content }, context }))
+    expect(await run({ actionId: 'discussion.post', input: { discussionId, localId: 'post-1', content }, context }))
       .toMatchObject({ message: { content } });
     expect(stored.envelope === before).toBe(false);
     const currentKey = await openResourceDataKeyEnvelope({ credentials: caller, dataEncryptionKey: stored.envelope, purpose: 'discussion' });
     expect(currentKey !== null && Buffer.from(currentKey).equals(dataKey)).toBe(true);
 
-    const grant = { actionId: 'discussion.access.grants.set' as const, context, input: { discussionId: 'discussion-1',
+    const grant = { actionId: 'discussion.access.grants.set' as const, context, shares: sharedWith('invited'), input: { discussionId,
       principal: { kind: 'account' as const, accountId: 'invited' }, accessLevel: 'edit' as const } };
     // Sharing alone refreshes too.
     stored.envelope = await sealOld(dataKey);
@@ -2116,7 +2209,7 @@ describe('Home Discussion resource transport', () => {
       { t: 'mention' as const, participant: { kind: 'account' as const, accountId: 'account-b' } },
       { t: 'mention' as const, participant: { kind: 'session' as const, sessionId: 'participant-session' } },
     ] };
-    const result = await action()({ actionId: 'discussion.post', input: { discussionId: 'discussion-1', content: addressed }, context });
+    const result = await action()({ actionId: 'discussion.post', input: { discussionId, content: addressed }, context });
     expect(result).toMatchObject({ message: { content: addressed, mentionedAccountIds: ['account-b'] } });
     const write = axiosRequest.mock.calls.find(([request]) => request.method === 'POST')![0];
     expect(DiscussionPostRequestV1Schema.parse(JSON.parse(write.data))).toMatchObject({
@@ -2156,14 +2249,14 @@ describe('Home Discussion resource transport', () => {
 
   it('never publishes an Agent result through a human HTTP fallback', async () => {
     const result = await action()({ actionId: 'discussion.post',
-      input: { discussionId: 'discussion-1', localId: 'post-1', content },
+      input: { discussionId, localId: 'post-1', content },
       context: { serverId: 'server-1', surface: 'agent', authority: 'account_automation', defaultSessionId: 'participant-session' } });
     expect(result).toMatchObject({ ok: false, errorCode: 'discussion_action_session_publisher_missing' });
     expect(axiosRequest).not.toHaveBeenCalled();
   });
 
   it('uses trusted Session caller custody rather than the presentation surface for Agent publication', async () => {
-    const result = await action()({ actionId: 'discussion.post', input: { discussionId: 'discussion-1', content },
+    const result = await action()({ actionId: 'discussion.post', input: { discussionId, content },
       context: { ...context, surface: 'mcp', authority: 'present_user', defaultSessionId: 'participant-session',
         actionCaller: { kind: 'session', sessionId: 'participant-session', starterDepth: 0, turnDepth: 0 } } });
     expect(result).toMatchObject({ ok: false, errorCode: 'discussion_action_session_publisher_missing' });
@@ -2223,11 +2316,11 @@ describe('Home Discussion resource transport', () => {
         producerV1: { v: 1 as const, kind: 'agent' as const, sessionId: 'participant-session', runId: 'run-1', toolCallId: 'tool-1' } }, messageSeq: 1,
     } }));
     const result = await action({ postAgentMessage })({ actionId: 'discussion.post',
-      input: { discussionId: 'discussion-1', localId: 'post-1', content },
+      input: { discussionId, localId: 'post-1', content },
       context: { serverId: 'server-1', surface: 'agent', authority: 'account_automation', defaultSessionId: 'participant-session',
         runtimeRunId: 'run-1', approvalOrigin: { kind: 'transcript_tool_call', sessionId: 'participant-session', toolCallId: 'tool-1' } } });
     expect(result).toMatchObject({ message: { content, producerV1: { sessionId: 'participant-session', runId: 'run-1', toolCallId: 'tool-1' } } });
-    expect(postAgentMessage.mock.calls[0]?.[0]).toMatchObject({ sessionId: 'participant-session', discussionId: 'discussion-1' });
+    expect(postAgentMessage.mock.calls[0]?.[0]).toMatchObject({ sessionId: 'participant-session', discussionId });
     expect(axiosRequest.mock.calls.some(([request]) => request.method === 'POST')).toBe(false);
   });
 
@@ -2238,7 +2331,7 @@ describe('Home Discussion resource transport', () => {
     const homeId = 'srv_home';
     const acceptedTurnId = 'question-turn';
     const sourceInputId = 'question-input';
-    const discussionAddressing = { discussionId: 'discussion-1', messageId: 'question-message', throughSeq: 1,
+    const discussionAddressing = { discussionId, messageId: 'question-message', throughSeq: 1,
       participantSessionId: 'participant-session' };
     const accountCredentials = mode === 'plain' ? keyless : credentials;
     const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials: accountCredentials, mode });
@@ -2247,10 +2340,10 @@ describe('Home Discussion resource transport', () => {
     const transport = axiosRequest.getMockImplementation()!;
     axiosRequest.mockImplementation(async request => {
       if (request.url.endsWith('/encryption/currentness')) return { status: 200, data: currentness(mode) };
-      if (request.url.endsWith('/discussions/discussion-1')) return { status: 200,
+      if (request.url.endsWith(`/discussions/${discussionId}`)) return { status: 200,
         data: { discussion: wireSummary(crypto, key.dataEncryptionKey) } };
       if (request.url.endsWith('/participants')) return { status: 200, data: DiscussionParticipantsListResponseV1Schema.parse({
-        discussionId: 'discussion-1', ownerAccountId: 'account-1', access: 'owner', grants: [],
+        discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [],
         participants: [{ participant: { kind: 'session', sessionId: 'participant-session' },
           answerPolicy: 'drafts_for_approval', createdAt: 1 }],
       }) };
@@ -2292,7 +2385,7 @@ describe('Home Discussion resource transport', () => {
         resolveCurrentSessionAgentSpawnPolicyV1: async () => accountSettingsParse({}).sessionAgentSpawnPolicyV1,
       }),
     });
-    const draft = { discussionId: 'discussion-1', localId: deriveSessionMessageReplyReturnLocalIdV1({
+    const draft = { discussionId, localId: deriveSessionMessageReplyReturnLocalIdV1({
       sessionId: discussionAddressing.participantSessionId, localId: sourceInputId, acceptedTurnId }),
       content: { v: 1, parts: [{ t: 'text', text: 'OPINION_READY' }] },
       replyTarget: { kind: 'message', messageId: 'question-message' } };
@@ -2342,7 +2435,7 @@ describe('Home Discussion resource transport', () => {
         producerV1: { v: 1, kind: 'agent', sessionId: 'participant-session', runId: 'run-1', toolCallId: 'tool-1' } }, messageSeq: 1 } };
     };
     const result = await action({ postAgentMessage })({ actionId: 'discussion.post',
-      input: { discussionId: 'discussion-1', localId: 'post-1', content },
+      input: { discussionId, localId: 'post-1', content },
       context: { serverId: 'server-1', surface: 'agent', authority: 'account_automation', defaultSessionId: 'participant-session',
         approvalOrigin: null,
         approvedActionReplay: { ...(artifactId ? { artifactId } : {}), origin: { surface: 'agent',
@@ -2355,8 +2448,8 @@ describe('Home Discussion resource transport', () => {
     const localIds: string[] = [];
     axiosRequest.mockImplementation(async request => {
       const path = new URL(request.url).pathname;
-      if (path === '/v1/discussions/discussion-1') return { status: 200, data: { discussion: wireSummary() } };
-      if (path === '/v1/discussions/discussion-1/messages' && request.method === 'POST') {
+      if (path === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: wireSummary() } };
+      if (path === `/v1/discussions/${discussionId}/messages` && request.method === 'POST') {
         const body = DiscussionPostRequestV1Schema.parse(JSON.parse(request.data));
         localIds.push(body.localId!);
         return { status: 200, data: { message: { ...wireMessage(), localId: body.localId!, content: body.content }, messageSeq: 1 } };
@@ -2366,7 +2459,7 @@ describe('Home Discussion resource transport', () => {
     const execute = action();
     for (const [actionRequestId, artifactId] of [['operation-1', undefined], ['operation-1', 'artifact-1'],
       ['operation-2', undefined], ['operation-2', 'artifact-2']] as const) {
-      expect(await execute({ actionId: 'discussion.post', input: { discussionId: 'discussion-1', content },
+      expect(await execute({ actionId: 'discussion.post', input: { discussionId, content },
         context: { ...context, actionRequestId, approvedActionReplay: artifactId ? { artifactId } : {} } }))
         .toMatchObject({ message: { content } });
     }
@@ -2385,14 +2478,14 @@ describe('Home Discussion resource transport', () => {
       } }),
     );
     const result = await action({ postAgentMessage })({ actionId: 'discussion.reply',
-      input: { discussionId: 'discussion-1', localId: 'explicit-reply', content, replyTarget },
+      input: { discussionId, localId: 'explicit-reply', content, replyTarget },
       context: { serverId: 'server-1', surface: 'mcp', authority: 'account_automation',
         actionCaller: { kind: 'session', sessionId: 'participant-session', starterDepth: 0, turnDepth: 0 },
         defaultSessionId: 'participant-session' } });
     expect(result).toMatchObject({ message: { content, replyTarget,
       producerV1: { sessionId: 'participant-session' } } });
     expect(postAgentMessage.mock.calls[0]?.[0]).toMatchObject({
-      sessionId: 'participant-session', discussionId: 'discussion-1',
+      sessionId: 'participant-session', discussionId,
       request: expect.objectContaining({ localId: 'explicit-reply', replyTarget }),
     });
     expect(axiosRequest.mock.calls.some(([request]) => request.method === 'POST')).toBe(false);
@@ -2414,7 +2507,7 @@ describe('Home Discussion resource transport', () => {
       code: cause === 'timeout' ? 'ECONNABORTED' : 'PRIVATE_CODE',
       config: { url: 'https://private.example.test', headers: { Authorization: 'private-token' } },
     }));
-    expect(await action()({ actionId: 'discussion.read', input: { discussionId: 'discussion-1' },
+    expect(await action()({ actionId: 'discussion.read', input: { discussionId },
       context: { ...context, actionRequestId } })).toEqual({ ok: false,
       errorCode: 'discussions_unavailable', error: 'discussions_unavailable' });
     expect(diagnostics).toHaveBeenCalledExactlyOnceWith('[Discussion] Action unavailable', {
@@ -2423,7 +2516,7 @@ describe('Home Discussion resource transport', () => {
     });
     diagnostics.mockClear();
     axiosRequest.mockRejectedValueOnce(new Error('Private transport error'));
-    await action()({ actionId: 'discussion.read', input: { discussionId: 'discussion-1' },
+    await action()({ actionId: 'discussion.read', input: { discussionId },
       context: { ...context, actionRequestId: 'Private non-UUID correlation' } });
     expect(diagnostics).toHaveBeenCalledExactlyOnceWith('[Discussion] Action unavailable', {
       actionId: 'discussion.read', stage: 'summary', code: 'discussions_unavailable', transport: 'request_failed',
@@ -2437,21 +2530,21 @@ describe('Home Discussion resource transport', () => {
     expect(axiosRequest).not.toHaveBeenCalled();
     const original = axiosRequest.getMockImplementation()!;
     axiosRequest.mockRejectedValueOnce(new Error('Disconnected'));
-    expect(await action()({ actionId: 'discussion.post', input: { discussionId: 'discussion-1', localId: 'retry', content }, context }))
+    expect(await action()({ actionId: 'discussion.post', input: { discussionId, localId: 'retry', content }, context }))
       .toMatchObject({ ok: false, errorCode: 'discussions_unavailable' });
     expect(axiosRequest.mock.calls.some(([request]) => request.method === 'POST')).toBe(false);
     axiosRequest.mockResolvedValueOnce({ status: 500, data: { error: 'Internal server error' } });
-    expect(await action()({ actionId: 'discussion.post', input: { discussionId: 'discussion-1', localId: 'retry', content }, context }))
+    expect(await action()({ actionId: 'discussion.post', input: { discussionId, localId: 'retry', content }, context }))
       .toMatchObject({ ok: false, errorCode: 'discussions_unavailable' });
     const duringRead = new AbortController();
     axiosRequest.mockImplementationOnce(async () => { duringRead.abort(); throw new Error('Read cancelled'); });
-    expect(await action()({ actionId: 'discussion.post', input: { discussionId: 'discussion-1', localId: 'retry', content },
+    expect(await action()({ actionId: 'discussion.post', input: { discussionId, localId: 'retry', content },
       context, signal: duringRead.signal })).toMatchObject({ ok: false, errorCode: 'cancelled' });
     axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
       if (request.method === 'POST') throw new Error('Response lost after dispatch');
       return original(request);
     });
-    expect(await action()({ actionId: 'discussion.post', input: { discussionId: 'discussion-1', localId: 'retry', content }, context }))
+    expect(await action()({ actionId: 'discussion.post', input: { discussionId, localId: 'retry', content }, context }))
       .toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
   });
 });

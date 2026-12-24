@@ -17598,7 +17598,7 @@ const de: typeof en = {
         offlineReason: 'Verbinde dich erneut, dann geht es dort weiter, wo du warst.',
         errorTitle: 'Unterhaltung konnte nicht geöffnet werden',
         lockedTitle: 'Diese Unterhaltung lässt sich auf diesem Gerät noch nicht öffnen',
-        lockedReason: 'Sie ist Ende-zu-Ende-verschlüsselt, und die Verschlüsselung dieses Geräts passt nicht zu der dieser Session.',
+        lockedReason: 'Sie ist Ende-zu-Ende-verschlüsselt, und dieses Gerät kann sie noch nicht öffnen. Wurde sie gerade erst mit dir oder deinem Team geteilt, kannst du sie öffnen, sobald die Person, die sie geteilt hat, sie wieder öffnet.',
         errorReason: 'Prüfe deine Verbindung und versuche es erneut.',
         revokedTitle: 'Du hast keinen Zugriff mehr auf diese Unterhaltung',
         revokedReason: 'Diese Session wird nicht mehr mit dir geteilt. Deine Nachrichten bleiben in der Session.',

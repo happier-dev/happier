@@ -21,6 +21,7 @@ import { buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1, Discuss
 import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema, DocEditDeclineTransportInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
+import { buildItemSharesKvKeyV1, type ItemShareKindV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1 } from '@happier-dev/protocol/discussions/secondOpinion';
 import { ArtifactAccessGrantSetInputV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -892,6 +893,24 @@ describe('signed Account Discussion HTTP admission', () => {
         } finally { await f.app.close(); }
     });
 
+    it('lets a Second opinion read the record of whom the person shares with, for the item it shares alone', async () => {
+        const f = await fixture('discussion.second_opinion.start');
+        const source = { kind: 'session' as const, message: { kind: 'session' as const,
+            session: { serverId: 'home-1', sessionId: 'cmv3sourceopinion' }, messageId: 'answer-1' } };
+        const read = (kind: ItemShareKindV1) => ({ method: 'GET', path: `/v1/kv/${encodeURIComponent(buildItemSharesKvKeyV1(kind))}` });
+        try {
+            const authorization = await f.mint('discussion.second_opinion.start', { intent: 'preview', source, title: 'Review', question: 'Please check',
+                reviewers: [], retry: { creationLocalId: 'create-opinion', quoteLocalId: 'quote-opinion', questionLocalId: 'ask-opinion' } }, true);
+            for (const effect of ['discussion.create', 'discussion.invite'] as const) {
+                expect(await f.verify(authorization, read('discussion'), effect), effect).not.toBeNull();
+                expect(await f.verify(authorization, read('artifact'), effect), effect).toBeNull();
+            }
+            expect(await f.verify(authorization, read('artifact'), 'artifact.access.grants.set')).not.toBeNull();
+            expect(await f.verify(authorization, read('discussion'), 'discussion.post')).toBeNull();
+            expect(await f.verify(authorization, read('discussion'))).toBeNull();
+        } finally { await f.app.close(); }
+    });
+
     it('spends a Second opinion root only on its consumed preview and Discussion effects', async () => {
         const f = await fixture('discussion.second_opinion.start', ['cmv3sourceopinion']);
         const source = { kind: 'session' as const, message: { kind: 'session' as const,
@@ -1355,8 +1374,8 @@ describe('signed Account Discussion HTTP admission', () => {
                     expect(await f.verify(authorization, { method: 'GET', path: `${DISCUSSION_HTTP_PATHS_V1.collection}?creationLocalId=create-retry&unknown=true` })).toBeNull();
                 } else {
                     expect(await f.verify(authorization, { method: 'GET', path: detail })).not.toBeNull();
-                    // Invitation declares a Session operand and retains its existing selector preparation.
-                    if (c.actionId === 'discussion.invite') {
+                    // Invitation prepares its Session selector; a share also reads the Account's mode for the sharer's own record.
+                    if (c.actionId === 'discussion.invite' || c.actionId === 'discussion.access.grants.set') {
                         expect(await f.verify(authorization, { method: 'GET', path: '/v1/account/encryption/currentness' })).not.toBeNull();
                     } else {
                         expect(await f.verify(authorization, { method: 'GET', path: '/v1/account/encryption/currentness' })).toBeNull();

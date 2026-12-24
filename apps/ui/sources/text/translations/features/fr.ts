@@ -17633,7 +17633,7 @@ const fr: typeof en = {
         offlineReason: 'Reconnecte-toi et elle rouvrira là où tu l’as laissée.',
         errorTitle: 'Impossible d’ouvrir cette conversation',
         lockedTitle: 'Impossible d’ouvrir cette conversation sur cet appareil pour le moment',
-        lockedReason: 'Elle est chiffrée de bout en bout, et la configuration de chiffrement de cet appareil ne correspond pas à celle de la session.',
+        lockedReason: 'Elle est chiffrée de bout en bout et cet appareil ne peut pas encore l’ouvrir. Si elle vient d’être partagée avec vous ou votre équipe, vous pourrez l’ouvrir quand la personne qui l’a partagée la rouvrira.',
         errorReason: 'Vérifie ta connexion et réessaie.',
         revokedTitle: 'Tu n’as plus accès à cette conversation',
         revokedReason: 'Cette session n’est plus partagée avec toi. Les messages que tu as écrits restent dans la session.',

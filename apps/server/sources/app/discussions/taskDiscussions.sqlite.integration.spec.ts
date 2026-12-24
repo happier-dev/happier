@@ -16,7 +16,8 @@ import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
-import { migrateDiscussionAccountEncryptionInTx, readDiscussionAccountEncryptionInventoryInTx } from './accountEncryptionMigration';
+import { matchDiscussionAccountEncryptionMigrationPostStateInTx, migrateDiscussionAccountEncryptionInTx,
+    readDiscussionAccountEncryptionInventoryInTx } from './accountEncryptionMigration';
 import { createDiscussion, postDiscussionMessage } from './mutations';
 import { getDiscussion, listDiscussions, readAdmittedTaskDiscussionIdForAnchorInTx, readDiscussionMessages } from './queries';
 import { commitDiscussionRecipientKeyEnvelopes, readDiscussionRecipientCensus, setDiscussionGrant } from './accessService';
@@ -168,6 +169,31 @@ describe('Task Discussion first comment', () => {
         }));
         expect(result).toEqual({ status: 'migration_incomplete' });
         expect(await getDiscussion({ discussionId: discussion.id, actorAccountId: owner.id, authentication })).toMatchObject({ ok: true });
+    });
+
+    it('converts the thread of a Task that converts with it, and refuses one with grants of its own', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const taskId = crypto.randomUUID();
+        const task = await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`,
+            value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: { id: taskId, title: 'Private task' } })) } });
+        const request = requestFor({ kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, owner.id) } });
+        const created = await createDiscussion({ actorAccountId: owner.id, authentication, request });
+        if (!created.ok) throw new Error(created.error);
+        const { discussion, firstMessage } = created.value;
+        const wrappedByTask = encodeBase64(tweetnacl.randomBytes(72));
+        const input = { accountId: owner.id, fromMode: 'plain' as const, toMode: 'e2ee' as const, managedTasks: new Set([task.id]),
+            directive: { items: [{ discussionId: discussion.id, expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                dataEncryptionKey: encodeBase64(new TextEncoder().encode(wrappedByTask)),
+                expectedTitleContent: request.titleContent, titleContent: { t: 'encrypted' as const, c: 'opaque-title' },
+                messages: [{ id: firstMessage.id, expectedContent: request.firstMessage.content,
+                    content: { t: 'encrypted' as const, c: 'opaque-comment' } }], recipientKeyEnvelopes: [] }] } };
+        const grant = await db.discussionGrant.create({ data: { discussionId: discussion.id, principalKind: 'account',
+            accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        expect(await inTx(tx => migrateDiscussionAccountEncryptionInTx(tx, input))).toEqual({ status: 'migration_incomplete' });
+        await db.discussionGrant.delete({ where: { id: grant.id } });
+        expect(await inTx(tx => migrateDiscussionAccountEncryptionInTx(tx, input))).toEqual({ status: 'applied' });
+        expect(await inTx(tx => matchDiscussionAccountEncryptionMigrationPostStateInTx(tx, input))).toEqual({ status: 'matched' });
     });
 
     it('atomically deletes the Task-anchored Discussion thread when deleting a Task', async () => {

@@ -3,6 +3,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installAgentInputCommonModuleMocks } from '@/components/sessions/agentInput/agentInputTestHelpers';
 import type { DiscussionComposerValue } from '@/components/discussions/DiscussionComposer';
+import { serveItemShareRecord } from '@/dev/testkit/harness/itemShareRecordHome';
 import { answerDiscussionThreadForTests, createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -23,6 +24,7 @@ import { projectSessionSpawnNewActionResultV1, projectSessionSpawnNewRefusalFail
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { encodeBase64 } from '@/encryption/base64';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { deriveDocCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -165,14 +167,16 @@ it('retains resolved initial Session invitations and the original E2EE key after
     const credentials = { token: createAccountTokenForTests('alice', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
     const { serverId } = await addSealingAccountHomeForTests(homes, { conversationsEnabled: true, name: 'Encrypted review', serverUrl: 'https://encrypted-review.test',
         serverIdentityId: 'srv_encrypted_review', accountId: 'alice', currentAccount: true, credentials });
-    const transport = answerDiscussionThreadForTests(homes, serverId, { accountId: 'alice', mode: 'e2ee', loseCreate: true, loseFirstRejoin: false });
+    const discussionId = deriveDiscussionIdV1({ createdByAccountId: 'alice', creationLocalId: 'create-selected' })!;
+    const transport = answerDiscussionThreadForTests(homes, serverId, { discussionId, accountId: 'alice', mode: 'e2ee', loseCreate: true, loseFirstRejoin: false });
+    serveItemShareRecord(homes, serverId, 'discussion');
     let selected = 'chosen-at-submit';
     homes.answer(serverId, '/v1/discussions/source/participants', { select: () => ({ body: {
         discussionId: 'source', ownerAccountId: 'alice', access: 'owner', grants: [],
         participants: [{ participant: { kind: 'session', sessionId: selected }, answerPolicy: 'when_addressed', createdAt: 1 }],
     } }) });
-    homes.answer(serverId, '/v1/discussions/committed-thread/data-key/recipients', { select: () => ({ body: {
-        discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', encryptionMode: 'e2ee',
+    homes.answer(serverId, `/v1/discussions/${discussionId}/data-key/recipients`, { select: () => ({ body: {
+        discussionId, ownerAccountId: 'alice', access: 'owner', encryptionMode: 'e2ee',
         dataEncryptionKey: transport.stored()?.discussion.dataEncryptionKey,
         callerDataEncryptionKey: transport.stored()?.discussion.dataEncryptionKey,
         recipients: [{ recipientAccountId: 'bob', contentKey: { status: 'unavailable', reason: 'plain_account' },
@@ -234,7 +238,8 @@ it.each(['create', 'reconciliation'] as const)('retains unrelated Home state and
     const credentials = { token: createAccountTokenForTests('alice', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
     const { serverId } = await addSealingAccountHomeForTests(homes, { conversationsEnabled: true, name: 'Encrypted review', serverUrl: 'https://encrypted-review.test',
         serverIdentityId: 'srv_encrypted_review', accountId: 'alice', currentAccount: true, credentials });
-    answerDiscussionThreadForTests(homes, serverId, { accountId: 'alice', mode: 'e2ee', loseCreate: false, loseFirstRejoin: false });
+    const unrelatedId = deriveDiscussionIdV1({ createdByAccountId: 'alice', creationLocalId: 'unrelated-create' })!;
+    answerDiscussionThreadForTests(homes, serverId, { discussionId: unrelatedId, accountId: 'alice', mode: 'e2ee', loseCreate: false, loseFirstRejoin: false });
     const scope = { serverId, accountId: 'alice' };
     const repository = createDiscussionRepository({ scope, address: { serverId }, client: createDiscussionClient({ scope, availability: 'available' }) });
     const draftSubmission = { scope, address: { kind: 'newDiscussion' as const },
@@ -242,8 +247,8 @@ it.each(['create', 'reconciliation'] as const)('retains unrelated Home state and
     const input = { creationLocalId: 'unrelated-create', messageLocalId: 'unrelated-first', title: 'Keep this review',
         content: { v: 1 as const, parts: [{ t: 'text' as const, text: 'Unrelated retained question' }] }, draftSubmission };
     expect(await repository.create(input)).toMatchObject({ kind: 'succeeded' });
-    await repository.refreshDiscussion('committed-thread');
-    const unrelated = repository.getSnapshot().threads['committed-thread'];
+    await repository.refreshDiscussion(unrelatedId);
+    const unrelated = repository.getSnapshot().threads[unrelatedId];
     expect(unrelated?.messages).toHaveLength(1);
     // Real atomic server admission returns this refusal for an unprepared
     // foreign runtime. Only the native HTTP boundary is substituted here.
@@ -268,12 +273,12 @@ it.each(['create', 'reconciliation'] as const)('retains unrelated Home state and
         expect(outcome).toEqual({ kind: 'checking' });
         await vi.waitFor(() => expect(repository.getSnapshot().mutations['declined-create']?.status).not.toBe('checking'));
     }
-    expect(repository.getSnapshot().threads['committed-thread']).toBe(unrelated);
-    expect(repository.getSnapshot().lists.active.items.map(row => row.id)).toContain('committed-thread');
+    expect(repository.getSnapshot().threads[unrelatedId]).toBe(unrelated);
+    expect(repository.getSnapshot().lists.active.items.map(row => row.id)).toContain(unrelatedId);
     expect(repository.getSnapshot().mutations['declined-create']).toMatchObject({ status: phase === 'create' ? 'failed' : 'outcome_unknown',
         errorCode: phase === 'create' ? 'discussion_content_unavailable' : 'outcome_unknown', draftSubmission });
     expect(await repository.retry('declined-create')).toEqual(refused);
-    expect(repository.getSnapshot().threads['committed-thread']).toBe(unrelated);
+    expect(repository.getSnapshot().threads[unrelatedId]).toBe(unrelated);
 });
 
 it('keeps model Home admission at the canonical Action before any reservation HTTP request', async () => {

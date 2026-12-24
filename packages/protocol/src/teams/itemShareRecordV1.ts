@@ -5,7 +5,7 @@ import type { PrincipalRefV1 } from './principal.js';
 import { editShareRecordV1, type ShareRecordTransportV1 } from './shareRecordStoreV1.js';
 
 /** Items whose key goes to other people without anybody pressing something at that moment. */
-export const ItemShareKindV1Schema = lazyZodSchema(() => z.enum(['saved_secret', 'artifact', 'task']));
+export const ItemShareKindV1Schema = lazyZodSchema(() => z.enum(['saved_secret', 'artifact', 'task', 'discussion']));
 export type ItemShareKindV1 = z.infer<typeof ItemShareKindV1Schema>;
 
 /** One document per kind. The `workspace:` namespace follows the persisted Account mode and its conversion. */

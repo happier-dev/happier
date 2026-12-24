@@ -3,6 +3,7 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createDiscussion } from './mutations';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 
 import {
     isDiscussionCreationIdentityConflict,
@@ -34,6 +35,8 @@ describe('Home Discussion creation identity', () => {
         const first = await createDiscussion(input);
         expect(first.ok).toBe(true);
         if (!first.ok) return;
+        // The creator's device seals this id into the title before the Home answers.
+        expect(first.value.discussion.id).toBe(deriveDiscussionIdV1({ createdByAccountId: owner.id, creationLocalId: request.creationLocalId }));
         const retry = await createDiscussion(input);
         expect(retry).toMatchObject({ ok: true, value: { discussion: { id: first.value.discussion.id }, firstMessage: { id: first.value.firstMessage.id } } });
         const concurrentInput = { ...input, request: { ...request, creationLocalId: crypto.randomUUID(), firstMessage: { ...request.firstMessage, localId: crypto.randomUUID() } } };
@@ -44,11 +47,17 @@ describe('Home Discussion creation identity', () => {
 });
 
 describe("Discussion create identity reconciliation", () => {
-    it("reruns the complete operation once for a field-list creation-identity P2002", async () => {
+    // The id follows from the same identity, so the database may report the primary key first.
+    it.each([
+        ["creation identity fields", createIdentityFieldsError()],
+        ["primary key field", uniqueViolation({ fields: ["id"] })],
+        ["primary key index", uniqueViolation({ index: "Discussion_pkey" })],
+        ["MySQL primary key index", uniqueViolation({ index: "PRIMARY" })],
+    ])("reruns the complete operation once when a concurrent create won (%s)", async (_label, conflict) => {
         let attempts = 0;
         const result = await reconcileDiscussionCreationIdentityRace(async () => {
             attempts += 1;
-            if (attempts === 1) throw createIdentityFieldsError();
+            if (attempts === 1) throw conflict;
             return { ok: false as const, error: "discussion_idempotency_conflict" as const };
         });
 

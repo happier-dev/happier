@@ -2,7 +2,9 @@ import { DiscussionAccountEncryptionInventoryV1Schema, AccountEncryptionMigrateD
     type DiscussionAccountEncryptionInventoryV1, type AccountEncryptionMigrateDiscussionsDirectiveV1 } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { openDiscussionTaskWrappedKeyV1, sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
-import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { DiscussionTitleV1Schema } from '@happier-dev/protocol/discussions/content';
+import { readDiscussionTitleV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
+import { emptyItemSharesV1, HOME_READABLE_ITEM_RECIPIENTS_V1, setItemShareAudiencesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -46,6 +48,12 @@ export async function fetchAccountEncryptionMigrationDiscussionInventory(input: 
     return inventory;
 }
 
+/** The first record of a Plain Account's shared Discussions, as they are shared now. Undefined when it shares none. */
+export function readDiscussionSharesOfInventory(inventory: DiscussionAccountEncryptionInventoryV1 | undefined): ItemSharesV1 | undefined {
+    const changes = inventory?.items.flatMap(item => 'audience' in item && item.audience ? [{ id: item.discussionId, audience: item.audience }] : []) ?? [];
+    return changes.length ? setItemShareAudiencesV1(emptyItemSharesV1('discussion'), changes) : undefined;
+}
+
 /** Resource DEKs, shared recipient preparation and the explicit content codec remain authoritative. */
 export async function buildAccountEncryptionDiscussionsDirective(input: Readonly<{
     inventory: DiscussionAccountEncryptionInventoryV1; fromMode: 'plain' | 'e2ee'; toMode: 'plain' | 'e2ee';
@@ -81,10 +89,13 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
         const source = resourceStoredContentContext(sourceKey);
         const target = resourceStoredContentContext(targetKey);
         if (!source || !target || !targetKey) throw new Error('Discussion migration key unavailable');
-        const convert = async (content: typeof row.titleContent) => {
-            const opened = await openSessionStoredContent(source, content);
-            if (opened.status !== 'ready') throw new Error('Discussion migration content unavailable');
-            const sealed = await sealSessionStoredContent(target, StrictJsonValueSchema.parse(opened.value));
+        const convertTitle = async () => {
+            const opened = await openSessionStoredContent(source, row.titleContent);
+            const title = opened.status === 'ready' ? readDiscussionTitleV1(opened.value, row.discussionId) : null;
+            if (!title) throw new Error('Discussion migration content unavailable');
+            // Only an encrypted title names its Discussion. The thread of a Task belongs to the Task's key instead.
+            const sealed = await sealSessionStoredContent(target, StrictJsonValueSchema.parse(DiscussionTitleV1Schema.parse({ v: 1, title: title.title,
+                ...(targetKey.mode === 'e2ee' && !taskKeys ? { discussionId: row.discussionId } : {}) })));
             if (sealed.status !== 'ready') throw new Error('Discussion migration target key unavailable');
             return sealed.content;
         };
@@ -146,11 +157,11 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
             messages.push({ id: message.id, expectedContent: message.content, content: sealed.content, attachments,
                 ...(reactions ? { reactions } : {}), ...(guestReactions ? { guestReactions } : {}) });
         }
-        const titleContent = await convert(row.titleContent);
+        const titleContent = await convertTitle();
         const sharedRecipients = recipients?.recipients.filter(recipient => recipient.recipientAccountId !== recipients.ownerAccountId) ?? [];
         const recipientKeyEnvelopes = targetKey.mode === 'e2ee' && recipients ? await sealResourceRecipientKeyEnvelopesV1({
             purpose: 'discussion', homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined,
-            dataKey: targetKey.dataKey, recipients: sharedRecipients, randomBytes: getRandomBytes, replaceExisting: true, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
+            dataKey: targetKey.dataKey, recipients: sharedRecipients, randomBytes: getRandomBytes, replaceExisting: true, admits: HOME_READABLE_ITEM_RECIPIENTS_V1,
             actor: { accountId: input.scope.scope.accountId },
         }) : [];
         if (targetKey.mode === 'e2ee') input.reportSharedRecipients?.(sharedRecipients);

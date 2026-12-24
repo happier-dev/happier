@@ -18,10 +18,11 @@ import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/ta
 import { createUiTaskResourceOptions } from '@/sync/domains/todos/taskResourceTransport';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
-import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { UNRECORDED_ITEM_RECIPIENTS_V1, type ItemRecipientAdmissionV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { admitCreatedDiscussionRecipientsV1, admitDiscussionRecipientsV1, deriveDiscussionIdV1, readDiscussionTitleV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { runResourceRecipientKeyPreparationV1, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema, type DiscussionActionInputV1ById } from '@happier-dev/protocol/discussions/actions';
-import { DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, DiscussionTitleV1Schema, DiscussionTitleV1StoredSchema, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, DiscussionTitleV1Schema, type DiscussionTitleV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { buildDiscussionMessageReactionsPathV1, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema,
     type MessageReactionChangeV1, type OpenedMessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
@@ -42,6 +43,7 @@ import { DISCUSSIONS_CACHE_NAMESPACE } from '@/sync/domains/discussions/discussi
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { CryptoWorkerWorkClass } from '@/sync/encryption/nativeCryptoWorker/types';
+import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { createResourceDataKey, openResourceDataKey, type ResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { isDataKeyOpeningCancelled } from '@/sync/encryption/dataKeyOpenings';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
@@ -117,6 +119,8 @@ type AdapterOptions = Readonly<{
     resolveCreationCrypto?: () => Promise<CreationCrypto>;
     readSourceArtifactRecipients?: ReturnType<typeof createArtifactAccessApi>['readRecipients'];
     createTaskOptions?: () => TaskResourceClientOptionsV1;
+    /** This person's own record of whom they chose. Read only when somebody still waits for a key. */
+    readShares?: () => Promise<ItemSharesV1 | null>;
     availability: SessionCollaborationAvailability;
     attachmentSources?: readonly PreparedAttachmentSource[];
     mutationKeyContext?: DiscussionMutationKeyContext;
@@ -266,13 +270,11 @@ async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV
 /** This device's Account and its own key, for the copy it seals to itself. */
 const discussionSealActor = (options: AdapterOptions) => ({ accountId: options.scope.accountId,
     readXWingPublicKey: async () => await (await options.resolveEncryption?.() ?? options.encryption)?.readOwnAccountXWingPublicKey?.() });
-async function prepareDiscussionRecipients(options: AdapterOptions, row: DiscussionSummaryV1, signal?: AbortSignal,
-    openedKey?: ResourceDataKey | null) {
+async function prepareDiscussionRecipients(options: AdapterOptions, row: DiscussionSummaryV1, key: ResourceDataKey | null, admits: ItemRecipientAdmissionV1, signal?: AbortSignal) {
     if (row.encryptionMode === 'plain') return;
-    const key = openedKey === undefined ? await resourceKey(options, row) : openedKey;
     const path = (template: string) => template.replace(':discussionId', encodeURIComponent(row.id));
     await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null,
-        randomBytes: getRandomBytes, signal, homeId: options.serverIdentityId, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
+        randomBytes: getRandomBytes, signal, homeId: options.serverIdentityId, admits,
         actor: discussionSealActor(options),
         readCensus: async () => DiscussionAccessRecipientCensusResponseV1Schema.parse(await readTransportJson(options,
             path(DISCUSSION_HTTP_PATHS_V1.recipientCensus), 'GET', undefined, signal)),
@@ -282,11 +284,33 @@ async function prepareDiscussionRecipients(options: AdapterOptions, row: Discuss
             path(DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes), 'PUT', input, signal, true)),
     });
 }
+/** Hands the key to the people this person chose who still wait, as later Team members do. Anybody else's own choice stays theirs to deliver. */
+async function deliverRecordedShares(options: AdapterOptions, row: DiscussionSummaryV1, key: ResourceDataKey, signal?: AbortSignal): Promise<void> {
+    const title = await openTitle(key, row.id, row.titleContent);
+    const shares = title?.discussionId ? await options.readShares?.() : null;
+    if (!shares?.items.some(item => item.id === row.id)) return;
+    await prepareDiscussionRecipients(options, row, key, admitDiscussionRecipientsV1(shares, title), signal);
+}
 /** A Discussion's title opened with its own key; `null` when this device cannot open or read it. */
-async function openTitle(key: ResourceDataKey | null, titleContent: DiscussionSummaryV1['titleContent']): Promise<string | null> {
+async function openTitle(key: ResourceDataKey | null, discussionId: string, titleContent: DiscussionSummaryV1['titleContent']): Promise<DiscussionTitleV1 | null> {
     const opened = await openSessionStoredContent(resourceStoredContentContext(key), titleContent);
-    const title = opened.status === 'ready' ? DiscussionTitleV1StoredSchema.safeParse(opened.value) : null;
-    return title?.success ? title.data.title : null;
+    return opened.status === 'ready' ? readDiscussionTitleV1(opened.value, discussionId) : null;
+}
+async function sealTitle(key: ResourceDataKey | null, title: DiscussionTitleV1) {
+    const sealed = await sealSessionStoredContent(resourceStoredContentContext(key), StrictJsonValueSchema.parse(title));
+    if (sealed.status !== 'ready') throw refusal('discussion_encryption_mode_mismatch');
+    return buildDiscussionMutationRequestBodyV1({ kind: 'rename', titleContent: sealed.content });
+}
+/** Opens a Discussion that the person shares now. A title from before its id was sealed, as a link review has, gets it first. */
+async function openForShare(options: AdapterOptions, discussionId: string, signal?: AbortSignal) {
+    const row = await getRawDiscussion(options, discussionId, signal);
+    const key = row.encryptionMode === 'plain' ? null : await resourceKey(options, row);
+    let title = await openTitle(key, row.id, row.titleContent);
+    if (key?.mode === 'e2ee' && title && title.discussionId === undefined) {
+        title = { ...title, discussionId };
+        await readJson(options, 'discussion.rename', { discussionId, title: title.title }, signal, await sealTitle(key, title));
+    }
+    return { row, title, key: title ? key : null };
 }
 async function openSummary(options: AdapterOptions, row: DiscussionSummaryV1, serverId: string, context: Parameters<DiscussionAction>[0]['context'],
     workClass: CryptoWorkerWorkClass = 'interactive', openedKey?: ResourceDataKey | null) {
@@ -294,7 +318,7 @@ async function openSummary(options: AdapterOptions, row: DiscussionSummaryV1, se
     const storedContext = resourceStoredContentContext(key);
     const { titleContent: _titleContent, firstMessage, taskKey: _taskKey, ...projection } = row;
     const [title, latestOpened, openedFirstMessage] = await Promise.all([
-        openTitle(key, row.titleContent),
+        openTitle(key, row.id, row.titleContent),
         row.latestMessage.content === undefined || hasProtectedDiscussionActionContextV1(context)
             ? Promise.resolve(null)
             : openSessionStoredContent(storedContext, row.latestMessage.content),
@@ -303,7 +327,7 @@ async function openSummary(options: AdapterOptions, row: DiscussionSummaryV1, se
             : openMessage(serverId, key, firstMessage),
     ]);
     const latestContent = latestOpened?.status === 'ready' ? DiscussionMessageContentV1StoredSchema.safeParse(latestOpened.value) : null;
-    return DiscussionOpenedSummaryV1Schema.parse({ ...projection, title,
+    return DiscussionOpenedSummaryV1Schema.parse({ ...projection, title: title?.title ?? null,
         ...(firstMessage === undefined ? {} : { firstMessage: openedFirstMessage }),
         latestMessage: { ...row.latestMessage, ...(row.latestMessage.content === undefined ? {}
             : { content: latestContent?.success ? latestContent.data : null }) } });
@@ -354,7 +378,7 @@ function equality(key: ResourceDataKey, canonicalIntent: string) {
 
 /** One host adapter; grants stay server-owned and content uses the Discussion's own key. */
 export function createDiscussionActionAdapter(options: AdapterOptions): DiscussionAction {
-    const execute: DiscussionAction = async ({ actionId, input, context, signal }) => {
+    const execute: DiscussionAction = async ({ actionId, input, context, signal, shares }) => {
         if (options.availability === 'unavailable') return failure('unsupported_action');
         if (context.serverId && !areServerProfileIdentifiersEquivalent(context.serverId, options.scope.serverId)) return failure('discussion_not_found');
         let dispatched = false;
@@ -468,6 +492,8 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             let body: unknown;
             let byteUpload: ReturnType<typeof prepareDiscussionAttachmentUpload> | undefined;
             let mutationKey: ResourceDataKey | null = null;
+            let createdId: string | null = null;
+            let shared: Awaited<ReturnType<typeof openForShare>> | undefined;
             let sourceRecipientKeyEnvelopes: DiscussionCreateRequestV1['recipientKeyEnvelopes'];
             if (actionId === 'discussion.create') {
                 const args = DiscussionCreateInputV1Schema.parse(input);
@@ -479,6 +505,8 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 const creationLocalId = args.creationLocalId ?? randomUUID();
                 const messageLocalId = args.firstMessage.localId ?? randomUUID();
                 const retained = account?.accountMode === 'e2ee' || internalTask ? await findCreatedDiscussion(options, creationLocalId, signal) : null;
+                createdId = account?.accountMode === 'e2ee' ? deriveDiscussionIdV1({ createdByAccountId: options.scope.accountId, creationLocalId, anchor: args.anchor }) : null;
+                if (retained && createdId && retained.id !== createdId) throw refusal('outcome_unknown');
                 let taskKey: DiscussionCreateRequestV1['taskKey'] = retained?.taskKey ? { wrappedDiscussionKey: retained.taskKey.wrappedDiscussionKey } : undefined;
                 let key: ResourceDataKey | null;
                 if (retained) key = await resourceKey(options, retained);
@@ -498,7 +526,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 const ownerFingerprint = key?.mode === 'e2ee' ? key.recipientFingerprint : undefined;
                 if (!key || (key.mode === 'e2ee' && !taskKey && !retained && !ownerFingerprint)) return failure('discussion_encryption_mode_mismatch');
                 mutationKey = key;
-                const title = DiscussionTitleV1Schema.parse({ v: 1, title: args.title });
+                const title = DiscussionTitleV1Schema.parse({ v: 1, title: args.title, ...(createdId ? { discussionId: createdId } : {}) });
                 const content = DiscussionMessageContentV1Schema.parse(args.firstMessage.content);
                 const bindings = buildDiscussionAttachmentBindingsV1(content, key.mode === 'plain' ? 'plain' : 'encrypted');
                 const attention = readDiscussionMentionedParticipantIdsV1(content);
@@ -585,10 +613,20 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 }
             } else if (actionId === 'discussion.rename') {
                 const args = DiscussionRenameInputV1Schema.parse(input);
-                const key = await readMutationKey(options, args.discussionId, signal);
-                const sealed = await sealSessionStoredContent(resourceStoredContentContext(key), StrictJsonValueSchema.parse({ v: 1, title: args.title }));
-                if (sealed.status !== 'ready') return failure('discussion_encryption_mode_mismatch');
-                body = buildDiscussionMutationRequestBodyV1({ kind: 'rename', titleContent: sealed.content });
+                const held = options.mutationKeyContext?.encryptionMode === 'plain' ? await readMutationKey(options, args.discussionId, signal) : null;
+                if (held) body = await sealTitle(held, { v: 1, title: args.title });
+                else {
+                    const row = await getRawDiscussion(options, args.discussionId, signal);
+                    const key = await resourceKey(options, row);
+                    if (!key) return failure('discussion_encryption_mode_mismatch');
+                    const current = await openTitle(key, row.id, row.titleContent);
+                    // The new title keeps the id that the old one was sealed with.
+                    if (key.mode === 'e2ee' && !current) return failure('discussion_content_unavailable');
+                    body = await sealTitle(key, { v: 1, title: args.title, ...(current?.discussionId ? { discussionId: current.discussionId } : {}) });
+                }
+            } else if (shares && (actionId === 'discussion.invite' || actionId === 'discussion.access.grants.set')) {
+                shared = await openForShare(options, DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input).discussionId, signal);
+                assertCurrent();
             }
             const dispatchOptions: AdapterOptions = {
                 ...options,
@@ -634,7 +672,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 if (actionId === 'discussion.get' && key?.mode === 'e2ee'
                     && value.discussion.recipientKeyPreparationRequired === true) {
                     // Home projects repair demand. A later demanded open retries a failed repair.
-                    fireAndForget(Promise.resolve().then(() => prepareDiscussionRecipients(options, value.discussion, signal, key)));
+                    fireAndForget(deliverRecordedShares(options, value.discussion, key, signal));
                 }
                 return opened;
             }
@@ -649,13 +687,17 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             }
             if (actionId === 'discussion.create') {
                 const value = DiscussionCreateResponseV1Schema.parse(payload);
-                if (value.firstMessage.discussionId !== value.discussion.id) throw refusal('outcome_unknown');
+                if (value.firstMessage.discussionId !== value.discussion.id || createdId && value.discussion.id !== createdId) throw refusal('outcome_unknown');
                 const args = DiscussionCreateInputV1Schema.parse(input);
                 if (!value.discussion.taskKey && discussionCreateHasOtherReadersV1({
                     replyTarget: sourceRecipientKeyEnvelopes?.length ? undefined : args.firstMessage.replyTarget,
                     participants: args.participants })) {
                     preparingRecipients = true;
-                    await prepareDiscussionRecipients(options, value.discussion, signal);
+                    const key = await resourceKey(options, value.discussion);
+                    // The readers of the commented Document aren't in a record yet.
+                    await prepareDiscussionRecipients(options, value.discussion, key, discussionCreateHasOtherReadersV1({ replyTarget: args.firstMessage.replyTarget })
+                        ? UNRECORDED_ITEM_RECIPIENTS_V1
+                        : admitCreatedDiscussionRecipientsV1(await openTitle(key, value.discussion.id, value.discussion.titleContent), args.participants), signal);
                     preparingRecipients = false;
                 }
                 const [discussion, firstMessage] = await Promise.all([
@@ -673,9 +715,9 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             if (actionId === 'discussion.read_state.set') return DiscussionReadStateResultV1Schema.parse({ ...envelope, cursor: DiscussionReadResponseV1Schema.parse(payload) });
             if (actionId === 'discussion.invite' || actionId === 'discussion.access.grants.set') {
                 const result = DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(payload);
-                if (result.access !== null) {
+                if (shared && result.access !== null) {
                     preparingRecipients = true;
-                    await prepareDiscussionRecipients(options, await getRawDiscussion(options, result.discussionId, signal), signal);
+                    await prepareDiscussionRecipients(options, shared.row, shared.key, admitDiscussionRecipientsV1(shares, shared.title), signal);
                     preparingRecipients = false;
                 }
                 return result;
@@ -687,7 +729,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 : preparingRecipients ? actionId === 'discussion.create' ? 'outcome_unknown' : projectDiscussionGrantRecipientPreparationFailureV1(error)
                 : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code
                 : dispatched ? 'outcome_unknown' : signal?.aborted ? 'canceled' : 'discussion_invalid_content';
-            return { ...failure(code), ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
+            return { ...failure(code), ...(preparingRecipients ? { effectAttempted: true } : {}), ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
                 failureCause: projectActionFailureCauseV1(error, actionId) };
         }
     };
@@ -723,6 +765,10 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
         createTaskOptions: () => createUiTaskResourceOptions({ ...scope, credentials: account.credentials,
             request: account.request, signal: args.signal, requireCurrent: () => account.assertCurrent(),
             resolveEncryption: async () => (await account.resolveAccountEncryption(args.signal)).encryption }),
+        readShares: async () => {
+            const record = await openItemShareRecord(account, 'discussion', args.signal);
+            return record.mode === 'e2ee' ? await record.store.read() : null;
+        },
         resolveEncryption: () => resolveAccountContextEncryption(account),
         resolveCreationCrypto: async () => {
             const { accountMode, encryption } = await account.resolveAccountEncryption();
@@ -890,10 +936,10 @@ export async function readDiscussionExactMessages(options: AdapterOptions, messa
             if (group.messages.some(message => message.discussionId !== group.discussionId)) throw refusal('discussion_invalid_content');
             const key = await resourceKey(options, group.keyContext, 'bulk');
             const [title, openedMessages] = await Promise.all([
-                openTitle(key, group.titleContent),
+                openTitle(key, group.discussionId, group.titleContent),
                 Promise.all(group.messages.map(row => openMessage(options.scope.serverId, key, row))),
             ]);
-            return { discussionId: group.discussionId, title, messages: openedMessages };
+            return { discussionId: group.discussionId, title: title?.title ?? null, messages: openedMessages };
         }));
         signal?.throwIfAborted();
         return { kind: 'succeeded', value: { discussions } };

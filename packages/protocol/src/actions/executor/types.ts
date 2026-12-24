@@ -4206,6 +4206,8 @@ export type ActionExecutorDeps = Readonly<{
     input: unknown;
     context: ActionExecutorContext;
     signal?: AbortSignal;
+    /** Whom this person chose for their Discussions, as the press step hands it over. Without it an invitation delivers no key. */
+    shares?: import('../../teams/itemShareRecordV1.js').ItemSharesV1;
   }>) => Promise<unknown>) & Readonly<{
     /** Host-local operand binding; the executor alone reads and retains publication policy. */
     prepareInput?: (args: Readonly<{

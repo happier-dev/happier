@@ -20,6 +20,7 @@ import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 import { sealSessionStoredContent } from '@happier-dev/sync-client';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { DiscussionCreateRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionCreateResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantMutationResponseV1Schema, DiscussionLeaveResponseV1Schema } from '@happier-dev/protocol/discussions/access';
@@ -1742,6 +1743,7 @@ describe('Discussion repository', () => {
     });
 
     it('retains an uncertain create with initial people until its original key-delivery lifecycle is retried', async () => {
+        const discussionId = deriveDiscussionIdV1({ createdByAccountId: scope.accountId, creationLocalId: 'create-with-people' })!;
         const secret = new Uint8Array(32).fill(17);
         const encryption = await Encryption.create(secret);
         const serverIdentityId = 'srv_discussion_repository_create';
@@ -1759,14 +1761,14 @@ describe('Discussion repository', () => {
             if (url.pathname === '/v1/discussions' && init?.method === 'POST') {
                 const body = DiscussionCreateRequestV1Schema.parse(JSON.parse(String(init.body)));
                 creates.push(body);
-                stored ??= { discussion: { ...storedSummary('discussion-a'), encryptionMode: 'e2ee', keyReadiness: true,
+                stored ??= { discussion: { ...storedSummary(discussionId), encryptionMode: 'e2ee', keyReadiness: true,
                     dataEncryptionKey: body.dataEncryptionKey!, creationLocalId: body.creationLocalId, titleContent: body.titleContent },
-                    firstMessage: { ...storedMessage('discussion-a', 1), content: body.firstMessage.content,
+                    firstMessage: { ...storedMessage(discussionId, 1), content: body.firstMessage.content,
                         localId: body.firstMessage.localId, mentionedAccountIds: body.firstMessage.mentionedAccountIds ?? [] } };
                 return response(stored);
             }
             if (url.pathname.endsWith('/data-key/recipients')) return preparationAvailable
-                ? response({ discussionId: 'discussion-a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'e2ee',
+                ? response({ discussionId, ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'e2ee',
                     dataEncryptionKey: stored?.discussion.dataEncryptionKey, callerDataEncryptionKey: stored?.discussion.dataEncryptionKey, recipients: [] })
                 : response({ error: 'discussion_content_unavailable' }, 503);
             if (url.pathname.endsWith('/messages')) return response({ messages: stored ? [stored.firstMessage] : [], hasMoreOlder: false, messageSeq: 1 });
@@ -1779,7 +1781,7 @@ describe('Discussion repository', () => {
         await vi.waitFor(() => expect(repository.getSnapshot().mutations['create-with-people']?.status).not.toBe('checking'));
         expect(repository.getSnapshot().mutations['create-with-people']?.status).toBe('outcome_unknown');
         preparationAvailable = true;
-        expect(await repository.retry('create-with-people')).toMatchObject({ kind: 'succeeded', value: { discussion: { id: 'discussion-a' } } });
+        expect(await repository.retry('create-with-people')).toMatchObject({ kind: 'succeeded', value: { discussion: { id: discussionId } } });
         expect(creates).toHaveLength(2);
         const [initial, retry] = creates;
         expect(initial).toMatchObject({

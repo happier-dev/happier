@@ -1,8 +1,12 @@
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
 import type { ActionId } from '../actionIds.js';
 import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretPromoteInputV1Schema,
   type SharedSavedSecretCreateInputV1 } from '../../account/settings/savedSecretResourceActionsV1.js';
 import { InternalTaskShareInputSchema, InternalTaskUnshareInputSchema, type InternalTaskScope } from '../internalTaskActions.js';
+import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '../../discussions/actions.js';
+import { recordDiscussionParticipantsV1 } from '../../discussions/sealedIdentityV1.js';
 import { buildTaskAddressKeyV1 } from '../../todos/taskResourceV1.js';
 import { emptyItemSharesV1, isEmptyItemShareAudienceV1, ItemSharesUnreadableError, restoreItemSharesV1, setItemShareAudiencesV1, type ItemShareAudienceV1,
   type ItemShareChangeV1, type ItemShareKindV1, type ItemSharesV1, type ItemShareStoreV1 } from '../../teams/itemShareRecordV1.js';
@@ -46,6 +50,35 @@ function readTaskSharesOfAction(actionId: ActionId, input: unknown): ItemShareEd
   return actionId === 'tasks.internal.prepare' ? { narrow: document => document, widen: document => document, adds: true, preview: true } : null;
 }
 
+/** Whom a press on a Discussion names. Sessions and models hold no key of their own, so inviting one records nothing. */
+function readDiscussionSharesOfAction(actionId: ActionId, input: unknown): ItemShareEditV1 | null {
+  switch (actionId) {
+    case 'discussion.create': {
+      const { participants } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+      if (!participants?.some(participant => participant.kind === 'account')) return null;
+      return { narrow: document => document, adds: true,
+        widen: (document, _gained, createdId) => createdId ? recordDiscussionParticipantsV1(document, createdId, participants) : document };
+    }
+    case 'discussion.invite': {
+      const { discussionId, participant } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+      return participant.kind === 'account' ? shareItemEditV1(discussionId, participant) : null;
+    }
+    case 'discussion.participant.remove': {
+      const { discussionId, participant } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+      return participant.kind === 'account' ? unshareItemEditV1(discussionId, participant) : null;
+    }
+    case 'discussion.access.grants.set': {
+      const { discussionId, principal } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+      return shareItemEditV1(discussionId, principal);
+    }
+    case 'discussion.access.grants.remove': {
+      const { discussionId, principal } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+      return unshareItemEditV1(discussionId, principal);
+    }
+    default: return null;
+  }
+}
+
 const grantsOf = (input: Readonly<{ accountGrants?: string[]; teamGrants?: string[]; groupGrants?: string[] }>): ItemShareAudienceV1 =>
   ({ accountIds: input.accountGrants ?? [], teamIds: input.teamGrants ?? [], groupIds: input.groupGrants ?? [] });
 const created = (resources: readonly SharedSavedSecretCreateInputV1[]) => resources.flatMap(resource => {
@@ -59,6 +92,8 @@ function readItemSharesOfAction(actionId: ActionId, input: unknown): ItemShares 
   if (artifact) return { itemKind: 'artifact', ...artifact };
   const task = readTaskSharesOfAction(actionId, input);
   if (task) return { itemKind: 'task', readFailure: readTaskFailure, ...task };
+  const discussion = readDiscussionSharesOfAction(actionId, input);
+  if (discussion) return { itemKind: 'discussion', ...discussion };
   let changes: readonly ItemShareChangeV1[] = [];
   if (actionId === 'secrets.shared.create') changes = created([SharedSavedSecretCreateInputV1Schema.parse(input)]);
   else if (actionId === 'secrets.shared.promote') {
@@ -81,6 +116,11 @@ function readItemSharesOfAction(actionId: ActionId, input: unknown): ItemShares 
 
 export const itemShareRecordUnavailableV1 = (): ActionExecuteFailure => ({ ok: false, errorCode: 'share_record_unavailable',
   error: 'Your record of what you shared could not be read or saved. Nothing changed. Try again.' });
+
+const CreatedDiscussionSchema = lazyZodSchema(() => z.object({ discussion: z.object({ id: z.string() }) }));
+/** The new folder or Discussion that this press made. */
+const readCreatedId = (result: unknown): string | undefined =>
+  ArtifactSharedFolderV1Schema.safeParse(result).data?.id ?? CreatedDiscussionSchema.safeParse(result).data?.discussion.id;
 
 const isDamagedRecord = (error: unknown) => error instanceof ItemSharesUnreadableError
   || error instanceof AccountKvCipherError && error.code === 'account_kv_content_unreadable';
@@ -136,6 +176,6 @@ export async function executeItemShareActionV1<Result>(input: Readonly<{
     if (failure) await settle(failure);
     throw error;
   }
-  await settle((shares.readFailure ?? readActionFailureEnvelope)(result), readGainedAccessV1(result), ArtifactSharedFolderV1Schema.safeParse(result).data?.id);
+  await settle((shares.readFailure ?? readActionFailureEnvelope)(result), readGainedAccessV1(result), readCreatedId(result));
   return result;
 }

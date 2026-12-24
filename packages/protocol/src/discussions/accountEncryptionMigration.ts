@@ -2,6 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { ResourceRecipientKeyEnvelopesV1Schema } from '../teams/resourceGrantAccessV1.js';
+import { ItemShareAudienceV1Schema } from '../teams/itemShareRecordV1.js';
 import { DiscussionAccessRecipientCensusResponseV1Schema } from './access.js';
 import { DiscussionIdSchema } from './content.js';
 import { BinaryBlobAccountEncryptionStageV1Schema } from '../storage/binaryBlobV1.js';
@@ -24,7 +25,9 @@ export const DiscussionAccountEncryptionInventoryV1Schema = lazyZodSchema(() => 
     messages: z.array(Message),
   };
   return z.strictObject({ items: z.array(z.union([
-    z.strictObject({ ...fields, recipients: DiscussionAccessRecipientCensusResponseV1Schema }),
+    z.strictObject({ ...fields, recipients: DiscussionAccessRecipientCensusResponseV1Schema,
+      /** Whom a Plain Account shares this Discussion with. `recipients` lists people only and would lose a named Team. */
+      audience: z.optional(ItemShareAudienceV1Schema) }),
     z.strictObject({ ...fields, taskKey: z.string().check(z.minLength(1)) }),
   ])) });
 });

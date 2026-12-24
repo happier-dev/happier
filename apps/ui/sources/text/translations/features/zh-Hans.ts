@@ -17486,7 +17486,7 @@ const zhHans: typeof en = {
         offlineReason: '重新连接后，会从你离开的地方打开。',
         errorTitle: '无法打开此对话',
         lockedTitle: '暂时无法在此设备上打开此对话',
-        lockedReason: '它经过端到端加密，而此设备的加密设置与该会话不一致。',
+        lockedReason: '它经过端到端加密，此设备暂时无法打开。如果它刚刚共享给你或你的团队，等共享者再次打开它后，你就可以打开它。',
         errorReason: '请检查网络连接后重试。',
         revokedTitle: '你已无法访问此对话',
         revokedReason: '此会话已不再与你共享。你写的消息会保留在会话中。',

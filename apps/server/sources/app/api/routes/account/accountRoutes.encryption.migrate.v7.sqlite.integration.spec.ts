@@ -574,6 +574,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 expect(inventory.items.map(item => item.discussionId)).toEqual([row.id]);
                 const source = inventory.items[0]!;
                 if (!('recipients' in source)) throw new Error('Expected the independent Discussion recipient census');
+                // The record that starts now needs whom the person shared with; an encrypted Account already has one.
+                expect(source.audience && { ...source.audience, accountIds: source.audience.accountIds.toSorted() }).toEqual(toMode === 'e2ee'
+                    ? { accountIds: [recipient.id, pending.id].sort(), teamIds: [], groupIds: [] } : undefined);
                 const readers = source.recipients.recipients.filter(row => row.recipientAccountId !== owner.id);
                 const recipientKeyEnvelopes = toMode === 'e2ee' ? await sealResourceRecipientKeyEnvelopesV1({
                     purpose: 'discussion', homeId: owner.enrollment.binding.homeId, dataKey: contentKey,
