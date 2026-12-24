@@ -70,7 +70,8 @@ import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { useServerScopedMachine, useSessionSelector } from '@/sync/store/hooks';
+import { nextMessageStartsSession } from '@/sync/domains/session/control/sessionStartAccess';
+import { useServerScopedMachine, useSessionSelector, useSetting } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -155,6 +156,9 @@ export const SessionResourcesView = React.memo(function SessionResourcesView(pro
   const daemonState = useServerScopedMachine(serverId, machineId, React.useCallback(machine => machine?.daemonState, []));
   const host = React.useMemo(() => readMachinePublishedResources(daemonState)?.host ?? null, [daemonState]);
   const agentId = useSessionSelector(sessionId, serverId, selectSessionAgentId);
+  const resumePolicy = useSetting('sessionInactiveResumePolicy');
+  const messageStartsSession = useSessionSelector(sessionId, serverId, React.useCallback((session: Session | null) =>
+    session !== null && nextMessageStartsSession(session, resumePolicy), [resumePolicy]));
   const [ownRef, setOwnRef] = React.useState<string | null>(null);
   const controlled = props.onProcessRefChange !== undefined;
   const processRef = controlled ? props.processRef ?? null : ownRef;
@@ -167,7 +171,7 @@ export const SessionResourcesView = React.memo(function SessionResourcesView(pro
     <SessionResourcesBody serverId={serverId} machineId={machineId} sessionId={sessionId}
       presentation={props.presentation} onBack={props.onBack}
       machineName={presence.name ?? t('common.unknown')} homeDir={presence.homeDir ?? undefined}
-      agentId={agentId} memoryTotal={host?.memoryTotalBytes ?? null} cores={host ? resolveMachineCpuCapacityCores(host) : null}
+      agentId={agentId} messageStartsSession={messageStartsSession} memoryTotal={host?.memoryTotalBytes ?? null} cores={host ? resolveMachineCpuCapacityCores(host) : null}
       detail={detail} failure={reading.failure} connection={reading.connection} active={reading.active} processPending={reading.processPending}
       binding={reading.accountBinding} onRetry={reading.retry} processRef={processRef} onProcessRefChange={setProcessRef} />
   );
@@ -178,6 +182,8 @@ export type SessionResourcesBodyProps = Readonly<{
   machineName: string; homeDir?: string; memoryTotal: number | null; cores: number | null;
   /** The Session's Agent, so its Agent process wears that Agent's catalog mark. */
   agentId?: string | null;
+  /** The next message starts this Session, so its empty state may say so. */
+  messageStartsSession?: boolean;
   /** The scoped detail answer as the wire delivers it; null while the first read is on its way. */
   detail: MachineProcessesScopedDetailV1 | null;
   failure?: MachineDaemonRpcFailure;
@@ -373,7 +379,7 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
       <ItemList testID="session-resources">
         {head}
         <SurfaceStateCard testID="session-resources-empty" kind="empty" iconName="pulse"
-          title={t('session.rightPanel.resources.emptyTitle')} reason={t('session.rightPanel.resources.emptyReason')} />
+          title={t('session.rightPanel.resources.emptyTitle')} reason={props.messageStartsSession ? t('session.rightPanel.resources.emptyReason') : null} />
       </ItemList>
     );
   }

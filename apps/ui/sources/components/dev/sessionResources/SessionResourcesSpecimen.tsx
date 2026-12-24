@@ -55,7 +55,7 @@ export function SessionResourcesSpecimen(props: Readonly<{ scene: string; paneWi
     <SessionResourcesUnreadPage hostless onBack={noop} />
   ) : (
     <SessionResourcesBody serverId="specimen" machineId="specimen-machine" sessionId={SPECIMEN_SESSION_ID}
-      presentation={props.phone ? 'page' : 'pane'} onBack={noop} machineName={scene.machineName} homeDir="/home/mira" agentId="claude"
+      presentation={props.phone ? 'page' : 'pane'} onBack={noop} messageStartsSession machineName={scene.machineName} homeDir="/home/mira" agentId="claude"
       memoryTotal={64 * 1024 ** 3} cores={32} detail={detail} failure={scene.failure} connection={scene.connection}
       active binding={null} onRetry={noop} processRef={processRef} onProcessRefChange={setProcessRef} />
   );

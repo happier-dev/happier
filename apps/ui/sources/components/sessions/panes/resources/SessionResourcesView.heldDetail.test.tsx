@@ -7,6 +7,7 @@ import { measureMountedCollections, renderScreenWithHappierUi } from '@/dev/test
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { t } from '@/text';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -198,4 +199,16 @@ it('names a process in its menu and confirmations as its Session row does', asyn
   };
   expect(await named(true)).toBe('node scripts/seed.js');
   expect(await named(false)).toBe('node');
+});
+
+it.each([true, false])('says that the next message starts the Session only when it does (%s)', async (messageStartsSession) => {
+  const empty = SESSION_RESOURCES_SPECIMEN_SCENES['tab-empty']!.detail;
+  const screen = await renderScreenWithHappierUi(hosted(
+    <SessionResourcesBody serverId="home" machineId="m1" sessionId={SPECIMEN_SESSION_ID} machineName="build-box"
+      messageStartsSession={messageStartsSession} memoryTotal={null} cores={null} detail={empty} connection="live" active binding={null}
+      onRetry={() => {}} processRef={null} onProcessRefChange={() => {}} />));
+  try {
+    expect(screen.findHostByTestId('session-resources-empty')).not.toBeNull();
+    expect(screen.getTextContent().includes(t('session.rightPanel.resources.emptyReason'))).toBe(messageStartsSession);
+  } finally { await screen.unmount(); }
 });

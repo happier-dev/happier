@@ -107,6 +107,7 @@ export function buildSessionViewShellSessionSignature(session: Session): string 
         createdAt: session.createdAt ?? 0,
         active: session.active === true,
         archivedAt: session.archivedAt ?? null,
+        lifecycleStateReason: session.lifecycleStateReason ?? null,
         agentStateVersion: session.agentStateVersion ?? null,
         encryptionMode: session.encryptionMode ?? null,
         runtimePlacement: session.runtimePlacement?.kind ?? null,

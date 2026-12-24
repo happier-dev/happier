@@ -50,7 +50,7 @@ import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/session
 import { useOpenSessionAgents } from '@/components/sessions/agents/navigation/useOpenSessionAgents';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
-import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
+import { canStartSession, nextMessageStartsSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { SessionInstrumentStripQuota } from "@/components/sessions/agentInput/instrumentStrip";
@@ -6239,8 +6239,12 @@ export function useSessionComposerController({
             sessionAccountLifetime, sessionAccountScope, sessionId]);
         // The machine's guard is about to stop this Session, stopped it, or the next message is waking it.
         const guardPresentationKey = JSON.stringify(ownerMetadata?.sessionGuardStateV1 ?? null);
-        // Under "manual" a message only waits, so no line may promise that it starts the Session.
-        const messageStartsSession = useSetting('sessionInactiveResumePolicy') !== 'manual';
+        // The composer's line is the one place that says the Machine is deleted or its access withdrawn.
+        const endedReasonText = inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn' || inactiveUi.inactiveStatusTextKey === 'session.machineDeleted'
+            ? t(inactiveUi.inactiveStatusTextKey) : null;
+        // Where a message only waits or is refused, no line may promise that it starts the Session.
+        const messageStartsSession = nextMessageStartsSession(session, useSetting('sessionInactiveResumePolicy'), canOpenSession)
+            && endedReasonText === null;
         const guardComposerState = React.useMemo(() => resolveSessionGuardComposerState({
             guard: autoResumeAdmission === 'held_by_person' ? null : readSessionListGuardState(JSON.parse(guardPresentationKey)),
             messageStartsSession,
@@ -6301,7 +6305,7 @@ export function useSessionComposerController({
             restartingText: t('connectedServices.authSwitch.status.restarting'),
             switchFailedText: t('connectedServices.authSwitch.switchFailed'),
             inactiveStatusText,
-            endedReasonText: inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn' ? t('session.accessWithdrawn') : null,
+            endedReasonText,
             inactiveResumeAvailable: !inactiveUi.resumeBlockedWhileStarting && !isSessionActive && isResumable && isMachineReachable
                 && canOpenSession && !sessionMachineAccessRemoved,
             inactiveStop: messageStartsSession && inactiveUi.inactiveStatusTextKey === 'session.inactiveResumable' ? {
@@ -6360,6 +6364,7 @@ export function useSessionComposerController({
             theme.colors.text.tertiary,
             connectedServicesRestartState,
             inactiveStatusText,
+            endedReasonText,
             inactiveUi.inactiveStatusTextKey,
             session,
             sessionAccountLifetime,

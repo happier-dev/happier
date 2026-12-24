@@ -1722,6 +1722,24 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each([
+        { state: 'archived', patch: { archivedAt: 1 }, text: 'session.inactiveArchived' },
+        { state: 'on a deleted Machine', patch: { lifecycleStateReason: 'machine_deleted' }, text: 'session.machineDeleted' },
+    ] as const)('never promises that a message wakes an idle-stopped Session it cannot start ($state)', async ({ patch, text }) => {
+        updateSession({ metadataLayoutVersion: 1, active: false, presence: 0, ownerMetadataView: {
+            ...readSessionOwnerMetadataView(currentSession())!,
+            sessionGuardStateV1: { v: 1, kind: 'stopped', at: 100, rule: 'idle_sessions', idleMs: 900_000 },
+        } });
+        setMachineOnline(true);
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            expect(queueLine(screen)?.text).toBe('machineGuard.session.stoppedToFreeMemory');
+            await act(async () => { updateSession(patch); });
+            expect(queueLine(screen)?.text).toBe(text);
+            expect(findAgentInput(screen).props.placeholder).not.toBe('machineGuard.session.wakePlaceholder');
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['online_only', 'when_available'] as const)('holds ordinary Send in Home Pending while the Machine is offline (%s)', async (policy) => {
         storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: policy } });
         setMachineOnline(false);

@@ -1,8 +1,12 @@
+import type { SessionInactiveResumePolicy } from '@happier-dev/protocol/account/settings/accountSettings';
+
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
     hasSessionAgentInputAccess,
     isSessionAccessOwner,
 } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+
+import { readSessionStopHoldAdmission } from './sessionStopHold';
 
 type SessionStartAccessFacts = Partial<
     Pick<Session, 'access' | 'accessLevel' | 'historicalContentReadOnly' | 'runtimePlacement'>
@@ -16,4 +20,13 @@ type SessionStartAccessFacts = Partial<
 export function canStartSession(session: SessionStartAccessFacts): boolean {
     return hasSessionAgentInputAccess(session)
         && (isSessionAccessOwner(session.access, session.accessLevel) || session.runtimePlacement?.kind === 'home');
+}
+
+/**
+ * Whether this person's next message starts the stopped Session, so a screen may say so. It doesn't under the
+ * "manual" setting, in an archived Session, or in one a person stopped.
+ */
+export function nextMessageStartsSession(session: SessionStartAccessFacts & Parameters<typeof readSessionStopHoldAdmission>[0],
+    policy: SessionInactiveResumePolicy, canStart = canStartSession(session)): boolean {
+    return policy !== 'manual' && canStart && readSessionStopHoldAdmission(session) === 'eligible';
 }

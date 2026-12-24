@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
-import { canStartSession } from './sessionStartAccess';
+import { canStartSession, nextMessageStartsSession } from './sessionStartAccess';
 
 describe('canStartSession', () => {
     it('lets a person start their own Session, also one that runs on somebody else’s computer', () => {
@@ -17,5 +17,20 @@ describe('canStartSession', () => {
         const runtimePlacement = { kind: 'home' as const };
         expect(canStartSession({ access: createSessionAccessFixture('edit'), runtimePlacement })).toBe(true);
         expect(canStartSession({ access: createSessionAccessFixture('view'), runtimePlacement })).toBe(false);
+    });
+});
+
+describe('nextMessageStartsSession', () => {
+    const session = createSessionFixture({ access: createSessionAccessFixture('owner'), active: false });
+
+    it('is true for the person’s own stopped Session unless their setting only queues messages', () => {
+        expect(nextMessageStartsSession(session, 'online_only')).toBe(true);
+        expect(nextMessageStartsSession(session, 'when_available')).toBe(true);
+        expect(nextMessageStartsSession(session, 'manual')).toBe(false);
+    });
+
+    it('is false for an archived Session and for one this person may not start', () => {
+        expect(nextMessageStartsSession({ ...session, archivedAt: 1 }, 'online_only')).toBe(false);
+        expect(nextMessageStartsSession({ ...session, access: createSessionAccessFixture('view') }, 'online_only')).toBe(false);
     });
 });
