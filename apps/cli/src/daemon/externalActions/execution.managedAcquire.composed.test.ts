@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { fixture as nativeFixture, roleResult } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
@@ -22,7 +24,7 @@ import { configuration } from '@/configuration';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { encodeStoredCredentials, updateSettings } from '@/persistence';
 import { ManagedAcquireInputV1Schema, MachineSetupApplyResultV1Schema, MachineSetupReportInputV1Schema,
-  MachineSetupResolveResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+  MachineSetupResolveInputV1Schema, MachineSetupResolveResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import type { MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -37,6 +39,8 @@ import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActio
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { ACTION_OPERATION_RPC_METHODS_V2, ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1,
   ActionOperationRevisionEphemeralV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
@@ -48,7 +52,7 @@ vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async (inpu
 } }));
 
 it.each([false, true])('continues normal UI Create confirmation without a review digest through the installed daemon and real guest Setup/Session receivers (setup=%s)', async withSetup => {
-  onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });
+  onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetServerFeaturesClientForTests(); boundary.control = null; });
   const homeId = 'srv_managed_confirmed';
   const serverUrl = 'https://session-home.test';
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
@@ -63,7 +67,27 @@ it.each([false, true])('continues normal UI Create confirmation without a review
       projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
     }), requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), resolveRequestAuthHttpPort: () => 43123,
     createRedactionLease: () => ({ add() {}, close() {} }) });
-  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+  // The controller qualifies a Preset's installed provider before it opens the enrolled guest.
+  const native = nativeFixture({ credentialPurposes: [] });
+  const nativeManifest = native.manifest;
+  native.retire();
+  const provisioner = nativeManifest.contributes.machineProvisioners[0]!;
+  const pluginId = 'acme.project-launch';
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, {
+    manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: {
+      agents: [{ id: 'agent', title: 'Fixture Agent', runtime: { kind: 'custom' }, primary: 'sessions',
+        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }],
+      machineProvisioners: [{ ...provisioner, billing: { location: 'local', stoppedBilling: 'not-billed' } }],
+      actions: nativeManifest.contributes.actions,
+    } }), files: {
+      'agent.mjs': 'export function factory() { throw new Error("The Session starts on the enrolled computer"); }',
+      'daemon.mjs': `import { factory } from './agent.mjs';
+        export function activate(api) {
+          api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } });
+          ${nativeManifest.contributes.actions.map(({ id }) => `api.actions.register(${JSON.stringify(id)}, async () => (${JSON.stringify(roleResult(id))}));`).join('\n')}
+        }`,
+    },
+  }, undefined, {
     additionalPluginIds: ['happier.agent.codex'],
     credentials: installedCredentials, accountActionCredentials: installedCredentials, requesterCredentials: installedCredentials,
     externalActionAccountId: 'requester', ordinaryAccountSession: true, homeServerIdentityId: homeId,
@@ -93,7 +117,7 @@ it.each([false, true])('continues normal UI Create confirmation without a review
   vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => installation.getStore() ?? readInstalledIdentity());
   const marker = join(h.f.directory, 'setup-effect-marker');
   const setup = { scripts: [{ body: `printf 'setup\\n' >> ${JSON.stringify(marker)}`, affects: 'none' as const }] };
-  const sources: MachineSetupSourceV1 = [{ kind: 'accountPreset', presetId: 'preset', presetRevision: 1, setup }, { kind: 'direct', setup: {} }];
+  const sources: MachineSetupSourceV1 = [{ kind: 'accountPreset', presetId: 'preset', presetRevision: 1, contentEncryptionMode: 'plain', setup }, { kind: 'direct', setup: {} }];
   let parentPublished!: (snapshot: ActionOperationSnapshotV1) => void;
   const parentPublication = new Promise<ActionOperationSnapshotV1>(resolve => { parentPublished = resolve; });
   let setupPublished!: (snapshot: ActionOperationSnapshotV1) => void;
@@ -172,25 +196,31 @@ it.each([false, true])('continues normal UI Create confirmation without a review
         organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
     },
   }).executor;
-  const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'enrolled', choices: {} };
-  const acquisition = ManagedAcquireInputV1Schema.parse({ enrollmentIdentity: { kind: 'existingUser', role: 'adopted' },
+  const launch = { provider: { pluginId, localId: provisioner.id }, schemaVersion: 1, name: 'enrolled', choices: {} };
+  const enrollmentIdentity = { kind: 'existingUser', role: 'adopted' } as const;
+  const resource = { contributionRef: { pluginId, localId: provisioner.id }, schemaVersion: 1, value: { guest: 'existing' } };
+  const presetContent = { v: 1, name: 'enrolled', launch, enrollmentIdentity, setup,
+    reviewedFacts: buildManagedConfigurationFactsV1({ choicesSchema: PluginJsonValueV2Schema, launch,
+      controller: { machineId: 'machine', installationId: h.f.installation.installationId },
+      optionStatus: 'current', billing: { location: 'unknown', stoppedBilling: 'unknown' }, prerequisites: [],
+      retentionCapabilities: { supportedIntents: ['start', 'delete'] }, setup,
+      preset: { id: 'preset', revision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } }) };
+  // Home keeps a Preset's private content beside its row, never inside it.
+  const custody = withSetup ? { presetContent: { content: { t: 'plain', v: { ...presetContent, nativeResult: { kind: 'bound', resource } } }, recipients: [] } } : {};
+  const acquisition = ManagedAcquireInputV1Schema.parse({
     ...(withSetup ? { selection: { kind: 'preset', homeId, id: 'preset', revision: 1 },
       controller: { machineId: 'machine', installationId: h.f.installation.installationId }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
       // The original confirmation must review the same saved Setup the guest will apply.
-      reviewedFacts: buildManagedConfigurationFactsV1({ choicesSchema: PluginJsonValueV2Schema, launch,
-        controller: { machineId: 'machine', installationId: h.f.installation.installationId },
-        optionStatus: 'current', billing: { location: 'unknown', stoppedBilling: 'unknown' }, prerequisites: [],
-        retentionCapabilities: { supportedIntents: ['start', 'delete'] }, setup,
-        preset: { id: 'preset', revision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } }) }
-      : { selection: { kind: 'one-off', homeId, controller: { machineId: 'machine', installationId: h.f.installation.installationId },
-      launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'enrolled', choices: {} },
+      presetContentOverride: { content: { t: 'plain', v: presetContent } } }
+      : { enrollmentIdentity, selection: { kind: 'one-off', homeId, controller: { machineId: 'machine', installationId: h.f.installation.installationId },
+      launch,
       retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } }),
     agentStart: { directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
   });
-  let enrolled = ManagedMachineV1Schema.parse({ id: 'managed', homeId, custodianAccountId: 'requester', launch,
-    ...(withSetup ? { preset: { id: 'preset', revision: 1 }, machineSetup: { state: 'pending', setup } } : {}),
+  let enrolled = ManagedMachineV1Schema.parse({ id: 'managed', homeId, custodianAccountId: 'requester',
+    ...(withSetup ? { preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, machineSetup: { state: 'pending' } } : { launch, resource }),
     controller: { machineId: 'machine', installationId: h.f.installation.installationId },
-    allocation: 'bound', resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'existing' } },
+    allocation: 'bound',
     creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0, enrolledMachineId: 'guest',
     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
   const target = { kind: 'machine' as const, machineId: 'machine' };
@@ -207,6 +237,16 @@ it.each([false, true])('continues normal UI Create confirmation without a review
       actionId: 'machines.managed.acquire', requestId: envelope.requestId, accountId: 'requester', serverId: homeId, target,
       inputDigest: computeActionInputApprovalDigestV1('machines.managed.acquire', acquisition),
     } } });
+  const homeFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    const input = args[0];
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+    if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return Response.json(
+      FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId },
+        // The Home names the CLI its guests run; acquisition freezes that before it creates anything.
+        guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } } }));
+    return await homeFetch(...args);
+  });
   const readHome = vi.mocked(axios.get).getMockImplementation();
   const writeHome = vi.mocked(axios.post).getMockImplementation();
   if (!readHome || !writeHome) throw new Error('Missing installed Home HTTP boundary');
@@ -226,17 +266,22 @@ it.each([false, true])('continues normal UI Create confirmation without a review
     const path = new URL(String(args[0])).pathname;
     homeRequests.push(`POST ${path}`);
     if (path.endsWith('/verify')) return { status: 200, data: { ok: true } };
-    if (path === '/v1/machines/managed/controller/admit') return { status: 200, data: { machine: enrolled, replayed: true } };
+    if (path === '/v1/machines/managed/controller/admit') return { status: 200, data: { machine: enrolled, ...custody, replayed: true } };
     if (path === '/v1/machines/managed/controller/current') return { status: 200, data: { machine: enrolled } };
-    if (path === '/v1/machines/managed/controller/context') return { status: 200, data: { requestId: envelope.requestId,
+    if (path === '/v1/machines/managed/controller/context') return { status: 200, data: { ...(withSetup ? { machine: enrolled } : {}), ...custody, requestId: envelope.requestId,
       enrollmentInstallation: { machineId: 'guest', installationId: 'guest-installation',
         installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url') } } };
-    if (path === '/v1/machines/setup/resolve') return { status: 200, data: MachineSetupResolveResultV1Schema.parse({ sources,
-      creation: { managedId: enrolled.id, preset: enrolled.preset } }) };
+    if (path === '/v1/machines/setup/resolve') {
+      const creation = { managedId: enrolled.id, preset: { id: 'preset', revision: 1 } };
+      const requested = MachineSetupResolveInputV1Schema.parse(args[1]);
+      return { status: 200, data: MachineSetupResolveResultV1Schema.parse('purpose' in requested ? { purpose: requested.purpose, creation } : { creation, sources: [
+        { kind: 'accountPresetOpaque', presetId: 'preset', presetRevision: 1, contentEncryptionMode: 'plain',
+          presetContent: { content: { t: 'plain', v: presetContent }, recipientEnvelope: null } }, { kind: 'direct', setup: {} }] }) };
+    }
     if (path === '/v1/machines/setup/report') {
       const report = MachineSetupReportInputV1Schema.parse(args[1]);
       setupReports.push(report.state);
-      enrolled = ManagedMachineV1Schema.parse({ ...enrolled, machineSetup: { setup, state: report.state, operation: report.operation,
+      enrolled = ManagedMachineV1Schema.parse({ ...enrolled, machineSetup: { state: report.state, operation: report.operation,
         ...(report.errorCode ? { errorCode: report.errorCode } : {}) } });
       return { status: 200, data: { ok: true } };
     }
@@ -246,11 +291,13 @@ it.each([false, true])('continues normal UI Create confirmation without a review
       dispatched.push(childAction);
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(args[1]);
       if (!request.managedContinuation) throw new Error('The actual factory must retain its creation continuation');
+      // Home answers JSON, so an absent projection is absent rather than undefined.
+      const deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({
+        actionId: childAction, envelope: request.envelope });
       const child = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-child', binding: { ...root.binding,
         actionId: childAction, target: request.envelope.target, machineId: 'guest', installationId: 'guest-installation',
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
-        deploymentPreparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({
-          actionId: childAction, envelope: request.envelope }),
+        ...(deploymentPreparationAdmission ? { deploymentPreparationAdmission } : {}),
         managedContinuation: { ...request.managedContinuation, controller: enrolled.controller,
           acquireRequestEnvelopeDigest: root.binding.requestEnvelopeDigest } } });
       const result = await installation.run(guestInstallation, () => executeExternalAction({ actionId: childAction, envelope: request.envelope, executionAuthorization: child,
