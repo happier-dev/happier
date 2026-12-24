@@ -210,9 +210,10 @@ function frozenRunAssignments(machineIds: readonly string[]) {
 }
 
 async function sealAutomationClaimSnapshotFixture(params: {
-    accountId: string; machineId: string; runId: string; text: string;
+    accountId: string; machineId: string; runId: string; text: string; mode?: "plain";
 }): Promise<string> {
     const { accountId, machineId, runId, text } = params;
+    const binding = { v: 1, purpose: "accepted_snapshot", accountId, runId } as const;
     const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
         definition: { version: 1, inputs: [], defaults: {}, blocks: [
             { kind: "wait", id: "answer", document: { text, references: [], attachments: [] }, result: { kind: "text" } },
@@ -221,10 +222,10 @@ async function sealAutomationClaimSnapshotFixture(params: {
             workspaceTarget: { project: { machineId, directory: "/repo", checkoutRootPath: "/repo" } },
             authorization: { principal: { kind: "host" } } },
     });
-    return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-        mode: "e2ee", runDataKey: new Uint8Array(32).fill(7), randomBytes: tweetnacl.randomBytes,
-        binding: { v: 1, purpose: "accepted_snapshot", accountId, runId }, acceptedSnapshot,
-    }));
+    return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1(params.mode === "plain"
+        ? { mode: "plain", binding, acceptedSnapshot }
+        : { mode: "e2ee", runDataKey: new Uint8Array(32).fill(7), randomBytes: tweetnacl.randomBytes, binding, acceptedSnapshot },
+    ));
 }
 
 /**
@@ -859,6 +860,21 @@ describe("automationClaimService (integration)", () => {
         if (migration.status !== 'complete') throw new Error('Expected the Account transition inventory');
         expect(migration.page.items).toContainEqual(expect.objectContaining({ kind: 'run', runId: admitted.run.id,
             source: expect.objectContaining({ triggerDefinitionEnvelope: original }) }));
+        // Only an occurrence that was never accepted may lack its input.
+        const inspectAdmittedWith = async (data: Readonly<{ workflowCustodyState?: 'settled';
+            workflowAcceptedSnapshotEnvelope?: string; executionInputEnvelope?: null }>) => {
+            const saved = await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id }, select: {
+                workflowCustodyState: true, workflowAcceptedSnapshotEnvelope: true, executionInputEnvelope: true } });
+            await db.automationRun.update({ where: { id: admitted.run.id }, data });
+            const inspected = await inTx(tx => inspectAutomationAccountEncryptionTransitionInTx({ tx, accountId, sourceMode: 'plain' }));
+            await db.automationRun.update({ where: { id: admitted.run.id }, data: saved });
+            return inspected.status;
+        };
+        const accepted = { workflowCustodyState: 'settled' as const, workflowAcceptedSnapshotEnvelope: await sealAutomationClaimSnapshotFixture({
+            accountId, machineId, runId: admitted.run.id, text: 'Work', mode: 'plain' }) };
+        await expect(inspectAdmittedWith(accepted)).resolves.toBe('complete');
+        await expect(inspectAdmittedWith({ ...accepted, executionInputEnvelope: null })).resolves.toBe('invalid_content');
+        await expect(inspectAdmittedWith({ executionInputEnvelope: null })).resolves.toBe('invalid_content');
         await db.automationTrigger.update({ where: { id: triggerId }, data: {
             revision: 1, definitionEnvelope: definition(1, 'replacement-approval-profile'),
         } });

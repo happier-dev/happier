@@ -3454,25 +3454,30 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
     }
 
     if (isWorkflowRun) {
+        // An occurrence skipped at admission is settled at once and never has an input.
+        const mayLackInput = params.row.workflowCustodyState === "settled"
+            && params.row.workflowAcceptedSnapshotEnvelope === null;
         if (
             params.row.originKind !== "automation"
-            || params.content.executionInputEnvelope === null
+            || (params.content.executionInputEnvelope === null && !mayLackInput)
             || params.row.summaryCiphertext !== null
         ) {
             throw new AutomationValidationError(
                 "Automation Workflow Run has invalid retained private content",
             );
         }
-        const executionInput = validateAutomationStoredContentEnvelopeOuterForMode({
-            raw: params.content.executionInputEnvelope,
-            mode: params.mode,
-        });
-        if (executionInput.kind !== "available") {
+        const executionInput = params.content.executionInputEnvelope === null
+            ? null
+            : validateAutomationStoredContentEnvelopeOuterForMode({
+                raw: params.content.executionInputEnvelope,
+                mode: params.mode,
+            });
+        if (executionInput !== null && executionInput.kind !== "available") {
             throw new AutomationValidationError(
                 "Workflow definition envelope does not match the Account mode",
             );
         }
-        if (executionInput.envelope.t === "encrypted") {
+        if (executionInput?.envelope.t === "encrypted") {
             params.writes?.push({ kind: "automation_template_payload", ciphertext: executionInput.envelope.c });
         }
         const baseBinding = {

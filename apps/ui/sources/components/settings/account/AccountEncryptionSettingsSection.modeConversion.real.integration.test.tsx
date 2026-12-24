@@ -25,6 +25,11 @@ import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail
 import { sealAutomationStoredActionDefinitionTemplateV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationSourceSelectorIdV1Schema, buildAutomationPluginEventOccurrenceEvidenceV1,
+    deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { randomUUID } from 'node:crypto';
@@ -53,6 +58,8 @@ import { createAuthenticatedTestApp } from '../../../../../server/sources/app/ap
 import { auth as serverAuth } from '../../../../../server/sources/app/auth/auth';
 import { upsertVerifiedMailboxEvidenceInTx } from '../../../../../server/sources/app/auth/verifiedMailboxEvidence';
 import { inTx } from '../../../../../server/sources/storage/inTx';
+import { admitAutomationRunTx } from '../../../../../server/sources/app/automations/automationRunAdmissionService';
+import { createAutomationWorkflowRecipeFixture } from '../../../../../server/sources/testkit/automationWorkflowRecipe';
 import { db } from '../../../../../server/sources/storage/db';
 import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '../../../../../server/sources/testkit/rotatedAccount';
@@ -1102,6 +1109,58 @@ it('turns encryption on from Settings for an Account created Plain on a Home tha
             if (!converted) throw new Error('Conversion did not retain the device credential');
             await expect(fetchAccountEncryptionCurrentness(converted, { request: fixture.request })).resolves.toMatchObject({
                 mode: 'e2ee', signedXWingRecipient: expect.any(Object), accountScopedWriteV2At: expect.any(Number) });
+        });
+    }, 'plain-created');
+});
+
+it('turns encryption on when the Account keeps a Workflow occurrence that was skipped', async () => {
+    await withCurrentAccount(async fixture => {
+        const { accountId } = fixture.scope;
+        const automation = await db.automation.create({ data: { accountId, name: 'Push checks', enabled: true, targetType: null,
+            workflowDefinitionId: 'builtin:keep-going', templateVersion: 1, templateCiphertext: JSON.stringify(
+                createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo', prompt: 'Check the push' })) } });
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const eventRef = { pluginId: 'happier.scm.github', localId: 'repository-pushed' };
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+        await db.automationTrigger.create({ data: { id: triggerId, automationId: automation.id, kind: 'pluginEvent', enabled: true,
+            eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceSelectorId, sourceContractVersion: 1,
+            observationTransport: 'checkpointedPull', definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, automationId: automation.id, triggerId, triggerRevision: 0,
+                    triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
+                definition: { v: 1, sourceInstanceId: 'repo-one', sourceConfig: {}, displayLabel: 'Repo one', filter: null,
+                    maximumObservationAgeMs: null } })) } });
+        const now = new Date();
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef, sourceSelectorId,
+            occurrenceId: randomUUID(), occurredAt: now.getTime(), payload: { branch: 'main' } });
+        const skipped = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: automation.id, now,
+            triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }), terminalSkippedReason: 'overlap_coalesced',
+            cause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
+                occurredAt: now.getTime(), occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+                evidence: { eventRef, sourceSelectorId } }) }));
+        if (skipped.kind !== 'admitted') throw new Error(`Fixture admission returned ${skipped.kind}`);
+        const readRun = () => db.automationRun.findUniqueOrThrow({ where: { id: skipped.run.id }, select: { state: true,
+            workflowCustodyState: true, executionInputEnvelope: true, workflowAcceptedSnapshotEnvelope: true, triggerEvidenceEnvelope: true } });
+        const notStarted = { state: 'skipped', workflowCustodyState: 'settled', executionInputEnvelope: null,
+            workflowAcceptedSnapshotEnvelope: null };
+        expect(await readRun()).toMatchObject(notStarted);
+
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(true);
+            expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-30) })).toEqual([200]);
+            const converted = await readRun();
+            expect(converted).toMatchObject(notStarted);
+            const stored = JSON.parse(converted.triggerEvidenceEnvelope!);
+            const { serverId } = fixture.scope;
+            const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId });
+            if (!credentials) throw new Error('Conversion did not retain the device credential');
+            const context = await captureLazyActionAccountContext(serverId, undefined, undefined, fixture.scope);
+            try {
+                const { encryption } = await context.resolveAccountEncryption();
+                const admitted = await resolveAccountScopedStorageContext(credentials, { request: fixture.request, encryption, serverId });
+                if (admitted.mode !== 'e2ee') throw new Error('Expected an end-to-end encrypted Account');
+                expect(openAccountScopedBlobCiphertext({ kind: 'automation_trigger_evidence', ciphertext: stored.c,
+                    material: admitted.material })?.value).toEqual(evidence);
+            } finally { context.dispose(); }
         });
     }, 'plain-created');
 });
