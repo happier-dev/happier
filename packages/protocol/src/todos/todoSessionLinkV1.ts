@@ -147,7 +147,7 @@ export function deriveTodoClaimReleaseV1(claim: Pick<TodoItemV1, 'attemptBinding
   return null;
 }
 
-/** Change the active attempt while retaining the last Run link and any published report or branch. */
+/** Take and release keep the last published result. A new result replaces it whole, so two attempts' facts never mix. */
 export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
   claim: Extract<TodoClaimMutationV1, { kind: 'take' | 'release' | 'result' }>,
   claimant: TodoClaimAttemptBindingV1 | undefined, readiness: TodoReadinessV1 | undefined, now: number):
@@ -175,8 +175,12 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
   delete updated.attemptBinding;
   delete updated.claimedAt;
   if (claim.kind === 'result') {
-    if (claim.report !== undefined) updated.report = claim.report;
-    if (claim.branch !== undefined) updated.branch = claim.branch;
+    delete updated.report;
+    delete updated.branch;
+    delete updated.runLink;
+    const { sessionId, runId } = todo.attemptBinding!;
+    Object.assign(updated, claim.report === undefined ? {} : { report: claim.report },
+      claim.branch === undefined ? {} : { branch: claim.branch }, runId === undefined ? {} : { runLink: { sessionId, runId } });
   } else if (updated.assignee?.kind === 'session' && updated.assignee.sessionId === todo.attemptBinding?.sessionId) {
     delete updated.assignee;
   }
@@ -195,8 +199,9 @@ export function matchesTodoClaimResultReplayV1(input: Readonly<{
   const { todo, version, expectedVersion, state, claim, claimant } = input;
   if (version !== expectedVersion + 1 || todo.settledClaim?.expectedVersion !== expectedVersion
     || !sameTodoAttempt(todo.settledClaim.attempt, claimant) || todo.attemptBinding || resolveTodoStateV1(todo) !== state
-    || (claim.report !== undefined && claim.report !== todo.report)
-    || (claim.branch !== undefined && claim.branch !== todo.branch)) return false;
+    || claim.report !== todo.report
+    // A finish without a branch takes the pull request's own.
+    || (claim.branch !== todo.branch && !(claim.finish && claim.branch === undefined))) return false;
 
   const finish = claim.finish;
   const handoff = todo.handoff;

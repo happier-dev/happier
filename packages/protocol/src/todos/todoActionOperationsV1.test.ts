@@ -233,6 +233,23 @@ describe('Internal Task Action revisions', () => {
     expect(applied).toMatchObject({ status: 'applied', todo: { state: 'ready_for_review', branch: 'worker/task', runLink: binding } });
     if (applied.status !== 'applied' || !('todo' in applied)) throw new Error('Result was not applied');
     expect(applied.todo.attemptBinding).toBeUndefined();
+    // The earlier attempt's report never stands beside this attempt's branch.
+    expect(applied.todo.report).toBeUndefined();
+
+    const transition = (expectedVersion: number, state: string, claim?: unknown, claimant?: { sessionId: string; runId?: string }) =>
+      executeInternalTaskAction({ ...base, actionId: 'tasks.internal.transition',
+        input: { taskId: 'task', expectedVersion, state, ...(claim ? { claim } : {}) }, ...(claimant ? { claimant } : {}) });
+    const session = { sessionId: 'second-worker' };
+    expect(await transition(6, 'unstarted')).toMatchObject({ status: 'applied' });
+    expect(await transition(7, 'started', { kind: 'take' }, session)).toMatchObject({ status: 'applied' });
+    const reported = await transition(8, 'ready_for_review', { kind: 'result', report: 'Rechecked by hand' }, session);
+    expect(reported).toMatchObject({ status: 'applied', todo: { report: 'Rechecked by hand' } });
+    if (reported.status !== 'applied' || !('todo' in reported)) throw new Error('Second result was not applied');
+    expect(reported.todo.branch).toBeUndefined();
+    expect(reported.todo.runLink).toBeUndefined();
+    expect(await transition(8, 'ready_for_review', { kind: 'result', report: 'Rechecked by hand' }, session)).toEqual(reported);
+    expect(await transition(8, 'ready_for_review', { kind: 'result' }, session))
+      .toEqual({ status: 'refused', reason: 'task_version_conflict' });
   });
 
   it('hands off only the claimed Task to an open PR and completes it only after that PR is verified merged', async () => {
