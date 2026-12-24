@@ -122,8 +122,14 @@ export function isSignedCliMachineGrantReviewInvocationV1(actionId: ActionId, ct
 }
 
 /** Consume only the admitted requester's decision for this signed foreign root. */
-export function readExternalActionRequesterPolicy(actionId: string | undefined, context?: ActionExecutorContext) {
+export function readExternalActionRequesterPolicy(actionId: string | undefined, context?: ActionExecutorContext):
+  ActionExecutorContext['externalRequesterPolicy'] {
   const policy = context?.externalRequesterPolicy;
+  // The replay of exactly the Ask the requester approved consumes the decision that came with the approval.
+  const approved = policy?.approvedAsk;
+  if (approved && actionId === approved.actionId && context?.approvedActionReplay?.artifactId === approved.artifactId) {
+    return { actionId: approved.actionId, requestId: policy.requestId, approvalRequired: false };
+  }
   const root = context?.externalActionExecutionAuthorization?.binding;
   return root && policy && policy.actionId === actionId && root.actionId === actionId && policy.requestId === root.requestId
     && root.accountId !== root.custodianAccountId ? policy : undefined;

@@ -1,6 +1,7 @@
 import type { ExternalActionRequestEnvelope } from './externalActionApi.js';
-import { isCrewRowRunActionV1, isExecutionRunStartActionIdV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1,
-  SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isCrewRowRunActionV1, isExecutionRunStartActionIdV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1,
+  SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_ACTION_IDS_V1, WORKFLOW_READ_ACTION_IDS, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { isMachineTerminalOpenOrRestartActionIdV1 } from './specs/machineTerminalActionIdsV1.js';
 import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
 import { findActionSpec } from './actionSpecs.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
@@ -90,6 +91,17 @@ export function isAgentStartActionV1(actionId: string): boolean {
 export function readsAccountContentOnMachineV1(actionId: string): boolean {
   return isAgentStartActionV1(actionId) || isExecutionRunStartActionIdV1(actionId) || actionId === SESSION_HANDOFF_ACTION_ID_V1
     || actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 || actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
+}
+
+/**
+ * Whether a request can start an Agent or change a Workflow, the work the Agent start rules are about. A terminal
+ * counts as soon as it opens with a launch, because that can be an Agent's own screen. A plugin's Action or one this
+ * version does not know also counts.
+ */
+export function mayStartAgentOrChangeWorkflowV1(actionId: string, input: unknown): boolean {
+  if (isMachineTerminalOpenOrRestartActionIdV1(actionId)) return readRecord(input).launch !== undefined;
+  return findActionSpec(actionId) === undefined || actionId === ACTION_INVOKE_ACTION_ID_V1 || readsAccountContentOnMachineV1(actionId)
+    || WORKFLOW_ACTION_IDS_V1.some(id => id === actionId && !WORKFLOW_READ_ACTION_IDS.has(id));
 }
 
 /**

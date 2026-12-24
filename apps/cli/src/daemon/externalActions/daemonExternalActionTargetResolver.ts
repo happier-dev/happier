@@ -26,6 +26,9 @@ import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } fro
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindApprovalWorkflowCallerToInputV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { mayStartAgentOrChangeWorkflowV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { readHostReviewedChildrenPlanV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleApproval';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { bindPluginPermissionGrantCallerToApprovalInputV1 } from '@happier-dev/protocol/plugins/permissions/actions';
@@ -466,7 +469,11 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         && origin.actionId === 'session.spawn_new'
         && origin.sessionAgentSpawnPolicyV1 === undefined
       ) return stale('spawn_policy_unavailable');
-      if (origin.sessionAgentSpawnPolicyV1 !== undefined) {
+      const reviewedChildren = request?.v === 2
+        ? readHostReviewedChildrenPlanV1(readRecord(request.preview).hostReviewedChildren)?.children ?? [] : [];
+      // The rules for starting Agents have no say in any other approved request.
+      if (origin.sessionAgentSpawnPolicyV1 !== undefined && (mayStartAgentOrChangeWorkflowV1(origin.actionId, operands)
+        || reviewedChildren.some(child => typeof child.action !== 'string' || mayStartAgentOrChangeWorkflowV1(child.action, child.input)))) {
         if (!input.resolveCurrentSessionAgentSpawnPolicyV1) return stale('spawn_policy_unavailable');
         const currentPolicy = await input.resolveCurrentSessionAgentSpawnPolicyV1(origin, signal);
         if (!currentPolicy) return stale('spawn_policy_unavailable');

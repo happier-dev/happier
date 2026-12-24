@@ -233,7 +233,23 @@ describe('requester bootstrap installation confidentiality', () => {
         .toThrow(expect.objectContaining({ code: 'requester_account_material_unavailable', effectAttempted: false }));
     });
 
-
+    // An approval packs the sign-in again for the stored request; the computer cannot make that request's key anew.
+    it.each(['this request', 'another request', 'another installation'] as const)('packs a stored request that carries a key sealed for %s, and only its own key opens', sealedFor => {
+      const { requesterAccountContext: _context, ...stored } = sealAction('custodian', { token: 'fixture-bearer' });
+      const other = tweetnacl.sign.keyPair();
+      const authorization = sealedFor === 'this request' ? stored
+        : sealedFor === 'another request' ? { ...stored, binding: { ...stored.binding, requestId: 'another-request' } }
+          : { ...stored, invocationTransportKey: bootstrap.sealExternalActionRequesterAccountContextV1({ authorization: root('custodian'), purpose,
+            credentials: { token: 'fixture-bearer' }, installationPublicKey: other.publicKey, randomBytes: tweetnacl.randomBytes,
+            transportMaterial: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) } }).invocationTransportKey };
+      const packed = bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, purpose,
+        credentials: { token: 'fixture-bearer' }, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      expect(packed.invocationTransportKey).toEqual(authorization.invocationTransportKey);
+      expect(packed.requesterAccountContext).toBeDefined();
+      const opened = bootstrap.openExternalActionInvocationTransportKeyV1({ ...recipient, serverIdentityId: 'home', authorization: packed });
+      if (sealedFor === 'this request') expect(opened).not.toBeNull();
+      else expect(opened).toBeNull();
+    });
   });
 
   it('opens teardown data only for the signed retained copy and recipient installation', () => {

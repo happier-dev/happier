@@ -319,6 +319,44 @@ describe('createDaemonExternalActionTargetResolver', () => {
     await expect(isCurrent({ origin: executionOrigin })).resolves.toBe(false);
   });
 
+  it.each<Readonly<{ name: string; actionId: string; input?: Record<string, unknown>; children?: string[]; current: boolean }>>([
+    { name: 'opens a plain terminal', actionId: 'machines.terminal.open', current: true },
+    { name: 'changes a file', actionId: 'files.save', current: true },
+    { name: 'opens the screen of an Agent', actionId: 'machines.terminal.open', input: { launch: { kind: 'happier_cli', args: ['claude'] } }, current: false },
+    { name: 'opens a terminal with a typed command', actionId: 'machines.terminal.open', input: { launch: { kind: 'shell_command', command: 'claude' } }, current: false },
+    { name: 'starts a Session', actionId: 'session.spawn_new', current: false },
+    { name: 'starts a Run', actionId: 'execution.run.start', current: false },
+    { name: 'starts a Workflow', actionId: 'workflow.run.start', current: false },
+    { name: 'writes a Workflow', actionId: 'workflow.definition.update', current: false },
+    { name: 'adds a Workflow trigger', actionId: 'workflow.trigger.add', current: false },
+    { name: 'gets a Machine that starts a Session', actionId: 'machines.managed.acquire', children: ['session.spawn_new'], current: false },
+    { name: 'calls an Action of a plugin', actionId: 'action.invoke', current: false },
+  ])('needs the current Agent start rules only where the approved request may start one: $name', async ({ actionId, input, children, current }) => {
+    const staleReasons: string[] = [];
+    const policy = accountSettingsParse({}).sessionAgentSpawnPolicyV1;
+    const isCurrent = createDaemonApprovalExecutionOriginCurrentness({
+      accountId: 'account-1', machineId: 'machine-local', serverId: 'home-1',
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: TOKEN_ONLY_CREDENTIALS }),
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home-1', machineId: 'machine-local' }),
+      isAccountCurrent: async () => true,
+      listAccountApiTokens: async () => ({ tokens: [] }),
+      isSessionCallerCurrent: async () => true,
+      resolveCurrentPermissionMode: async () => 'default',
+      // This Machine cannot open the settings of an encrypted requester.
+      resolveCurrentSessionAgentSpawnPolicyV1: async () => null,
+    });
+    const actionInput = { serverId: 'home-1', machineId: 'machine-local', ...input };
+    const origin = { v: 1 as const, authority: 'account_automation' as const, surface: 'agent' as const,
+      caller: { kind: 'session' as const, sessionId: 'local-caller', starterDepth: 0, turnDepth: 0 }, serverId: 'home-1', accountId: 'account-1',
+      machineId: 'machine-local', target: { kind: 'machine' as const, machineId: 'machine-local' },
+      callerPermissionMode: 'default' as const, sessionAgentSpawnPolicyV1: policy, actionId, requestId: 'approved-request' };
+    await expect(isCurrent({ origin, actionInput,
+      ...(children ? { request: { v: 2, actionId, actionArgs: actionInput,
+        preview: { hostReviewedChildren: { children: children.map(action => ({ action, role: action })) } } } as unknown as ApprovalRequest } : {}),
+      reportStale: (reason: string) => { staleReasons.push(reason); } })).resolves.toBe(current);
+    expect(staleReasons).toEqual(current ? [] : ['spawn_policy_unavailable']);
+  });
+
   it('keeps a signed host child Ask current under its own request ID and the retained root', async () => {
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
     const target = { kind: 'machine' as const, machineId: 'controller' };

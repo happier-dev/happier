@@ -1069,6 +1069,10 @@ export function createAccountArtifactStore(params: Readonly<{
     }
     return parsed.data.provenance;
   };
+  // A carried key opens the item, never the private author note sealed to its owner: that author stays unknown here.
+  const cannotOpenAuthorNote = params.reviewKey !== undefined && !contentCredentials.encryption;
+  const readStoredProvenance = async (stored: StoredArtifact, history?: ResourceDataKeyHistory) => cannotOpenAuthorNote ? undefined
+    : readProvenance(await openProvenanceCodec(stored, history), stored.provenance, stored.id, stored.bodyVersion);
   const writeProvenance = async (input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; bodyVersion: number; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; restoredFromBodyVersion?: number; signal?: AbortSignal; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; readOwnerSealRecipient?: () => ReturnType<typeof readOwnerSealRecipient>;
     /** A new sealed Team item gets its managers' private metadata key even when it states no author. */
     initializeTeamKey?: true }>, stored: StoredArtifact | undefined, contentCodec: Codec): Promise<Readonly<{
@@ -1078,6 +1082,7 @@ export function createAccountArtifactStore(params: Readonly<{
     /** Takes the header as it was saved, which names the item. */
     prepareRecipients?: (savedHeader: string) => Promise<void>;
   }>> => {
+    if (stored && cannotOpenAuthorNote) return { wire: {} };
     const savedBy = input.savedBy === undefined ? params.savedBy : input.savedBy;
     const existing = stored ? await openProvenanceCodec(stored) : null;
     const provenance = preserveSkillCreatorV1({ header: input.header, isCreate: !stored,
@@ -1265,7 +1270,7 @@ export function createAccountArtifactStore(params: Readonly<{
     }
     const { header, body, provenance } = await timeWebLatencyPhase('artifact.read.decode', async () => ({
       header: openHeader(codec, stored.header, stored.id).header, body: decodeBody(codec, stored.body),
-      provenance: readProvenance(await openProvenanceCodec(stored, history), stored.provenance, stored.id, stored.bodyVersion),
+      provenance: await readStoredProvenance(stored, history),
     }));
     if (!header || typeof header !== 'object' || Array.isArray(header)) throw new ArtifactEncryptionMaterialUnavailableError();
     requireBodyForArtifactKind(header as Readonly<Record<string, unknown>>, body);
@@ -1686,7 +1691,7 @@ export function createAccountArtifactStore(params: Readonly<{
     const blob: ArtifactBlobWriteV1 | null | undefined = content.blob
       ?? (ArtifactBlobReferenceV1Schema.safeParse(decodeBody(codec, stored.body)).success ? null : undefined);
     const body = codec.encode({ body: content.body });
-    const source = readProvenance(await openProvenanceCodec(stored), stored.provenance, stored.id, stored.bodyVersion)?.source;
+    const source = (await readStoredProvenance(stored))?.source;
     const provenance = await writeProvenance({ artifactId: input.artifactId, header: nextHeader, bodyVersion: input.expectedRevision.bodyVersion + 1,
       savedBy: input.savedBy, source, signal: input.signal,
       mutationAuthorizationHeaders: input.mutationAuthorizationHeaders, authorizationHeaders: input.authorizationHeaders }, stored, codec);

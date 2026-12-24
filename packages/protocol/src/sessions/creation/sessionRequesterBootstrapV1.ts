@@ -65,7 +65,7 @@ import { MachineSetupPlanInputV1Schema } from '../../machines/managed/actionsV1.
 import { isBackupReceiverSetupChildOperandV1, readReviewedMachineRpcChildFamilyV1 } from '../../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
 import { WorkflowApprovedOperationParentV1Schema } from '../../actions/approvedOperationV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedControlAdmissionActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1 } from '../../machines/managed/actionIdsV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
 import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from './sessionCreationIdentityV1.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
 import { MACHINE_SERVICE_FRONTDOOR_ACTION_IDS } from '../../local/services/actionIdsV1.js';
@@ -198,6 +198,7 @@ type ExternalActionRequesterInvocationV1Shape = {
     approvalRequired: z.ZodMiniBoolean;
     settingsVersion: z.ZodMiniOptional<z.ZodMiniNumber>;
     sessionApproval: z.ZodMiniOptional<typeof RequesterSessionApprovalV1Schema>;
+    approvedAsk: z.ZodMiniOptional<z.ZodMiniObject<{ artifactId: z.ZodMiniString; actionId: typeof ActionIdSchema }, z.core.$strict>>;
     providerDescribe: z.ZodMiniOptional<typeof ProviderDescribeProjectionV1Schema>;
   }, z.core.$strict>>;
   selectedProviderConnection: z.ZodMiniOptional<typeof SelectedProviderConnectionV1Schema>;
@@ -267,6 +268,8 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     settingsVersion: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
     /** Present only when a Session made the call and its host read every fact. */
     sessionApproval: z.optional(RequesterSessionApprovalV1Schema),
+    /** The one Ask this decide call approves, whose Action these Settings still allow. */
+    approvedAsk: z.optional(z.strictObject({ artifactId: z.string().check(z.minLength(1)), actionId: ActionIdSchema })),
   })),
   /** One requester-owned Provider connection, sealed to the addressed installation. */
   selectedProviderConnection: z.optional(SelectedProviderConnectionV1Schema),
@@ -345,6 +348,8 @@ type RequesterPolicyProjection = Readonly<{
   /** Home version that `settings` was read at. Absent facts are refused by a foreign receiver. */
   settingsVersion?: number;
   invocation?: ExternalActionRequesterInvocationV1;
+  /** The Ask a decide call approves, and the surface its Action was asked from. */
+  approvedAsk?: Readonly<{ artifactId: string; actionId: ActionId; surface: ActionExecutorContext['surface'] }>;
 }>;
 
 /** The saved connection a Describe names, or every one when it names none. Drafts, Account reads and probes have no saved operand here. */
@@ -393,7 +398,7 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
     ? { ...args, context: { ...args.context, actionCaller: { kind: 'host' } } }
     : args);
   if (!projection || !args.requesterPolicy) return projection;
-  const { requestId, input, settings, settingsVersion, invocation = projection } = args.requesterPolicy;
+  const { requestId, input, settings, settingsVersion, invocation = projection, approvedAsk } = args.requesterPolicy;
   const actionId = ActionIdSchema.safeParse(args.actionId);
   if (!actionId.success) return null;
   const spec = getActionSpec(actionId.data);
@@ -408,10 +413,16 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
   if (!availability.available) return {
     ok: false, errorCode: 'action_disabled', error: 'action_disabled', details: availability, effectAttempted: false,
   };
+  // The receiver cannot read these Settings, so an Action switched off since the Ask is refused here.
+  const asked = approvedAsk && resolveActionSurfaceAvailability({ actionId: approvedAsk.actionId, surface: approvedAsk.surface, settings });
+  if (asked?.reason === 'disabled_by_settings') return {
+    ok: false, errorCode: 'action_disabled', error: 'action_disabled', details: asked, effectAttempted: false,
+  };
   const approval = resolveActionApprovalRouting({ actionId: actionId.data, spec, input, context, settings });
   const sessionApproval = projectRequesterSessionApprovalV1(context);
   return { ...invocation, requesterPolicy: { actionId: actionId.data, requestId,
     ...(sessionApproval ? { sessionApproval } : {}),
+    ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk.artifactId, actionId: approvedAsk.actionId } } : {}),
     approvalRequired: approval.required || approval.uiConfirmationRequired === true,
     ...(settingsVersion === undefined ? {} : { settingsVersion }) } };
 }
@@ -1132,8 +1143,8 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   if (plaintext.workflowRunBirth && !installationXWing) throw new Error('installation_xwing_recipient_required');
   const mode = authorization.binding.accountEncryptionMode;
   if (mode === undefined) throw new Error('requester_account_mode_mismatch');
-  // Another person's installation opens an encrypted Action only with its one-request key.
-  if (mode === 'e2ee' && input.purpose.kind === 'external_action' && !input.transportMaterial
+  // Another person's installation opens an encrypted Action only with its one-request key; a stored request brings its own.
+  if (mode === 'e2ee' && input.purpose.kind === 'external_action' && !input.transportMaterial && !authorization.invocationTransportKey
     && destinationOwnerAccountId !== authorization.binding.accountId) {
     throw createActionExecuteFailureError({
       ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,

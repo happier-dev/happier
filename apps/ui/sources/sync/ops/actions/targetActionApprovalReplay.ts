@@ -25,8 +25,7 @@ function readErrorCode(error: unknown): string {
  * runs it can open this one Ask without the Account's root material. Only an Ask
  * this Account requested is carried; anything else is sent without a key.
  */
-async function openCarriedAsk(account: LazyActionAccountContext, artifactId: string,
-    signal: AbortSignal | undefined): Promise<OpenedTargetActionAskV1 | null> {
+async function openCarriedAsk(account: LazyActionAccountContext, artifactId: string, signal: AbortSignal | undefined) {
     const opened = await account.openArtifactForCarriedAsk(artifactId, signal);
     if (!opened) return null;
     const parsed = approvalArtifactBodyMatchesHeaderV1(opened.artifact.header ?? {}, opened.artifact.body);
@@ -34,20 +33,27 @@ async function openCarriedAsk(account: LazyActionAccountContext, artifactId: str
     const origin = parsed?.family === 'target_action' ? parsed.request.executionOriginV1
         : parsed?.family === 'built_in' && parsed.request.v === 2 ? parsed.request.executionOriginV1 : undefined;
     if (origin?.accountId !== account.accountId) return null;
-    return { dataKey: encodeBase64(opened.dataKey, 'base64'), dataEncryptionKey: opened.dataEncryptionKey,
+    const openedAsk: OpenedTargetActionAskV1 = { dataKey: encodeBase64(opened.dataKey, 'base64'), dataEncryptionKey: opened.dataEncryptionKey,
         headerVersion: opened.headerVersion, bodyVersion: opened.bodyVersion,
         bodySha256: computeOpenedTargetActionAskBodyDigestV1(opened.storedBody) };
+    return { openedAsk, ...(parsed?.family === 'built_in' ? { approvedAsk: { artifactId, actionId: parsed.request.actionId,
+        // The approved Action runs again as whoever asked, so that surface's setting decides.
+        surface: origin.caller.kind === 'session' ? 'agent' as const : origin.surface } } : {}) };
 }
 
 /**
  * The one carried-Ask input for deciding an Ask on another person's Machine: today's input plus the Ask's own
- * key, or null when there is nothing of this Account's to carry. Own Machines never call it.
+ * key, or null when there is nothing of this Account's to carry. An approval also names the Ask's Action, so the
+ * decision from this person's Settings goes along. Own Machines never call it.
  */
-export function carriedAskForeignCustodyInput(account: LazyActionAccountContext, artifactId: string, input: object) {
+export function carriedAskForeignCustodyInput(account: LazyActionAccountContext, artifactId: string,
+    input: Readonly<{ decision: string }>) {
     return async (signal: AbortSignal | undefined) => {
         try {
-            const openedAsk = await openCarriedAsk(account, artifactId, signal);
-            return openedAsk ? { input: { ...input, openedAsk } } : null;
+            const carried = await openCarriedAsk(account, artifactId, signal);
+            if (!carried) return null;
+            return { input: { ...input, openedAsk: carried.openedAsk },
+                ...(input.decision === 'approve' && carried.approvedAsk ? { approvedAsk: carried.approvedAsk } : {}) };
         } catch (error) {
             const code = signal?.aborted ? 'cancelled' : readErrorCode(error);
             return { ok: false as const, errorCode: code, error: code };

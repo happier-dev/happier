@@ -30,12 +30,12 @@ function openAsk(): TargetActionApprovalRequestV1 {
 }
 
 /** The Home HTTP boundary serves the requester's encrypted Ask row as stored; this Machine has no Account key. */
-function serveEncryptedAsk(dataKey: Uint8Array, request = openAsk()) {
+function serveEncryptedAsk(dataKey: Uint8Array, request = openAsk(), authorNote: Readonly<Record<string, unknown>> = {}) {
   const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, dataKey), 'base64');
   const row: Record<string, unknown> = { id: artifactId, ownerAccountId: 'requester', access: 'owner', publicAudience: 'none',
     encryptionMode: 'e2ee', dataEncryptionKey: wrappedKey, kindHint: null, seq: 1, createdAt: 1, updatedAt: 1,
     headerVersion: 1, bodyVersion: 1, header: seal(buildTargetActionApprovalArtifactHeaderV1(request)),
-    body: seal({ body: JSON.stringify(request) }) };
+    body: seal({ body: JSON.stringify(request) }), ...authorNote };
   const rows = new Map([[artifactId, row]]);
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const id = new URL(url).pathname.split('/')[3];
@@ -48,7 +48,8 @@ function serveEncryptedAsk(dataKey: Uint8Array, request = openAsk()) {
     if (mutation.expectedHeaderVersion !== previous.headerVersion || mutation.expectedBodyVersion !== previous.bodyVersion) {
       return { status: 409, data: { error: 'version_mismatch', headerVersion: previous.headerVersion, bodyVersion: previous.bodyVersion } };
     }
-    const next = { ...previous, header: mutation.header, body: mutation.body,
+    // Home keeps the note of the body it was written for: a new body starts without one unless the writer sends it.
+    const next = { ...previous, header: mutation.header, body: mutation.body, provenance: mutation.provenance ?? null,
       headerVersion: Number(previous.headerVersion) + 1, bodyVersion: Number(previous.bodyVersion) + 1 };
     rows.set(artifactId, next);
     return { status: 200, data: { success: true, headerVersion: next.headerVersion, bodyVersion: next.bodyVersion } };
@@ -61,8 +62,10 @@ function serveEncryptedAsk(dataKey: Uint8Array, request = openAsk()) {
   return { row, rows, writes, readStored, seal };
 }
 
-function decideOn(openedAsk?: Parameters<typeof createCliApprovalsArtifactStore>[0]['openedAsk']) {
-  const store = createCliApprovalsArtifactStore({ credentials: { token, encryption: null }, serverId: 'server-1',
+type StoreParams = Parameters<typeof createCliApprovalsArtifactStore>[0];
+
+function decideOn(openedAsk?: StoreParams['openedAsk'], encryption: StoreParams['credentials']['encryption'] = null) {
+  const store = createCliApprovalsArtifactStore({ credentials: { token, encryption }, serverId: 'server-1',
     serverHttpBaseUrl: 'http://home.test', getAccountEncryptionMode: async () => 'e2ee',
     resolveServerFeaturesSnapshot: async () => null, ...(openedAsk ? { openedAsk } : {}) });
   const effects: unknown[] = [];
@@ -99,6 +102,41 @@ describe('a requester\'s encrypted Ask decided on another person\'s Machine', ()
     expect(effects).toEqual([{ operation: 'rotate', idempotencyKey: 'rotate-1' }]);
     // The requester's own key still opens every write this Machine made.
     expect(home.readStored()).toMatchObject({ status: 'executed' });
+  });
+
+  it('runs once when the App also saved a private author note this Machine cannot open, and sends none of its own', async () => {
+    const dataKey = new Uint8Array(randomBytes(32));
+    const authorNote = { provenance: 'note-sealed-for-requester', provenanceDataEncryptionKey: 'note-key-wrapped-for-requester' };
+    const home = serveEncryptedAsk(dataKey, openAsk(), authorNote);
+    const { decide, effects } = decideOn({ dataKey, dataEncryptionKey: wrappedKey,
+      expected: { artifactId, headerVersion: 1, bodyVersion: 1, bodySha256: computeOpenedTargetActionAskBodyDigestV1(String(home.row.body)) } });
+
+    const decided = await decide();
+
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
+    expect(effects).toEqual([{ operation: 'rotate', idempotencyKey: 'rotate-1' }]);
+    expect(home.readStored()).toMatchObject({ status: 'executed' });
+    expect(home.writes).toHaveBeenCalled();
+    for (const [, value] of home.writes.mock.calls) {
+      const mutation = readCarrierMutation(value);
+      expect(mutation.provenance).toBeUndefined();
+      expect(mutation.provenanceDataEncryptionKey).toBeUndefined();
+    }
+    expect(home.rows.get(artifactId)).toMatchObject({ provenanceDataEncryptionKey: authorNote.provenanceDataEncryptionKey });
+  });
+
+  it('refuses an author note its own Account key cannot open and runs nothing', async () => {
+    const dataKey = new Uint8Array(randomBytes(32));
+    const home = serveEncryptedAsk(dataKey, openAsk(), { provenance: 'damaged-note', provenanceDataEncryptionKey: 'damaged-note-key' });
+    const { decide, effects } = decideOn({ dataKey, dataEncryptionKey: wrappedKey,
+      expected: { artifactId, headerVersion: 1, bodyVersion: 1, bodySha256: computeOpenedTargetActionAskBodyDigestV1(String(home.row.body)) } },
+    { type: 'legacy', secret: new Uint8Array(randomBytes(32)) });
+
+    const decided = await decide();
+
+    expect(decided).toMatchObject({ ok: false });
+    expect(effects).toEqual([]);
+    expect(home.writes).not.toHaveBeenCalled();
   });
 
   it.each([

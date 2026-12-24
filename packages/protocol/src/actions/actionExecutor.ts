@@ -3017,6 +3017,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(request.decision ? { decidedAtMs: request.decision.decidedAtMs } : {}),
         } } : {}),
       bypassApprovals: true,
+      ...(args.ctx.externalRequesterPolicy?.approvedAsk ? { externalRequesterPolicy: args.ctx.externalRequesterPolicy } : {}),
       ...(request.v === 2 && request.launchProfile ? { approvedLaunchProfile: request.launchProfile } : {}),
       ...(origin?.success && originIsCurrent && request.v === 2
         && request.status === 'approved' && isApprovalRequestExecutionApproved(request)

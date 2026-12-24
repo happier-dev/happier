@@ -578,6 +578,9 @@ export function readCurrentOwnActionMachine(account: LazyActionAccountContext, m
     return row?.access?.custodian.accountId === account.accountId ? row : null;
 }
 
+type ApprovedAskForForeignMachine = NonNullable<
+    Parameters<typeof projectExternalActionRequesterInvocationV1>[0]['requesterPolicy']>['approvedAsk'];
+
 type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly<{
     account: LazyActionAccountContext;
     accountMode: 'plain' | 'e2ee';
@@ -607,6 +610,8 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
     telemetryCollector?: Readonly<{ scope: DeploymentEnvironmentMachineReadAdmissionV1; accountMode: 'plain' | 'e2ee' }>;
     deploymentReadCarrier?: Readonly<{ scope: DeploymentReadAdmissionV1; accountMode: 'plain' | 'e2ee'; buildLogInstallationId?: string }>;
     invocation?: ExternalActionRequesterInvocationV1;
+    /** The Ask a decide call approves on another person's Machine; this person's Settings decide its Action here. */
+    approvedAsk?: ApprovedAskForForeignMachine;
     requesterContext?: ActionExecutorContext;
     reviewedChild?: ReviewedActionChildHttpProofV1;
     /** The requester disclosure the person confirmed for this foreign Workflow start; sent on the mint, never recomputed. */
@@ -984,7 +989,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     authority: params.invocation?.authority ?? params.authority ?? 'present_user',
                 },
                 requesterPolicy: { requestId: binding.requestId, input, settings, settingsVersion: snapshot.version,
-                    invocation: params.invocation },
+                    invocation: params.invocation, ...(params.approvedAsk ? { approvedAsk: params.approvedAsk } : {}) },
             });
             if (!invocation) return failure('admission_unavailable');
             if ('ok' in invocation) return invocation;
@@ -1585,7 +1590,8 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & Readonly<{
      * The full input when only another person's Machine needs more than `input`: asked for once custody is
      * known to be foreign, so that extra travels only in the box sealed to that Machine's installation.
      */
-    foreignCustodyInput?: (signal?: AbortSignal) => Promise<Readonly<{ input: unknown }> | ActionExecuteFailure | null>;
+    foreignCustodyInput?: (signal?: AbortSignal) => Promise<Readonly<{ input: unknown;
+        approvedAsk?: ApprovedAskForForeignMachine }> | ActionExecuteFailure | null>;
     /** The current mounted host retained this binding on the contributed dispatch. */
     pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
     signal?: AbortSignal;
@@ -1835,6 +1841,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.timeoutMs === undefined ? {} : { timeoutMs: params.timeoutMs }),
         ...(pluginInvocation ? { pluginInvocation } : {}),
         ...(params.invocation ? { invocation: params.invocation } : {}),
+        ...(foreignInput?.approvedAsk ? { approvedAsk: foreignInput.approvedAsk } : {}),
         ...(params.requesterContext ? { requesterContext: params.requesterContext } : {}),
         ...(params.reviewedChild ? { reviewedChild: params.reviewedChild } : {}),
         ...(params.workflowRequesterDisclosure ? { workflowRequesterDisclosure: params.workflowRequesterDisclosure } : {}),

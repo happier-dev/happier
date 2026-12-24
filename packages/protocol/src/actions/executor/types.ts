@@ -1446,6 +1446,8 @@ export type ActionExecutorContext = Readonly<{
       approvalProfile: import('../approvalProfiles.js').BoundApprovalProfileV1 | null;
       sessionApprovalConsents: import('../sessionApprovalConsentsV1.js').BoundSessionApprovalConsentsV1;
     }>;
+    /** The Ask this decide call approves: the requester's own Settings still allow its Action. */
+    approvedAsk?: Readonly<{ artifactId: string; actionId: ActionId }>;
     /** Set by the wire ingress after Home authenticated the source Session's completed admission. */
     admittedSessionCollector?: true;
   }>;

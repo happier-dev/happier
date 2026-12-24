@@ -1310,7 +1310,7 @@ async function admitRequesterAccountActionContextForAccount(
       if (!input.approvedAskReplay) assertCurrentRequesterActionPolicy(input.invocation?.requesterPolicy, invocationRoot, attestedSettingsVersion);
       accountSettingsContext = null;
     } else if (foreignCustodySettingsWithheld) {
-      if (input.invocation?.requesterPolicy?.sessionApproval) {
+      if (input.invocation?.requesterPolicy?.sessionApproval || input.invocation?.requesterPolicy?.approvedAsk) {
         assertCurrentRequesterActionPolicy(input.invocation.requesterPolicy, invocationRoot, attestedSettingsVersion);
       }
       accountSettingsContext = null;

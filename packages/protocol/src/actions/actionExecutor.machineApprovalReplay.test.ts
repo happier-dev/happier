@@ -16,6 +16,66 @@ import { createPluginInstallationReviewFixture } from '../testing/pluginInstalla
 import { createActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
 
 describe('Machine approval replay composition', () => {
+  // The other person's computer cannot read the guest's Settings, so its own list has every change Off for an Agent.
+  it.each([
+    { carried: 'the decision for this Action', runs: true },
+    { carried: 'nothing', runs: false },
+    { carried: 'a decision for another Action', runs: false },
+    { carried: 'a decision for another Ask', runs: false },
+    { carried: 'the decision for this Action, sent by the Agent itself', runs: false },
+  ])('an Agent\u2019s approved terminal on another person\u2019s computer runs only with the guest\u2019s own decision ($carried)', async ({ carried, runs }) => {
+    const actionId = 'machines.terminal.open' as const;
+    const input = { serverId: 'home', machineId: 'controller', terminalKey: 'guest-terminal' };
+    const target = { kind: 'machine', machineId: input.machineId } as const;
+    const decideId = 'approval.request.decide' as const;
+    const decideInput = { artifactId: 'guest-approval', decision: 'approve' as const };
+    const envelope = { v: 1 as const, requestId: 'guest-decides', target, input: decideInput };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-admission', binding: {
+      serverIdentityId: 'srv_home', accountId: 'guest', custodianAccountId: 'owner',
+      authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+      machineId: input.machineId, installationId: 'installation', actionId: decideId, requestId: envelope.requestId,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target,
+    } });
+    // The Agent's request waits in the guest's App, so the Ask itself carries no signed root.
+    const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'guest', serverId: 'home', serverIdentityId: 'srv_home', actionRequestId: 'guest-open' };
+    let stored = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'agent' }, requestedSurface: 'agent', summary: 'Open a terminal', actionId, actionArgs: input,
+      executionOriginV1: buildApprovalExecutionOriginV1({ actionId, input, context, targetSessionId: null }) });
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { disabledSurfaces: ['agent'] } } });
+    const approvedAsk = carried === 'nothing' ? undefined : {
+      actionId: carried === 'a decision for another Action' ? 'machines.terminal.close' as const : actionId,
+      artifactId: carried === 'a decision for another Ask' ? 'another-approval' : decideInput.artifactId };
+    let effects = 0;
+    const executor = createActionExecutor({
+      actionAutomations: createActionAutomationPortV1({ accountId: 'guest',
+        seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      machineTerminalAction: async () => { effects++; return { ok: true, terminalId: 'opened', reused: false }; },
+    });
+    const byAgent = carried.endsWith('sent by the Agent itself');
+    const externalRequesterPolicy = { actionId: decideId, requestId: envelope.requestId, approvalRequired: false,
+      ...(approvedAsk ? { approvedAsk } : {}) };
+    const decided = await executor.execute(decideId, decideInput, {
+      surface: byAgent ? 'agent' : 'ui', authority: byAgent ? 'account_automation' : 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'guest', serverId: 'home', serverIdentityId: 'srv_home', defaultSessionMachineId: target.machineId,
+      actionRequestId: envelope.requestId, externalActionExecutionAuthorization: authorization, externalActionTarget: target,
+      actionsSettings: settings, externalRequesterPolicy });
+
+    expect(effects, JSON.stringify({ decided, stored })).toBe(runs ? 1 : 0);
+    if (runs) expect(stored).toMatchObject({ status: 'executed', execution: { ok: true } });
+    else if (byAgent) expect({ ok: decided.ok, status: stored.status }).toEqual({ ok: false, status: 'open' });
+    else expect(stored.execution, JSON.stringify(stored)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+
+    // Without the Ask's replay the same decision lets nothing through.
+    const before = effects;
+    expect(await executor.execute(actionId, input, { ...context, actionRequestId: 'no-ask', actionsSettings: settings, externalRequesterPolicy }))
+      .toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(effects).toBe(before);
+  });
+
   // Each recorded way back that needs approval opens its own Ask; Undo's approval grants it nothing.
   it.each(([
     ['machines.terminal.open', false], ['machines.terminal.open', true],
