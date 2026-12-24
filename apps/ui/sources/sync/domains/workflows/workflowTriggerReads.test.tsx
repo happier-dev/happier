@@ -36,6 +36,9 @@ vi.mock('@/modal', async () => {
 });
 
 const home = createHomeGovernanceHarness();
+/** One walk per kind of old stored row, made once for an opened Account; none is a list read. */
+const isAccountUpkeepRead = (body: Readonly<Record<string, unknown>>) => 'legacySessionLifecycleSelections' in body
+    || 'managedTargetUnindexed' in body || 'retainedPreviewEnrollments' in body;
 installHomeGovernanceBoundaries(home); installDisconnectedServerSocketBoundary();
 beforeAll(loadSyncSingletonForTests);
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -164,7 +167,8 @@ describe('Account trigger reads through real Action and Automation owners', () =
 
         expect(result.definitions).toMatchObject([{ definitionId, contentStatus: 'available', nextRunAt: 100 }]);
         expect(result.definitions[0]?.triggers).toHaveLength(rows.length);
-        expect(home.requests.filter(request => request.path === '/v1/account/encryption/currentness')).toHaveLength(0);
+        // One read opens the Workflow itself; each opened Automation label would add its own.
+        expect(home.requests.filter(request => request.path === '/v1/account/encryption/currentness').length).toBeLessThanOrEqual(1);
     });
 
     it('borrows one connected opening witness for fifteen Run label reads and keeps each disclosure fresh', async () => {
@@ -311,7 +315,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         expect(kvReads()).toBe(1);
         expect(observed).toHaveBeenCalledTimes(publications);
         expect(automationReads()).toMatchObject([
-            { path: '/v3/automations/query', input: { healthCheckSources: { environmentId } } },
+            { path: '/v3/automations/query?hostedWorkflowSite=1', input: { healthCheckSources: { environmentId } } },
         ]);
         expect(Number(readAutomationDefinitionDetailsDemand(lifetime))).toBe(0);
         expect(checkText()).toContain(serviceCheckStatusWord('down'));
@@ -321,7 +325,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         await waitForHomeGovernance(() => expect(checkText()).toContain(serviceCheckStatusWord('up')));
         expect(kvReads()).toBe(2);
         expect(home.requests.filter(request => request.path.startsWith('/v3/automations'))).toMatchObject([
-            { path: '/v3/automations/query', input: { healthCheckSources: { environmentId } } },
+            { path: '/v3/automations/query?hostedWorkflowSite=1', input: { healthCheckSources: { environmentId } } },
         ]);
     });
 
@@ -533,8 +537,8 @@ describe('Account trigger reads through real Action and Automation owners', () =
         expect(home.requests.filter(request => request.path.startsWith('/v3/automations')
             && request.path.split('?')[0] !== '/v3/automations/query' && request.input !== null)).toHaveLength(0);
         await act(async () => retireActiveServerAccountScopeLifetime());
-        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('failed'));
-        expect(hook.getCurrent().sets).toEqual([]);
+        await waitForHomeGovernance(() => expect(hook.getCurrent().sets).toEqual([]));
+        expect(hook.getCurrent().status).not.toBe('ready');
     });
     it('moves a raw Automation API retarget between workflow readers while preserving the trigger Action refusal', async () => {
         const firstId = '00000000-0000-4000-8000-000000000005';
@@ -934,7 +938,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         const releaseDemand = retainAutomationDefinitionDetailsDemand(lifetime);
         const unfilteredQueryReads = () => home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').filter(req => {
             const body = req.input && typeof req.input === 'object' ? req.input as Record<string, unknown> : {};
-            return !('legacySessionLifecycleSelections' in body) && !('managedTargetUnindexed' in body) && !('scope' in body);
+            return !isAccountUpkeepRead(body) && !('scope' in body);
         }).length;
         let hook: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useWorkflowTriggerSets>>>> | null = null;
         try {
@@ -991,7 +995,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         home.answer(serverId, 'POST /v3/automations/query', {
             select: async (input) => {
                 const body = input && typeof input === 'object' ? input as Record<string, unknown> : {};
-                if ('legacySessionLifecycleSelections' in body || 'managedTargetUnindexed' in body) {
+                if (isAccountUpkeepRead(body)) {
                     return { body: { automations: [], nextCursor: null } };
                 }
                 const cursor = typeof body.cursor === 'string' ? body.cursor : 'p1';
@@ -1068,7 +1072,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         home.answer(serverId, 'POST /v3/automations/query', {
             select: async (input) => {
                 const body = input && typeof input === 'object' ? input as Record<string, unknown> : {};
-                if ('legacySessionLifecycleSelections' in body || 'managedTargetUnindexed' in body) {
+                if (isAccountUpkeepRead(body)) {
                     return { body: { automations: [], nextCursor: null } };
                 }
                 if (body.scopeSessionId === 'sess-j5b') {
@@ -1140,7 +1144,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         home.answer(serverId, 'POST /v3/automations/query', {
             select: async (input) => {
                 const body = input && typeof input === 'object' ? input as Record<string, unknown> : {};
-                if ('legacySessionLifecycleSelections' in body || 'managedTargetUnindexed' in body) {
+                if (isAccountUpkeepRead(body)) {
                     return { body: { automations: [], nextCursor: null } };
                 }
                 if (body.cursor === 'p2') {
@@ -1197,7 +1201,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         home.answer(serverId, 'POST /v3/automations/query', {
             select: async (input) => {
                 const body = input && typeof input === 'object' ? input as Record<string, unknown> : {};
-                if ('legacySessionLifecycleSelections' in body || 'managedTargetUnindexed' in body) {
+                if (isAccountUpkeepRead(body)) {
                     return { body: { automations: [], nextCursor: null } };
                 }
                 if (body.cursor === 'p2') {

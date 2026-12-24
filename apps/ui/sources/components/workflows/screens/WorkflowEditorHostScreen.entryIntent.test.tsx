@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { renderScreen, renderHook, standardCleanup, findTestInstanceByTypeContainingText } from '@/dev/testkit';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
@@ -8,11 +8,12 @@ import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { authoringMemoryDefaults } from '@/sync/store/domains/authoringMemory';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
 import { type WorkflowDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
@@ -202,6 +203,12 @@ it('saves an observed Folder draft with its exact disabled trigger after undoing
     const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
     const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
     const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'summarize-arrived-file');
+    // Saving remembers the Project for the signed-in Account, so this case signs in as the app does at start.
+    const { profileScope, settingsScope, settings, authoringMemory } = storage.getState();
+    const connection = await restoreServerAccountForTest({ serverUrl: getActiveServerSnapshot().serverUrl, accountId: 'account-a',
+        credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) }, request: home.request });
+    onTestFinished(() => connection.dispose());
+    storage.setState({ profileScope, settingsScope, settings, authoringMemory, isDataReady: true, isSessionDraftsReady: true });
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!starter?.eventSeed || !lifetime) throw new Error('Expected the Folder starter and its Account');
     const { eventRef } = starter.eventSeed;
@@ -240,8 +247,6 @@ it('saves an observed Folder draft with its exact disabled trigger after undoing
     if (!entry) throw new Error('Expected to open the ordinary Folder draft editor');
     const screen = await renderScreen(<WorkflowEditorHostScreen accountLifetime={lifetime} source={{ kind: 'new',
         definitionDraftSeedId: entry.params.definitionDraftSeedId }} />, { wrapper: EditorPaneWrapper });
-    await waitForHomeGovernance(() => expect(home.requests.some(({ method, path }) =>
-        method === 'GET' && path === AUTHORING_MEMORY_ROUTE_V1)).toBe(true));
     expectNoWorkflowWrites();
     expect(screen.findAll(node => typeof node.props.testID === 'string'
         && node.props.testID.endsWith('-open-history'))).toHaveLength(0);
@@ -324,6 +329,11 @@ it.each([false, true])('Folder Watch switch Save reviews once and persists only 
     home.answer(serverId, `GET /v1/machines/${machine.id}`, { body: {
         machine: createPlainMachineRowFixture({ id: machine.id, accountId: lifetime.scope.accountId, machine }),
     } });
+    const { access } = createPlainMachineRowFixture({ id: machine.id, accountId: lifetime.scope.accountId, machine });
+    home.answer(serverId, `GET /v1/machines/${machine.id}/access`, { body: MachineAccessGrantsListResponseV1Schema.parse({
+        machineId: machine.id, custodian: access.custodian, access,
+        canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+    }) });
     await publishMachineInventoryForTest(lifetime.scope, [machine]);
     const automationId = '00000000-0000-4000-8000-000000000311';
     const triggerId = '00000000-0000-4000-8000-000000000312';
@@ -754,7 +764,8 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId: route.params.definitionDraftSeedId }} />,
             { wrapper: EditorPaneWrapper });
         expect(screen.findByTestId('workflow-editor-name')?.props.value).toBe('Retry policy check');
-        expect(screen.findByTestId('workflow-editor-step-step_1')).not.toBeNull();
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        expect(screen.findByType(WorkflowEditorBody).props.draftStore.get().blocks.map((block: { id: string }) => block.id)).toContain('step_1');
         expectNoWorkflowWrites();
         expect(screen.findByTestId('workflow-editor-save')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-save')?.props.disabled).not.toBe(true);
@@ -853,15 +864,12 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         copyKey?.fill(0);
     });
 
-    it('saves a duplicated definition immediately and rejects a missing handoff instead of offering a blank replacement', async () => {
+    it('saves a handed-over definition immediately and rejects a missing handoff instead of offering a blank replacement', async () => {
         const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: DEFINITION_ID }} />,
             { wrapper: EditorPaneWrapper });
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
-        const duplicate = screen.findByType(WorkflowEditorBody).props.menuActions.find((action: { id: string }) => action.id === 'duplicate');
-        await act(async () => { duplicate.onSelect(); });
-        const route = pushSpy().mock.calls.at(-1)?.[0] as { params: { definitionDraftSeedId: string } };
-        expect(route.params.definitionDraftSeedId).toBeTypeOf('string');
-        expectNoWorkflowWrites();
+        const { storeWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'Release check copy', definition: savedDefinition().definition });
 
         // Mis-bound producer handle: the real intake must refuse the source,
         // rather than presenting a different draft as the requested copy.
@@ -870,16 +878,16 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expect(screen.findAllByType(WorkflowEditorBody)).toHaveLength(0);
         expectNoWorkflowWrites();
 
-        await screen.update(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId: route.params.definitionDraftSeedId }} />);
+        await screen.update(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId }} />);
         expect(screen.findByTestId('workflow-editor-save')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-save')?.props.disabled).not.toBe(true);
-        const title = screen.findByTestId('workflow-editor-name')?.props.value;
+        expect(screen.findByTestId('workflow-editor-name')?.props.value).toBe('Release check copy');
         await screen.pressByTestIdAsync('workflow-editor-save');
         const { listWorkflowDefinitions, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
         const copies = (await listWorkflowDefinitions()).definitions.filter(row => row.definitionId !== DEFINITION_ID);
         expect(copies).toHaveLength(1);
         const copy = await getWorkflowDefinition({ definitionId: copies[0]!.definitionId });
-        expect(copy.metadata.title).toBe(title);
+        expect(copy.metadata.title).toBe('Release check copy');
         expect(copy.definition).toEqual(savedDefinition().definition);
     });
 
@@ -947,7 +955,8 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expect(screen.findByType(WorkflowEditorBody).props.draftStore.get().blocks).toEqual(expect.arrayContaining([
             expect.objectContaining({ id: 'digest' }),
         ]));
-        await screen.pressByTestIdAsync('workflow-editor-undo');
+        // On a phone, Undo stands in the shell's bottom bar, which this harness doesn't draw.
+        await act(async () => { screen.findByType(WorkflowEditorBody).props.history.undo(); });
         expect(screen.findByTestId('workflow-editor-name')?.props.value).toBe('');
         expect(screen.findByType(WorkflowEditorBody).props.draftStore.get().blocks).not.toEqual(expect.arrayContaining([
             expect.objectContaining({ id: 'digest' }),
@@ -1038,63 +1047,19 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expect(pushSpy()).not.toHaveBeenCalled();
     });
 
-    it('R6b: skips per-keystroke validateWorkflowEditorDraft for saved duplicate menu disabled state while keeping disabled & duplicate action accurate', async () => {
+    it('R6b: typing a name validates the draft once per keystroke, in the page body only', async () => {
         const authoringMod = await import('@/sync/domains/workflows/workflowAuthoring');
         const validateSpy = vi.spyOn(authoringMod, 'validateWorkflowEditorDraft');
-        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
         const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: DEFINITION_ID }} />,
             { wrapper: EditorPaneWrapper });
         await act(async () => {});
 
-        const duplicateAction = () => screen.findByType(WorkflowEditorBody).props.menuActions
-            .find((action: { id: string; disabled?: boolean }) => action.id === 'duplicate') as { disabled?: boolean; onSelect: () => void };
-        expect(duplicateAction().disabled).toBe(false);
-
-        const hostValidations = () => validateSpy.mock.calls.filter(([, options]) => options === undefined).length;
         validateSpy.mockClear();
         for (const nextName of ['Release check a', 'Release check ab', 'Release check abc', 'Release check abcd']) {
             await act(async () => { screen.changeTextByTestId('workflow-editor-name', nextName); });
         }
-        // Keystrokes in the saved workflow do NOT run WorkflowEditorHostScreen's uncached validateWorkflowEditorDraft (1x total in WorkflowEditorBody, 0x extra host validations).
-        expect(hostValidations()).toBe(0);
+        expect(validateSpy.mock.calls.filter(([, options]) => options === undefined)).toHaveLength(0);
         expect(validateSpy).toHaveBeenCalledTimes(4);
-        expect(duplicateAction().disabled).toBe(false);
-
-        // Clearing the step prompt makes normalizedDefinition undefined -> duplicate becomes disabled; restoring text re-enables it.
-        const bodyProps = screen.findByType(WorkflowEditorBody).props;
-        const step = savedDefinition().definition.blocks[0]!;
-        if (step.kind !== 'step') throw new Error('Expected step');
-        await act(async () => {
-            bodyProps.onChange({
-                draftId: DEFINITION_ID,
-                name: 'Release check abcd',
-                inputs: [{ name: 'topic', valueType: 'string', required: true }],
-                defaults: savedDefinition().definition.defaults,
-                blocks: [{ ...step, document: { text: '', references: [], attachments: [] } }],
-            }, 'clear prompt', true);
-        });
-        expect(hostValidations()).toBe(0);
-        expect(duplicateAction().disabled).toBe(true);
-
-        await act(async () => {
-            screen.findByType(WorkflowEditorBody).props.onChange({
-                draftId: DEFINITION_ID,
-                name: 'Release check abcd',
-                inputs: [{ name: 'topic', valueType: 'string', required: true }],
-                defaults: savedDefinition().definition.defaults,
-                blocks: [{ ...step, document: { text: 'Review restored', references: [], attachments: [] } }],
-            }, 'restore prompt', true);
-        });
-        expect(hostValidations()).toBe(0);
-        expect(duplicateAction().disabled).toBe(false);
-
-        // Pressing Duplicate validates once on demand and routes with the draft seed.
-        await act(async () => { duplicateAction().onSelect(); });
-        expect(hostValidations()).toBe(1);
-        expect(pushSpy()).toHaveBeenLastCalledWith(expect.objectContaining({
-            pathname: '/workflows/new',
-            params: expect.objectContaining({ definitionDraftSeedId: expect.any(String) }),
-        }));
         validateSpy.mockRestore();
     });
 });

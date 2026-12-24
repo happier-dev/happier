@@ -397,11 +397,6 @@ it('names the Machine from its owner in the event title', async () => {
   expect(offline.getCurrent()?.glyph).not.toBe(hook.getCurrent()?.glyph);
 });
 
-it('waits for the Machine display to settle before publishing an event title', async () => {
-  const lifetime = captureActiveServerAccountScopeLifetime()!;
-  const machine = createMachineFixture({ id: 'awaiting-event-name' });
-  const event = { key: 'pending-machine-online', kind: 'machine', machineId: machine.id, event: 'online',
-    sourceRevision: 1, occurredAt: 300, coverage: 'retained' } as const satisfies WorkflowActivityFact;
 it('opens one event-seeded authoring entry from the mounted Event detail', async () => {
   workflowResponse = async actionId => actionId === 'workflow.trigger.list'
     ? { ok: true, result: { sets: [] } }
@@ -465,6 +460,11 @@ it('groups filtered retained Events under their local calendar days', async () =
   projection.dispose();
 });
 
+it('waits for the Machine display to settle before publishing an event title', async () => {
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const machine = createMachineFixture({ id: 'awaiting-event-name' });
+  const event = { key: 'pending-machine-online', kind: 'machine', machineId: machine.id, event: 'online',
+    sourceRevision: 1, occurredAt: 300, coverage: 'retained' } as const satisfies WorkflowActivityFact;
   await publishMachineInventoryForTest(lifetime.scope, [{ ...machine, metadata: null, availability: undefined }]);
   const hook = await renderHook(() => useWorkflowEventPresentation(event, lifetime.scope));
   expect(hook.getCurrent()).toBeNull();

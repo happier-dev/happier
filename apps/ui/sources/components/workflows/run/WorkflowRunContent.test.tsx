@@ -449,8 +449,8 @@ it.each(['flow', 'steps'] as const)('selects a node in a 500-item %s with only t
     expect(changedRows.some(id => id.includes(`selection-${selected - 1}`))).toBe(true);
     expect(changedRows.some(id => id.includes(`selection-${selected}`))).toBe(true);
     if (view === 'flow') {
-      expect(screen.findByTestId(`workflow-run-flow-node-selection-${selected}`)?.props.accessibilityState.selected).toBe(true);
-      expect(screen.findByTestId(`workflow-run-flow-node-selection-${selected - 1}`)?.props.accessibilityState.selected).toBe(false);
+      expect(screen.findByTestId(`workflow-run-flow-node-selection-${selected}`)?.props['aria-current']).toBe(true);
+      expect(screen.findByTestId(`workflow-run-flow-node-selection-${selected - 1}`)?.props['aria-current']).toBeUndefined();
     }
     expect(commits).toBeLessThanOrEqual(2);
   }
@@ -2832,8 +2832,11 @@ describe('WorkflowRunContent', () => {
       const screen = await renderContent({
         definition,
         run: createWorkflowRunSummaryFixture({ id: 'run-1', state }),
-        invocationStructure: new Map([['review', { invocationId: 'review', blockId: 'check', nodeId: 'check',
-          occurrence: [{ kind: 'item', blockId: 'files', index: 1 }], isFrame: false, coverageKind: 'executable' }]]),
+        invocationStructure: new Map([
+          ['root', { invocationId: 'root', blockId: '$root', nodeId: null, occurrence: [], isFrame: true, coverageKind: 'structural' }],
+          ['review', { invocationId: 'review', blockId: 'check', nodeId: 'check',
+            occurrence: [{ kind: 'item', blockId: 'files', index: 1 }], isFrame: false, coverageKind: 'executable' }],
+        ]),
         invocations: [
           createWorkflowInvocationIndexFixture({
             id: 'root',
@@ -3124,11 +3127,9 @@ describe('WorkflowRunContent', () => {
       pendingControl: 'retry',
     });
 
-    // Beside the open step the header keeps one action slot: Pause at boundary is its `⋯` entry, withdrawn too.
-    expect(screen.findAllByType(ItemRowActions).flatMap((menu) => menu.props.actions)
-      .find((action: { id: string }) => action.id === 'workflow-run-pause')).toMatchObject({ disabled: true });
     for (const testID of [
       'workflow-run-cancel',
+      'workflow-run-pause',
       'workflow-run-resume',
       'workflow-run-retry-same',
       'workflow-run-retry-fresh',

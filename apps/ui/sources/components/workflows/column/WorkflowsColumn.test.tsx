@@ -1768,8 +1768,7 @@ describe('WorkflowsColumn', () => {
             if (actionId === 'workflow.run.list') return { ok: true, result: { runs: runRows, nextCursor: 'more-runs', metadataByRunId: {
                 [waiting.id]: { kind: 'available', value: { title: 'Prepare the release' } },
                 [finished.id]: { kind: 'available', value: { title: 'Released the workflow' } },
-                // Omit the synthetic accepted envelope: the offline Run is still awaiting custody.
-                [queued.id]: { kind: 'unavailable', reason: 'content_unavailable' },
+                // No entry for the queued Run: its computer hasn't taken it on, so the Home has no content for it.
                 [running.id]: { kind: 'unavailable', reason: 'content_unavailable' },
             } } };
             return { ok: false, error: 'unexpected', errorCode: 'unexpected' };

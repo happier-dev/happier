@@ -50,7 +50,7 @@ import { configurePluginEventAutomationSetup } from './pluginEventAutomationSetu
 import { readPluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
 import type { PluginContributedActionDispatch } from '@/components/plugins/actions/pluginContributedActionController';
 import { PLUGIN_MANIFEST } from '../../../../../../packages/plugins/machine-services/src/manifest';
-import { savedBuiltinHealthCheckActionId } from '../../../../../../packages/plugins/machine-services/src/actionIds';
+import { HEALTH_CHECK_NOW_ACTION_ID } from '../../../../../../packages/plugins/machine-services/src/actionIds';
 import { renderSurface } from '@happier-dev/plugins-machine-services/happier-plugin-ui/health-setup';
 import { createPluginEventAutomationSetupSurfaceBinding } from './presentPluginEventAutomationSetupSurface';
 import type { NativeSetupWatcherSelection } from './presentPluginEventAutomationSetupSurface';
@@ -473,14 +473,14 @@ it.each([
         await screen?.unmount();
         disposeProjection();
         clearDaemonMergedProjectionCacheForTests();
-        connection.dispose();
+        await connection.dispose();
         disposeLoader();
     }
 });
 
 function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_health_setup', native = false,
     contribution = { eventId: 'health-check-failed', actionId: 'health/setup' }, authoredManifest: unknown = PLUGIN_MANIFEST,
-    machineId = 'eadc2422-b42b-478d-97b1-af9b530d5f08', includeHttpAction = false) {
+    machineId = 'eadc2422-b42b-478d-97b1-af9b530d5f08', includeCheckNowAction = false) {
     // Source publication admits authored bytes before they can become eligible Events.
     const admitted = ingestPluginManifestV2(authoredManifest);
     expect(admitted.ok, admitted.ok ? undefined : JSON.stringify(admitted.diagnostics)).toBe(true);
@@ -514,11 +514,11 @@ function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_h
             contributorTargetedContributions: { target: { pluginId, occurrenceId, sourceCustody }, points: [] },
         } } : {}),
     });
-    const httpAction = includeHttpAction
-        ? admitted.manifest.contributes.actions?.find(candidate => candidate.id === savedBuiltinHealthCheckActionId('http'))
+    const checkNowAction = includeCheckNowAction
+        ? admitted.manifest.contributes.actions?.find(candidate => candidate.id === HEALTH_CHECK_NOW_ACTION_ID)
         : undefined;
-    if (includeHttpAction && !httpAction) throw new Error('Missing the Machine Services HTTP Check Action');
-    const projectedActions = httpAction ? [action, httpAction] : [action];
+    if (includeCheckNowAction && !checkNowAction) throw new Error('Missing the Machine Services Check now Action');
+    const projectedActions = checkNowAction ? [action, checkNowAction] : [action];
     const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
         installedPackagesById: { [pluginId]: { id: pluginId, displayName,
             version, enabled: true, source: { kind: 'path', locator: `/sources/${pluginId}` },
@@ -538,7 +538,7 @@ function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_h
             profile: { id: serverId, name: 'Health setup', serverUrl: 'https://health.test', serverIdentityId,
                 createdAt: 1, updatedAt: 1, lastUsedAt: 1 }, machine: createMachineFixture({ id: machineId }) },
     };
-    return { inputs, projection, event, fresh, source, machineId, pluginId, httpAction };
+    return { inputs, projection, event, fresh, source, machineId, pluginId, checkNowAction };
 }
 
 describe('health authoring from an Environment or Machine service', () => {
@@ -781,7 +781,7 @@ it.each([
         await screen?.unmount();
         retireController?.();
         clearDaemonMergedProjectionCacheForTests();
-        connection.dispose();
+        await connection.dispose();
         disposeLoader();
     }
 });
@@ -1617,7 +1617,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
         } });
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Expected Add check Account');
-    const { machineId, pluginId, event, inputs, projection, httpAction } = healthSetupFixture(
+    const { machineId, pluginId, event, inputs, projection, checkNowAction } = healthSetupFixture(
         connection.serverId, serverIdentityId, true, { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' },
         PLUGIN_MANIFEST, collectorMachineId, outcome === 'secondCheck',
     );
@@ -2087,25 +2087,26 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
                     await waitForHomeGovernance(() => expect(screen!.getTextContent()).toContain('production.example.test/ready'));
                     expect(screen.getTextContent()).not.toContain('production.example.test/health');
 
-                    if (!httpAction) throw new Error('Expected the HTTP Check Action from the observer');
-                    const qualifiedActionId = buildQualifiedPluginContributionKey({ pluginId, localId: httpAction.id });
-                    const machineTransport = await import('@/sync/ops/machineContributionRegistryProjection');
-                    const transport = vi.spyOn(machineTransport, 'machinePluginStructuredMessageActionExecute')
-                        .mockResolvedValue({ supported: true, result: {
-                            ok: true, result: { status: 'up', observedAt: Date.now(), evidence: {
-                                v: 1, items: [{ source: { kind: 'alert', label: 'HTTP' }, author: { kind: 'process' }, text: 'HTTP 200' }],
-                            } },
-                        } });
+                    if (!checkNowAction) throw new Error('Expected the Check now Action from the observer');
+                    const qualifiedActionId = buildQualifiedPluginContributionKey({ pluginId, localId: checkNowAction.id });
+                    const respond = rpc.respond;
+                    rpc.respond = request => request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE
+                        && Reflect.get(Object(request.payload), 'qualifiedActionId') === qualifiedActionId
+                        ? { ok: true, result: { status: 'up', observedAt: Date.now(), evidence: {
+                            v: 1, items: [{ source: { kind: 'alert', label: 'HTTP' }, author: { kind: 'process' }, text: 'HTTP 200' }],
+                        } } } : respond?.(request);
+                    const dispatched = rpc.hostActions.length;
                     try {
                         await waitForHomeGovernance(() => expect(screen!.findByTestId('services.check.checkNow')).not.toBeNull());
                         await press('services.check.checkNow');
                         await waitForHomeGovernance(() => {
-                            expect(transport).toHaveBeenCalledExactlyOnceWith(machineId, expect.objectContaining({
-                                qualifiedActionId, input: { sourceInstanceId, checkId: secondCheck.checkId },
-                            }));
+                            expect(rpc.hostActions.slice(dispatched)).toEqual([expect.objectContaining({
+                                action: { pluginId, localId: checkNowAction.id },
+                                input: { sourceInstanceId, checkId: secondCheck.checkId },
+                            })]);
                             expect(screen!.findByTestId('services.check.checkNow.failed')).toBeNull();
                         });
-                    } finally { transport.mockRestore(); }
+                    } finally { rpc.respond = respond; }
 
                     for (const missing of ['unknown-check', '']) {
                         await openCheck({ ...params, check: missing });
@@ -2328,7 +2329,7 @@ it.each([
         await screen?.unmount();
         disposeProjection();
         clearDaemonMergedProjectionCacheForTests();
-        connection.dispose();
+        await connection.dispose();
     }
 });
 

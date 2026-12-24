@@ -260,8 +260,9 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
                     ...(run.startedBy ? { startedBy: run.startedBy } : {}),
                     ...(metadata?.kind === 'available' ? { metadata: metadata.value } : {}),
                 });
-                acceptedEnvelopesByRunId[run.id] = metadata?.kind === 'unavailable' ? null : serializeWorkflowStoredContentEnvelopeV1(
-                    sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+                // The Home leaves the content out, instead of answering null, for a Run its computer hasn't taken on yet.
+                if (metadata || run.workflowCustodyState !== 'pending') acceptedEnvelopesByRunId[run.id] = metadata?.kind === 'unavailable' ? null
+                    : serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
                         binding: { v: 1, purpose: 'accepted_snapshot', accountId: requestAccountId, runId: run.id }, acceptedSnapshot: accepted }));
                 keyCensusByRunId[run.id] = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: requestAccountId,
                     access: 'owner', encryptionMode: 'plain', visibleTeamId: null,

@@ -361,7 +361,20 @@ describe('editor workflow composer', () => {
             const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'account-a' };
             getStorage().setState({ profileScope: scope, settingsScope: scope });
         }
-        if (admission === 'shell' || admission === 'route') publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        if (admission === 'shell' || admission === 'route') {
+            // The browser this case becomes keeps its own sign-in; without it the shell would retire the Account the handoff was stored under.
+            const token = home.findByServerUrl(appliedHome.serverUrl)?.token;
+            if (!token) throw new Error('Missing synthetic Account credential');
+            routeBoundary.credentials = { token };
+            const stored = new Map<string, string>();
+            vi.stubGlobal('localStorage', { get length() { return stored.size; }, key: (index: number) => [...stored.keys()][index] ?? null,
+                getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); },
+                removeItem: (key: string) => { stored.delete(key); }, clear: () => stored.clear() });
+            routeBoundary.platform = 'web';
+            const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+            expect(await TokenStorage.setCredentialsForServerUrl(appliedHome.serverUrl, { serverId: appliedHome.serverId }, { token })).toBe(true);
+            publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        }
         const first = seed('FIRST');
         routeBoundary.params = { [param]: first };
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { workflows: true, inbox: false, friends: false, externalSessions: false } });
@@ -396,7 +409,6 @@ describe('editor workflow composer', () => {
             } });
         }
         if (admission === 'shell' || admission === 'route') {
-            routeBoundary.platform = 'web';
             const location = new URL(admission === 'route' ? '/new' : `/workflows/new?${param}=${first}`, 'https://happier.invalid');
             const history = { state: null as unknown,
                 replaceState: (state: unknown, _unused: string, href?: string | URL | null) => {
@@ -485,10 +497,6 @@ describe('editor workflow composer', () => {
         });
         const draftId = screen.root.findByType(WorkflowEditorBody).props.draftStore.get().draftId;
         if (admission === 'remote') {
-            // Finish this client's accepted handoff write before delivering the
-            // peer's later navigation; otherwise its pending intent masks F2.
-            await vi.waitFor(() => expect(kvWrites).toBeGreaterThan(0));
-            const writesBeforeImport = kvWrites;
             const { dispatchKvBatchUpdate } = await import('@/sync/engine/socket/kvUpdateDispatcher');
             const peerTarget = { kind: 'workflows', params: { workspacePathname: '/workflows/new', [param]: 'peer-only-consumed-seed' } };
             for (const peerId of ['pinned-editor', 'peer-singleton']) {
@@ -508,7 +516,8 @@ describe('editor workflow composer', () => {
                 expect(input.props.value).toBe('SECOND');
                 expect(screen.root.findByType(WorkflowEditorBody).props.draftStore.get()).toMatchObject({ draftId, name: 'Keep my workspace edit' });
             }
-            expect(kvWrites).toBe(writesBeforeImport);
+            // Where a tab stands belongs to this device: neither the handoff nor the peer's record is written back.
+            expect(kvWrites).toBe(0);
         }
         // A late persisted-layout publication must not replace an admitted editor.
         await act(async () => workspaceLayoutsState.set(scopeKey, serializeWorkspaceLayout(createWorkspaceState(pinned))));
@@ -1986,9 +1995,11 @@ describe('editor workflow composer', () => {
         expect(review.retainedRequest?.input).toEqual(original);
         expect(review.directory).toBe('/repo/reviewed');
         expect(review.authoringControls).toBeUndefined();
-        expect(review.extraActionChips?.map((entry) => entry.key)).toEqual(['workflow-start-where', 'workflow-start-folder']);
+        expect(review.extraActionChips).toBeUndefined();
         // The sent place reads on its two chips: the Machine, then the folder.
-        expect(review.extraActionChips?.[1]?.collapsedContentPopover?.label).toContain('/repo/reviewed');
+        expect(review.startPlacement?.target).toMatchObject({ machineId: 'machine-1', directory: '/repo/reviewed' });
+        expect(screen.findByTestId('new-session-workflow-where-chip')).not.toBeNull();
+        expect(screen.findByTestId('new-session-workflow-where-chip-folder')).not.toBeNull();
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
         const sent = startRequests().length;
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
@@ -2805,6 +2816,8 @@ describe('editor workflow composer', () => {
         const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
         home.answer(appliedHome.serverId, 'GET /v1/account/entity-rows/prompt-library', { body: { status: 'listed',
             rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) } });
+        home.answer(appliedHome.serverId, 'GET /v1/account/entity-rows/prompt-library/role-overrides', { body: { status: 'present',
+            revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1('role-overrides') } } });
         const { roleActions } = await import('@/sync/ops/roles/roleActions');
         const { RoleActionOutputSchemasV1 } = await import('@happier-dev/protocol/prompts/roles/roleActionsV1');
         const created = await roleActions.create({ name: 'Security reviewer', instructions: roleInstructionsFromTextV1('Review the change for security issues.'),

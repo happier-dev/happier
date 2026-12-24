@@ -5,7 +5,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { createNearViewportTracker, isSpanNearViewport } from '@/components/widgets/nearViewport';
 import { t } from '@/text';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
@@ -217,6 +217,9 @@ it('shows and clears pushed observation backoff in trigger History without rerea
 
 it('says when an empty trigger History runs next, in one sentence (07 S4)', async () => {
     home.answer(serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+    // Noon, so that 22 minutes later is still today at every hour this test runs.
+    vi.setSystemTime(new Date().setHours(12, 0, 0, 0));
+    onTestFinished(() => { vi.useRealTimers(); });
     const nextRunAt = Date.now() + 22 * 60_000 + 10_000;
     const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId="hourly-trigger" nextRunAt={nextRunAt} />);
     const sentence = t('workflows.destination.history.triggerEmpty', { when: t('workflows.triggers.row.nextMinutes', { count: 22 }) });
@@ -785,7 +788,7 @@ describe('unified Workflow Library', () => {
         expect(rows.at(-1)?.openTarget).toEqual({ kind: 'definition', definitionId: ids[0], href: `/workflows/${ids[0]}` });
         expect(hook.getCurrent().libraryCount).toBe(definitionCount + triggerCount);
         expect(hook.getCurrent().editor.popover).toBeNull();
-        const inventories = () => home.requests.filter(request => request.path.startsWith('/v1/artifacts?') || request.path.startsWith('/v3/automations?') || request.path === '/v3/automations/query');
+        const inventories = () => home.requests.filter(request => request.path.startsWith('/v1/artifacts?') || request.path.startsWith('/v3/automations?') || request.path.startsWith('/v3/automations/query'));
         expect(artifactInventoryReads()).toHaveLength(1);
         expect(inventories()).toHaveLength(3); // One definition page, its existing enrichment and one Account census.
         expect(home.requestsFor(route)).toHaveLength(1); // Coalesced NDP-06 combined source + Automation summary POST.

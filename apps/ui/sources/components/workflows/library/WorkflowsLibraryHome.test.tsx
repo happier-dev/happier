@@ -1399,8 +1399,9 @@ describe('workflow library page anatomy', () => {
     it('projects a cold editor delete acknowledgement without demanding a library read', async () => {
         const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
         const removedId = '10000000-0000-4000-8000-000000000001';
-        execute.mockImplementation(async (actionId: string) => {
-            if (actionId === 'workflow.definition.get') return { ok: true, result: { definitionId: removedId,
+        execute.mockImplementation(async (actionId: string, input: Readonly<{ definitionId?: string }>) => {
+            // The Home answers "not found" for the Workflow's other Artifacts, such as its profile.
+            if (actionId === 'workflow.definition.get' && input.definitionId === removedId) return { ok: true, result: { definitionId: removedId,
                 revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Cold editor workflow' }, access: 'owner',
                 definition: createWorkflowDefinitionFixture() } };
             if (actionId === 'workflow.definition.delete') return { ok: true, result: { definitionId: removedId, deleted: true } };
@@ -2852,16 +2853,6 @@ describe('workflow library summaries and filter', () => {
         });
         const { useWorkflowLibraryView } = await import('./useWorkflowLibraryView');
         const definitionKey = '10000000-0000-4000-8000-000000000091';
-        await act(async () => {
-            storage.getState().applyAuthoringMemory({
-                workflowProjectTargetsByDefinitionId: { [definitionKey]: { machineId: 'm1', directory: '/repo' } },
-            });
-            storage.setState({
-                settings: { ...storage.getState().settings, authoringMemoryV1: {
-                    v: 1, workflowProjectTargetsByDefinitionId: { [definitionKey]: { machineId: 'm1', directory: '/repo' } },
-                } },
-            });
-        });
         const controllers: unknown[] = [];
         function HookHarness({ tick, groupBy }: { tick: number; groupBy: 'source' | 'project' }) {
             void tick;
@@ -2872,7 +2863,12 @@ describe('workflow library summaries and filter', () => {
         const hookScreen = await renderScreen(<HookHarness tick={1} groupBy="source" />, { wrapper: Wrapper });
         await vi.waitFor(() => expect((controllers.at(-1) as { libraryCount: number; libraryCoverage: string }).libraryCount).toBeGreaterThan(0));
         await vi.waitFor(() => expect((controllers.at(-1) as { libraryCoverage: string }).libraryCoverage).toBe('complete'));
-        await act(async () => {});
+        // The remembered Project arrives after the Home's own, empty answer to the first read.
+        await act(async () => {
+            storage.getState().applyAuthoringMemory({
+                workflowProjectTargetsByDefinitionId: { [definitionKey]: { machineId: 'm1', directory: '/repo' } },
+            });
+        });
         const projects = () => (controllers.at(-1) as { projectsByWorkflow: ReadonlyMap<string, { title: string }> }).projectsByWorkflow;
         expect(projects().size).toBe(0);
         const beforeTick = controllers.at(-1);

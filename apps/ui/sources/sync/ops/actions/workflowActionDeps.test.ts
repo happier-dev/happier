@@ -1,7 +1,7 @@
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResponseV1Schema, MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import tweetnacl from 'tweetnacl';
@@ -206,6 +206,26 @@ vi.mock('./frontDoorRuntimeActionExecutor', async (importOriginal) => {
     const { createFrontDoorActionExecuteForVitest } = await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary');
     return { ...original, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(original) };
 });
+/** A reachable computer and the Agents installed there: scheduled Role steps ask it before they are saved. */
+function answerMachineAgents(installed: readonly AgentExecutionTargetV1[] = []): void {
+    const agents = installed.flatMap(target => target.kind === 'agent' ? [{ id: `${target.identity.pluginId}/${target.identity.localId}`,
+        identity: target.identity, title: target.identity.localId,
+        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }] : []);
+    machineRpc.mockImplementation(async ({ method }: { method: string }) => {
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+                agentsById: Object.fromEntries(agents.map(agent => [agent.id, agent])) }) };
+        }
+        if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+            return { protocolVersion: 1, results: Object.fromEntries(agents.map(agent => [`cli.${agent.id}`, { ok: true, data: {
+                installed: true, version: null, latestVersion: null, update: { supported: false, command: null },
+                signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
+                install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
+            } }])) };
+        }
+        throw new Error(`Unexpected Machine call: ${method}`);
+    });
+}
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
 const accountId = 'workflow-account';
 const runId = '00000000-0000-4000-8000-000000000001';
@@ -507,6 +527,12 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
             ...(options.custodyAccessClass === 'unknown' || new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) !== '1'
                 ? {} : { accessClass: options.custodyAccessClass ?? 'full' }),
         }));
+        const accessMachineId = /^\/v1\/machines\/([^/]+)\/access$/.exec(target.pathname)?.[1];
+        if (accessMachineId && !options.missingMachine) {
+            const { access } = createPlainMachineRowFixture({ id: accessMachineId, accountId: options.sharedMachine ? 'custodian' : accountId });
+            return json(MachineAccessGrantsListResponseV1Schema.parse({ machineId: accessMachineId, custodian: access.custodian, access,
+                canManage: !options.sharedMachine, grants: [], ownDirectGrant: false, ownAccessSources: [] }));
+        }
         if (target.pathname === '/v1/push-tokens') return json({ success: true });
         if (target.pathname === '/v2/account/settings') return json({ content: options.automationsEnabled === undefined ? null : { t: 'plain', v: {
             featureToggles: { automations: options.automationsEnabled ?? true },
@@ -1186,6 +1212,7 @@ describe('UI Workflow Action front door', () => {
         let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
         let release!: (value: unknown) => void;
         goalRpcBoundary = { issued: false, reply: new Promise(resolve => { release = resolve; }) };
+        answerMachineAgents([claudeAgent]);
         try {
             const request = runtimeFetch.getMockImplementation();
             if (!request) throw new Error('Expected Workflow HTTP boundary');
@@ -1197,12 +1224,18 @@ describe('UI Workflow Action front door', () => {
                 encryptionMode: 'plain', metadataLayoutVersion: 1,
                 metadata: { name: 'Session' } as ReturnType<typeof createSessionFixture>['metadata'],
                 ownerMetadataView: { path: '/repo', host: 'host', homeDir: '/home', machineId: 'machine-a' } as ReturnType<typeof createSessionFixture>['metadata'] })]);
+            // The question goes over the live connection, so the first one has to be up.
+            const { apiSocket } = await import('@/sync/api/session/apiSocket');
+            let connected = false;
+            const stopWatching = apiSocket.onStatusChange(status => { connected = status === 'connected'; });
+            await waitForHomeGovernance(() => expect(connected).toBe(true));
+            stopWatching();
             const controller = new AbortController();
             let settled = false;
             const pending = h.execute('workflow.trigger.add', { lifetimeSession: { sessionId: 'session-opening' },
                 target: { kind: 'workflow', ref: 'builtin:keep-going' }, trigger: scheduleTrigger },
             { ...h.context, signal: controller.signal }).then(result => { settled = true; return result; });
-            await vi.waitFor(() => expect(goalRpcBoundary?.issued).toBe(true));
+            await waitForHomeGovernance(() => expect(goalRpcBoundary?.issued).toBe(true));
             // Include the existing transport's auth-error settlement after an ACK timeout.
             if (scenario !== 'abort') await new Promise<void>(resolve => setTimeout(resolve, DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS + 1_000));
             expect(settled, 'native controls readiness outlives the generic RPC default').toBe(false);
@@ -1463,11 +1496,13 @@ describe('UI Workflow Action front door', () => {
             expect(screen.findByTestId('digest.digest.editor-submit')?.props.disabled).toBe(true);
             expect(h.automationWrites).toEqual([]);
             const suggestion = slice.coach!.digestSuggestion!;
+            answerMachineAgents();
             // Its Scout has no Agent and this Machine has no default: say so now, not at every scheduled Run.
             expect(await controller.createDigest(suggestion, { machineId: 'machine-a', directory: '/repo' }, scheduleTrigger))
                 .toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'engine_unavailable', roleId: 'scout' } });
             expect(h.automationWrites).toEqual([]);
             defaultAgent = claudeAgent;
+            answerMachineAgents([claudeAgent]);
             const created = await controller.createDigest(suggestion, { machineId: 'machine-a', directory: '/repo' }, scheduleTrigger);
             expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
             const receipt = controller.getSnapshot().digest;
@@ -1800,8 +1835,9 @@ describe('UI Workflow Action front door', () => {
             expect.soft(sets.map(set => set.automationId)).toEqual(expectedIds);
             expect.soft(details).toHaveLength(0);
             expect.soft(detailPages).toBe(1);
-            // One fresh witness shared for opening, plus the fresh final disclosure check.
-            expect.soft(currentnessReads).toBeLessThanOrEqual(2);
+            // One read each: the settings behind the feature check, opening the rows, and the final disclosure check.
+            // A legacy row adds its own exact read before it is converted.
+            expect.soft(currentnessReads).toBeLessThanOrEqual(mode === 'plain' ? 4 : 3);
             if (mode === 'plain') {
                 expect(sets.find(set => set.automationId === 'census-legacy')).toMatchObject({ revision: 1, health: 'available' });
                 expect(sets.find(set => set.automationId === 'census-review')).toMatchObject({ enabled: true,
@@ -1953,6 +1989,8 @@ describe('UI Workflow Action front door', () => {
             projection.setLinks(pullRequestLinks);
             await expect(h.execute('workflow.trigger.add', { lifetimeSession: { sessionId }, target: { kind: 'inline', definition },
                 trigger: scheduleTrigger }, h.context)).resolves.toMatchObject({ ok: true });
+            // Finish the independently started Sync baseline before measuring this mount.
+            await (await import('@/sync/sync')).sync.refreshAutomations();
             hook = await renderHook(() => useSessionTriggers(sessionId));
             await waitForHomeGovernance(() => expect(hook!.getCurrent()).toMatchObject({ status: 'ready',
                 sets: [expect.objectContaining({ triggers: [expect.objectContaining({ kind: 'schedule' })] })], pullRequestLinks }));
@@ -2193,7 +2231,8 @@ describe('UI Workflow Action front door', () => {
             // Seed through the real trigger writer; only its HTTP persistence is synthetic.
             await expect(h.execute('workflow.trigger.add', { lifetimeSession: { sessionId }, target: { kind: 'inline', definition },
                 trigger: scheduleTrigger }, h.context)).resolves.toMatchObject({ ok: true });
-            projection.setSessionProjection({ available: missing !== 'session', directory: '',
+            // Only this client lacks the Session's row; its Home knows the Session.
+            projection.setSessionProjection({ available: true, directory: missing === 'session' ? '/repo' : '',
                 ...(missing === 'foreign-machine' ? { machineId: 'foreign-machine' } : {}) });
             // Finish the independently started Sync baseline before measuring
             // this mount. The controlled post-read hydration check below still
@@ -2237,8 +2276,8 @@ describe('UI Workflow Action front door', () => {
             await hook.unmount();
             hook = await renderHook(() => useSessionTriggers(sessionId));
             await waitForHomeGovernance(() => expect(hook!.getCurrent()).toMatchObject({ status: 'ready', pullRequestLinks: [] }));
-            // The unchanged Account projection stays covered across a remount.
-            expect(queryCount() - beforeMount).toBe(3);
+            // Unchanged lists stay covered across a remount.
+            expect(queryCount() - beforeMount).toBe(2);
 
             const triggerActions = await import('@/sync/domains/workflows/workflowTriggerActions');
             const pages = vi.spyOn(triggerActions, 'listWorkflowTriggerPage');
@@ -3232,10 +3271,8 @@ describe('UI Workflow Action front door', () => {
             id: '44444444-4444-4444-8444-444444444444', runId, lifecycle: 'completed',
         });
         const request = runtimeFetch.getMockImplementation()!;
-        const joined = createDeferred<void>();
         const release = createDeferred<void>();
         let currentnessReads = 0;
-        let contentReads = 0;
         runtimeFetch.mockImplementation(async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/account/encryption/currentness') {
@@ -3244,9 +3281,6 @@ describe('UI Workflow Action front door', () => {
             }
             if (path === '/v3/automations/runs/workflow-storage') {
                 const operation = JSON.parse(String(init?.body)) as { operation?: string };
-                if (operation.operation === 'get' || operation.operation === 'invocations.list') {
-                    if (++contentReads === 2) joined.resolve();
-                }
                 if (operation.operation === 'invocations.list') {
                     const snapshot = await (await request(url, { ...init, body: JSON.stringify({ operation: 'get', runId }) })).json();
                     return json({ invocations: [invocation], parentRevision: snapshot.run.revision,
@@ -3266,13 +3300,15 @@ describe('UI Workflow Action front door', () => {
                         input: { runId, includeContent: true, knownProgressRevisions: { [invocation.id]: invocation.contentRevision } },
                         context: h.context }),
                 ]);
-                await joined.promise;
+                // Each opens its content under the Account's current mode, so the read stays held until both had the chance to ask.
                 await vi.waitFor(() => expect(currentnessReads).toBeGreaterThan(0));
+                await flushHookEffects();
                 release.resolve();
                 const [detail, invocations] = await pending;
                 expect(detail).toMatchObject({ run: { id: runId } });
                 expect(invocations).toMatchObject({ invocations: [{ id: invocation.id }], invocationDetails: [] });
-                expect(currentnessReads).toBe(1);
+                // Both share the settings read behind the feature check, then the read that opens content.
+                expect(currentnessReads).toBe(2);
             } finally { invocationAccount.dispose(); }
         } finally { release.resolve(); h.account.dispose(); }
     });
