@@ -25607,7 +25607,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         requesterCustodyUnavailable: 'このマシンでスケジュールを保存し直すか、もう一度開始してください。',
         recipientKeyUnavailable: 'このオートメーションを実行するマシンでアカウントの暗号化を復元してから、新しい実行を開始してください。',
         recipientChanged: 'この実行の開始後に復元キーが変更されました。自分のデバイスから新しい実行を開始してください。',
-        notFound: 'この実行はもうありません。',
+        notFound: 'この実行はもう存在しないか、アクセス権がありません。',
         notFoundTitle: '実行が見つかりません',
         accessDenied: 'これにはアクセスできません。',
         chooseVisibleTeam: 'このワークフローはチームと共有されています。「公開先」で、実行を見られるチームを選んでください。',

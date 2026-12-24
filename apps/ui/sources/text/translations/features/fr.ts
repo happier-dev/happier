@@ -25748,7 +25748,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         requesterCustodyUnavailable: 'Enregistre à nouveau la planification, ou relance le workflow, sur cette machine.',
         recipientKeyUnavailable: 'Rétablis le chiffrement du compte sur la machine qui exécute cette automatisation, puis lance une nouvelle exécution.',
         recipientChanged: 'Ta clé de récupération a changé après le début de cette exécution. Lance une nouvelle exécution depuis ton propre appareil.',
-        notFound: 'Cette exécution n’existe plus.',
+        notFound: 'Cette exécution n’existe plus, ou tu n’y as pas accès.',
         notFoundTitle: 'Exécution introuvable',
         accessDenied: 'Tu n’as pas accès à cet élément.',
         chooseVisibleTeam: 'Ce workflow est partagé avec une équipe. Choisis sous « Visible par » quelle équipe peut voir ses exécutions.',

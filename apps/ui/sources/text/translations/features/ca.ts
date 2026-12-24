@@ -25688,7 +25688,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         requesterCustodyUnavailable: 'Torna a desar la programació, o inicia-ho de nou, en aquesta màquina.',
         recipientKeyUnavailable: 'Restaura l’encriptació del compte a la màquina que executa aquesta automatització i inicia una execució nova.',
         recipientChanged: 'La teva clau de recuperació ha canviat després de començar aquesta execució. Inicia una execució nova des del teu dispositiu.',
-        notFound: 'Aquesta execució ja no existeix.',
+        notFound: 'Aquesta execució ja no existeix o no hi tens accés.',
         notFoundTitle: 'Execució no trobada',
         accessDenied: 'No hi tens accés.',
         chooseVisibleTeam: 'Aquest flux de treball està compartit amb un equip. Tria a «Visible per a» quin equip en pot veure les execucions.',

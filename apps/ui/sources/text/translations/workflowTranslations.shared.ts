@@ -1302,7 +1302,7 @@ export const en = {
         recipientChanged: 'Your recovery key changed after this Run started. Start a new Run from your own device.',
         encryptedWorkflowPlainAccount: 'The author’s Workflow is end-to-end encrypted and cannot be opened by a Plain Account.',
         notFoundTitle: 'Run not found',
-        notFound: 'This run no longer exists.',
+        notFound: 'This run no longer exists, or you don’t have access to it.',
         accessDenied: 'You don’t have access to this.',
         chooseVisibleTeam: 'This workflow is shared with a Team. Choose under “Visible to” which Team can see its runs.',
         conflict: 'This changed somewhere else. Refresh to see the current version; your local work is kept.',

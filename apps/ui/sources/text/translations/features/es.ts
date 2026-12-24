@@ -25610,7 +25610,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         requesterCustodyUnavailable: 'Vuelve a guardar la programación, o inicia de nuevo, en esta máquina.',
         recipientKeyUnavailable: 'Restaura el cifrado de la cuenta en la máquina que ejecuta esta automatización y luego inicia una nueva ejecución.',
         recipientChanged: 'Tu clave de recuperación cambió después de iniciar esta ejecución. Inicia una nueva ejecución desde tu propio dispositivo.',
-        notFound: 'Esta ejecución ya no existe.',
+        notFound: 'Esta ejecución ya no existe o no tienes acceso a ella.',
         notFoundTitle: 'Ejecución no encontrada',
         accessDenied: 'No tienes acceso a esto.',
         chooseVisibleTeam: 'Este flujo de trabajo está compartido con un equipo. Elige en «Visible para» qué equipo puede ver sus ejecuciones.',

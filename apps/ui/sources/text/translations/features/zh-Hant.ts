@@ -25567,7 +25567,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         requesterCustodyUnavailable: '請在此機器上重新儲存排程，或重新啟動。',
         recipientKeyUnavailable: '請在執行此自動化的機器上還原帳戶加密，然後開始新的執行。',
         recipientChanged: '您的復原金鑰在此執行開始後已變更。請從您自己的裝置開始新的執行。',
-        notFound: '該執行已不存在。',
+        notFound: '該執行已不存在，或者你沒有存取權限。',
         notFoundTitle: '找不到此執行',
         accessDenied: '你沒有存取權限。',
         chooseVisibleTeam: '此工作流程已與團隊共享。請在「可見範圍」中選擇哪個團隊可以看到它的執行。',

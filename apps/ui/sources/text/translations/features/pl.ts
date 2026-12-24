@@ -25699,7 +25699,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         requesterCustodyUnavailable: 'Zapisz harmonogram ponownie lub uruchom jeszcze raz na tej maszynie.',
         recipientKeyUnavailable: 'Przywróć szyfrowanie konta na maszynie, która uruchamia tę automatyzację, a następnie rozpocznij nowe uruchomienie.',
         recipientChanged: 'Twój klucz odzyskiwania zmienił się po rozpoczęciu tego uruchomienia. Rozpocznij nowe uruchomienie z własnego urządzenia.',
-        notFound: 'To uruchomienie już nie istnieje.',
+        notFound: 'To uruchomienie już nie istnieje albo nie masz do niego dostępu.',
         notFoundTitle: 'Nie znaleziono uruchomienia',
         accessDenied: 'Nie masz do tego dostępu.',
         chooseVisibleTeam: 'Ten workflow jest udostępniony zespołowi. Wybierz w polu „Widoczne dla”, który zespół widzi jego uruchomienia.',

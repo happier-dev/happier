@@ -25671,7 +25671,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         requesterCustodyUnavailable: 'Salva di nuovo la pianificazione, o avvia di nuovo, su questa macchina.',
         recipientKeyUnavailable: 'Ripristina la crittografia dell’account sulla macchina che esegue questa automazione, poi avvia una nuova esecuzione.',
         recipientChanged: 'La tua chiave di recupero è cambiata dopo l’avvio di questa esecuzione. Avvia una nuova esecuzione dal tuo dispositivo.',
-        notFound: 'Questa esecuzione non esiste più.',
+        notFound: 'Questa esecuzione non esiste più oppure non hai accesso.',
         notFoundTitle: 'Esecuzione non trovata',
         accessDenied: 'Non hai accesso a questo elemento.',
         chooseVisibleTeam: 'Questo workflow è condiviso con un team. Scegli in “Visibile a” quale team può vedere le sue esecuzioni.',

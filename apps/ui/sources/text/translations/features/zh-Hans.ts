@@ -25547,7 +25547,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         requesterCustodyUnavailable: '请在此机器上重新保存计划，或重新启动。',
         recipientKeyUnavailable: '请在运行此自动化的机器上恢复账户加密，然后开始新的运行。',
         recipientChanged: '您的恢复密钥在此运行开始后已更改。请从您自己的设备开始新的运行。',
-        notFound: '该运行已不存在。',
+        notFound: '该运行已不存在，或者你没有访问权限。',
         notFoundTitle: '未找到该运行',
         accessDenied: '你没有访问权限。',
         chooseVisibleTeam: '此工作流已与团队共享。请在“可见范围”中选择哪个团队可以看到它的运行。',
