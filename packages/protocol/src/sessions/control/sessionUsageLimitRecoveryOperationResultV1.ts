@@ -314,12 +314,14 @@ function normalizeKnownStatus(
     case 'observed_generation':
       return buildOkResult('switch_observed', raw, options);
     case 'no_eligible_member':
+    case 'pool_used_up':
+    case 'quota_proof_unavailable':
     case 'exhausted':
       return buildErrorResult(
         'exhausted',
-        status === 'no_eligible_member'
-          ? 'session_usage_limit_recovery_control_no_eligible_member'
-          : 'session_usage_limit_recovery_exhausted',
+        status === 'exhausted'
+          ? 'session_usage_limit_recovery_exhausted'
+          : 'session_usage_limit_recovery_control_no_eligible_member',
         raw,
         options,
       );

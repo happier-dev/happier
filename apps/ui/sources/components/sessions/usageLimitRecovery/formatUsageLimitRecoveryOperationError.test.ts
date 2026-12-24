@@ -32,6 +32,11 @@ describe('formatUsageLimitRecoveryOperationError', () => {
         expect(message).not.toContain('_');
     });
 
+    it('tells an editor why the account was not switched', () => {
+        expect(formatUsageLimitRecoveryOperationError({ status: 'unsupported', errorCode: 'permission_denied' }, 'switch_account_now'))
+            .toBe(t('session.usageLimitRecovery.switchOwnerOnly'));
+    });
+
     it('says the Session cannot be reached by this person instead of a generic failure', () => {
         expect(formatUsageLimitRecoveryOperationError({ status: 'unsupported', error: 'target_unavailable', errorCode: 'target_unavailable' }))
             .toBe(t('errors.actionTargetUnavailable'));

@@ -8274,6 +8274,12 @@ describe('startDaemonSessionControlRuntime', () => {
         /** The usage-limit wait the Home shows for the Session. */
         readWait: () => string | undefined;
         retryAfterDaemonRestart: () => Promise<unknown>;
+        /** The owner asks for another account by the App, the CLI or an Action. */
+        switchAccountNow: () => Promise<unknown>;
+        /** The Agent reports a limit without saying whose it is; the daemon waits for its reset. */
+        reportLimitOfUnknownScope: (resetsAtMs: number) => Promise<unknown>;
+        /** The reset arrives. */
+        reachReset: () => Promise<unknown>;
     }>) => Promise<void>;
     /** A person's pool pays for a Session through the managed gateway; a pool the Agent asks for itself behaves the same. */
     const withSessionOnPool = async (ownSignIn: boolean, run: RunOnPool) => {
@@ -8282,7 +8288,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     };
     /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
-    const withSessionsOnPool = async (road: 'gateway' | 'direct', ownSignIn: boolean, run: RunOnPool) => {
+    const withSessionsOnPool = async (road: 'gateway' | 'direct', ownSignIn: boolean, run: RunOnPool, autoSwitch = true) => {
         const service = { pluginId: 'acme.accounts', localId: 'keys' };
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         let active = 'first';
@@ -8291,7 +8297,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const memberStates = new Map<string, unknown>();
         const readGroup = async () => QualifiedConnectedAccountGroupV4Schema.parse({
             v: 1, ref: { service, groupId: 'two-keys' }, incarnation: 'incarnation', displayName: 'Two keys',
-            policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true },
+            policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch },
             activeConnectedAccountId: active, generation, runtimeStateRevision, state: {}, createdAt: 1, updatedAt: 1,
             members: ['first', 'second'].map((connectedAccountId, priority) => ({
                 v: 1, connectedAccountId, priority, enabled: true, state: memberStates.get(connectedAccountId) ?? {}, createdAt: 1, updatedAt: 1 })) });
@@ -8429,8 +8435,21 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(response.statusCode).toBe(200);
                 return response.json().result;
             };
+            const reportLimit = async (request: Readonly<{ requestedSwitch?: true; resetsAtMs: number | null }>) => {
+                const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
+                    headers: { 'x-happier-daemon-token': 'control' },
+                    payload: { reportId: `switch-${turn += 1}`, sessionId: 'pool-session', switchesThisTurn: 0,
+                        ...(request.requestedSwitch ? { requestedSwitch: true } : {}), classification: { kind: 'usage_limit',
+                        serviceId: 'acme.accounts/keys', profileId: active, groupId: 'two-keys', resetsAtMs: request.resetsAtMs,
+                        planType: null, rateLimits: null, limitCategory: 'usage_limit', quotaScope: 'unknown', source: 'provider_runtime_marker' } } });
+                expect(response.statusCode).toBe(200);
+                return response.json().result;
+            };
             try {
                 await run({ staged, readActive: () => active, refuseCurrentAccount, reportFailedTurn, sendRequest,
+                    switchAccountNow: async () => await reportLimit({ requestedSwitch: true, resetsAtMs: null }),
+                    reportLimitOfUnknownScope: async resetsAtMs => await reportLimit({ resetsAtMs }),
+                    reachReset: async () => await runtime.retryTemporaryThrottleNow({ sessionId: 'pool-session' }),
                     // A new daemon finds the running Session and the saved recovery, not what it saw refused.
                     retryAfterDaemonRestart: async () => {
                         trackedSessionsByKey.set(tracked.trackingKey, { ...tracked });
@@ -8521,6 +8540,36 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(await reportFailedTurn('other-session')).toMatchObject({ status: 'pool_used_up' });
                 expect(sendSessionMessageMock).toHaveBeenCalledTimes(2);
             });
+        });
+
+        it.each(['gateway', 'direct'] as const)('moves a pool that never moves by itself when its owner asks, once, until every account is used up (%s)', async road => {
+            await withSessionsOnPool(road, false, async ({ readActive, refuseCurrentAccount, reportFailedTurn, switchAccountNow }) => {
+                await refuseCurrentAccount();
+                await reportFailedTurn();
+                expect(readActive()).toBe('first');
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+
+                expect(await switchAccountNow()).toMatchObject({ status: 'switch_attempted', result: { status: 'switched' } });
+                expect(readActive()).toBe('second');
+                expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ idOrPrefix: 'pool-session' }));
+
+                await refuseCurrentAccount();
+                await reportFailedTurn();
+                await switchAccountNow();
+                expect(readActive()).toBe('second');
+                expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+            }, false);
+        });
+
+        it('goes on once when its owner switches the account while the Session waits for the reset', async () => {
+            await withSessionsOnPool('direct', false, async ({ readActive, refuseCurrentAccount, reportLimitOfUnknownScope, switchAccountNow, reachReset }) => {
+                expect(await reportLimitOfUnknownScope(Date.now() + 60 * 60_000)).toMatchObject({ status: 'temporary_retry_armed' });
+                await refuseCurrentAccount();
+                expect(await switchAccountNow()).toMatchObject({ status: 'switch_attempted', result: { status: 'switched' } });
+                expect(readActive()).toBe('second');
+                expect(await reachReset()).toEqual({ status: 'inactive' });
+                expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+            }, false);
         });
 
         it('repeats nothing when a single account pays, without a pool', async () => {

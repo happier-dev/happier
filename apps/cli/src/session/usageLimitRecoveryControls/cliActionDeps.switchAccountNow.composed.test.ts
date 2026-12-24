@@ -10,8 +10,8 @@ import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connect
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
   type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
-import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/types';
 import * as controlHttp from '@/daemon/controlHttp';
+import { createDaemonControlApp } from '@/daemon/controlServer';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -46,9 +46,9 @@ function createRegistrar() {
 }
 
 /** The computer's pool of two accounts; only its stored state and the Session's process are substituted. */
-function createPool(secondLeftPercent: number) {
+function createPool(secondLeftPercent: number, policy: Partial<ConnectedServiceAuthGroupSwitchState['policy']>) {
   let current: ConnectedServiceAuthGroupSwitchState = { serviceId, groupId, activeProfileId: 'first', generation: 1,
-    policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
+    policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true, ...policy },
     members: ['first', 'second'].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
     memberStatesByProfileId: new Map(['first', 'second'].map(profileId => [profileId, { quotaSnapshot: {
       capturedAtMs: 1_000, staleAfterMs: 60_000, effectiveRemainingPercent: profileId === 'second' ? secondLeftPercent : 0 } }])) };
@@ -59,11 +59,11 @@ function createPool(secondLeftPercent: number) {
       changes.push(toProfileId);
       return current = { ...current, activeProfileId: toProfileId, generation: current.generation + 1 };
     } });
-  return { coordinator, changes };
+  return { coordinator, changes, readPolicy: () => current.policy };
 }
 
-// Home HTTP, the two sockets, the daemon's control port, the stored pool and the Session's process are the boundaries. The
-// Action, its routing, the runner's and the Machine's own handlers, the switch request and the pool's own move stay real.
+// Home HTTP, the two sockets, the daemon's control socket, the stored pool and the Session's process are the boundaries. The
+// Action, its routing, the runner's and the Machine's own handlers, the switch request, the daemon's route and the pool's own move stay real.
 describe('Switch account now', () => {
   const checked = vi.fn(async () => ({ ok: true, status: 'waiting' }));
   const continued = vi.fn(async () => undefined);
@@ -71,9 +71,10 @@ describe('Switch account now', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.restoreAllMocks());
 
-  function createSwitch(options: Readonly<{ active?: boolean; turn?: 'failed' | 'in_progress'; account?: StoredCredentials; secondLeftPercent?: number; editor?: boolean }>) {
+  function createSwitch(options: Readonly<{ active?: boolean; turn?: 'failed' | 'in_progress'; account?: StoredCredentials; secondLeftPercent?: number; editor?: boolean;
+    policy?: Parameters<typeof createPool>[1] }>) {
     const { active = true, turn = 'failed', account = plainAccount } = options;
-    const pool = createPool(options.secondLeftPercent ?? 60);
+    const pool = createPool(options.secondLeftPercent ?? 60, options.policy ?? {});
     const metadata = createTestMetadata({ machineId, flavor: 'codex' });
     const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(account);
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -87,14 +88,15 @@ describe('Switch account now', () => {
       throw new Error(`Unexpected HTTP read: ${url}`);
     });
     const tracked = { trackingKey: legacyPidSessionTrackingKey(112), startedBy: 'daemon' as const, pid: 112, happySessionId: sessionId };
-    vi.spyOn(controlHttp, 'daemonPost').mockImplementation(async (path, body) => {
-      if (path !== '/connected-service-runtime-auth/failure') throw new Error(`Unexpected daemon request: ${path}`);
-      const report = body as { sessionId: string; switchesThisTurn: number; classification: ConnectedServiceRuntimeFailureClassification };
-      return { ok: true, result: await handleConnectedServiceRuntimeAuthFailureForSession({ ...report, getChildren: () => [tracked],
-        switchCoordinator: pool.coordinator, continueAfterRuntimeAuthSwitch: continued,
-        sourceAuthorization: { status: 'authorized', tracked, inactive: null,
-          sourceBinding: { serviceId, groupId, profileId: 'first', generation: 1, credentialRevision: null } } }) };
-    });
+    const app = createDaemonControlApp({ getChildren: () => [tracked], machineId, controlToken: 'token', requestShutdown: () => {},
+      onHappySessionWebhook: () => {}, stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => { throw new Error('A switch starts no Session'); },
+      authorizeConnectedServiceRuntimeAuthFailure: async () => ({ status: 'authorized', tracked, inactive: null,
+        sourceBinding: { serviceId, groupId, profileId: 'first', generation: 1, credentialRevision: null } }),
+      handleConnectedServiceRuntimeAuthFailure: async report => await handleConnectedServiceRuntimeAuthFailureForSession({ ...report,
+        getChildren: () => [tracked], switchCoordinator: pool.coordinator, continueAfterRuntimeAuthSwitch: continued }) });
+    vi.spyOn(controlHttp, 'daemonPost').mockImplementation(async (url, payload) =>
+      (await app.inject({ method: 'POST', url, headers: { 'x-happier-daemon-token': 'token' }, payload: payload as object })).json());
     const runner = createRegistrar();
     registerSessionControlHandlers(runner.registrar, { sessionId, isUsageLimitRecoveryEnabled: () => true,
       sessionRuntimeControls: { checkUsageLimitRecoveryNow: checked } });
@@ -109,7 +111,7 @@ describe('Switch account now', () => {
     const executor = createActionExecutor({ ...createCliActionDeps(account.encryption
       ? { ...common, mode: 'e2ee', ctx: { encryptionKey: new Uint8Array(32).fill(44), encryptionVariant: 'dataKey' } }
       : { ...common, mode: 'plain', ctx: null }), actionAutomations: createEmptyActionAutomationPort('owner') });
-    return { changes: pool.changes, press: (surface: 'cli' | 'mcp') => executor.execute(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow,
+    return { ...pool, press: (surface: 'cli' | 'mcp') => executor.execute(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow,
       { sessionId, operation: 'switch_account_now' }, { surface, bypassApprovals: true }) };
   }
 
@@ -126,6 +128,26 @@ describe('Switch account now', () => {
     expect(checked).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['off', 'cli', { active: true, policy: { autoSwitch: false } }],
+    ['off', 'mcp', { active: true, policy: { autoSwitch: false } }],
+    ['off', 'cli', { active: false, policy: { autoSwitch: false } }],
+    ['off, without waiting', 'cli', { active: true, policy: { autoSwitch: false, recoveryMode: 'switch_then_resume' } }],
+    ['only waiting', 'cli', { active: true, policy: { recoveryMode: 'wait_until_reset' } }],
+    ['no recovery at all', 'cli', { active: true, policy: { recoveryMode: 'off' } }],
+    ['the order left to the person', 'cli', { active: true, policy: { strategy: 'manual' } }],
+  ] as const)('moves once when asked while the pool moves by itself: %s (%s, %o)', async (_name, surface, options) => {
+    const { changes, press, coordinator, readPolicy } = createSwitch(options);
+    const before = readPolicy();
+    expect(await press(surface)).toMatchObject({ ok: true, result: { ok: true, status: 'switch_applied' } });
+    expect(changes).toEqual(['second']);
+    expect(continued).toHaveBeenCalledTimes(1);
+    // The setting stays: the pool still doesn't move when the next account runs out.
+    expect(readPolicy()).toEqual(before);
+    await coordinator.switchAfterClassifiedFailure({ serviceId, groupId, reason: 'usage_limit', observedProfileId: 'second' });
+    expect(changes).toEqual(['second']);
+  });
+
   it.each([['cli', true], ['cli', false], ['mcp', true]] as const)('tells an editor that only the owner switches (%s, live: %s)', async (surface, active) => {
     const { changes, press } = createSwitch({ active, editor: true });
     expect(await press(surface)).toMatchObject({ ok: false, errorCode: 'permission_denied', error: expect.stringContaining('Only the Session owner') });
@@ -134,12 +156,13 @@ describe('Switch account now', () => {
   });
 
   it.each([
-    ['no other account has anything left', { secondLeftPercent: 0 }, 'session_usage_limit_recovery_control_no_eligible_member'],
+    ['no other account has anything left', { secondLeftPercent: 0 }, 'No other account in this pool can be used right now'],
+    ['none has anything left and automatic switching is off', { secondLeftPercent: 0, policy: { autoSwitch: false, recoveryMode: 'switch_then_resume' } }, 'No other account in this pool can be used right now'],
     ['the Agent is answering again', { turn: 'in_progress' }, 'session_usage_limit_recovery_control_inactive'],
-  ] as const)('says why nothing was switched when %s', async (_name, options, errorCode) => {
+  ] as const)('says why nothing was switched when %s', async (_name, options, reason) => {
     const { changes, press } = createSwitch(options);
     const result = await press('cli');
-    expect(JSON.stringify(result)).toContain(errorCode);
+    expect(JSON.stringify(result)).toContain(reason);
     expect(result).not.toMatchObject({ ok: true, result: { ok: true } });
     expect(changes).toEqual([]);
     expect(continued).not.toHaveBeenCalled();

@@ -235,6 +235,8 @@ type ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity> = Readonly<{
     /** Caller has proven the model was rejected before any accepted turn/work. */
     rejectedStart?: boolean;
     expectedFailureSource?: ConnectedServiceAuthGroupExpectedFailureSource;
+    /** Asked for, not observed: the pool's rules for moving by itself don't apply to this one move. */
+    requestedSwitch?: true;
 }>;
 
 export type ConnectedServiceAuthGroupSwitchResult =
@@ -595,6 +597,18 @@ function buildPolicyWaitUntilResetResult(input: Readonly<{
             },
         }),
     };
+}
+
+/** The stored policy says when the pool moves by itself. A requested switch reads the same pool without those limits and stores none of this. */
+function asRequestedSwitchState<TServiceIdentity>(
+    state: ConnectedServiceAuthGroupSwitchState<TServiceIdentity>,
+): ConnectedServiceAuthGroupSwitchState<TServiceIdentity> {
+    const { policy } = state;
+    return { ...state, policy: { ...policy, autoSwitch: true, recoveryMode: 'switch_then_resume',
+        strategy: policy.strategy === 'manual' ? 'priority' : policy.strategy,
+        switchOn: { ...policy.switchOn, usageLimit: true },
+        // Spending a reset credit is no part of the request.
+        autoUseQuotaResetsWhenExhausted: policy.autoSwitch && policy.autoUseQuotaResetsWhenExhausted } };
 }
 
 export function resolveAuthGroupSwitchPolicyResult<TServiceIdentity>(input: Readonly<{
@@ -1672,7 +1686,11 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
     }
 
     async switchAfterClassifiedFailure(input: ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity>): Promise<ConnectedServiceAuthGroupSwitchResult> {
-        return await this.switchSelection(input, 'classified_failure');
+        const { requestedSwitch, ...request } = input;
+        if (!requestedSwitch) return await this.switchSelection(request, 'classified_failure');
+        // The pool is read again several times during one move; each read answers for the request.
+        return await new ConnectedServiceAuthGroupSwitchCoordinator<TServiceIdentity>({ ...this.deps,
+            loadState: async read => asRequestedSwitchState(await this.deps.loadState(read)) }).switchSelection(request, 'classified_failure');
     }
 
     private async switchSelection(input: ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity> & Readonly<{

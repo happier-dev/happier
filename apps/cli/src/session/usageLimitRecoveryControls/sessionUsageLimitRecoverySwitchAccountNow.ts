@@ -26,6 +26,7 @@ type NotifyRuntimeAuthFailure = (body: Readonly<{
   sessionId: string;
   switchesThisTurn?: number;
   classification: unknown;
+  requestedSwitch: true;
   resumePromptMode?: 'standard' | 'off' | 'custom';
 }>) => Promise<unknown>;
 
@@ -212,6 +213,7 @@ export async function routeSessionUsageLimitRecoverySwitchAccountNow(
       sessionId: params.sessionId,
       switchesThisTurn: 0,
       classification,
+      requestedSwitch: true,
       ...(params.request?.resumePromptMode ? { resumePromptMode: params.request.resumePromptMode } : {}),
     }), params.sessionId);
   } catch (error) {

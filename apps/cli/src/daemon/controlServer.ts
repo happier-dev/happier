@@ -919,6 +919,7 @@ export function createDaemonControlApp({
     resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
     classification: ConnectedServiceRuntimeFailureClassification;
     sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
+    requestedSwitch?: true;
   }>) => Promise<unknown>;
   completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string }>) =>
     ConnectedServiceRuntimeFailureClassification | null;
@@ -2614,6 +2615,7 @@ export function createDaemonControlApp({
         resumePromptMode,
         classification,
         ...(sourceAuthorization ? { sourceAuthorization } : {}),
+        ...(body.requestedSwitch ? { requestedSwitch: true as const } : {}),
       });
       if (isConnectedServiceRuntimeAuthApplyFailure(result) && runtimeAuthRecoveryScheduler) {
         try {
@@ -2726,6 +2728,7 @@ export function createDaemonControlApp({
         sessionId: z.string().check(z.minLength(1)),
         switchesThisTurn: z.optional(z.number().check(z.int(), z.nonnegative())),
         resumePromptMode: z.optional(SessionUsageLimitRecoveryResumePromptModeV1Schema),
+        requestedSwitch: z.optional(z.literal(true)),
         modelSourceFailure: z.optional(z.object({ runtimeIssueFingerprint: z.string().check(z.minLength(1)) })),
         classification: z.optional(z.looseObject({
           kind: ConnectedServiceRuntimeAuthFailureKindSchema,

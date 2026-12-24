@@ -152,8 +152,10 @@ export function createCliUsageLimitRecoveryActionDeps(
     }
     // The local handler also returns private metadata for its scheduler. Action output only carries the public result.
     const answer = normalizeSessionUsageLimitRecoveryOperationResultV1(readMachineActionRpcResult(result), { sessionId: transport.sessionId });
-    return operation === 'switchAccountNow' && !answer.ok && answer.errorCode === 'permission_denied'
-      ? { ...answer, error: 'Only the Session owner can switch the account this Session uses. Ask them to switch it.' } : answer;
+    if (operation !== 'switchAccountNow' || answer.ok) return answer;
+    if (answer.errorCode === 'permission_denied') return { ...answer, error: 'Only the Session owner can switch the account this Session uses. Ask them to switch it.' };
+    if (answer.status === 'exhausted') return { ...answer, error: 'No other account in this pool can be used right now. Check the pool, or wait until a limit resets.' };
+    return answer;
   };
   return {
 

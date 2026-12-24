@@ -130,6 +130,7 @@ describe('routeSessionUsageLimitRecoverySwitchAccountNow', () => {
     expect(notifyRuntimeAuthFailure).toHaveBeenCalledWith({
       sessionId: 'session-1',
       switchesThisTurn: 0,
+      requestedSwitch: true,
       classification: expect.objectContaining({
         kind: 'usage_limit',
         serviceId: 'happier.agent.codex/openai-codex',

@@ -9273,11 +9273,13 @@ export async function startDaemonSessionControlRuntime(
       signal?: AbortSignal;
       classification: ConnectedServiceRuntimeFailureClassification;
       sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
+      requestedSwitch?: true;
     }>,
   ): Promise<unknown> => {
     const admittedSource = input.sourceAuthorization?.status === 'authorized' ? input.sourceAuthorization : null;
     const modelSourceRefusal = readModelSourceRefusal(input.sessionId, input.classification.serviceId);
-    if (modelSourceRefusal?.usedUp) return { status: 'pool_used_up' as const, resetsAtMs: modelSourceRefusal.resetsAtMs };
+    // A pool that doesn't move by itself also ends here; its owner's own request still looks for a usable account.
+    if (modelSourceRefusal?.usedUp && !input.requestedSwitch) return { status: 'pool_used_up' as const, resetsAtMs: modelSourceRefusal.resetsAtMs };
     return await withSessionAccountContext(input.sessionId, async (accountContext) => {
       const sessionCredentials =
         accountContext?.bootstrap.credentials ?? params.credentials;
@@ -9530,6 +9532,7 @@ export async function startDaemonSessionControlRuntime(
             ? { recoveryInvocationSource: input.recoveryInvocationSource }
             : {}),
           classification: input.classification,
+          ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
           ...(input.sourceAuthorization
             ? { sourceAuthorization: input.sourceAuthorization }
             : {}),
@@ -9670,6 +9673,15 @@ export async function startDaemonSessionControlRuntime(
           })
         )
           return result;
+        if (input.requestedSwitch && result.status === 'switch_attempted' && 'result' in result
+          && (result.result.status === 'switched' || result.result.status === 'observed_generation')) {
+          // The Session goes on now; a wait for the old account's reset would make it go on a second time.
+          await temporaryThrottleScheduler.cancel({ sessionId: input.sessionId }).catch((error: unknown) => {
+            logger.warn('[DAEMON RUN] The wait for a limit reset could not be ended after a requested account switch', {
+              sessionId: input.sessionId, error: serializeAxiosErrorForLog(error),
+            });
+          });
+        }
         if (modelSourceRefusal) {
           // The refused request already recorded the account and moved the pool for every Session on it.
           if (result.status !== 'switch_attempted' || !('result' in result)) return result;

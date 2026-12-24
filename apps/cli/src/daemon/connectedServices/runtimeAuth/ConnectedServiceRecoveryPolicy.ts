@@ -229,10 +229,11 @@ export function decideConnectedServiceRecovery<TServiceIdentity = string>(
   // Only limit evidence that exhausts the selected credential's own allowance may rotate a group
   // member. Provider-wide and unknown-scope limits stay on the same account and use the existing
   // bounded retry/backoff disposition. Missing scope is deliberately treated as unknown rather
-  // than inferred from the category.
+  // than inferred from the category. A person who asks for another member gets one all the same.
+  const askedForAnotherMember = input.actor === 'manual' && isSwitchableGroupSelection(issue, input.selection);
   if (
     issue.kind === 'temporary_throttle'
-    || (isCanonicalLimitIssue(issue) && !isCredentialOwnedLimitScope(issue))
+    || (isCanonicalLimitIssue(issue) && !isCredentialOwnedLimitScope(issue) && !askedForAnotherMember)
   ) {
     return {
       action: 'temporary_retry',

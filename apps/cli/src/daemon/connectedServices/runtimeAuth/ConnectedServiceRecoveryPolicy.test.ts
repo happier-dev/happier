@@ -26,6 +26,14 @@ describe('ConnectedServiceRecoveryPolicy', () => {
       }
     },
   );
+  it('moves the pool for a person who asks, also when the limit names no scope, and only within a pool', () => {
+    const issue = { ...baseIssue, kind: 'usage_limit', quotaScope: 'unknown' } as const;
+    const pool = { kind: 'group', serviceId: baseIssue.serviceId, groupId: 'main', activeProfileId: 'primary' } as const;
+    expect(decideConnectedServiceRecovery({ actor: 'manual', issue, selection: pool })).toMatchObject({ action: 'switch_account', groupId: 'main' });
+    expect(decideConnectedServiceRecovery({ actor: 'automatic', issue, selection: pool })).toMatchObject({ action: 'temporary_retry' });
+    expect(decideConnectedServiceRecovery({ actor: 'manual', issue,
+      selection: { kind: 'profile', serviceId: baseIssue.serviceId, profileId: 'primary' } })).toMatchObject({ action: 'temporary_retry' });
+  });
   it('preserves a novel qualified service identity through account-scoped group recovery', () => {
     const service = {
       pluginId: 'acme.connected-accounts',

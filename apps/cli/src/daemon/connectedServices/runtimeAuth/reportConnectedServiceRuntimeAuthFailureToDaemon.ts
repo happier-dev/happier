@@ -26,6 +26,7 @@ type RuntimeAuthFailureNotifyBody = Readonly<{
   switchesThisTurn?: number;
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
   classification: unknown;
+  requestedSwitch?: true;
 }>;
 
 type RuntimeAuthFailureNotifyOptions = Readonly<{
@@ -114,6 +115,7 @@ function buildStableRuntimeAuthFailureReportDedupeKey(input: Readonly<{
   switchesThisTurn: number;
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
   classification: ConnectedServiceRuntimeFailureClassification;
+  requestedSwitch?: true;
 }>): string {
   const { classification } = input;
   const { runtimeIssueFingerprint, ...source } = readRuntimeAuthFailureReportSourceIdentity(classification);
@@ -128,6 +130,7 @@ function buildStableRuntimeAuthFailureReportDedupeKey(input: Readonly<{
     failingAccessTokenFingerprint: classification.failingAccessTokenFingerprint ?? null,
     recoveryActionKind: classification.recoveryAction?.kind ?? null,
     resumePromptMode: input.resumePromptMode ?? null,
+    requestedSwitch: input.requestedSwitch ?? false,
   });
 }
 
@@ -136,6 +139,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
   switchesThisTurn?: number;
   resumePromptMode?: unknown;
   classification: unknown;
+  requestedSwitch?: true;
   notify?: RuntimeAuthFailureNotify;
   logger?: RuntimeAuthFailureLogger;
   logPrefix?: string;
@@ -162,6 +166,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
     switchesThisTurn: input.switchesThisTurn ?? 0,
     ...(resumePromptMode ? { resumePromptMode } : {}),
     classification: sanitizedClassification,
+    ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
   };
 
   async function performReport(): Promise<ConnectedServiceRuntimeAuthFailureDaemonReport> {
@@ -206,6 +211,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
     switchesThisTurn: input.switchesThisTurn ?? 0,
     ...(resumePromptMode ? { resumePromptMode } : {}),
     classification: sanitizedClassification,
+    ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
   });
   const resetAtMs = sanitizedClassification.runtimeIssueFingerprint ? null : sanitizedClassification.resetsAtMs ?? null;
   const reports = inFlightRuntimeAuthFailureReportsByStableKey.get(stableDedupeKey) ?? new Set<InFlightRuntimeAuthReport>();

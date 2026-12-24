@@ -215,6 +215,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
     switchesThisTurn?: number;
     allowCurrentProfileRetry?: boolean;
     expectedFailureSource?: Parameters<SwitchCoordinatorLike['switchAfterClassifiedFailure']>[0]['expectedFailureSource'];
+    requestedSwitch?: true;
     switchCoordinator: SwitchCoordinatorLike | null;
     temporaryThrottleRecovery?: TemporaryThrottleRecoveryLike | null;
 }>): Promise<
@@ -250,7 +251,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         }
     }
     const recoveryDecision = decideConnectedServiceRecovery({
-        actor: 'automatic',
+        actor: input.requestedSwitch ? 'manual' : 'automatic',
         issue: classification,
         selection: input.selection,
     });
@@ -367,6 +368,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         action: classification.action,
         planType: classification.planType,
         ...(input.expectedFailureSource ? { expectedFailureSource: input.expectedFailureSource } : {}),
+        ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
         ...(input.allowCurrentProfileRetry === undefined
             ? {}
             : { allowCurrentProfileRetry: input.allowCurrentProfileRetry }),

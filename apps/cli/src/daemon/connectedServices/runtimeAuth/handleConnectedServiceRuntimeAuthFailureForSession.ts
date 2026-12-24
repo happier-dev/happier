@@ -945,6 +945,8 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
   recoveryInvocationSource?: RuntimeAuthRecoveryInvocationSource;
   classification: ConnectedServiceRuntimeFailureClassification | null;
   sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
+  /** The Session's owner asked for this move. */
+  requestedSwitch?: true;
 }>): Promise<
   | Awaited<ReturnType<typeof handleConnectedServiceRuntimeAuthFailure>>
   | Readonly<{ status: 'session_not_found' }>
@@ -1217,6 +1219,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
           profileId: observedProfileId,
         },
         switchCoordinator,
+        ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
         temporaryThrottleRecovery: input.temporaryThrottleRecovery ?? null,
         ...((input.recoveryInvocationSource === 'scheduler_retry' || classification.profileId === null)
           && (classification.kind === 'usage_limit' || classification.kind === 'rate_limit')
