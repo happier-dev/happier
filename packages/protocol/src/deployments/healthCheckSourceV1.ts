@@ -360,14 +360,13 @@ function homeMonitorDefinitionSchema<Heartbeat extends z.ZodMiniType>(heartbeatT
     z.strictObject({ ...shared, kind: z.literal('http'), target: httpTarget }),
     z.strictObject({ ...shared, kind: z.literal('certificate'), target: z.extend(httpTarget, {
       minimumValidForMs: z.optional(z.int().check(z.minimum(0))),
-    }) }),
+    }).check(z.refine(target => new URL(target.endpoint).protocol === 'https:')) }),
     z.strictObject({ ...shared, kind: z.literal('tcp'), target: HealthCheckTcpConfigV1Schema }),
     z.strictObject({ ...shared, kind: z.literal('dns'), target: HealthCheckDnsConfigV1Schema }),
     z.strictObject({ ...shared, kind: z.literal('heartbeat'), target: heartbeatTarget }),
     z.strictObject({ ...shared, kind: z.literal('daemon_offline'), target: z.strictObject({ machineId: id }) }),
   ]).check(z.refine(definition => definition.intervalSeconds <= 2_147_483_647 / 1_000
-    && definition.timeoutMs <= definition.intervalSeconds * 1_000
-    && (definition.kind !== 'certificate' || new URL(definition.target.endpoint).protocol === 'https:')));
+    && definition.timeoutMs <= definition.intervalSeconds * 1_000));
 }
 
 /** Explicit Home-readable settings for a Home-placed built-in check. */

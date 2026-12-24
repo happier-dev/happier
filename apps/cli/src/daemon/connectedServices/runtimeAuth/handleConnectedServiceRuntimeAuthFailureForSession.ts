@@ -50,7 +50,7 @@ type RuntimeAuthSwitchContinuation = (input: Readonly<{
   serviceIds: ReadonlySet<ConnectedAccountServiceKey>;
   action: 'hot_applied' | 'restart_requested';
   switchReason?: ConnectedServiceSessionAuthSwitchReason;
-}>) => Promise<void> | void;
+}>) => Promise<unknown> | void;
 type RuntimeAuthSupersedingGenerationSettlement = (input: Readonly<{
   sessionId: string;
   serviceId: ConnectedAccountServiceKey;
