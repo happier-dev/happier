@@ -485,7 +485,9 @@ function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_h
     const admitted = ingestPluginManifestV2(authoredManifest);
     expect(admitted.ok, admitted.ok ? undefined : JSON.stringify(admitted.diagnostics)).toBe(true);
     if (!admitted.ok) throw new Error('Health manifest admission failed');
-    const { id: pluginId, displayName, version } = admitted.manifest;
+    const { id: pluginId, version } = admitted.manifest;
+    // The daemon projects a package's name as resolved text, whatever form the manifest wrote it in.
+    const displayName = resolvePluginLocalizedStringV2Text(admitted.manifest.displayName);
     const sourceCustody = { kind: 'development', registeredRootId: 'machine-services-source' } as const;
     const origin = { serverIdentityId, sourceRef: { machineId, pluginId, sourceCustody } };
     const occurrenceId = 'machine-services-current';
@@ -620,6 +622,8 @@ it.each([
         expect(await listWorkflowTriggerSets({ scope: 'account_inline' })).toEqual([]);
         storage.getState().applyMachines([fresh.machineTarget.machine], true, { sourceServerId: connection.serverId });
         observeMachinePresenceForTest(accountLifetime.scope, [machineId]);
+        // This Home has listed its Machines, so Add check knows which computer can run the check.
+        storage.getState().markMachineListSettled(connection.serverId);
         const subjectPageProps = { subject: triggerSubject, subjectName: 'Production',
             ...(triggerSubject.kind === 'environment' ? { controllerMachineId: machineId,
                 deploymentEnvironment: { serverId: connection.serverId, projectSourceId: 'source-production', environmentId: triggerSubject.environmentId } } : {}) };
@@ -680,8 +684,9 @@ it.each([
             await pressTestInstanceAsync(screen.findAllByType(HappierPressable)
                 .find(button => button.props.testID === 'health-sentence-configure-event'));
         }
+        // Add check first reads whether this subject already has one.
+        await waitForHomeGovernance(() => expect(screen!.findAllByType(PluginEventAutomationEditor), screen!.getTextContent()).toHaveLength(1));
         const editor = screen.findByType(PluginEventAutomationEditor);
-        expect(editor).not.toBeNull();
         // Settings → Add check hosts the one native Add check surface (R10-D1); the starters keep the workflow editor's seed.
         const initialSetupSeed: React.ComponentProps<typeof PluginEventAutomationEditor>['initialSetupSeed'] =
             editor.props.newSourceSetup?.seed ?? editor.props.initialSetupSeed;

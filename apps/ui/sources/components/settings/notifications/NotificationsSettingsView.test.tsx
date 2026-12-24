@@ -11,6 +11,7 @@ import {
 import {
     type NotificationsSettingsV1} from '@happier-dev/protocol/account/settings/accountSettings';
 import { DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1 } from '@/sync/domains/settings/attentionDeviceOverridesV1';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import { installBrowserNotificationApiStub } from '@/dev/testkit/mocks/browserNotification';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
@@ -215,7 +216,6 @@ installSettingsViewCommonModuleMocks({
         return createReactNativeWebMock({
             // This settings harness has no native layout/animation ticks; the OS preference settles disclosures immediately.
             AccessibilityInfo: { isReduceMotionEnabled: async () => true },
-            UIManager: { hasViewManagerConfig: (name: string) => nativePickerInstalled.value && name === 'RNDateTimePicker' },
             Platform: {
                 get OS() {
                     return platformState.os;
@@ -261,6 +261,9 @@ installSettingsViewCommonModuleMocks({
 // Attach the OS boundary to this suite's platform fixture after that resolution.
 const notificationsNativeBoundary = await import('react-native');
 Object.defineProperty(notificationsNativeBoundary.Platform, 'OS', { configurable: true, get: () => platformState.os });
+Object.assign(notificationsNativeBoundary.UIManager, {
+    hasViewManagerConfig: (name: string) => nativePickerInstalled.value && name === 'RNDateTimePicker',
+});
 
 vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
     ...(await importOriginal<typeof import('@/utils/platform/desktopHost')>()),
@@ -319,6 +322,7 @@ async function selectFromMenu(screen: { findAll: (predicate: (node: any) => bool
 
 // Load the real runtime graph outside behavior-hook deadlines, as the adjacent catalog suite does.
 const storage = (await import('@/sync/domains/state/storage')).storage;
+const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
 await loadSyncSingletonForTests();
 const disposeActionBridge = (await loadNotificationsSettingsActionExecutorForTests()).dispose;
 await import('@/components/onboarding/personalize/PersonalizeStepBody');
@@ -500,10 +504,17 @@ describe('NotificationsSettingsView', () => {
         declaredSettingActionsApprovalRequired = true;
         const screen = await openNotificationsScreen();
         const row = requireRow(screen, 'settings-notifications-mute-phone-focused-computer');
+        const ask = holdNativeConfirmation();
         await act(async () => { row.props.rightElement.props.onValueChange(true); });
-        await vi.waitFor(() => expect(screen.findByTestId('settings-notifications-approval-pending')).not.toBeNull());
+        await vi.waitFor(() => expect(ask.presented).toHaveLength(1));
         expect(storage.getState().settings.attentionDeliveryPolicyV1).toEqual(rawBeforeControl.attentionDeliveryPolicyV1);
         expect(fixture!.settingsWrites).toEqual(settingsWritesBeforeControl);
+        // The person's own No changes nothing and is not an error.
+        await act(async () => { ask.settle(false); });
+        await flushHookEffects();
+        expect(storage.getState().settings.attentionDeliveryPolicyV1).toEqual(rawBeforeControl.attentionDeliveryPolicyV1);
+        expect(fixture!.settingsWrites).toEqual(settingsWritesBeforeControl);
+        expect(requireRow(screen, 'settings-notifications-mute-phone-focused-computer').props.rightElement.props.value).toBe(false);
         expect(modalAlertMock).not.toHaveBeenCalled();
     });
 

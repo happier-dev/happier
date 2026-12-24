@@ -1,4 +1,4 @@
-import { ProjectSourcesUpdateInputV1Schema, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { PROJECT_SOURCES_READ_BATCH_PATH_V1, ProjectSourcesReadBatchInputV1Schema, ProjectSourcesReadBatchOutputV1Schema, ProjectSourcesUpdateInputV1Schema, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, PromptLibraryRowMutationV1Schema,
   type PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -28,10 +28,7 @@ export async function createMemoryDecisionHomeFixture(options: Readonly<{
     repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'qa/payments', visibility: 'private' }, protocol: 'https' } };
   let sessionSource: ProjectSourceV1 = { ...source, id: 'qa-session', name: 'Core payments', attachments: [] };
-  const home = await createPlainArtifactHomeFixture('https://decision-targets.test', { currentAccount: true,
-    admitMemoryDecisionSource: ref => ref.messageId === 'committed-source'
-      && (ref.kind === 'session' ? ref.session.serverId : ref.discussion.serverId) === serverId,
-    handleRequest: async (path, init) => {
+  const answerRequest = async (path: string, init?: RequestInit): Promise<Response | null> => {
     if (options.handleRequest) {
       const response = await options.handleRequest(path, init);
       if (response) return response;
@@ -58,6 +55,13 @@ export async function createMemoryDecisionHomeFixture(options: Readonly<{
     if (path === '/v2/sessions/source-session' || path === '/v2/sessions/read-batch') {
       return sessionReads(`https://decision-targets.test${path}`, init);
     }
+    // The Home answers several Source reads at once with the same per-Source answers.
+    if (path === PROJECT_SOURCES_READ_BATCH_PATH_V1) return Response.json(ProjectSourcesReadBatchOutputV1Schema.parse({
+      results: await Promise.all(ProjectSourcesReadBatchInputV1Schema.parse(JSON.parse(String(init?.body))).sourceIds.map(async sourceId => {
+        const answer = await answerRequest(`/v1/projects/sources/${sourceId}`);
+        return { sourceId, result: answer?.ok ? await answer.json() : { ok: false, error: 'source_backend_unavailable' } };
+      })),
+    }));
     if (path.startsWith('/v1/projects/sources/qa-session')) {
       if (sessionProjectAccess === 'unavailable') return Response.json({ error: 'offline' }, { status: 503 });
       if (init?.method === 'PATCH') {
@@ -95,7 +99,11 @@ export async function createMemoryDecisionHomeFixture(options: Readonly<{
       : Response.json({ error: 'offline' }, { status: 503 });
     if (path.startsWith('/v1/public-shares?')) return Response.json({ publicShares: [] });
     return null;
-  } });
+  };
+  const home = await createPlainArtifactHomeFixture('https://decision-targets.test', { currentAccount: true,
+    admitMemoryDecisionSource: ref => ref.messageId === 'committed-source'
+      && (ref.kind === 'session' ? ref.session.serverId : ref.discussion.serverId) === serverId,
+    handleRequest: answerRequest });
   serverId = home.home.id;
   session.serverId = serverId;
   await home.hydrateAccountSettings();

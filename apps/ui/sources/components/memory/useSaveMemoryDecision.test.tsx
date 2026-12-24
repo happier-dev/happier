@@ -131,7 +131,7 @@ describe('decision sheet data through the real Action and Home boundary', () => 
       const model = hook.getCurrent();
       expect(model.notice).toBe('saved_unattached');
       expect(model.creationReceipt).toMatchObject({ ref: { serverId: f.serverId, kind: 'doc' }, factId: expect.any(String),
-        attachment: 'conflict', attachmentFailure: { errorCode: 'source_backend_unavailable' } });
+        attachment: 'conflict', attachmentFailure: { errorCode: 'database_transaction_conflict_exhausted' } });
       expect(model.canSave).toBe(false);
       expect(onSaved).not.toHaveBeenCalled();
       const receipt = model.creationReceipt;
