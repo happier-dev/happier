@@ -18,6 +18,7 @@ import {
 import { isAsyncSubagentLaunchToolResult, isGenericSubagentToolName } from '@happier-dev/plugin-sdk/sessions/subagents';
 import { AgentInputImageUnavailableError, readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeMcpUsageWitness, type ClaudeMcpNativeInventory } from './mcpUsage.js';
+import { createClaudeBackgroundTaskCauses, startsClaudeRun, type ClaudeBackgroundTaskCauses } from './backgroundTaskCauses.js';
 import { createClaudeSkillUsageWitness } from './skillUsage.js';
 import { CLAUDE_MCP_CONFIG_UNAVAILABLE_CODE, readClaudeMcpStartupFailure } from '../../../mcp/managedPolicy.js';
 import { parseMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -57,7 +58,7 @@ import {
     type ClaudeSdkQueryContext,
 } from '../../../sdk/query.js';
 import { ClaudeSdkQuery, type ClaudeSdkPromptTransportOutcome } from '../../../sdk/query.js';
-import { isClaudeEmptyTaskNotificationResult } from '../../../sdk/promptSettlement.js';
+import { isClaudeEmptyTaskNotificationResult, readClaudeStartedUserMessageUuids } from '../../../sdk/promptSettlement.js';
 import type {
     CanCallToolCallback,
     PermissionResult,
@@ -1005,6 +1006,8 @@ export function createClaudeAgentSdkTurnOperations(
         unpublishedLaunchEffort: string | null;
         startedAtOpen?: true;
         mcpInventory?: ClaudeMcpNativeInventory;
+        /** Its reader is still attached: background work can wake Claude. The reader opens the next turn itself. */
+        attended?: true;
     }> | null = null;
     let activeProviderTask: Readonly<{ taskId: string; ownerScope?: object }> | null = null;
     const cancelledQueries = new WeakMap<ClaudeSdkQuery, string>();
@@ -1013,6 +1016,16 @@ export function createClaudeAgentSdkTurnOperations(
     const backgroundQueries = new Set<ClaudeSdkQuery>();
     let turnInFlight = false;
     let pendingSubmission: { cancelled: boolean } | null = null;
+    /** The turn Claude opened itself, to answer background work. */
+    let selfStartedTurn: Readonly<{ turnId: string; completion: DeferredCompletion }> | null = null;
+    /** Messages written into the running turn that Claude hasn't read yet. */
+    const unreadSteers = new Set<() => void>();
+    /** A person's message written to an attended process. Its turn begins when Claude reaches the message. */
+    let waitingTurn: Readonly<{
+        query: ClaudeSdkQuery; uuid: string; turnId: string | null; hostTurnId: string | null;
+        completion: DeferredCompletion; submission: { cancelled: boolean };
+        settle(begun: boolean): void;
+    }> | null = null;
     let turnSequence = 0;
     let currentTurnId: string | null = null;
     let currentPermissionMode = params.permissionMode;
@@ -1034,12 +1047,23 @@ export function createClaudeAgentSdkTurnOperations(
         query: ClaudeSdkQuery,
         unpublishedLaunchEffort: string | null,
         mcpInventory: ClaudeMcpNativeInventory | undefined,
+        attended = false,
     ): boolean {
         if (runtimeDisposed || disposeQuery !== query || query.readExitResult() !== null) return false;
         // A cancellation belonged to the settled turn; the next turn on this process starts clean.
         cancelledQueries.delete(query);
-        retainedIdleQuery = { query, unpublishedLaunchEffort, mcpInventory };
+        retainedIdleQuery = { query, unpublishedLaunchEffort, mcpInventory, ...(attended ? { attended } : {}) };
         return true;
+    }
+
+    /** Ends the turn that owns this completion. A person's message can wait behind a turn Claude started itself. */
+    function releaseActiveTurn(completion: DeferredCompletion): void {
+        if (activeCompletion !== completion) return;
+        activeCompletion = null;
+        turnInFlight = pendingSubmission !== null;
+        if (selfStartedTurn?.completion !== completion) return;
+        selfStartedTurn = null;
+        if (waitingTurn) currentTurnId = waitingTurn.hostTurnId;
     }
 
     /** The retained idle query while its process lives; an exited one is retired here. */
@@ -1059,7 +1083,9 @@ export function createClaudeAgentSdkTurnOperations(
         disposeQuery = null;
         const retained = retainedIdleQuery;
         retainedIdleQuery = null;
-        await retained?.query.dispose();
+        // Its background work still runs: the reader closes the process when that has ended.
+        if (retained && waitingTurn?.query !== retained.query
+            && !(retained.attended && providerActivityLedger.hasUnsettledProviderTasks(retained.query))) await retained.query.dispose();
     }
 
     /** Retires the Claude started at open while it is still unprompted (a turn never reused it). */
@@ -1914,10 +1940,7 @@ export function createClaudeAgentSdkTurnOperations(
     ): void {
         publishResultEvidence(turn);
         if (activeQuery === turn.turnQuery) activeQuery = null;
-        if (activeCompletion === turn.completion) {
-            activeCompletion = null;
-            turnInFlight = false;
-        }
+        releaseActiveTurn(turn.completion);
         publishSteerAvailability();
         publishTerminal(mapSdkRuntimeEvent({
             message: turn.message,
@@ -2155,12 +2178,12 @@ export function createClaudeAgentSdkTurnOperations(
         if (activeQuery !== turnQuery) return;
         const completion = activeCompletion;
         if (!completion) return;
-        activeCompletion = null;
-        turnInFlight = false;
+        const cancelledTurnId = currentTurnId;
+        releaseActiveTurn(completion);
         publishSteerAvailability();
         lastTurnCompletionFailure = null;
         reconcileProviderTaskRuntimeActivityForCurrentQuery('user-cancelled');
-        publishCancelledTurnTerminal(completion, 'user_request', currentTurnId);
+        publishCancelledTurnTerminal(completion, 'user_request', cancelledTurnId);
         completion.resolve();
     }
 
@@ -2170,6 +2193,10 @@ export function createClaudeAgentSdkTurnOperations(
         turnId: string | null,
         launchEffort?: string | null,
         mcpInventory?: ClaudeMcpNativeInventory,
+        /** The same process went on to this turn: the row that opened it, and what its reader already knows. */
+        handover?: Readonly<{ message: SDKMessage; toolNameByCallId: Map<string, string>; causes: ClaudeBackgroundTaskCauses }>,
+        /** The host knows no person for a turn that was running before this process read it. */
+        turnHasPerson = true,
     ): Promise<void> {
         const mcpUsage = createClaudeMcpUsageWitness(
             Object.keys(params.mcpServers ?? {}).filter(name => name !== 'happier'), Date.now(), mcpInventory,
@@ -2189,10 +2216,98 @@ export function createClaudeAgentSdkTurnOperations(
         let observedMainModelId: string | null = null;
         let completedMessageCandidate: Readonly<{ uuid: unknown; sessionId: unknown }> | null = null;
         let unpublishedLaunchEffort = launchEffort ?? null;
-        const toolNameByCallId = new Map<string, string>();
+        const toolNameByCallId = handover?.toolNameByCallId ?? new Map<string, string>();
+        const causes = handover?.causes ?? createClaudeBackgroundTaskCauses(event => publishRuntimeEvent(ClaudeProviderEventSchema.parse({
+            ...event, sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(),
+        })));
+        let openingMessage = handover?.message ?? null;
+        let handedOver = false;
+        /** Claude has answered: what it says next opens another run. */
+        let answered = false;
+        let runNamesMessage = false;
+        /** Claude names a failure in an answer and again in the result of that run. */
+        let runFailed = false;
+        /** How many of its own Agents worked when Claude stopped to wait for them. Null when it doesn't wait for one. */
+        let awaitedAgents: number | null = null;
+        const continueWith = (message: SDKMessage, next: Readonly<{ completion: DeferredCompletion; turnId: string | null; hasPerson: boolean }>): void => {
+            handedOver = true;
+            causes.endTurn();
+            if (retainedIdleQuery?.query === turnQuery) retainedIdleQuery = null;
+            backgroundQueries.delete(turnQuery);
+            cancelledQueries.delete(turnQuery);
+            activeCompletion = next.completion;
+            activeQuery = turnQuery;
+            turnInFlight = true;
+            publishSteerAvailability();
+            providerActivityLedger.resumeQueryObservation(turnQuery);
+            void consumeTurnMessages(turnQuery, next.completion, next.turnId, unpublishedLaunchEffort,
+                mcpUsage.readReusableInventory(), { message, toolNameByCallId, causes }, next.hasPerson);
+        };
+        const publishSkillUsage = (usedTurnId: string | null): void => {
+            const skills = skillUsage.finish();
+            if (usedTurnId && skills.length) publishRuntimeEvent(ClaudeProviderEventSchema.parse({ kind: 'skill-usage',
+                sessionId: readRuntimeEventSessionId(), turnId: usedTurnId, emittedAtMs: Date.now(), skills }));
+        };
+        const publishMcpUsage = (usedTurnId: string | null, processEnds: boolean): void => {
+            if (usedTurnId && Object.keys(params.mcpServers ?? {}).length > 0) {
+                publishRuntimeEvent(ClaudeProviderEventSchema.parse({ kind: 'mcp-tool-usage',
+                    sessionId: readRuntimeEventSessionId(), turnId: usedTurnId, emittedAtMs: Date.now(),
+                    ...mcpUsage.finish(Date.now(), processEnds) }));
+            }
+        };
+        const completeOpenTurn = (): void => {
+            if (foregroundCompleted) return;
+            // Claude reads these later, in the turn that begins now. The host must learn of that turn before then.
+            for (const acceptSteer of unreadSteers) acceptSteer();
+            publishSkillUsage(readForegroundTurnId());
+            publishMcpUsage(readForegroundTurnId(), false);
+            releaseActiveTurn(completion);
+            publishTerminal(ClaudeProviderEventSchema.parse({ kind: 'turn-complete', sessionId: readRuntimeEventSessionId(),
+                emittedAtMs: Date.now(), turnId: turnId ?? 'claude-agent-sdk-turn' }));
+            completion.resolve();
+        };
+        /** Claude reached the message of a person: a turn it had started itself ends here. */
+        const beginWaitingTurn = (message: SDKMessage): boolean => {
+            const next = waitingTurn;
+            if (next?.query !== turnQuery || !readClaudeStartedUserMessageUuids(message).includes(next.uuid)) return false;
+            completeOpenTurn();
+            waitingTurn = null;
+            lastTurnCompletionFailure = null;
+            if (pendingSubmission === next.submission) pendingSubmission = null;
+            currentTurnId = next.hostTurnId;
+            continueWith(message, { completion: next.completion, turnId: next.turnId, hasPerson: true });
+            next.settle(true);
+            return true;
+        };
+        const beginSelfStartedTurn = (message: SDKMessage): boolean => {
+            if (!startsClaudeRun(message)) return false;
+            const endsFailedRun = runFailed && message.type === 'result';
+            runFailed = false;
+            if (endsFailedRun) return false;
+            const openTurnId = answered && !runNamesMessage && turnHasPerson ? readForegroundTurnId() : null;
+            // A turn kept open for its own Agent answers only its own work: its person asked for nothing else.
+            if (foregroundCompleted ? retainedIdleQuery?.query !== turnQuery && waitingTurn?.query !== turnQuery
+                : !openTurnId || !(causes.hasUnanswered() ? causes.answersOtherThan(openTurnId) : awaitedAgents !== null && countWorkingAgents() >= awaitedAgents)) return false;
+            completeOpenTurn();
+            const cause = causes.takeCause();
+            const nextTurnId = `claude-agent-sdk-turn-${randomUUID()}`;
+            const next = createDeferred();
+            next.promise.catch(() => undefined);
+            currentTurnId = nextTurnId;
+            selfStartedTurn = { turnId: nextTurnId, completion: next };
+            lastTurnCompletionFailure = null;
+            publishRuntimeEvent(ClaudeProviderEventSchema.parse({ kind: 'turn-start', sessionId: readRuntimeEventSessionId(),
+                emittedAtMs: Date.now(), turnId: nextTurnId, startedBy: 'provider', ...(cause ?? {}) }));
+            if (cause) publishRuntimeEvent(ClaudeProviderEventSchema.parse({ kind: 'provider-continuation-released',
+                sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(), continuationId: cause.continuationId }));
+            continueWith(message, { completion: next, turnId: nextTurnId, hasPerson: cause !== null });
+            return true;
+        };
         const foregroundAgents = new Map<string, string>();
         const isForegroundAgent = ({ sessionId, taskId }: ClaudeProviderTaskIdentity): boolean =>
             foregroundAgents.get(taskId) === sessionId;
+        const countWorkingAgents = (): number => [...foregroundAgents.keys()].filter(taskId => providerActivityLedger
+            .hasUnsettledProviderTasks(turnQuery, identity => identity.taskId === taskId && isForegroundAgent(identity))).length;
         const publishTerminal = (event: ClaudeProviderEvent, assistantMessageId?: string): void => {
             if (!completion.claimTerminalPublication()) return;
             publishSdkTurnCheckpoint(completion, turnId, assistantMessageId);
@@ -2255,10 +2370,22 @@ export function createClaudeAgentSdkTurnOperations(
         };
         try {
             while (true) {
-                const nextMessage = await turnQuery.next();
-                if (nextMessage.done) break;
-                const message = nextMessage.value;
+                const nextMessage = openingMessage ? null : await turnQuery.next();
+                if (nextMessage?.done) break;
+                const message: SDKMessage = openingMessage ?? nextMessage!.value;
+                openingMessage = null;
                 if (isClaudeEmptyTaskNotificationResult(message)) continue;
+                if (beginWaitingTurn(message) || beginSelfStartedTurn(message)) return;
+                if (isSdkSystemMessage(message) && message.subtype === 'init') {
+                    runNamesMessage = readClaudeStartedUserMessageUuids(message).length > 0;
+                }
+                if (answered && !runNamesMessage && startsClaudeRun(message)) {
+                    // This turn was kept open for the answer to its own Agent, so the answer has its person already.
+                    answered = false;
+                    const cause = causes.takeCause();
+                    if (cause) publishRuntimeEvent(ClaudeProviderEventSchema.parse({ kind: 'provider-continuation-released',
+                        sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(), continuationId: cause.continuationId }));
+                }
                 const retryProgress = projectRetryProgress(message, readForegroundTurnId(), readRuntimeEventSessionId());
                 if (retryProgress) publishRuntimeEvent(ClaudeProviderEventSchema.parse(retryProgress));
                 if (isSdkResultMessage(message)) {
@@ -2448,23 +2575,29 @@ export function createClaudeAgentSdkTurnOperations(
                         });
                     }
                 }
+                causes.observe(message, readForegroundTurnId(), turnHasPerson);
+                // Claude says nothing about an Agent somebody stopped, so this turn doesn't wait for it.
+                if (awaitedAgents !== null && isSdkSystemMessage(message) && message.subtype === 'task_notification'
+                    && message.status === 'stopped') awaitedAgents = countWorkingAgents();
                 if (completedBackgroundTasks) {
                     completeProviderBackgroundObservation(turnQuery);
-                    return;
+                    // Claude answers what ended, so its process stays. One whose settings were replaced
+                    // has a successor in the same conversation and was only waiting for this work.
+                    if (retainedIdleQuery?.query !== turnQuery && waitingTurn?.query !== turnQuery) return;
                 }
                 if (nextProviderFailure) {
                     if (activeQuery === turnQuery) activeQuery = null;
-                    if (activeCompletion === completion) {
-                        activeCompletion = null;
-                        turnInFlight = false;
-                    }
+                    releaseActiveTurn(completion);
                     publishSteerAvailability();
                     reconcileProviderTaskRuntimeActivityForCurrentQuery('provider-error');
                     publishProviderFailureTerminal(nextProviderFailure);
                     const providerError = createProviderFailureError(nextProviderFailure);
                     lastTurnCompletionFailure = providerError;
                     completion.reject(providerError);
-                    return;
+                    if (waitingTurn?.query !== turnQuery) return;
+                    foregroundCompleted = true;
+                    runFailed = message.type !== 'result';
+                    continue;
                 }
                 if (!isSdkResultMessage(message)) continue;
                 const explicitResumeFailure = resumeIdentityOwner?.validateSdkResultProviderSessionId(
@@ -2507,12 +2640,14 @@ export function createClaudeAgentSdkTurnOperations(
                 };
                 // Query owns native prompt attribution; this ordered consumer owns turn lifecycle.
                 const retainForeground = turnQuery.shouldRetainForegroundForResult(message);
+                answered = true;
                 if (
                     !foregroundCompleted
                     && !cancelledQueries.has(turnQuery)
                     && retainForeground
                 ) {
                     const failure = isSuccessfulResultMessage ? null : buildResultFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
+                    awaitedAgents = null;
                     publishResultEvidence(resultTurn, failure?.preview !== null);
                     completedMessageCandidate = null;
                     if (failure) {
@@ -2529,27 +2664,21 @@ export function createClaudeAgentSdkTurnOperations(
                     && providerActivityLedger.hasUnsettledProviderTasks(turnQuery, isForegroundAgent)) {
                     // The native Stop ends this inference while the accepted Session turn still
                     // owes a response to the Agent's notification. Keep consuming its query.
+                    awaitedAgents = countWorkingAgents();
                     publishResultEvidence(resultTurn);
                     completedMessageCandidate = null;
                     publishedTranscriptText = false;
                     rejectedAllowance = null;
                     continue;
                 }
-                const usedSkills = skillUsage.finish();
-                if (foregroundTurnId && usedSkills.length) {
-                    publishRuntimeEvent(ClaudeProviderEventSchema.parse({ kind: 'skill-usage',
-                        sessionId: readRuntimeEventSessionId(), turnId: foregroundTurnId, emittedAtMs: Date.now(), skills: usedSkills }));
-                }
+                causes.endTurn();
+                publishSkillUsage(foregroundTurnId);
                 if (isSuccessfulResultMessage) {
                     sawResult = true;
-                    const shouldContinueForBackgroundTasks = providerActivityLedger.hasUnsettledProviderTasks(turnQuery);
-                    if (!shouldContinueForBackgroundTasks) providerActivityLedger.completeQueryObservation(turnQuery);
-                    if (foregroundTurnId
-                        && Object.keys(params.mcpServers ?? {}).length > 0) {
-                        publishRuntimeEvent(ClaudeProviderEventSchema.parse({ kind: 'mcp-tool-usage',
-                            sessionId: readRuntimeEventSessionId(), turnId: foregroundTurnId, emittedAtMs: Date.now(),
-                            ...mcpUsage.finish(Date.now(), !shouldContinueForBackgroundTasks) }));
-                    }
+                    const hasBackgroundTasks = providerActivityLedger.hasUnsettledProviderTasks(turnQuery);
+                    const shouldContinueForBackgroundTasks = hasBackgroundTasks || causes.hasUnanswered() || waitingTurn?.query === turnQuery;
+                    if (!hasBackgroundTasks) providerActivityLedger.completeQueryObservation(turnQuery);
+                    publishMcpUsage(foregroundTurnId, !shouldContinueForBackgroundTasks);
                     // Native persistence can settle after SessionStart without another hook.
                     // Publish the existing candidate's durable proof before completing this turn.
                     await resumeIdentityOwner?.settleCurrentCandidate();
@@ -2557,9 +2686,9 @@ export function createClaudeAgentSdkTurnOperations(
                     // before the turn settles so the next prompt is written into it, unless a newer
                     // query superseded it or a launch-only setting change invalidates it
                     // (`invalidateRetainedQueryReuse`).
-                    if (!shouldContinueForBackgroundTasks) {
-                        retainQueryForNextTurn = retainIdleQueryForNextTurn(turnQuery, unpublishedLaunchEffort, mcpUsage.readReusableInventory());
-                    }
+                    const isRetained = retainIdleQueryForNextTurn(turnQuery, unpublishedLaunchEffort,
+                        mcpUsage.readReusableInventory(), shouldContinueForBackgroundTasks);
+                    retainQueryForNextTurn = isRetained && !shouldContinueForBackgroundTasks;
                     const assistantMessageId = readForegroundTurnId() && completedMessageCandidate
                         && message.isSynthetic !== true
                         && completedMessageCandidate.sessionId === readClaudeProviderIdentityValue(message.session_id)
@@ -2567,10 +2696,8 @@ export function createClaudeAgentSdkTurnOperations(
                         : undefined;
                     completeSuccessfulTurn(resultTurn, event => publishTerminal(event, assistantMessageId));
                     foregroundCompleted = true;
-                    if (shouldContinueForBackgroundTasks) {
-                        backgroundQueries.add(turnQuery);
-                        continue;
-                    }
+                    if (hasBackgroundTasks) backgroundQueries.add(turnQuery);
+                    if (hasBackgroundTasks || waitingTurn?.query === turnQuery || (isRetained && shouldContinueForBackgroundTasks)) continue;
                 } else {
                     sawResult = true;
                     publishResultUsage(message, Date.now(), resultModelId);
@@ -2578,10 +2705,7 @@ export function createClaudeAgentSdkTurnOperations(
                     if (cancellationReason === 'user_request') {
                         cancelledQueries.delete(turnQuery);
                         if (activeQuery === turnQuery) activeQuery = null;
-                        if (activeCompletion === completion) {
-                            activeCompletion = null;
-                            turnInFlight = false;
-                        }
+                        releaseActiveTurn(completion);
                         publishSteerAvailability();
                         reconcileProviderTaskRuntimeActivityForCurrentQuery('result-cancelled');
                         publishCancelledTerminal(cancellationReason);
@@ -2590,14 +2714,19 @@ export function createClaudeAgentSdkTurnOperations(
                         // The local cancellation already ended this turn, so a next prompt may have
                         // opened a newer query before this trailing result landed. Only the newest
                         // query may be retained; an already-superseded one is disposed below.
-                        retainQueryForNextTurn = retainIdleQueryForNextTurn(turnQuery, unpublishedLaunchEffort, mcpUsage.readReusableInventory());
+                        const hasBackgroundTasks = providerActivityLedger.hasUnsettledProviderTasks(turnQuery);
+                        const isAttended = hasBackgroundTasks || causes.hasUnanswered() || waitingTurn?.query === turnQuery;
+                        const isRetained = retainIdleQueryForNextTurn(turnQuery, unpublishedLaunchEffort, mcpUsage.readReusableInventory(), isAttended);
+                        if (isRetained && isAttended) {
+                            foregroundCompleted = true;
+                            if (hasBackgroundTasks) backgroundQueries.add(turnQuery);
+                            continue;
+                        }
+                        retainQueryForNextTurn = isRetained;
                         return;
                     }
                     if (activeQuery === turnQuery) activeQuery = null;
-                    if (activeCompletion === completion) {
-                        activeCompletion = null;
-                        turnInFlight = false;
-                    }
+                    releaseActiveTurn(completion);
                     publishSteerAvailability();
                     providerActivityLedger.completeQueryObservation(turnQuery);
                     reconcileProviderTaskRuntimeActivityForCurrentQuery('result-error');
@@ -2606,6 +2735,11 @@ export function createClaudeAgentSdkTurnOperations(
                     const resultError = createResultError(message, failure);
                     lastTurnCompletionFailure = resultError;
                     completion.reject(resultError);
+                    if (waitingTurn?.query === turnQuery) {
+                        // Claude still reaches the message that was sent meanwhile.
+                        foregroundCompleted = true;
+                        continue;
+                    }
                 }
                 return;
             }
@@ -2639,6 +2773,13 @@ export function createClaudeAgentSdkTurnOperations(
             lastTurnCompletionFailure = turnError;
             completion.reject(turnError);
         } finally {
+            // The next turn of this process has its own reader now.
+            if (!handedOver) await finishReading();
+        }
+
+        async function finishReading(): Promise<void> {
+            causes.dispose();
+            if (!retainQueryForNextTurn && retainedIdleQuery?.query === turnQuery) retainedIdleQuery = null;
             if (backgroundQueries.has(turnQuery)) {
                 backgroundQueries.delete(turnQuery);
                 if (backgroundQueries.size === 0 && !turnInFlight) {
@@ -2647,11 +2788,12 @@ export function createClaudeAgentSdkTurnOperations(
             }
             // A retained query may already run the next turn: only its own completion is cleared.
             if (activeQuery === turnQuery && !retainQueryForNextTurn) activeQuery = null;
-            if (activeCompletion === completion) {
-                activeCompletion = null;
-                turnInFlight = false;
-            }
+            releaseActiveTurn(completion);
             publishSteerAvailability();
+            if (waitingTurn?.query === turnQuery) {
+                waitingTurn.settle(false);
+                waitingTurn = null;
+            }
             if (!retainQueryForNextTurn && !backgroundQueries.has(turnQuery)) {
                 await turnQuery.dispose().catch(() => undefined);
             }
@@ -2744,7 +2886,7 @@ export function createClaudeAgentSdkTurnOperations(
         activeCompletion = completion;
         activeQuery = query;
         publishSteerAvailability();
-        void consumeTurnMessages(query, completion, currentTurnId, launchEffort);
+        void consumeTurnMessages(query, completion, currentTurnId, launchEffort, undefined, undefined, false);
     }
 
     let onPromptDeliveryOutcome: ClaudeProviderPromptDeliveryOutcomeCallback | null = null;
@@ -3047,13 +3189,15 @@ export function createClaudeAgentSdkTurnOperations(
                 };
             }
             if (turnInFlight) {
+                if (selfStartedTurn) currentTurnId = selfStartedTurn.turnId;
                 return {
                     kind: 'rejected_before_effect',
                     reason: 'Claude Agent SDK turn is already running.',
                 };
             }
             turnInFlight = true;
-            const submittedTurnId = publishTurnTerminal ? currentTurnId : null;
+            const hostTurnId = currentTurnId;
+            const submittedTurnId = publishTurnTerminal ? hostTurnId : null;
             const submission = { cancelled: false };
             pendingSubmission = submission;
             try {
@@ -3162,16 +3306,44 @@ export function createClaudeAgentSdkTurnOperations(
                     await invalidateRetainedQueryReuse();
                     currentOutputSchema = meta?.outputSchema;
                 }
+                if (selfStartedTurn) {
+                    currentTurnId = selfStartedTurn.turnId;
+                    throw new Error('Claude Agent SDK turn is already running.');
+                }
                 readLiveRetainedQuery();
                 const retained = retainedIdleQuery;
                 if (retained) {
                     if (adoptedQuery === retained.query) adoptedQuery = null;
                     const retainedQuery = retained.query;
+                    const begun = retained.attended ? new Promise<boolean>(settle => {
+                        waitingTurn = { query: retainedQuery, uuid: nativeUserMessageId, turnId: submittedTurnId,
+                            hostTurnId, completion, submission, settle };
+                    }) : null;
                     const transportOutcome = await retainedQuery.sendUserMessage(promptContent, nativeUserMessageId);
                     const outcome = projectPromptTransportOutcome(transportOutcome);
+                    if (outcome.kind === 'rejected_before_effect' && waitingTurn?.submission === submission) waitingTurn = null;
+                    if (outcome.kind !== 'rejected_before_effect' && await begun) {
+                        // The reader reached the message in Claude's own order and opened its turn.
+                        publishTransportOutcome(outcome, nativeUserMessageId);
+                        if (submission.cancelled) {
+                            // Stop came after the message was written and before Claude reached it.
+                            cancelledQueries.set(retainedQuery, 'user_request');
+                            await retainedQuery.interrupt();
+                            settleUserCancelledTurn(retainedQuery);
+                        }
+                        return outcome;
+                    }
+                    if (outcome.kind === 'rejected_before_effect' && outcome.code === 'input_stopped_before_read') {
+                        // The person stopped Claude while this message was waiting behind another turn.
+                        if (pendingSubmission === submission) pendingSubmission = null;
+                        turnInFlight = selfStartedTurn !== null;
+                        publishSteerAvailability();
+                        publishTransportOutcome(outcome, nativeUserMessageId);
+                        return outcome;
+                    }
                     if (outcome.kind !== 'rejected_before_effect') {
                         publishTransportOutcome(outcome, nativeUserMessageId);
-                        if (retainedIdleQuery === retained) retainedIdleQuery = null;
+                        if (retainedIdleQuery?.query === retainedQuery) retainedIdleQuery = null;
                         activeCompletion = completion;
                         activeQuery = retainedQuery;
                         publishSteerAvailability();
@@ -3217,7 +3389,7 @@ export function createClaudeAgentSdkTurnOperations(
                 publishTransportOutcome(outcome, nativeUserMessageId);
                 return outcome;
             } catch (error) {
-                turnInFlight = false;
+                turnInFlight = selfStartedTurn !== null;
                 publishSteerAvailability();
                 if (pendingSubmission === submission) pendingSubmission = null;
                 if (error instanceof AgentInputImageUnavailableError) {
@@ -3263,8 +3435,12 @@ export function createClaudeAgentSdkTurnOperations(
             if (readSteerQuery() !== turnQuery || activeCompletion !== completion) {
                 return { kind: 'rejected_before_effect', reason: 'Claude Agent SDK turn settled before steer submission.' };
             }
-            const outcome = await turnQuery.sendUserMessage(content, uuid);
-            return projectPromptTransportOutcome(outcome);
+            let acceptSteer = (): void => undefined;
+            const turnEnded = new Promise<ClaudeRuntimePromptSubmissionOutcome>(resolve => { acceptSteer = () => resolve({ kind: 'accepted' }); });
+            unreadSteers.add(acceptSteer);
+            try {
+                return await Promise.race([turnQuery.sendUserMessage(content, uuid).then(projectPromptTransportOutcome), turnEnded]);
+            } finally { unreadSteers.delete(acceptSteer); }
         },
         async waitForProviderTurnCompletion(opts) {
             const timeoutMs = readTimeoutMs(opts);
@@ -3302,7 +3478,7 @@ export function createClaudeAgentSdkTurnOperations(
         },
         async cancelProviderTurn(expectedTurnId?: string) {
             if (expectedTurnId !== undefined && currentTurnId !== expectedTurnId) return false;
-            if (pendingSubmission) {
+            if (pendingSubmission && !selfStartedTurn) {
                 pendingSubmission.cancelled = true;
                 currentTurnId = null;
                 return true;
@@ -3354,7 +3530,8 @@ export function createClaudeAgentSdkTurnOperations(
             let launchSettingsChanged = false;
             if ((update.workspaceWrites === 'allow' || update.workspaceWrites === 'deny')
                 && update.workspaceWrites !== currentWorkspaceWrites) {
-                if (turnInFlight || pendingSubmission || backgroundQueries.size > 0) {
+                if (turnInFlight || pendingSubmission || backgroundQueries.size > 0
+                    || providerActivityLedger.hasUnsettledProviderTasks()) {
                     return { status: 'requires_restart' as const, reason: 'role_policy_restart_required' };
                 }
                 const previousQuery = disposeQuery !== retainedIdleQuery?.query ? disposeQuery : null;
@@ -3502,6 +3679,7 @@ export function createClaudeAgentSdkTurnOperations(
                     retainedIdleQuery = null;
                     activeProviderTask = null;
                     activeCompletion = null;
+                    selfStartedTurn = null;
                     lastTurnCompletionFailure = null;
                     backgroundQueries.clear();
                     reconcileProviderTaskRuntimeActivityForCurrentQuery('runtime-dispose');

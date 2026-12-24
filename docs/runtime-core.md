@@ -3786,6 +3786,14 @@ can't be told, the turn runs, but its Happier Actions are refused with
 own later turn. This capability is a fact between an Agent and its host; it is not
 published with the Session's other runtime capabilities.
 
+The Claude SDK runtime keeps its process while background work runs. When a command
+ends, Claude answers by itself in that process, and the runtime reports the answer as
+a turn that names the turn which started the command. A message sent meanwhile goes to
+the same process, and its turn begins when Claude reaches it. Commands of different
+turns that Claude answers together, commands started by a Claude subagent, and
+commands from before a runner restart have no named cause. A changed launch setting
+still replaces the process; the old one closes after its work ends, without an answer.
+
 `provider-continuation-released` retires a registration;
 `provider-tool-contexts-released` retires parent tool contexts after the native
 observer has crossed their registration boundary. Session disposal retires

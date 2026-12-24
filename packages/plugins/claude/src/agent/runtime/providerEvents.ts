@@ -72,6 +72,23 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
   zExtend(ProviderTurnEventBaseSchema, {
     kind: zLiteral('turn-start'),
     startedBy: zOptional(zString()),
+    causedByTurnId: zOptional(zString().check(zTrim(), zMinLength(1))),
+    continuationId: zOptional(providerIdentity()),
+  }),
+  zExtend(ProviderEventBaseSchema, {
+    kind: zLiteral('provider-continuation-registered'),
+    continuationId: providerIdentity(),
+    parentTurnId: zString().check(zTrim(), zMinLength(1)),
+    parentToolCallId: providerIdentity(),
+  }),
+  zExtend(ProviderEventBaseSchema, {
+    kind: zLiteral('provider-continuation-released'),
+    continuationId: providerIdentity(),
+  }),
+  zExtend(ProviderEventBaseSchema, {
+    kind: zLiteral('provider-tool-contexts-released'),
+    parentTurnId: zString().check(zTrim(), zMinLength(1)),
+    toolCallIds: zArray(providerIdentity()),
   }),
   zExtend(ProviderTurnEventBaseSchema, {
     kind: zLiteral('turn-progress'),

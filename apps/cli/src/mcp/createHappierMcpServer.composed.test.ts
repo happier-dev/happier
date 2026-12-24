@@ -87,6 +87,10 @@ import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import type { NativeRealtimeInputAdmissionV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import { withCodexNativeAttachFixture } from '../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { buildCodexAppServerConfigOverrides } from '../../../../packages/plugins/codex/src/agent/runtime/appServer/config/overrides';
+import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture } from '../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
+import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import { createClaudeAgentSdkTurnOperations } from '../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { buildPiRpcArgs } from '../../../../packages/plugins/pi/src/agent/runtime/rpc/args';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -502,6 +506,105 @@ describe('createHappierMcpServer real host admission', () => {
         }, 'session');
       } finally { unsubscribe(); lifetime.abort(); await native.resetOrDisposeRuntime(); }
     });
+  });
+
+  it.each((['session', 'account'] as const).flatMap(authority => ([
+    { starter: 'owner', between: 'owner', rights: 'owner' },
+    { starter: 'guest', between: 'owner', rights: 'guest' },
+    { starter: 'owner', between: 'guest', rights: 'guest' },
+  ] as const).map(row => ({ ...row, authority }))))(
+    'lets Claude answer a background command of the $starter after a message of the $between with the $rights\'s rights ($authority authority)', async ({ starter, between, rights, authority }) => {
+    const sessionId = 'c777777777777777777777779';
+    const nativeId = '20cfb13d-b6d8-4502-a28a-d54a94962b8c';
+    const { serverId } = getTestServerBinding();
+    const registryLease = await pluginReloadController.acquireRuntimeRegistry({ resolveRuntimeRegistry: () =>
+      resolveExecutablePluginRuntimeRegistry({ contributes: createResolvedContributionRegistry({}), pluginIds: [] }) });
+    await registryLease.release();
+    const lifetime = new AbortController();
+    const claude = createSdkExecFixture();
+    const plugin = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: claude.service });
+    const provider = createClaudeNativeSessionRuntimeFromOperations(createClaudeAgentSdkTurnOperations({
+      ctx: plugin, directory: '/tmp', launchEnv: {}, permissionMode: 'default', happierSessionId: sessionId, publishTranscriptMessages: true,
+    }), { kind: 'create', sessionId, cwd: '/tmp' }, { services: { exec: claude.service, logger: plugin.logger }, session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }), publishStatus() {} }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext);
+    const native = createNativeAgentSessionOperations(provider, sessionId, undefined, undefined, undefined, undefined, undefined, {
+      context: { signal: lifetime.signal } as AgentSessionRuntimeContext,
+      cwd: '/tmp', connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+      cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = provider.watch(event => events.push(event));
+    const unsubscribe = native.subscribeRuntimeEvents(() => {});
+    // The rows Claude Code 2.1.353 writes on stdout.
+    const emit = (row: Record<string, unknown>) => claude.emit({ session_id: nativeId, ...row });
+    const hasSent = (messages: number) => vi.waitFor(() => expect(claude.written.filter(row => (row as { type?: string }).type === 'user')).toHaveLength(messages), { timeout: 5_000 });
+    const says = (content: Record<string, unknown>) => emit({ type: 'assistant', message: { role: 'assistant', content: [content] } });
+    const returns = (toolCallId: string, content: string) => emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolCallId, content }] } });
+    const ends = (row: Record<string, unknown> = {}) => emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: 'Done.', queued_turn_count: 0, ...row });
+    const turnRequester = createTurnRequester({ sessionId, ownAccountId: 'account-1', createdHere: true, readLastTypedSender: async () => null });
+    native.setSelfStartedTurnLimit!(turnRequester.limit);
+    const ask = (name: string, person: 'owner' | 'guest', seq: number) => {
+      const accountId = person === 'owner' ? 'account-1' : 'account-2';
+      const actionRequestAttributionV1 = { requestRef: `${name}-input`, requester: { serverId, accountId }, persona: { serverId, sessionId }, origin: null };
+      turnRequester.observe({ role: 'user', localId: `${name}-input`, content: { type: 'text', text: name }, meta: {}, actionRequestAttributionV1,
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: person === 'owner' ? 'owner' : 'sharedEditor' } });
+      return native.sendTurnPrompt(name, { localId: `${name}-input`, turnId: name,
+        userMessageSeq: seq, userMessageSeqs: [seq], agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' }, actionRequestAttributionV1 });
+    };
+    try {
+      await withTitleHost(sessionId, () => accountSettingsParse({}), async fixture => withMcpClient(fixture.runtime, async client => {
+        const act = async (actionId: string, input: Record<string, unknown>) =>
+          CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }));
+        const asking = ask('starts-command', starter, 1);
+        await hasSent(1);
+        await emit({ type: 'system', subtype: 'init' });
+        await says({ type: 'tool_use', id: 'toolu_background', name: 'Bash', input: { command: 'sleep 20', run_in_background: true } });
+        await emit({ type: 'system', subtype: 'task_started', task_id: 'b-command', tool_use_id: 'toolu_background', task_type: 'local_bash' });
+        await returns('toolu_background', 'Command running in background with ID: b-command.');
+        await ends();
+        await asking;
+        await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1));
+        const asked = ask('message-between', between, 2);
+        await hasSent(2);
+        await says({ type: 'text', text: 'An answer to the message.' });
+        await ends();
+        await asked;
+        await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(2));
+        expect(native.readActiveTurnAdmissionWitness?.()).toBeNull();
+
+        await emit({ type: 'system', subtype: 'task_notification', task_id: 'b-command', tool_use_id: 'toolu_background', status: 'completed', summary: 'Background command completed' });
+        await emit({ type: 'system', subtype: 'init' });
+        await says({ type: 'tool_use', id: 'toolu_happier', name: 'mcp__happier__action_execute', input: {} });
+        await vi.waitFor(() => expect(native.readActiveTurnAdmissionWitness?.()).not.toBeNull());
+        // Claude works on in the process that ran the command.
+        expect(claude.spawnClient).toHaveBeenCalledTimes(1);
+        const titled = await act('session.title.set', { title: 'Set after the command' });
+        expect(titled.isError, JSON.stringify(titled)).not.toBe(true);
+        // The Session is reachable for both; the owner's Account only for the owner.
+        const changed = JSON.stringify(await act('settings.set', { anchor: 'usage.coachPreferences', value: { v: 1, disabledChecks: [], modelSuggestion: 'off' } }));
+        if (rights === 'owner') expect(changed).not.toContain('Ask the Session owner to send this request');
+        else expect(changed).toContain('Ask the Session owner to send this request');
+
+        await returns('toolu_happier', 'done');
+        await says({ type: 'text', text: 'The command finished.' });
+        await ends({ origin: { kind: 'task-notification' } });
+        await vi.waitFor(() => expect(native.readActiveTurnAdmissionWitness?.()).toBeNull());
+        const own = events.find(event => event.kind === 'turn-start' && event.startedBy === 'provider');
+        expect(own).toMatchObject({ causedByTurnId: 'starts-command' });
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', text: 'The command finished.',
+          turnId: own && 'turnId' in own ? own.turnId : null }));
+        expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(3);
+      }), {
+        getActiveTurnAdmissionWitness: () => native.readActiveTurnAdmissionWitness?.() ?? null,
+        getActiveTurnPermissionWitness: () => {
+          const witness = native.readActiveTurnAdmissionWitness?.();
+          return witness ? { turnId: witness.turnId, causalPermissionAuthority: witness.causalPermissionAuthority } : null;
+        },
+        getHostTurnWorkDepth: turnId => native.readActiveTurnAdmissionWitness?.()?.turnId === turnId ? 0 : undefined,
+      }, authority);
+    } finally { subscription.dispose(); unsubscribe(); lifetime.abort(); await native.resetOrDisposeRuntime(); }
   });
 
   it.each(['session', 'account'] as const)('uses the exact live native Realtime admission for MCP catalog and Session actions, then withdraws it at End (%s authority)', async authority => {

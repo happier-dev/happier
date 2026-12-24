@@ -304,9 +304,8 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
                 }
                 let providerContinuationContext: TProviderContext | undefined;
                 if (event.continuationId !== undefined) {
-                    const context = providerContinuations?.consume(event.continuationId, event.causedByTurnId);
-                    if (!context) return reject('agent_runtime_provider_continuation_invalid', event);
-                    providerContinuationContext = context;
+                    // A cause the host doesn't know gives the turn no context, so no person's rights. Its answer still belongs to the Session.
+                    providerContinuationContext = providerContinuations?.consume(event.continuationId, event.causedByTurnId) ?? undefined;
                 } else if (event.causedByTurnId && event.causedByTurnId !== lastTerminalTurn?.turnId) {
                     return reject('agent_runtime_successor_predecessor_not_terminal', event);
                 }

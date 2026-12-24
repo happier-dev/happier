@@ -327,7 +327,15 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
         startedBy: event.startedBy === 'host' ? 'host' : 'provider',
+        ...(event.causedByTurnId ? { causedByTurnId: event.causedByTurnId } : {}),
+        ...(event.continuationId ? { continuationId: event.continuationId } : {}),
       };
+    case 'provider-continuation-registered':
+      return { kind: event.kind, continuationId: event.continuationId, parentTurnId: event.parentTurnId, parentToolCallId: event.parentToolCallId };
+    case 'provider-continuation-released':
+      return { kind: event.kind, continuationId: event.continuationId };
+    case 'provider-tool-contexts-released':
+      return { kind: event.kind, parentTurnId: event.parentTurnId, toolCallIds: event.toolCallIds };
     case 'turn-progress':
       return { kind: event.kind, turnId: event.turnId, ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
         ...(event.retry ? { retry: event.retry } : {}) };
@@ -562,6 +570,9 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   let appliedConfiguration = request.configuration;
   let currentProviderBinding = request.providerBinding;
   let bufferedEvents: AgentSessionPreAdmissionBuffer<NativeSessionEventInput> | null = null;
+  /** The turn of the message being sent. Null for a steer: it can't revoke anything, so the order is kept instead. */
+  let bufferedTurnId: string | null = null;
+  let withheldActivity = false;
   let currentActivity: Extract<AgentSessionRuntimeEvent, { kind: 'runtime-activity-snapshot' }> | null = null;
   // Configuration chooses the next launch; only native evidence reports the running model.
   let currentModelId: string | null = null;
@@ -696,7 +707,12 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     }
   });
   const enqueueOrEmit = (event: NativeSessionEventInput, emittedAtMs: number): void => {
-    if (!bufferedEvents) {
+    // Claude can still be finishing a turn it started itself when it receives the next message.
+    // Nothing of that turn may be lost when the message is refused.
+    const eventTurnId = 'turnId' in event ? event.turnId : 'parentTurnId' in event ? event.parentTurnId : undefined;
+    const isOtherTurn = !unifiedPromptAcceptanceOperations && bufferedTurnId !== null && (eventTurnId === undefined
+      ? event.kind === 'provider-continuation-released' : eventTurnId !== bufferedTurnId);
+    if (!bufferedEvents || isOtherTurn) {
       emit(event, emittedAtMs);
       return;
     }
@@ -708,7 +724,10 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     if (mapped) enqueueOrEmit(mapped, event.emittedAtMs);
   });
   const unsubscribeActivity = operations.subscribeCanonicalAgentSessionEvents?.((event) => {
-    if (event.kind === 'runtime-activity-snapshot') currentActivity = event;
+    if (event.kind === 'runtime-activity-snapshot') {
+      currentActivity = event;
+      withheldActivity = bufferedEvents !== null;
+    }
     const { sequence: _sequence, sessionId: _sessionId, emittedAtMs, ...input } = event;
     enqueueOrEmit(input, emittedAtMs);
   }) ?? (() => undefined);
@@ -915,7 +934,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         ...AGENT_DEFINITION.core.runtimeKinds.byKind[unifiedPromptAcceptanceOperations ? 'unifiedTerminal' : 'agentSdk']
           .overrides.sessionCapabilities,
       },
-      ...(unifiedPromptAcceptanceOperations ? { localControl: { supported: false } } : {}),
+      ...(unifiedPromptAcceptanceOperations ? { localControl: { supported: false } } : { providerContinuations: { supported: true } }),
       backend: { session: { media: { acceptsImageInput: { supported: acceptsClaudeImageInput(operations, context.session.services.inputFiles) } } } },
     },
     ...(operations.prepareTerminalPresentation ? {
@@ -962,6 +981,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     },
     async send(nativeRequest, options) {
       if (disposed) return sendFailure('unavailable', 'Claude runtime is disposed.');
+      bufferedTurnId = nativeRequest.delivery.kind === 'steer' ? null : nativeRequest.delivery.turnId;
       bufferedEvents = createAgentSessionPreAdmissionBuffer<NativeSessionEventInput>({
         turnId: nativeRequest.delivery.turnId,
         readEvent: event => event,
@@ -986,7 +1006,14 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       const releaseBufferedEvents = (): (() => void) => {
         const replay = prepareReplay(bufferedEvents, emit);
         bufferedEvents = null;
-        return replay;
+        return () => { withheldActivity = false; replay(); };
+      };
+      // A refused message takes its buffered events with it, but not the state of the process.
+      const publishWithheldActivity = (): void => {
+        if (!withheldActivity || !currentActivity) return;
+        withheldActivity = false;
+        const { sequence: _sequence, sessionId: _sessionId, emittedAtMs, ...activity } = currentActivity;
+        emit(activity, emittedAtMs);
       };
       try {
         submissionOutcome = await submitClaudeProviderInput(operations, nativeRequest, context.session.services.inputFiles, options);
@@ -1005,6 +1032,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           undefined, undefined, error,
         );
         publishAgentSessionInputCustody(nativeRequest, { kind: 'unknown', diagnostic: failure.diagnostic }, emit, replay);
+        publishWithheldActivity();
         return failure;
       }
       const replay = releaseBufferedEvents();
@@ -1015,7 +1043,9 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           : terminalPromptDelivery.decision.failure;
       }
       if (terminalPromptDelivery && submissionOutcome.kind !== 'custody_observed') clearTerminalPromptDelivery(terminalPromptDelivery);
-      return finishClaudeProviderInput(nativeRequest, submissionOutcome, emit, replay);
+      const result = finishClaudeProviderInput(nativeRequest, submissionOutcome, emit, replay);
+      publishWithheldActivity();
+      return result;
     },
     async cancel(cancelRequest) {
       try {

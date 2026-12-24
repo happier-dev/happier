@@ -153,8 +153,8 @@ export function createNativeAgentRunConversation(params: Readonly<{
             }
         },
         async cancel(inputIds?: readonly string[]): Promise<boolean> {
-            const witness = operations.readActiveTurnAdmissionWitness?.();
-            if (!witness || (inputIds && (inputIds.length !== 1 || inputIds[0] !== witness.inputId))) return false;
+            // Stopping the whole Run also stops a turn the Agent started itself, which answers no input.
+            if (inputIds && (inputIds.length !== 1 || inputIds[0] !== operations.readActiveTurnAdmissionWitness?.()?.inputId)) return false;
             await operations.cancelTurn();
             return true;
         },

@@ -6,7 +6,11 @@ export type ClaudeSdkPromptTransportOutcome =
     | Readonly<{ kind: 'effect_may_have_occurred'; error: Error }>;
 
 function readResultUserMessageUuids(message: SDKMessage): readonly string[] {
-    if (message.type !== 'result' || message.isSynthetic === true || message.parent_tool_use_id != null) return [];
+    return message.type !== 'result' || message.isSynthetic === true || message.parent_tool_use_id != null
+        ? [] : readUserMessageUuids(message);
+}
+
+function readUserMessageUuids(message: SDKMessage): readonly string[] {
     if (Array.isArray(message.user_message_uuids)) {
         return message.user_message_uuids.filter((uuid): uuid is string => typeof uuid === 'string' && uuid.length > 0);
     }
@@ -22,6 +26,16 @@ export function isClaudeEmptyTaskNotificationResult(message: SDKMessage): boolea
         && message.num_turns === 0 && message.result === ''
         && !!origin && typeof origin === 'object' && 'kind' in origin && origin.kind === 'task-notification'
         && readResultUserMessageUuids(message).length === 0;
+}
+
+/** The messages of a person whose turn Claude has reached when it writes this row. */
+export function readClaudeStartedUserMessageUuids(message: SDKMessage): readonly string[] {
+    if (message.isSynthetic === true || message.parent_tool_use_id != null) return [];
+    if (message.type === 'command_lifecycle') {
+        return message.state === 'started' && typeof message.command_uuid === 'string' ? [message.command_uuid] : [];
+    }
+    if (message.type === 'user') return typeof message.uuid === 'string' ? [message.uuid] : [];
+    return readUserMessageUuids(message);
 }
 
 /** Native receipt settlement and ordered result attribution share the submitted UUIDs. */

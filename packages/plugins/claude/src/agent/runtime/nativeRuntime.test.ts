@@ -533,9 +533,10 @@ describe('createClaudeNativeRuntime', () => {
         // client or the SDK's exclusive local/remote switch surface.
         expect(session.runtimeCapabilities?.localControl).toMatchObject({ supported: false });
       }
-      const metadata = SessionOwnerMetadataV1Schema.parse({ v: 1, runtime: {
-        agentRuntimeCapabilitiesV1: session.runtimeCapabilities,
-      } });
+      // The host keeps this one for itself; the others are facts of the Session.
+      const { providerContinuations, ...sessionFacts } = session.runtimeCapabilities ?? {};
+      expect(providerContinuations).toEqual(unifiedTerminalEnabled ? undefined : { supported: true });
+      const metadata = SessionOwnerMetadataV1Schema.parse({ v: 1, runtime: { agentRuntimeCapabilitiesV1: sessionFacts } });
       expect(metadata.runtime?.agentRuntimeCapabilitiesV1?.backend?.session?.media?.acceptsImageInput?.supported)
         .toBe(!unifiedTerminalEnabled);
       const prepare = session.prepareTerminalPresentation;
@@ -1516,6 +1517,22 @@ describe('createClaudeNativeRuntime', () => {
       state: 'active',
       activeCount: 2,
     });
+  });
+
+  it('reports the state of the process also when the message is refused', async () => {
+    const native = createNativeOperations('session-1');
+    const runtime = createTestClaudeNativeRuntime({ openSession: () => ({ ...native.runtime,
+      async sendProviderTurnPrompt(prompt, meta) {
+        await native.runtime.sendProviderTurnPrompt(prompt, meta);
+        return { kind: 'rejected_before_effect', reason: 'Not now.' };
+      } }) });
+    const session = await runtime.sessions.open({ kind: 'create', sessionId: 'session-1', cwd: '/repo' }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch((event) => events.push(event));
+    await expect(session.send({ inputIds: ['input-1'], input: { text: 'hello' }, delivery: { kind: 'newTurn', turnId: 'turn-1' } }))
+      .resolves.toMatchObject({ status: 'rejected' });
+    expect(events.map((event) => event.kind)).not.toContain('message-delta');
+    expect(events.at(-1)).toMatchObject({ kind: 'runtime-activity-snapshot', state: 'active', activeCount: 2 });
   });
 
   it('uses the host delivery turn id and publishes lifecycle only after accepted transport', async () => {

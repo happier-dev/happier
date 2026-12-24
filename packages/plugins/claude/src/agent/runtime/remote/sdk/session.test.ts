@@ -81,6 +81,9 @@ async function acknowledgeSdkFlagSettings(
   await exec.emit({ type: 'control_response', response: { subtype: 'success', request_id: requestId } });
 }
 
+// A changed output format is a launch option: Claude gets a new process, and running background work stays in the old one.
+const REPLACES_PROCESS = { outputSchema: { type: 'object' } } as const;
+
 describe('bindClaudeAgentSdkFallbackSession', () => {
   it('rewinds workspace files to the admitted native prompt and keeps the conversation usable', async () => {
     const exec = createSdkExecFixture();
@@ -2211,7 +2214,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       const first = operations.updateProviderConfiguration({ permissionMode: 'yolo' });
       const second = operations.updateProviderConfiguration({ permissionMode: 'acceptEdits' });
       operations.beginProviderTurn();
-      const nextPrompt = operations.sendProviderTurnPrompt('next prompt while native mode acknowledgements are pending');
+      const nextPrompt = operations.sendProviderTurnPrompt('next prompt while native mode acknowledgements are pending', REPLACES_PROCESS);
       await vi.waitFor(() => expect(controls().length).toBeGreaterThan(0));
       const acknowledged = new Set<string>();
       for (const control of [...controls()].reverse()) {
@@ -2254,7 +2257,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       }
       if (state === 'background-and-active') {
         operations.beginProviderTurn();
-        await operations.sendProviderTurnPrompt('follow-up while the worker runs');
+        await operations.sendProviderTurnPrompt('follow-up while the worker runs', REPLACES_PROCESS);
       }
       let settled = false;
       const update = operations.updateProviderConfiguration({ permissionMode: 'yolo' }).then(() => { settled = true; });
@@ -4522,9 +4525,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await expect(runtime.sendTurnPrompt('follow-up while background task is running')).resolves.toEqual({
         kind: 'accepted',
       });
-      await vi.waitFor(() => {
-        expect(exec.spawnClient).toHaveBeenCalledTimes(2);
-      });
+      expect(exec.spawnClient).toHaveBeenCalledTimes(1);
 
       await exec.emit({
         type: 'system',
@@ -4604,7 +4605,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
       await row({ subtype: 'task_updated', task_id: 'agent-1', patch: { status: outcome === 'resume' ? 'completed' : 'killed' } });
       await vi.waitFor(() => expect(lastSnapshot()).toEqual(expect.objectContaining({ state: 'idle', activeCount: 0 })));
-      await vi.waitFor(() => expect(queryClosed).toBe(true));
+      // Claude answers the end of its background work in the same process.
+      expect(queryClosed).toBe(false);
     } finally {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
@@ -4647,7 +4649,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await operations.waitForProviderTurnCompletion();
 
       operations.beginProviderTurn('turn-b');
-      await expect(operations.sendProviderTurnPrompt('launch task B')).resolves.toMatchObject({ kind: 'accepted' });
+      await expect(operations.sendProviderTurnPrompt('launch task B', REPLACES_PROCESS)).resolves.toMatchObject({ kind: 'accepted' });
       const processB = exec.processes[1];
       if (!processB) throw new Error('Expected the second SDK process');
       await processB.emit({ type: 'system', subtype: 'init', session_id: 'native-query-overlap' });
@@ -4712,7 +4714,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         await operations.waitForProviderTurnCompletion();
 
         operations.beginProviderTurn('turn-b');
-        await operations.sendProviderTurnPrompt('resume the shared task');
+        await operations.sendProviderTurnPrompt('resume the shared task', REPLACES_PROCESS);
         const processB = exec.processes[1];
         if (!processB) throw new Error('Expected the second SDK process');
         await processB.emit({ type: 'system', subtype: 'init', session_id: 'native-query-resume' });
@@ -4782,13 +4784,13 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           await processA.exitWith({ exitCode: 1, signal: null });
           await vi.waitFor(() => expect(activityEvents.at(-1)).toMatchObject({ state: 'idle', activeCount: 0 }));
         } else {
+          operations.beginProviderTurn('turn-b');
+          await operations.sendProviderTurnPrompt('resume the same task', REPLACES_PROCESS);
+          const processB = exec.processes[1];
+          if (!processB) throw new Error('Expected the second SDK process');
           await processA.emit({ type: 'assistant', session_id: 'native-owned-hook', message: {
             role: 'assistant', content: [{ type: 'tool_use', id: 'old-stop-call', name: 'TaskStop', input: { task_id: 'hook-shared-task' } }],
           } });
-          operations.beginProviderTurn('turn-b');
-          await operations.sendProviderTurnPrompt('resume the same task');
-          const processB = exec.processes[1];
-          if (!processB) throw new Error('Expected the second SDK process');
           await processB.emit({ type: 'system', subtype: 'init', session_id: 'native-owned-hook' });
           await processB.emit({ type: 'user', session_id: 'native-owned-hook',
             tool_use_result: { success: true, resumedAgentId: 'hook-shared-task' } });
@@ -4881,7 +4883,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         if (!oldRequest || typeof oldRequest !== 'object' || !('request_id' in oldRequest)) throw new Error('Expected the old cancellation request');
 
         operations.beginProviderTurn('turn-b');
-        await operations.sendProviderTurnPrompt('resume the shared task in the new query');
+        await operations.sendProviderTurnPrompt('resume the shared task in the new query', REPLACES_PROCESS);
         const processB = exec.processes[1];
         if (!processB) throw new Error('Expected the second SDK process');
         await processB.emit({ type: 'system', subtype: 'init', session_id: 'native-pending-cancellation' });
@@ -4938,7 +4940,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         num_turns: 1, total_cost_usd: 0, duration_ms: 10, duration_api_ms: 8 });
       await operations.waitForProviderTurnCompletion();
       operations.beginProviderTurn('turn-b');
-      await operations.sendProviderTurnPrompt('new foreground work');
+      await operations.sendProviderTurnPrompt('new foreground work', REPLACES_PROCESS);
       const processB = exec.processes[1];
       if (!processB) throw new Error('Expected the second SDK process');
       if (mode === 'foreground-own-child') {
@@ -5067,7 +5069,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await processA.emit(result);
       await operations.waitForProviderTurnCompletion();
       operations.beginProviderTurn('turn-b');
-      await operations.sendProviderTurnPrompt('launch task B');
+      await operations.sendProviderTurnPrompt('launch task B', REPLACES_PROCESS);
       const processB = exec.processes[1];
       if (!processB) throw new Error('Expected the second SDK process');
       await processB.emit({ type: 'system', subtype: 'init', session_id: 'native-buffered-exit' });
@@ -5180,6 +5182,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       const failure = new Error('Physical provider shutdown failed');
       const dispose = vi.spyOn(handleA, 'dispose').mockRejectedValue(failure);
       restoreDispose = () => dispose.mockRestore();
+      operations.beginProviderTurn('turn-b');
+      await operations.sendProviderTurnPrompt('other owned foreground process', REPLACES_PROCESS);
       if (mode === 'previous-cleanup-failed') {
         await processA.emit({ type: 'system', subtype: 'task_notification', session_id: 'native-retirement',
           task_id: 'retirement-task', status: 'completed' });
@@ -5188,8 +5192,6 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         }));
         expect(activityEvents.at(-1)).toMatchObject({ state: 'idle', activeCount: 0 });
       }
-      operations.beginProviderTurn('turn-b');
-      await operations.sendProviderTurnPrompt('other owned foreground process');
       const handleB = await exec.spawnClient.mock.results[1]?.value;
       if (!handleB) throw new Error('Expected the second OS boundary handle');
       let secondQueryStopped = false;
@@ -5679,9 +5681,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       writeStateField.mockClear();
       runtime.beginTurnLifecycle();
       await runtime.sendTurnPrompt('foreground resume with no live task rows');
-      await vi.waitFor(() => {
-        expect(exec.spawnClient).toHaveBeenCalledTimes(2);
-      });
+      expect(exec.spawnClient).toHaveBeenCalledTimes(1);
       await exec.emit({
         type: 'result',
         subtype: 'success',
@@ -6611,7 +6611,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         await operations.cancelProviderTurn('turn-a');
         await operations.waitForProviderTurnCompletion();
       }
-      await session.send({ inputIds: ['input-b'], input: { text: 'Second query' },
+      await session.send({ inputIds: ['input-b'], input: { text: 'Second query', ...REPLACES_PROCESS },
         delivery: { kind: 'newTurn', turnId: 'turn-b' } });
       const processB = exec.processes[1];
       if (!processB) throw new Error('Expected the second SDK process');

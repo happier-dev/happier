@@ -70,6 +70,33 @@ it('settles the cancelled detached input, then ignores its late terminal while w
     }
 });
 
+it('stops a turn the Agent started itself, which no input names', async () => {
+    let emit!: (event: AgentExecutionRunConversationEventV1) => void;
+    const cancel = vi.fn<NonNullable<AgentExecutionRunConversationRuntimeV1['cancel']>>(async () => ({ status: 'requested' }));
+    const host = createRetainedHost(() => ({
+        watch(listener) { emit = listener; return { dispose() {} }; },
+        async send(input) {
+            emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+            emit({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+            emit({ kind: 'turn-complete', turnId: input.delivery.turnId });
+            return { status: 'admitted' };
+        },
+        cancel,
+        dispose() {},
+    }));
+    try {
+        await host.provisionRuntime({ initialPrompt: 'start a command' });
+        await host.waitForTurnCompletion!();
+        await host.cancel('native-interaction');
+        expect(cancel).not.toHaveBeenCalled();
+        emit({ kind: 'turn-start', turnId: 'own-turn', startedBy: 'provider' });
+        await host.cancel('native-interaction');
+        expect(cancel).toHaveBeenCalledExactlyOnceWith({ turnId: 'own-turn', reason: 'user' }, { signal: expect.any(AbortSignal) });
+    } finally {
+        await host.dispose();
+    }
+});
+
 it('keeps the initial input refusal when native cleanup also fails', async () => {
     const dispose = vi.fn(async () => { throw new Error('cleanup failed'); });
     const host = createRetainedHost(() => ({

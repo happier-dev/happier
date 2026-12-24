@@ -49,7 +49,9 @@ describe('createAgentSessionTurnInvariant', () => {
             causedByTurnId: 'first', continuationId: 'task' };
         expect(observe(start)).toMatchObject({ status: 'accepted', providerContinuationContext: original });
         expect(observe({ kind: 'turn-complete', turnId: 'continuation' }).status).toBe('accepted');
-        expect(observe({ ...start, turnId: 'reused' }).status).toBe('rejected');
+        const reused = observe({ ...start, turnId: 'reused' });
+        expect(reused.status).toBe('accepted');
+        expect(reused).not.toHaveProperty('providerContinuationContext');
         expect(observe({ ...registration, continuationId: 'released-tool' }).status).toBe('rejected');
         expect(captureToolContext).toHaveBeenCalledTimes(1);
     });
@@ -79,9 +81,11 @@ describe('createAgentSessionTurnInvariant', () => {
             } else {
                 expect(observe(registration).status).toBe('rejected');
             }
-            expect(observe({ kind: 'turn-start', startedBy: 'provider', turnId: 'continuation',
-                causedByTurnId: 'first', continuationId: 'task' }).status).toBe('rejected');
-            expect(invariant.read().activeTurnId).toBeNull();
+            // The Agent's answer still reaches the person; it only has no person's rights.
+            const start = observe({ kind: 'turn-start', startedBy: 'provider', turnId: 'continuation',
+                causedByTurnId: 'first', continuationId: 'task' });
+            expect(start.status).toBe('accepted');
+            expect(start).not.toHaveProperty('providerContinuationContext');
             if (source === 'unadvertised' || source === 'sidechain') expect(captureToolContext).not.toHaveBeenCalled();
         },
     );
