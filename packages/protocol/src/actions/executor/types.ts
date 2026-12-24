@@ -1468,10 +1468,9 @@ export type ActionExecutorContext = Readonly<{
   /** Host-derived change to the selected profile established at Action admission. */
   approvalProfileChange?: boolean;
   /** Incumbent row opened by the trigger mutation owner at this invocation's admission. */
-  workflowTriggerMutationAdmission?: Readonly<{ actionId: 'workflow.trigger.add'; changesProfile: boolean; reviewsFolderWatch?: true }>
+  workflowTriggerMutationAdmission?: Readonly<{ actionId: 'workflow.trigger.add'; changesProfile: boolean }>
     | Readonly<{ actionId: 'workflow.trigger.update' | 'workflow.trigger.remove';
       changesProfile: boolean;
-      reviewsFolderWatch?: true;
       /** The trigger owner matched this Run's retained firing origin before approval routing. */
       exactFiringCleanup?: Readonly<{ automationId: string; triggerId: string; lifetimeSessionId: string }>;
       row: import('../../automations/automationApiV3.js').AutomationDefinitionDetail }>;

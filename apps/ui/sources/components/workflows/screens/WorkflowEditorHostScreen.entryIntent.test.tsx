@@ -311,7 +311,7 @@ it('saves an observed Folder draft with its exact disabled trigger after undoing
     await screen.unmount();
 });
 
-it.each([false, true])('Folder Watch switch Save reviews once and persists only if approved (%s)', async (approved) => {
+it('saves a Folder Watch switch and a new folder on the press of Save, without another question', async () => {
     const { AutomationDefinitionDetailSchema, AutomationTriggerEventDeclarationsRequestSchema,
         AutomationTriggerEventDeclarationsResponseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
     const { createWorkflowAutomationHttpBoundary, createWorkflowAutomationDetailFixture,
@@ -412,87 +412,46 @@ it.each([false, true])('Folder Watch switch Save reviews once and persists only 
         && request.path.startsWith(AUTHORING_MEMORY_ROUTE_V1))).toEqual([]);
     expectNoWorkflowWrites();
     await screen.pressByTestIdAsync('workflow-editor-save');
-    await waitForHomeGovernance(() => expect(visibleModals()).toHaveLength(1));
-    expectNoWorkflowWrites();
-    const review = visibleModals()[0]!;
-    if (review.type === 'custom') expect(review).toMatchObject({ props: {
-        actionId: 'workflow.trigger.update', actionArgs: {
-            automationId, triggerId, expectedRevision: 1, patch: { enabled: true },
-        },
-    } });
-    const answerId = review.type === 'custom'
-        ? (approved ? 'actions.confirmation-review.decision-approve' : 'modal-card-close')
-        : `web-modal-${approved ? 'confirm' : 'cancel'}`;
-    expect(screen.findByType(WorkflowEditorBody).props.savePending).toBe(true);
-    await waitForHomeGovernance(() => expect(screen.findByTestId(answerId)).not.toBeNull());
-    await screen.pressByTestIdAsync(answerId);
+    await waitForHomeGovernance(() => expect(automation.reconciles.length + visibleModals().length).toBeGreaterThan(0));
+    expect(visibleModals()).toEqual([]);
     await waitForHomeGovernance(() => expect(screen.findByType(WorkflowEditorBody).props.savePending).toBe(false));
     const status = screen.findByType(WorkflowEditorBody).props.saveStatus;
     expect(status.kind, JSON.stringify({ status, requests: home.requests.map(({ method, path }) => ({ method, path })) }))
-        .toBe(approved ? 'saved' : 'failed');
+        .toBe('saved');
     expect(visibleModals()).toEqual([]);
     expect(home.requests.filter(request => request.method !== 'GET'
         && request.path.startsWith(AUTHORING_MEMORY_ROUTE_V1))).toEqual([]);
     expect(automation.creates).toHaveLength(0);
     expect(automation.patches).toHaveLength(0);
-    expect(automation.reconciles).toHaveLength(approved ? 1 : 0);
-    expect(automation.rows.get(automationId)?.triggers).toMatchObject([{ id: triggerId, enabled: approved, eventRef }]);
-    if (approved) {
-        expect(automation.reconciles[0]?.input.triggers).toMatchObject([{ triggerId, enabled: true }]);
-        expect(screen.findByType(WorkflowEditorBody).props.saveStatus.kind).toBe('saved');
-        expect(screen.findByTestId(unsavedId)).toBeNull();
+    expect(automation.reconciles).toHaveLength(1);
+    expect(automation.rows.get(automationId)?.triggers).toMatchObject([{ id: triggerId, enabled: true, eventRef }]);
+    expect(automation.reconciles[0]?.input.triggers).toMatchObject([{ triggerId, enabled: true }]);
+    expect(screen.findByType(WorkflowEditorBody).props.saveStatus.kind).toBe('saved');
+    expect(screen.findByTestId(unsavedId)).toBeNull();
 
-        const { updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
-        const { readAccountStoredPluginEventTriggerV1 } = await import('@happier-dev/protocol/actions/executor/workflowTriggerAccountHost');
-        const identity = { automationId, triggerId };
-        const unattended = { surface: 'ui', interactivePresentation: 'unavailable' } as const;
-        const armed = automation.rows.get(automationId)!;
-        const { enabled: _enabled, ...definition } = trigger;
-        const filterOnly = { ...identity, expectedRevision: armed.templateVersion, patch: { trigger: {
-            ...definition, filter: { v: 1, all: [{ field: '/relativePath', op: 'eq', value: 'ready.md' }] },
-        } } } satisfies Parameters<typeof updateWorkflowTrigger>[0];
-        const filtered = await updateWorkflowTrigger(filterOnly, { accountLifetime: lifetime, context: unattended });
-        expect(visibleModals()).toEqual([]);
-        expect(automation.reconciles).toHaveLength(2);
-        const beforeMove = automation.rows.get(automationId);
-        const move = { ...identity, expectedRevision: filtered.set.revision, patch: { trigger: {
-            ...filterOnly.patch.trigger, sourceConfig: { ...trigger.sourceConfig, directoryPath: '/files/next' }, displayLabel: '/files/next',
-        } } };
-        await expect(updateWorkflowTrigger(move, { accountLifetime: lifetime, context: unattended }))
-            .rejects.toMatchObject({ rawCode: 'action_interactive_review_required' });
-        expect(automation.rows.get(automationId)).toEqual(beforeMove);
-        expect(automation.reconciles).toHaveLength(2);
-
-        const moving = updateWorkflowTrigger(move, { accountLifetime: lifetime });
-        // The rejected Action must remain observable while the renderer waits for its review.
-        void moving.catch(() => {});
-        await waitForHomeGovernance(() => expect(visibleModals()).toHaveLength(1));
-        expect(automation.reconciles).toHaveLength(2);
-        const moveReview = visibleModals()[0]!;
-        if (moveReview.type === 'custom') expect(moveReview).toMatchObject({ props: {
-            actionId: 'workflow.trigger.update', actionArgs: move,
-        } });
-        await screen.pressByTestIdAsync(moveReview.type === 'custom'
-            ? 'actions.confirmation-review.decision-approve' : 'web-modal-confirm');
-        const moved = await moving;
-        expect(moved.set.triggers).toMatchObject([{ id: triggerId, enabled: true }]);
-        expect(visibleModals()).toEqual([]);
-        expect(automation.reconciles).toHaveLength(3);
-        const stored = readAccountStoredPluginEventTriggerV1(automation.rows.get(automationId)!, triggerId, {
-            kind: 'available', witness: { mode: 'plain', version: 0, contentKeyFingerprint: null },
-        });
-        expect(stored.definition).toMatchObject({ sourceConfig: move.patch.trigger.sourceConfig, filter: filterOnly.patch.trigger.filter });
-    } else {
-        expectNoWorkflowWrites();
-        expect(automation.rows.get(automationId)).toEqual(retained);
-        // The recoverable draft is visibly unsaved beside its switch; the retained row stays off.
-        expect(toggle().props.value).toBe(true);
-        expectStagedActivation();
-        expect(screen.findByTestId('workflow-editor-save-status-text')?.props.children)
-            .toBe(t('workflows.page.saveStatus.failed'));
-        expect(screen.getTextContent()).toContain(t('workflows.page.saveStatus.failed'));
-        expect(screen.findByTestId('workflow-editor-save-retry')).not.toBeNull();
-    }
+    const { updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+    const { readAccountStoredPluginEventTriggerV1 } = await import('@happier-dev/protocol/actions/executor/workflowTriggerAccountHost');
+    const identity = { automationId, triggerId };
+    const unattended = { surface: 'ui', interactivePresentation: 'unavailable' } as const;
+    const armed = automation.rows.get(automationId)!;
+    const { enabled: _enabled, ...definition } = trigger;
+    const filterOnly = { ...identity, expectedRevision: armed.templateVersion, patch: { trigger: {
+        ...definition, filter: { v: 1, all: [{ field: '/relativePath', op: 'eq', value: 'ready.md' }] },
+    } } } satisfies Parameters<typeof updateWorkflowTrigger>[0];
+    const filtered = await updateWorkflowTrigger(filterOnly, { accountLifetime: lifetime, context: unattended });
+    expect(visibleModals()).toEqual([]);
+    expect(automation.reconciles).toHaveLength(2);
+    const move = { ...identity, expectedRevision: filtered.set.revision, patch: { trigger: {
+        ...filterOnly.patch.trigger, sourceConfig: { ...trigger.sourceConfig, directoryPath: '/files/next' }, displayLabel: '/files/next',
+    } } };
+    const moved = await updateWorkflowTrigger(move, { accountLifetime: lifetime });
+    expect(moved.set.triggers).toMatchObject([{ id: triggerId, enabled: true }]);
+    expect(visibleModals()).toEqual([]);
+    expect(automation.reconciles).toHaveLength(3);
+    const stored = readAccountStoredPluginEventTriggerV1(automation.rows.get(automationId)!, triggerId, {
+        kind: 'available', witness: { mode: 'plain', version: 0, contentKeyFingerprint: null },
+    });
+    expect(stored.definition).toMatchObject({ sourceConfig: move.patch.trigger.sourceConfig, filter: filterOnly.patch.trigger.filter });
     expect(await getWorkflowDefinition({ definitionId: DEFINITION_ID })).toEqual(before);
     await screen.unmount();
 });

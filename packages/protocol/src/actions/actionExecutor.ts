@@ -5488,8 +5488,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // Only executor-proved consequences pass a boolean; settings and host facts reach the router,
         // which applies its centralized default when a host supplies no settings. (F7)
         requiredByPolicy: childReviewRequired ? true : reviewAdmitted ? undefined
-          : ctx.workflowTriggerMutationAdmission?.reviewsFolderWatch === true
-            || discussionAnswerNeedsProfileReview ? true : context.bypassApprovals ? false
+          : discussionAnswerNeedsProfileReview ? true : context.bypassApprovals ? false
           : visualAdmission?.networkCreationApprovalRequired === true ? true : undefined,
         ...(deps.readApprovalOwner?.(actionId, context) === 'receiver'
           || requesterAppReview

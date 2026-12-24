@@ -14,7 +14,6 @@ import { validateAutomationActionOccurrenceFilterV1 } from '../../automations/au
 import { isDeploymentReceiptChangedEventV1, isDeploymentReceiptEventSourceV1, isEnvironmentDeploymentSucceededTriggerV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1,
   readDeploymentReceiptEventSubjectV1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { HealthCheckSourceConfigV1Schema, isHealthCheckSourceMovedToHomeV1, isMachineHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '../../deployments/healthCheckSourceV1.js';
-import { isFolderFileArrivedEventRefV1 } from '../../plugins/events/machineServiceObservationV1.js';
 import type { AutomationEventTriggerDefinitionStoredPayloadV1 } from '../../automations/automationEventV1.js';
 import { createActionAutomationPrivateMatchingV1 } from './actionAutomationPrivateMatching.js';
 import type { ActionAutomationPrepareMatchingV1 } from './actionAutomationAdmission.js';
@@ -580,10 +579,6 @@ export async function readWorkflowTriggerSessionCapabilities(
   const decision = SessionGoalRolePolicyDecisionV1Schema.safeParse(role !== null
     && typeof role === 'object' && 'rolePolicy' in role ? role.rolePolicy : undefined);
   return { nativeGoalOwner, ...(decision.success ? { rolePolicy: decision.data } : {}) };
-}
-
-function isFolderWatchTrigger(trigger: { kind: string; eventRef?: { pluginId: string; localId: string } }): boolean {
-  return trigger.kind === 'pluginEvent' && trigger.eventRef !== undefined && isFolderFileArrivedEventRefV1(trigger.eventRef);
 }
 
 function resolveTriggerUpdateEnablement(row: AutomationDefinitionDetail, triggerId: string | undefined, enabled: boolean | undefined) {
@@ -1469,27 +1464,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         : projectAssignments(targetProject, row.assignments[0]),
       ...changes,
     }, row, undefined, caller?.signal);
-  async function requiresFolderWatchReview(row: AutomationDefinitionDetail, update: WorkflowTriggerUpdateRequestV1) {
-    const { enabled, trigger } = update.patch;
-    if (!resolveTriggerUpdateEnablement(row, update.triggerId, enabled).setEnabled) return false;
-    if (update.triggerId === undefined) {
-      return !row.enabled && row.triggers.some(candidate => candidate.enabled && isFolderWatchTrigger(candidate));
-    }
-    const previous = row.triggers.find(candidate => candidate.id === update.triggerId);
-    if (!previous || !(enabled ?? previous.enabled) || !isFolderWatchTrigger(trigger ?? previous)) return false;
-    if (!row.enabled || !previous.enabled || !isFolderWatchTrigger(previous)) return true;
-    if (trigger?.kind !== 'pluginEvent' || previous.kind !== 'pluginEvent') return false;
-    if (trigger.observationTransport.kind !== 'checkpointedPull' || previous.observation.kind !== 'checkpointedPull') return true;
-    const nextWatcher = trigger.observationTransport.watcherMaterializationRef;
-    const watcher = previous.observation.watcher;
-    if (!watcher || nextWatcher.machineId !== watcher.machineId || nextWatcher.pluginId !== watcher.pluginId
-      || nextWatcher.materializationId !== watcher.materializationId || trigger.sourceContractVersion !== previous.sourceContractVersion) return true;
-    // A caller-supplied sealed replacement does not expose its authored source facts at admission.
-    if ('triggerDefinitionEnvelope' in trigger) return true;
-    if (!deps.openPluginEventTrigger) return true;
-    const retained = await deps.openPluginEventTrigger(row, previous);
-    return trigger.sourceInstanceId !== retained.sourceInstanceId || !sameStrictJsonValue(trigger.sourceConfig, retained.sourceConfig);
-  }
 
   const actions = {
     prepareActionMatching: (accountId: string) => createActionAutomationPrivateMatchingV1({ accountId,
@@ -1505,7 +1479,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (args.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID) {
         const input = parseWorkflowActionInput(WorkflowTriggerAddRequestV1Schema, args.input);
         return { workflowTriggerMutationAdmission: { actionId: args.actionId,
-          ...(input.trigger.enabled !== false && isFolderWatchTrigger(input.trigger) ? { reviewsFolderWatch: true as const } : {}),
           changesProfile: 'subject' in input.trigger && input.trigger.subject?.kind === 'approvalProfile'
             || await letsStrangersStartUnasked(input.trigger) } };
       }
@@ -1518,8 +1491,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const incumbentProfile = row.triggers.some(trigger => (input.triggerId === undefined || trigger.id === input.triggerId)
         && 'subjectKind' in trigger && trigger.subjectKind === 'approvalProfile');
       const next = update?.patch.trigger;
-      const reviewsFolderWatch = update && row.templateVersion === update.expectedRevision
-        && await requiresFolderWatchReview(row, update);
       const runId = args.context.actionCaller?.kind === 'workflowRun' || args.context.actionCaller?.kind === 'automationRun'
         ? args.context.actionCaller.runId : undefined;
       const firing = args.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID && input.triggerId !== undefined
@@ -1529,7 +1500,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         && firing.sessionId === row.scopeSessionId
         ? { automationId: row.id, triggerId: firing.triggerId, lifetimeSessionId: firing.sessionId } : undefined;
       return { workflowTriggerMutationAdmission: { actionId: args.actionId, row,
-        ...(reviewsFolderWatch ? { reviewsFolderWatch: true as const } : {}),
         ...(exactFiringCleanup === undefined ? {} : { exactFiringCleanup }), changesProfile: incumbentProfile
         || update?.patch.approvalProfileChoice !== undefined
         || next !== undefined && 'subject' in next && next.subject?.kind === 'approvalProfile'
