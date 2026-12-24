@@ -1,6 +1,6 @@
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { sameStartedSignIn, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createInvocationSavedSecretOperationContextV1, createRequesterSettingsUnavailableError, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
@@ -60,7 +60,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             throw unavailable(disposed ? 'machine_resolver_disposed' : 'machine_credentials_unavailable');
         }
         const isCurrent = async () => !disposed && input.isOwnerCurrent()
-            && sameStoredCredentials(credentials, await input.readCredentials())
+            && sameStartedSignIn(credentials, await input.readCredentials())
             && !disposed && input.isOwnerCurrent();
         const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', publication: 'invocation',
             signal: demand?.signal, honorAccountSettingsModeEnv: false,

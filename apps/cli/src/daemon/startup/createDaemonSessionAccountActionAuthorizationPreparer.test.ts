@@ -311,7 +311,7 @@ describe('createDaemonSessionAccountActionAuthorizationPreparer managed acquisit
     vi.restoreAllMocks();
   });
 
-  it.each(['exact attribution', 'changed attribution'] as const)(
+  it.each(['exact attribution', 'Account key saved meanwhile', 'changed attribution'] as const)(
     'prepares an attributed Session acquisition only with an exact Home binding (%s)',
     async attributionCase => withConfiguredDaemonTestHome({ prefix: 'managed-session-authorization-' }, async () => {
       const { activeServerId: serverId } = configuration;
@@ -331,8 +331,13 @@ describe('createDaemonSessionAccountActionAuthorizationPreparer managed acquisit
           revision: 1, endpoints: [{ kind: 'https', url: serverHttpBaseUrl }] },
       } } }));
       await writeStoredCredentialsForServerId(serverId, { token, encryption: null });
+      // The Home of this fixture is unencrypted; the sign-in keeps its keys for older content.
+      if (attributionCase === 'Account key saved meanwhile') await writeStoredCredentialsForServerId(serverId, { token, accountE2eeCustody: 'historical',
+        encryption: { type: 'dataKey', publicKey: new Uint8Array(32).fill(1), machineKey: new Uint8Array(32).fill(2) } });
       const credentials = await readStoredCredentialsForServerId(serverId);
       if (!credentials) throw new Error('Expected persisted Session credentials');
+      if (credentials.encryption?.type === 'dataKey') await writeStoredCredentialsForServerId(serverId, { token, accountE2eeCustody: 'historical',
+        encryption: { ...credentials.encryption, contentRoot: new Uint8Array(32).fill(3) } });
       setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}),
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
       const { installationId } = await installationStore.readOrCreateInstallationIdentity();
@@ -376,7 +381,7 @@ describe('createDaemonSessionAccountActionAuthorizationPreparer managed acquisit
           serverIdentityId: homeId, accountId, custodianAccountId: accountId, machineId, installationId,
           authentication: { kind: 'terminal', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
           actionId, requestId, target: request.envelope.target, sessionActionSource: { machineId, installationId },
-          sessionActionOrigin: attributionCase === 'exact attribution' ? request.sessionActionOrigin : {
+          sessionActionOrigin: attributionCase !== 'changed attribution' ? request.sessionActionOrigin : {
             ...request.sessionActionOrigin, actionRequestAttributionV1: { ...actionRequestAttributionV1, requestRef: 'different-message' },
           },
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),

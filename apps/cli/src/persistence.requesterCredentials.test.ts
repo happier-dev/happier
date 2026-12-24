@@ -170,6 +170,16 @@ describe('a Session launch copy of the stored sign-in', () => {
     expect(sameStoredCredentials(stored, renewable(encryption, 'refresh-2'))).toBe(false);
   });
 
+  it('still names the sign-in it was launched from after this computer saved the Account key', () => {
+    const { contentRoot, ...older } = dataKey;
+    const launched = launch(renewable(older));
+    expect(sameSessionLaunchCredentials(launched, renewable(dataKey))).toBe(true);
+    expect(sameSessionLaunchCredentials(launched, renewable({ ...dataKey, machineKey: bytes(9) }))).toBe(false);
+    expect(sameSessionLaunchCredentials(launched, { ...renewable(dataKey), token: 'replacement-token' })).toBe(false);
+    // A key that was there never goes away unnoticed.
+    expect(sameSessionLaunchCredentials(launch(renewable(dataKey)), renewable(older))).toBe(false);
+  });
+
   describe('after a recovery-key rotation', () => {
     const originalContentKey = deriveAccountMachineKeyFromRecoverySecret(bytes(4));
     const currentRoot = deriveAccountContentRootV2(bytes(5));

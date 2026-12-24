@@ -778,6 +778,21 @@ describe('Machine Execution Run owner account snapshot', () => {
         expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
     });
 
+    it.each(['the Account key was added', 'its older key changed'] as const)('keeps a Run read across a saved sign-in only when %s', async change => {
+        const encryption = { type: 'dataKey' as const, publicKey: new Uint8Array(32).fill(1), machineKey: new Uint8Array(32).fill(2) };
+        // The Home of this fixture is unencrypted; the sign-in keeps its keys for older content.
+        const signedIn = { ...credentials, accountE2eeCustody: 'historical' as const };
+        let current: StoredCredentials = { ...signedIn, encryption };
+        captureHomeReads(() => { current = { ...signedIn, encryption: change === 'the Account key was added'
+            ? { ...encryption, contentRoot: new Uint8Array(32).fill(3) } : { ...encryption, machineKey: new Uint8Array(32).fill(4) } }; });
+        const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'run-machine',
+            serverHttpBaseUrl: 'https://run-owner.test', readCredentials: async () => current,
+            isOwnerCurrent: () => true, onSettings: () => {} });
+        const read = resolver({ mcpServerCatalog: true });
+        if (change === 'the Account key was added') await expect(read).resolves.toMatchObject({ mcpServerCatalog: { status: 'ready' } });
+        else await expect(read).rejects.toMatchObject({ code: 'scope-retired' });
+    });
+
     it('rejects owner credential replacement during demanded catalog admission', async () => {
         let current: StoredCredentials | null = credentials;
         captureHomeReads(() => { current = null; });

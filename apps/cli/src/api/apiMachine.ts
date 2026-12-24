@@ -113,7 +113,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { latestMachineOutcomeSummaries, retainMachineOutcomeSummary, type MachineResourceOutcomeV1 } from '@happier-dev/protocol/machines/resources/machineOutcomeSummaryV1';
 import { retainInstalledBackupOutcomeSummary, type InstalledBackupOutcomeEventV1 } from '@happier-dev/protocol/deployments/installedBackupOutcomesV1';
 import { createCliAccountKvJsonCollectionTransport } from './client/accountKvJsonTransport';
-import { readStoredCredentials, receivedAccountKeyAfterStart, readStoredCredentialsForServerId, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { readStoredCredentials, receivedAccountKeyAfterStart, readStoredCredentialsForServerId, sameStartedSignIn, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createExecutionRunRpcApprovalDeps } from '@/rpc/handlers/executionRuns/createExecutionRunRpcApprovalDeps';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import { createExecutionRunManagedProviderEndpointPreparer } from '@/agent/runtime/bridges/executionRun/runtime/managedProvider';
@@ -2722,7 +2722,7 @@ export class ApiMachineClient {
             && Boolean(await executionRunHomeIdentity) && await readExecutionRunHomeIdentity() === await executionRunHomeIdentity
             && readInstallationIdentityIfExistsSync()?.installationId === this.machineRuntimeInstallationId
             && hostExecutionCredentials !== null
-            && sameStoredCredentials(hostExecutionCredentials, await readExecutionRunAccountCredentials());
+            && sameStartedSignIn(hostExecutionCredentials, await readExecutionRunAccountCredentials());
         const readHostAgentExecutionContext: NonNullable<import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver['readAgentExecutionContext']> = async signal => {
             signal?.throwIfAborted();
             if (!hostExecutionCustody) {

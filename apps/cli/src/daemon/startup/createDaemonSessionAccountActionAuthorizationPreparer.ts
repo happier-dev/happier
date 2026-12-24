@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { StoredCredentials } from '@/persistence';
-import { readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
+import { readStoredCredentialsForServerId, sameStartedSignIn } from '@/persistence';
 import { configuration } from '@/configuration';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
@@ -59,7 +59,7 @@ function readOrdinarySessionActionCustody(
     sessionCustodianAccountId: params.externalActionAccountId, credentials, admittedSessionOwnerRead,
     attribution: params.readTrackedSessionAttribution(authority.sessionId),
     isCurrent: async () => !authority.signal?.aborted && params.isRuntimeCurrent() && await isCurrent()
-      && sameStoredCredentials(credentials, await readStoredCredentialsForServerId(custodyServerId))
+      && sameStartedSignIn(credentials, await readStoredCredentialsForServerId(custodyServerId))
       && isDeepStrictEqual(origin, await params.resolveCurrentMachineExecutionOriginContext?.(authority.signal)),
     ...(authority.signal ? { signal: authority.signal } : {}),
   });

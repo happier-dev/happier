@@ -3,7 +3,7 @@ import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/work
 import type { ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
 import type { ApiClient } from '@/api/api';
 import type { StoredCredentials } from '@/persistence';
-import { readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
+import { readStoredCredentialsForServerId, sameStartedSignIn } from '@/persistence';
 import { readInstallationIdentityIfExistsSync } from '../identity/store';
 import { selectHostRequesterExecutionIdentity } from '../agentIsolation/agentIsolationLaunchPolicy';
 import { readAdmittedRequesterAccountReadRuntime } from "../sessionEncryption/requesterAccountActionProjection";
@@ -175,7 +175,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       if (readProjectFiniteIngressRefusal(ingress)) return refuse('requester_authority_unavailable');
     }
     const currentCredentials = requester ? null : await readStoredCredentialsForServerId(finiteServerId).catch(() => null);
-    if (!requester && (!currentCredentials || !sameStoredCredentials(credentials, currentCredentials)) || !await isCurrent()) return refuse('installed_credentials_not_current');
+    if (!requester && (!currentCredentials || !sameStartedSignIn(credentials, currentCredentials)) || !await isCurrent()) return refuse('installed_credentials_not_current');
     const requesterContext = requester ? readRequesterAccountActionContext(requester.accountAuthorization) : null;
     if (requester && (!requesterContext || !await (requesterContext.isCustodyCurrent ?? requesterContext.isCurrent)())) return refuse('requester_context_not_current');
     const runtimeCurrent = requesterContext?.isCustodyCurrent

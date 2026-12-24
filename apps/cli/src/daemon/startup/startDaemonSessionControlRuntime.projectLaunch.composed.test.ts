@@ -15,7 +15,7 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { afterAll, afterEach, expect, it, onTestFinished, vi } from 'vitest';
-import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
+import { readStoredCredentialsForServerId, removeStoredCredentialsForServerId, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -1152,6 +1152,34 @@ it.each(['credentials', 'installation'] as const)('withdraws the qualified ordin
   }
   expect(reads).toEqual({ machine: 1, session: 1 });
   await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase('withdrawn-native') });
+}, 120_000);
+
+it.each([
+  { change: 'the Account key was added', next: { contentRoot: 3 }, starts: true },
+  { change: 'the key it had is another one', next: { contentRoot: 3, machineKey: 9 }, starts: false },
+  { change: 'another person signed in and has the key', next: { contentRoot: 3 }, accountId: 'other-account', starts: false },
+  { change: 'a later sign-in has the key', next: { contentRoot: 3 }, tokenEpoch: 1, starts: false },
+  { change: 'the keys are gone', next: null, starts: false },
+  { change: 'the computer was signed out', next: undefined, starts: false },
+] as const)('starts the first turn of a running Session after its sign-in changed only when $change', async ({ next, starts, ...person }) => {
+  const key = (value: number) => new Uint8Array(32).fill(value);
+  const signIn = (keys: Readonly<{ contentRoot?: number; machineKey?: number }> | null, accountId = 'requester', tokenEpoch = 0): StoredCredentials => ({
+    ...terminalSignIn(accountId, tokenEpoch), encryption: keys && { type: 'dataKey', publicKey: key(1), machineKey: key(keys.machineKey ?? 2),
+      ...(keys.contentRoot ? { contentRoot: key(keys.contentRoot) } : {}) } });
+  // A computer that signed in on 0.2: it holds the older key, not the Account key.
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    externalActionAccountId: 'requester', ordinaryAccountSession: true, accountActionCredentials: signIn({}),
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_native_owner', machineId: 'machine' }),
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+  });
+  expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase('first-turn') })).toMatchObject({ ok: true });
+  const serverId = h.f.bootstrap.attribution.serverId;
+  if (next === undefined) await removeStoredCredentialsForServerId(serverId);
+  else await writeStoredCredentialsForServerId(serverId, signIn(next, 'accountId' in person ? person.accountId : undefined, 'tokenEpoch' in person ? person.tokenEpoch : undefined));
+  const launch = await h.dispatch({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', ...h.operationBase('first-turn'), agentLaunchKind: 'exec',
+    launch: { command: process.execPath, args: [], cwd: h.cwd, env: {} } });
+  expect(launch).toMatchObject({ ok: starts });
+  await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase('first-turn') });
 }, 120_000);
 
 it.each([

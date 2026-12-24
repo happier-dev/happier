@@ -1041,7 +1041,7 @@ export function sameSessionLaunchCredentials(
   const { refreshCredential } = launched;
   const current = preserveStoredCredentialsHostContext(stored, { ...stored, refreshCredential });
   current.token = launched.token;
-  return sameStoredCredentials(launched, current);
+  return sameStartedSignIn(launched, current);
 }
 
 /**
@@ -1076,6 +1076,16 @@ export function startedWithoutAccountKey(started: StoredCredentials | undefined)
 export function receivedAccountKeyAfterStart(started: StoredCredentials | undefined, stored: StoredCredentials): boolean {
   return startedWithoutAccountKey(started)
     && stored.encryption?.type === 'dataKey' && stored.encryption.contentRoot !== undefined;
+}
+
+/**
+ * Whether the sign-in a process or Session started with is still the stored one. Saving the Account key to it
+ * replaces nothing: the person, the token and every key it had must be the same.
+ */
+export function sameStartedSignIn(started: StoredCredentials, stored: StoredCredentials | null | undefined): boolean {
+  if (stored?.encryption?.type !== 'dataKey' || !receivedAccountKeyAfterStart(started, stored)) return sameStoredCredentials(started, stored);
+  const { contentRoot: _received, ...encryption } = stored.encryption;
+  return sameStoredCredentials(started, preserveStoredCredentialsHostContext(stored, { ...stored, encryption }));
 }
 
 /** Replace the released Machine bearer only while its exact stored recovery custody is current. */
