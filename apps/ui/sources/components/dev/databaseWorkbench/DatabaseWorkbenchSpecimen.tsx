@@ -163,6 +163,7 @@ const READ_SETUP_STATEMENTS = {
     `GRANT CONNECT ON DATABASE "railway" TO "${READ_ROLE}"`,
     `GRANT USAGE ON SCHEMA "public" TO "${READ_ROLE}"`,
     `GRANT SELECT ON ALL TABLES IN SCHEMA "public" TO "${READ_ROLE}"`,
+    `ALTER DEFAULT PRIVILEGES IN SCHEMA "public" GRANT SELECT ON TABLES TO "${READ_ROLE}"`,
     `ALTER ROLE "${READ_ROLE}" SET default_transaction_read_only = on`,
   ],
   mysql: [

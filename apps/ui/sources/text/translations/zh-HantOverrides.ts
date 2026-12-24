@@ -16306,6 +16306,7 @@ settingsSession: {
                 restoreSnapshotIncompleteReason: "備份封存檔已套用。備份後建立的物件可能仍在資料庫中。",
                 restoreInspectManagedDatabase: "恢復寫入前，請檢查資料庫。",
                 restoreSafetyBackupRetained: "還原前的安全備份已保留。",
+                restoreAccessNotReturned: "部分登入名稱的存取權限可能與還原前不同。恢復寫入前，請先檢查。",
             },
             restoreNotActivated: "還原失敗。你的資料未變更。",
             restoreCheckWriters: "請確認寫入資料的服務正在執行。",

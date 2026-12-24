@@ -19,6 +19,7 @@ import {
 } from '../readRoleSetup.js';
 
 export { postgresqlCapabilities } from '../capabilities.js';
+export { keepPostgresqlAccessRights } from './postgresqlAccessRights.js';
 
 export interface PostgresqlConnection {
     readonly engineVersion?: string;

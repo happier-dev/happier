@@ -330,7 +330,11 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     standardCleanup();
   });
 
-  it('shows what the managed archive applied, what to inspect, and the retained safety backup', async () => {
+  it.each([
+    ['restore_snapshot_incomplete', undefined],
+    ['restore_snapshot_incomplete', 'TABLE public.orders: its row policies are now those of the backup'],
+    ['outcome_unknown', 'GRANT SELECT ON TABLE public.orders TO shop_app: 42704'],
+  ])('shows what a managed restore ended with (%s) and that access may differ (%s)', async (code, changedAccess) => {
     const { ModalProvider } = await import('@/modal');
     const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);
     const environmentId = 'managed-environment';
@@ -349,9 +353,11 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       async restore(input) {
         if (input.mode === 'confirm') {
           return restoreOutputSchema.parse({
-            kind: 'recoveryRequired', verified: false, nextAction: 'inspectManagedDatabase',
-            evidence: { code: 'restore_snapshot_incomplete',
-              safetyBackup: { kind: 'verified', manifests: [manifest(environmentId, safetyId, snapshotTime)] } },
+            kind: 'recoveryRequired', verified: false,
+            nextAction: code === 'outcome_unknown' ? 'checkServiceHealth' : 'inspectManagedDatabase',
+            evidence: { code, destination: { adapter: 'managed-postgres-v1' },
+              safetyBackup: { kind: 'verified', manifests: [manifest(environmentId, safetyId, snapshotTime)] },
+              ...(changedAccess ? { accessNotRestored: [changedAccess] } : {}) },
           });
         }
         return restoreOutputSchema.parse({ ...result, evidence: { ...result.evidence, native: {
@@ -376,10 +382,17 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     await screen.pressByTestIdAsync('project-deployments.restore.confirm');
     expect(screen.findByTestId('project-deployments.restore.result.recoveryRequired')).not.toBeNull();
     const text = screen.getTextContent();
-    expect(text).toMatch(/archive was applied.*objects.*may still/i);
-    expect(text).toMatch(/inspect.*database.*before.*writ/i);
-    expect(text).toMatch(/safety backup.*retained/i);
-    expect(text.match(/•/g)).toHaveLength(2);
+    expect(text).toMatch(/some logins.*different access/i);
+    if (code === 'restore_snapshot_incomplete') {
+      expect(text).toMatch(/archive was applied.*objects.*may still/i);
+      expect(text).toMatch(/inspect.*database.*before.*writ/i);
+      expect(text).toMatch(/safety backup.*retained/i);
+      expect(text.match(/•/g)).toHaveLength(3);
+    }
+    if (changedAccess) {
+      await screen.pressByTestIdAsync('project-deployments.restore.result.recoveryRequired.details');
+      expect(screen.getTextContent()).toContain(changedAccess);
+    }
   });
 
   it('names the folder and its service before a kept folder backup is checked', async () => {

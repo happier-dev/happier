@@ -55,6 +55,7 @@ type ReceiptCopy = Readonly<{
   restoreSnapshotIncompleteReason: string;
   restoreInspectManagedDatabase: string;
   restoreSafetyBackupRetained: string;
+  restoreAccessNotReturned: string;
   publicAddressFailed: string;
   publicAddressHttpError: (params: { address: string; status: number }) => string;
   removedPerson: string;
@@ -102,6 +103,7 @@ export const deploymentReceiptTranslations = {
     restoreSnapshotIncompleteReason: "The backup archive was applied. Objects created after the backup may still be in the database.",
     restoreInspectManagedDatabase: "Inspect the database before resuming writes.",
     restoreSafetyBackupRetained: "The safety backup was retained.",
+    restoreAccessNotReturned: "Some logins may have different access than before the restore. Check it before resuming writes.",
     publicAddressFailed: "Deployed, but the public address did not answer",
     publicAddressHttpError: ({ address, status }) => `${address} returned HTTP ${status}. Check the app’s entry point and routing.`,
     state: "State",
@@ -189,6 +191,7 @@ export const deploymentReceiptTranslations = {
     restoreSnapshotIncompleteReason: "L’archive de sauvegarde a été appliquée. Les objets créés après la sauvegarde peuvent encore se trouver dans la base de données.",
     restoreInspectManagedDatabase: "Vérifiez la base de données avant de reprendre les écritures.",
     restoreSafetyBackupRetained: "La sauvegarde de sécurité a été conservée.",
+    restoreAccessNotReturned: "Certains identifiants peuvent avoir d’autres accès qu’avant la restauration. Vérifiez-les avant de reprendre les écritures.",
     publicAddressFailed: "Déploiement effectué, mais l’adresse publique n’a pas répondu",
     publicAddressHttpError: ({ address, status }) => `${address} a renvoyé HTTP ${status}. Vérifiez le point d’entrée et le routage de l’application.`,
     state: "État",
@@ -276,6 +279,7 @@ export const deploymentReceiptTranslations = {
     restoreSnapshotIncompleteReason: "Das Sicherungsarchiv wurde eingespielt. Objekte, die nach der Sicherung erstellt wurden, können noch in der Datenbank vorhanden sein.",
     restoreInspectManagedDatabase: "Prüfe die Datenbank, bevor du Schreibvorgänge fortsetzt.",
     restoreSafetyBackupRetained: "Die Sicherheitssicherung wurde aufbewahrt.",
+    restoreAccessNotReturned: "Einige Logins haben möglicherweise andere Zugriffsrechte als vor der Wiederherstellung. Prüfe sie, bevor du Schreibvorgänge fortsetzt.",
     publicAddressFailed: "Bereitgestellt, aber die öffentliche Adresse hat nicht geantwortet",
     publicAddressHttpError: ({ address, status }) => `${address} hat HTTP ${status} zurückgegeben. Prüfe den Einstiegspunkt und das Routing der App.`,
     state: "Status",
@@ -363,6 +367,7 @@ export const deploymentReceiptTranslations = {
     restoreSnapshotIncompleteReason: "Se ha aplicado el archivo de la copia de seguridad. Es posible que la base de datos aún contenga objetos creados después de la copia.",
     restoreInspectManagedDatabase: "Inspecciona la base de datos antes de reanudar las escrituras.",
     restoreSafetyBackupRetained: "Se ha conservado la copia de seguridad previa a la restauración.",
+    restoreAccessNotReturned: "Es posible que algunos inicios de sesión tengan permisos distintos a los de antes de la restauración. Compruébalos antes de reanudar las escrituras.",
     publicAddressFailed: "Desplegado, pero la dirección pública no respondió",
     publicAddressHttpError: ({ address, status }) => `${address} devolvió HTTP ${status}. Comprueba el punto de entrada y el enrutamiento de la aplicación.`,
     state: "Estado",
@@ -450,6 +455,7 @@ export const deploymentReceiptTranslations = {
     restoreSnapshotIncompleteReason: "L’archivio di backup è stato applicato. Gli oggetti creati dopo il backup potrebbero essere ancora presenti nel database.",
     restoreInspectManagedDatabase: "Controlla il database prima di riprendere le scritture.",
     restoreSafetyBackupRetained: "Il backup di sicurezza è stato conservato.",
+    restoreAccessNotReturned: "Alcuni accessi potrebbero avere permessi diversi rispetto a prima del ripristino. Controllali prima di riprendere le scritture.",
     publicAddressFailed: "Distribuzione completata, ma l’indirizzo pubblico non ha risposto",
     publicAddressHttpError: ({ address, status }) => `${address} ha restituito HTTP ${status}. Controlla il punto di ingresso e il routing dell’app.`,
     state: "Stato",
@@ -537,6 +543,7 @@ export const deploymentReceiptTranslations = {
     restoreSnapshotIncompleteReason: "O arquivo da cópia de segurança foi aplicado. A base de dados pode ainda conter objetos criados depois da cópia.",
     restoreInspectManagedDatabase: "Inspecione a base de dados antes de retomar as escritas.",
     restoreSafetyBackupRetained: "A cópia de segurança anterior ao restauro foi mantida.",
+    restoreAccessNotReturned: "Alguns logins podem ter um acesso diferente do que tinham antes do restauro. Verifique-o antes de retomar as escritas.",
     publicAddressFailed: "Implantado, mas o endereço público não respondeu",
     publicAddressHttpError: ({ address, status }) => `${address} retornou HTTP ${status}. Verifique o ponto de entrada e o roteamento do app.`,
     state: "Estado",
@@ -624,6 +631,7 @@ export const deploymentReceiptTranslations = {
     restoreSnapshotIncompleteReason: "S’ha aplicat l’arxiu de la còpia de seguretat. Els objectes creats després de la còpia encara poden ser a la base de dades.",
     restoreInspectManagedDatabase: "Inspecciona la base de dades abans de reprendre les escriptures.",
     restoreSafetyBackupRetained: "S’ha conservat la còpia de seguretat anterior a la restauració.",
+    restoreAccessNotReturned: "És possible que alguns inicis de sessió tinguin permisos diferents dels d’abans de la restauració. Comprova-ho abans de reprendre les escriptures.",
     publicAddressFailed: "Desplegat, però l’adreça pública no ha respost",
     publicAddressHttpError: ({ address, status }) => `${address} ha retornat HTTP ${status}. Comprova el punt d’entrada i l’encaminament de l’aplicació.`,
     state: "Estat",
@@ -711,6 +719,7 @@ export const deploymentReceiptTranslations = {
     restoreSnapshotIncompleteReason: "Zastosowano archiwum kopii zapasowej. Obiekty utworzone po wykonaniu kopii mogą nadal znajdować się w bazie danych.",
     restoreInspectManagedDatabase: "Sprawdź bazę danych przed wznowieniem zapisu.",
     restoreSafetyBackupRetained: "Zachowano kopię bezpieczeństwa sprzed przywracania.",
+    restoreAccessNotReturned: "Niektóre loginy mogą mieć inny dostęp niż przed przywróceniem. Sprawdź go przed wznowieniem zapisu.",
     publicAddressFailed: "Wdrożono, ale adres publiczny nie odpowiedział",
     publicAddressHttpError: ({ address, status }) => `${address} zwrócił HTTP ${status}. Sprawdź punkt wejścia i routing aplikacji.`,
     state: "Stan",
@@ -798,6 +807,7 @@ export const deploymentReceiptTranslations = {
     restoreSnapshotIncompleteReason: "Архив резервной копии применён. Объекты, созданные после резервного копирования, могут остаться в базе данных.",
     restoreInspectManagedDatabase: "Проверьте базу данных перед возобновлением записи.",
     restoreSafetyBackupRetained: "Резервная копия, созданная перед восстановлением, сохранена.",
+    restoreAccessNotReturned: "Права некоторых учётных записей могут отличаться от тех, что были до восстановления. Проверьте их перед возобновлением записи.",
     publicAddressFailed: "Развёрнуто, но публичный адрес не ответил",
     publicAddressHttpError: ({ address, status }) => `${address} вернул HTTP ${status}. Проверьте точку входа и маршрутизацию приложения.`,
     state: "Состояние",
@@ -885,6 +895,7 @@ export const deploymentReceiptTranslations = {
     restoreSnapshotIncompleteReason: "バックアップアーカイブを適用しました。バックアップ後に作成されたオブジェクトがデータベースに残っている可能性があります。",
     restoreInspectManagedDatabase: "書き込みを再開する前に、データベースを確認してください。",
     restoreSafetyBackupRetained: "復元前の安全用バックアップは保持されています。",
+    restoreAccessNotReturned: "一部のログインのアクセス権が復元前と異なる可能性があります。書き込みを再開する前に確認してください。",
     publicAddressFailed: "デプロイ済みですが、公開アドレスが応答しませんでした",
     publicAddressHttpError: ({ address, status }) => `${address} が HTTP ${status} を返しました。アプリのエントリーポイントとルーティングを確認してください。`,
     state: "状態",
@@ -972,6 +983,7 @@ export const deploymentReceiptTranslations = {
     restoreSnapshotIncompleteReason: "备份归档已应用。备份之后创建的对象可能仍在数据库中。",
     restoreInspectManagedDatabase: "恢复写入之前，请检查数据库。",
     restoreSafetyBackupRetained: "恢复前的安全备份已保留。",
+    restoreAccessNotReturned: "部分登录名的访问权限可能与恢复前不同。恢复写入之前，请先检查。",
     publicAddressFailed: "已部署，但公开地址未响应",
     publicAddressHttpError: ({ address, status }) => `${address} 返回了 HTTP ${status}。请检查应用入口和路由。`,
     state: "状态",

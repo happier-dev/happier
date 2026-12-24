@@ -27,6 +27,7 @@ import {
     buildManagedPostgresContainerEnv,
     buildManagedPostgresDockerClientArgs,
     createManagedPostgresBackupPortForHost,
+    restoreManagedPostgresArchive,
     executeManagedPostgresBackupForHost,
     executeManagedPostgresRestoreForHost,
     MANAGED_POSTGRES_CUSTOM_CA_CONTAINER_PATH,
@@ -203,11 +204,13 @@ describe('managed PostgreSQL portable backup & restore', () => {
             const safetyTreeId = 'f'.repeat(64);
             // Every dump is one more snapshot, in the order the repository received them.
             const trees = new Map([[SNAPSHOT_ID, TREE_ID], [safetySnapshotId, safetyTreeId],
-                ...['1', '2'].map(digit => [digit.repeat(64), `${digit}f`.repeat(32)] as const)]);
+                ...['1', '2', '3'].map(digit => [digit.repeat(64), `${digit}f`.repeat(32)] as const)]);
             const latePayload = Buffer.concat([dumpPayload, Buffer.from('-row-written-after-prepare')]);
             let databasePayload = dumpPayload;
             let refuseSafetyDump = false;
             let failPgRestore = false;
+            let accessNotRestored: readonly string[] = [];
+            let databaseReachable = true;
             const storedDumps = new Map<string, Buffer>();
             const pgCalls: Array<{ tool: 'pg_dump' | 'pg_restore'; argv: readonly string[]; env: Readonly<Record<string, string>>; passLine: string }> = [];
 
@@ -302,11 +305,13 @@ describe('managed PostgreSQL portable backup & restore', () => {
                                 pgCalls.push({ tool: 'pg_restore', argv, env, passLine: Buffer.from(pgPassLine).toString() });
                                 expect(resticRequest.argv).toContain('dump');
                                 const data = storedDumps.get(resticRequest.argv[resticRequest.argv.indexOf('dump') + 1]!)!;
-                                if (failPgRestore) return { kind: 'completed', exitCode: 1, stdout: '', stdoutTruncated: false,
+                                if (!databaseReachable) return restoreManagedPostgresArchive({ connectionString: 'postgresql://owner@127.0.0.1:1/neondb' },
+                                    async () => { throw new Error('The import must not begin'); });
+                                if (failPgRestore) return { kind: 'completed', exitCode: 1, stdout: '', stdoutTruncated: false, stderr: 'refused', stderrTruncated: false, accessNotRestored,
                                     producer: { exitCode: 0, checksumSha256: createHash('sha256').update(data).digest('hex'), bytes: data.byteLength } };
                                 databasePayload = data;
                                 return {
-                                    kind: 'completed', exitCode: 0, stdout: '', stdoutTruncated: false,
+                                    kind: 'completed', exitCode: 0, stdout: '', stdoutTruncated: false, accessNotRestored,
                                     producer: { exitCode: 0, checksumSha256: createHash('sha256').update(data).digest('hex'), bytes: data.byteLength },
                                 };
                             },
@@ -548,12 +553,23 @@ describe('managed PostgreSQL portable backup & restore', () => {
             expect(await offered()).toEqual({ [SNAPSHOT_ID]: 'op-backup-1', [safetySnapshotId]: 'op-confirm-1' });
 
             failPgRestore = true;
-            expect(await restoreCopy('op-confirm-1', 'failed')).toMatchObject({ kind: 'recoveryRequired', nextAction: 'checkServiceHealth' });
+            accessNotRestored = ['GRANT SELECT ON TABLE public.orders TO shop_app: 42704'];
+            // Whatever the outcome, where access differs is named beside it.
+            expect(await restoreCopy('op-confirm-1', 'failed')).toMatchObject({ kind: 'recoveryRequired', nextAction: 'checkServiceHealth',
+                evidence: { accessNotRestored, nativeFailure: { exitCode: 1, stderr: 'refused' } } });
             expect(databasePayload).toEqual(dumpPayload);
             expect(await offered()).toMatchObject({ ['1'.repeat(64)]: 'confirm-failed' });
 
             failPgRestore = false;
-            await restoreCopy('op-confirm-1', 'back');
+            expect(await restoreCopy('op-confirm-1', 'back')).toMatchObject({ kind: 'recoveryRequired', nextAction: 'inspectManagedDatabase',
+                evidence: { code: 'restore_snapshot_incomplete', accessNotRestored } });
+            expect(databasePayload).toEqual(latePayload);
+            expect(await offered()).toMatchObject({ ['2'.repeat(64)]: 'confirm-back' });
+
+            databaseReachable = false;
+            const unread = await restoreCopy('op-confirm-1', 'unread');
+            expect(unread).toMatchObject({ kind: 'notActivated', nextAction: 'none', evidence: { code: 'restore_failed' } });
+            expect(JSON.stringify(unread)).not.toContain('127.0.0.1');
             expect(databasePayload).toEqual(latePayload);
         });
     });

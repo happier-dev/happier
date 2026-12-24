@@ -3075,7 +3075,7 @@ describe('Database workbench surfaces', () => {
       await settle();
       // A shared connection says with whom, and offers only to end it.
       expect(await fixture.getByText('Shared with Analytics')).toBeTruthy();
-      expect(await fixture.queryByRole('radio', { name: 'A read-only login, The database makes a new one that can only read.' })).toBeUndefined();
+      expect(await fixture.queryByRole('radio', { name: 'A read-only login, The database makes a new one that can only read, also tables your login creates later.' })).toBeUndefined();
       await act(async () => control.press('Stop sharing with Team'));
       await settle();
       expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, input: { target: ref } });

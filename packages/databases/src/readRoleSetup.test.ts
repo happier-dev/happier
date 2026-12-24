@@ -27,6 +27,7 @@ describe('managed database read role setup', () => {
                 'GRANT CONNECT ON DATABASE "prod""db" TO "happier_ro_0123456789abcdef"',
                 'GRANT USAGE ON SCHEMA "app""data" TO "happier_ro_0123456789abcdef"',
                 'GRANT SELECT ON ALL TABLES IN SCHEMA "app""data" TO "happier_ro_0123456789abcdef"',
+                'ALTER DEFAULT PRIVILEGES IN SCHEMA "app""data" GRANT SELECT ON TABLES TO "happier_ro_0123456789abcdef"',
                 'ALTER ROLE "happier_ro_0123456789abcdef" SET default_transaction_read_only = on',
             ],
         });

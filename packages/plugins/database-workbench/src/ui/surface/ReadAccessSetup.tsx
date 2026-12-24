@@ -149,7 +149,7 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
       meta={identity ? [{ key: 'database', text: identity }] : undefined}
       description={attaching
         ? t('plugins.database.readSetup.savedSecret', 'Choose the connection URL for a read-only login to {database}. If it isn’t listed, save it in Saved Secrets first.', { database: target.database })
-        : t('plugins.database.readSetup.reviewDescription', 'These statements will create {role} and grant it read access to {database}.', { role: review?.role ?? '', database: target.database })} />
+        : t('plugins.database.readSetup.reviewDescription', 'These statements will create {role} and grant it read access to {database}, also to tables this connection creates later.', { role: review?.role ?? '', database: target.database })} />
     {!attaching && review?.endpointTrust === 'encrypted_unverified'
       ? <Text tone="secondary" value={translateUnverifiedServerNotice(t)} />
       : null}

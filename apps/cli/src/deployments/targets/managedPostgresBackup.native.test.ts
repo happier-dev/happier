@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, symlink } from 'node:fs/promises';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { admitServiceCommandContainerForHost } from '@/daemon/local/services/launch/serviceCommandContainer';
 import { admitNativeServiceCommandForHost, admitServiceCommandStreamForHost, executeAdmittedServiceCommand } from '@/daemon/local/services/launch/serviceCommand';
@@ -12,13 +12,43 @@ import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createNativePostgresqlFixture, nativePostgresqlAvailable } from './ownServer/nativePostgresql.testkit';
 import { createOwnServerNativeRuntime } from './ownServer/nativeRuntime';
-import { buildManagedPostgresDockerClientArgs, prepareManagedPostgresLibpqEnv } from './managedPostgresBackup';
+import { buildManagedPostgresDockerClientArgs, prepareManagedPostgresLibpqEnv, restoreManagedPostgresArchive } from './managedPostgresBackup';
 
 // Match the native PostgreSQL fixture's major, as managed links do in production.
 const image = 'postgres:16';
 const docker = process.env.HAPPIER_TEST_DOCKER_EXECUTABLE;
 const liveClientRequested = process.platform === 'linux' && docker !== undefined;
 afterEach(() => vi.unstubAllEnvs());
+
+it.skipIf(!nativePostgresqlAvailable)('lets an app keep reading its table after the managed restore replaced it', async () => {
+    await withTempDir('managed-pg-rights-', async root => {
+        const database = await createNativePostgresqlFixture(root);
+        const redaction = createProviderRedactionLease({ values: [] });
+        const signal = new AbortController().signal;
+        const connectionString = database.connectionString('postgres');
+        const archive = join(root, 'archive.pg');
+        const tool = (name: string) => join(dirname(database.psqlPath), name);
+        try {
+            await database.execute("CREATE ROLE shop_app LOGIN; CREATE TABLE orders(note text); INSERT INTO orders VALUES ('backed up'); GRANT SELECT ON orders TO shop_app");
+            execFileSync(tool('pg_dump'), ['-Fc', '--no-owner', '--no-acl', '-f', archive, connectionString]);
+            await database.execute("UPDATE orders SET note = 'changed'");
+            const restored = await machineNativeEffectAdmission.run({ operation: { operationId: randomUUID(), kind: 'restore' }, keys: [] }, context => {
+                const native = (command: string, args: string[]) => admitNativeServiceCommandForHost({ context, signal, async assertCurrent() {},
+                    async launch() { return { command, args, env: {}, secretRedactionLease: redaction, release() {} }; } });
+                return restoreManagedPostgresArchive({ connectionString }, async () => admitServiceCommandStreamForHost({
+                    producer: native(process.execPath, ['-e', 'require("node:fs").createReadStream(process.argv[1]).pipe(process.stdout)', archive]),
+                    consumer: native(tool('pg_restore'), ['--no-owner', '--no-acl', '--clean', '--if-exists', '--exit-on-error', '--single-transaction',
+                        `--dbname=${connectionString}`]),
+                }));
+            });
+            expect(restored).toMatchObject({ kind: 'completed', exitCode: 0 });
+            await expect(database.execute('SET ROLE shop_app; SELECT note FROM orders')).resolves.toMatchObject({ stdout: expect.stringContaining('backed up') });
+        } finally {
+            redaction.close();
+            await database.close();
+        }
+    });
+}, 60_000);
 
 it.skipIf(!liveClientRequested)('retains the official PostgreSQL helper, keeps its password out of Docker metadata, and restores binary rows', async () => {
     if (!docker || !isAbsolute(docker) || !nativePostgresqlAvailable || !existsSync('/usr/bin/openssl')) {

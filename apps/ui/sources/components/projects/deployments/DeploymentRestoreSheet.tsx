@@ -517,7 +517,7 @@ function DeploymentRestoreSheet(
       source?.success && source.data.schemaVersion === 2 ? source.data.postgresScope.excludedSchemas : undefined);
     const freshTarget = freshRestore && restored ? DeploymentRestoreMysqlDestinationV1Schema.safeParse(evidence?.destination) : null;
     const code = typeof evidence?.code === 'string' ? evidence.code : result.kind;
-    const guidance = presentDeploymentRestoreReceiptGuidance(result, code, evidence?.safetyBackup);
+    const guidance = presentDeploymentRestoreReceiptGuidance(result, code, evidence);
     const fallbackReason = freshRestore
       ? [freshTarget?.success ? t('projects.deployments.settingsSections.restoreExtended.freshVerifiedTarget', { target: freshTarget.data.targetName }) : '',
         t('projects.deployments.settingsSections.restoreExtended.freshConnections')].filter(Boolean).join(' ')
@@ -538,7 +538,7 @@ function DeploymentRestoreSheet(
         : result.kind === 'outcome_unknown' ? freshRestore ? 'projects.deployments.settingsSections.restoreExtended.freshUnknown'
           : 'projects.deployments.restoreUnknown'
         : 'projects.deployments.restoreRecoveryRequired');
-    const technicalDetails = failure?.technicalDetails.map(line => `${line.label}: ${line.value}`);
+    const technicalDetails = failure ? [...guidance.details, ...failure.technicalDetails.map(line => `${line.label}: ${line.value}`)] : undefined;
     return (
       <ListPresentationProvider value="page" pageInsets="contained">
         <View testID="project-deployments.restore" style={deploymentSheetStyles.body}>

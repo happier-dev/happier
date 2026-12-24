@@ -347,7 +347,7 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
       accessibilityLabel={t('plugins.database.connect.teamGets', 'What the Team gets')}
       value={login} onChange={setLogin} options={[
         { id: 'read-only', icon: 'shield', title: t('plugins.database.connect.teamReadOnly', 'A read-only login'),
-          subtitle: t('plugins.database.connect.teamReadOnlyDetail', 'The database makes a new one that can only read.') },
+          subtitle: t('plugins.database.connect.teamReadOnlyDetail', 'The database makes a new one that can only read, also tables your login creates later.') },
         { id: 'own', icon: 'locked', title: t('plugins.database.connect.teamFullLogin', 'My own login'),
           subtitle: t('plugins.database.connect.teamFullLoginDetail', 'The Team can only look here, but holds your login and keeps it after you stop sharing.') },
       ]} /></> : null}

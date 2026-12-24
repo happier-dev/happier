@@ -539,6 +539,22 @@ export async function executeManagedPostgresRestoreForHost(input: Readonly<{
     }
 }
 
+/** The archive carries no access rights, so every login keeps what it could do just before the import. */
+export async function restoreManagedPostgresArchive(connection: ManagedPostgresConnectionForHost,
+    admit: () => Promise<ReturnType<typeof admitServiceCommandStreamForHost>>): Promise<DeploymentRestoreNativeResultV1> {
+    try {
+        const { keepPostgresqlAccessRights } = await import('@happier-dev/databases/connection/postgresql');
+        const { result, refused } = await keepPostgresqlAccessRights(connection, async (): Promise<DeploymentRestoreNativeResultV1> => {
+            try { return await executeAdmittedServiceCommand(await admit()); }
+            catch (error) { return { kind: 'interrupted', error }; }
+        });
+        return refused.length ? { ...result, accessNotRestored: refused } : result;
+    } catch (error) {
+        // Only reading the rights beforehand can fail here: the import has not begun.
+        return { kind: 'interrupted', error, databaseUnchanged: true };
+    }
+}
+
 /** Production daemon wiring reusing the existing deploymentDatabases secret reader and native Restic repository owner. */
 export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTargetRoleAdmissionHost,
     'credentials' | 'serverId' | 'serverHttpBaseUrl' | 'machineId' | 'installationId'> & Readonly<{
@@ -725,9 +741,11 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
                     },
                     async executeResticToPgRestore({ connection, argv, env, secretValues, pgPassLine, resticRequest }) {
                         if (!repo.admitRestic || !repo.nativeContext) refuse('unsupported_action');
-                        const producer = await repo.admitRestic(resticRequest);
-                        const consumer = await admitContainerPgTool(connection, 'pg_restore', argv, env, secretValues, repo.nativeContext, { stdinPreamble: pgPassLine });
-                        return executeAdmittedServiceCommand(admitServiceCommandStreamForHost({ producer, consumer }));
+                        const { admitRestic, nativeContext } = repo;
+                        return restoreManagedPostgresArchive(connection, async () => admitServiceCommandStreamForHost({
+                            producer: await admitRestic(resticRequest),
+                            consumer: await admitContainerPgTool(connection, 'pg_restore', argv, env, secretValues, nativeContext, { stdinPreamble: pgPassLine }),
+                        }));
                     },
                 }));
             } finally {

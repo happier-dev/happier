@@ -92,7 +92,9 @@ export function planDatabaseReadRoleSetup(input: PlanInput): DatabaseReadRolePla
         ...schemas.flatMap(schema => {
             if (!schema || schema.includes('\0')) throw new Error('Invalid database schema name');
             const identifier = quotePostgresqlIdentifier(schema);
-            return [`GRANT USAGE ON SCHEMA ${identifier} TO ${account}`, `GRANT SELECT ON ALL TABLES IN SCHEMA ${identifier} TO ${account}`];
+            return [`GRANT USAGE ON SCHEMA ${identifier} TO ${account}`, `GRANT SELECT ON ALL TABLES IN SCHEMA ${identifier} TO ${account}`,
+                // Tables this login's creator adds later, as MySQL's database-wide grant already includes.
+                `ALTER DEFAULT PRIVILEGES IN SCHEMA ${identifier} GRANT SELECT ON TABLES TO ${account}`];
         }),
         `ALTER ROLE ${account} SET default_transaction_read_only = on`,
     ] };

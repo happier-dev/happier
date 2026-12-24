@@ -72,9 +72,13 @@ export type DeploymentRestoreNativeRequestV1 =
     | Readonly<{ kind: 'mongoRestore'; destination: DeploymentRestoreMongoDestinationV1; producer: ResticRequestV1 }>
     | Readonly<{ kind: 'managedPostgresRestore'; destination: DeploymentRestoreManagedPostgresDestinationV1; producer: ResticRequestV1 }>
     | Readonly<{ kind: 'health'; service: string }>;
-export type DeploymentRestoreNativeResultV1 = Readonly<{ kind: 'outcome_unknown' }>
+export type DeploymentRestoreNativeResultV1 = Readonly<{ kind: 'outcome_unknown'; accessNotRestored?: readonly string[] }>
+    /** The managed restore broke off. Without `databaseUnchanged` its data may have been replaced. */
+    | Readonly<{ kind: 'interrupted'; error: unknown; databaseUnchanged?: true; accessNotRestored?: readonly string[] }>
     | (Omit<Extract<DeploymentBackupNativeResultV1, { kind: 'completed' }>, 'producer'> & Readonly<{
         producer?: Readonly<{ exitCode: number; checksumSha256: string; bytes: number }>;
+        /** Where logins may do something else than before the restore: one table or right and its reason per line. */
+        accessNotRestored?: readonly string[];
     }>)
     /** `unverified` is a running service that declares no health check of its own. */
     | Readonly<{ kind: 'health'; status: 'healthy' | 'unhealthy' | 'unverified' | 'unknown' }>
@@ -112,6 +116,8 @@ export type DeploymentRestoreResultV1 = Readonly<{
     safetyBackup?: DeploymentBackupRunResultV1; code?: RestoreFailureCode; nativeFailure?: DeploymentBackupNativeFailureV1;
     failureCause?: ActionFailureCauseV1;
     recoveryFailureCause?: ActionFailureCauseV1;
+    /** Where database logins may do something else than before the restore: one table, login or right per line. */
+    accessNotRestored?: readonly string[];
     steps?: readonly DeploymentRestoreStepV1[];
 }> & (Readonly<{ kind: 'restored'; verified: true; nextAction: 'none' }>
     | Readonly<{ kind: 'restored'; verified: false; nextAction: DeploymentRestoreIntegrityUnavailableV1['nextAction'];
@@ -435,6 +441,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
             || !captureSafetyBackup.configuration.sources.some(source => source.kind === 'dump'
                 && source.managedTargetLinkId === destination.targetLinkId && source.service === destination.service))) refuse('backup_required');
         let restoreAttempted = false;
+        let changedAccess: Pick<DeploymentRestoreResultV1, 'accessNotRestored'> = {};
         return input.runProtectedStage(async () => {
             try {
                 const path = await verifySource(input);
@@ -447,7 +454,15 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                 cancelled(input.signal);
                 restoreAttempted = true;
                 await steps.run('restore', async () => {
-                    const restored = completed(await execute({ kind: 'managedPostgresRestore', destination, producer }));
+                    const native = await execute({ kind: 'managedPostgresRestore', destination, producer });
+                    if ('accessNotRestored' in native && native.accessNotRestored) changedAccess = { accessNotRestored: native.accessNotRestored };
+                    if (native.kind === 'interrupted') {
+                        if (!native.databaseUnchanged) throw native.error;
+                        restoreAttempted = false;
+                        throw createActionExecuteFailureError({ ok: false, errorCode: 'restore_failed', error: 'restore_failed',
+                            failureCause: projectActionFailureCauseV1(native.error, 'restore') });
+                    }
+                    const restored = completed(native);
                     if (restored.producer?.exitCode !== 0
                         || restored.producer.checksumSha256 !== source.producerChecksumSha256
                         || restored.producer.bytes !== source.totalBytesProcessed) refuse('backup_integrity_failed');
@@ -456,11 +471,11 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                 // In-place pg_restore cleans only objects named in the archive.
                 // The verified stream and successful import cannot establish snapshot state.
                 steps.record('health', 'skipped');
-                return result('recoveryRequired', 'inspectManagedDatabase', 'restore_snapshot_incomplete');
+                return { ...result('recoveryRequired', 'inspectManagedDatabase', 'restore_snapshot_incomplete'), ...changedAccess };
             } catch (error) {
                 steps.failRunning();
                 return restoreAttempted
-                    ? result('recoveryRequired', 'checkServiceHealth', codeOf(error), error)
+                    ? { ...result('recoveryRequired', 'checkServiceHealth', codeOf(error), error), ...changedAccess }
                     : result('notActivated', 'none', codeOf(error), error);
             }
         });

@@ -55,6 +55,8 @@ it('creates an effective read-only login for grantable schemas beside managed sc
         expect((await reader.query('SELECT id FROM app.invoices')).rows).toEqual([{ id: 19 }]);
         await expect(reader.query('SELECT id FROM vendor.control')).rejects.toMatchObject({ code: '42501' });
         await expect(reader.query('SELECT id FROM reserved.control')).rejects.toMatchObject({ code: '42501' });
+        await admin.query('SET ROLE scope_writer; CREATE TABLE app.later AS SELECT 29 AS id; RESET ROLE');
+        await expect(reader.query('SELECT id FROM app.later')).resolves.toMatchObject({ rows: [{ id: 29 }] });
         await reader.query('SET default_transaction_read_only TO off');
         await expect(reader.query('UPDATE app.invoices SET id = 1')).rejects.toMatchObject({ code: '42501' });
 

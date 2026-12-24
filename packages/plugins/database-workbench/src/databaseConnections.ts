@@ -306,7 +306,7 @@ export const shareDatabaseConnectionReadOnlyAction = {
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
         title: { key: 'plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion', fallback: 'Create a read-only database login and share it with the Team?' }, mountedReview: 'exact_input',
-        body: { key: 'plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe', fallback: 'Workbench creates a new login that the database limits to reading, and shares only that login with the Team. Your own login stays private.' },
+        body: { key: 'plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe', fallback: 'Workbench creates a new login that the database limits to reading, and shares only that login with the Team. This login also reads tables your login creates later. Your own login stays private.' },
         inputFields: [{ path: 'audience.teamGrants', title: { key: 'bundledPlugins.shared.team', fallback: 'Team' } }],
     },
     inputSchema: connectionTeamInput,

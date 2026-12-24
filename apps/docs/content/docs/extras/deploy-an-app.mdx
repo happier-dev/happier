@@ -856,7 +856,12 @@ certificate identity unverified.
    safety backup before replacing data. The import replaces objects in the
    archive and can leave objects created after the backup. Happier reports that
    the snapshot restore is incomplete. Check the database against the snapshot
-   before resuming writes.
+   before resuming writes. Logins keep the access they had just before the
+   restore to schemas, tables, views, sequences and functions the backup
+   contains. A table that has row level security now but not in the backup
+   stays closed, because its logins would otherwise see every row. Row policies
+   become those of the backup. The result's details name such tables, and any
+   access the database refused to give back.
 
 A failed managed backup appears in **Inbox → Updates**. A later successful run
 for the same backup configuration recovers that item.

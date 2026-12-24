@@ -215,7 +215,7 @@ export function deploymentFailureTitle(failure: DeploymentReceiptFailureV1 | nul
 export function presentDeploymentRestoreReceiptGuidance(
   result: Pick<Exclude<DeploymentBackupRestoreResultV1, { kind: 'prepared' }>, 'kind' | 'nextAction'>,
   code: string,
-  safetyBackup: unknown,
+  evidence: Readonly<Record<string, unknown>> | null,
 ) {
   const snapshotIncomplete = result.kind === 'recoveryRequired' && code === 'restore_snapshot_incomplete';
   const points: string[] = [];
@@ -226,10 +226,15 @@ export function presentDeploymentRestoreReceiptGuidance(
   } else if (result.kind === 'notActivated' && result.nextAction === 'retryFreshDatabaseRestore') {
     points.push(t('projects.deployments.settingsSections.restoreExtended.freshRetry'));
   }
-  if (snapshotIncomplete && isRecord(safetyBackup) && safetyBackup.kind === 'verified') {
+  if (snapshotIncomplete && isRecord(evidence?.safetyBackup) && evidence.safetyBackup.kind === 'verified') {
     points.push(t('projects.deployments.receipt.restoreSafetyBackupRetained'));
   }
+  // Restored tables carry the backup's row policies, and a lost answer can hide what else changed.
+  if (result.kind === 'recoveryRequired' && isRecord(evidence?.destination) && evidence.destination.adapter === 'managed-postgres-v1') {
+    points.push(t('projects.deployments.receipt.restoreAccessNotReturned'));
+  }
   return {
+    details: Array.isArray(evidence?.accessNotRestored) ? evidence.accessNotRestored.map(String) : [],
     title: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteTitle') : undefined,
     reason: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteReason') : undefined,
     points: points.length > 0 ? points.map(point => [point]) : undefined,
