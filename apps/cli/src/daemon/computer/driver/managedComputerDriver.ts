@@ -329,6 +329,10 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       }
       if (result.isError || result.structuredContent?.effect === 'refused') {
         const code = nativeRefusalCode(result);
+        // Pinned Cua resolves a key's name before it injects anything, and says so only in its text.
+        if (operation.kind === 'press' && result.isError && result.content?.some(item => item.text?.startsWith('Unknown key:'))) {
+          return { status: 'failed', code: 'input_not_supported' };
+        }
         // Pinned Cua rejects an unknown/expired native snapshot token before delivery.
         if (operation.kind === 'element' && result.structuredContent?.status === 'refused' && code === 'stale_element_token') {
           return { status: 'failed', code: 'computer_element_stale' };

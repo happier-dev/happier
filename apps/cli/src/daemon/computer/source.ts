@@ -155,9 +155,11 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     if ((requestedBy === 'agent' || requestedOperation.kind === 'element' || coordinateSpace) && captureId !== modelCaptureId) {
       return { ...identity, status: 'failed', code: requestedOperation.kind === 'element' ? 'computer_element_stale' : 'stale_capture' };
     }
-    const operation = coordinateSpace && modelCapture
+    const placed = coordinateSpace && modelCapture
       ? capturePixelOperation(requestedOperation, modelCapture.geometry) : requestedOperation;
-    if (!operation) return { ...identity, status: 'failed', code: 'point_outside_capture' };
+    if (!placed) return { ...identity, status: 'failed', code: 'point_outside_capture' };
+    // The DOM names the space bar by its character; native drivers name the key.
+    const operation = placed.kind === 'press' && placed.key === ' ' ? { ...placed, key: 'space' } : placed;
     const clicked = requestedBy === 'agent' && operation.kind === 'click' && modelCapture
       ? clickedTarget(modelCapture, operation) : undefined;
     const targetLabel = clicked?.label;

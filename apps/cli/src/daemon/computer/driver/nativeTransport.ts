@@ -6,7 +6,7 @@ export class ComputerDriverError extends Error {
 
 const resultSchema = z.object({
   isError: z.optional(z.boolean()), structuredContent: z.optional(z.record(z.string(), z.unknown())),
-  content: z.optional(z.array(z.object({ type: z.string(), mimeType: z.optional(z.string()), data: z.optional(z.string()) }))),
+  content: z.optional(z.array(z.object({ type: z.string(), mimeType: z.optional(z.string()), data: z.optional(z.string()), text: z.optional(z.string()) }))),
 });
 const refusalCodeObjectSchema = z.object({ code: z.string().check(z.minLength(1)) });
 export type NativeToolResult = z.infer<typeof resultSchema>;

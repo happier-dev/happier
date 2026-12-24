@@ -50,6 +50,53 @@ describe('live stream keyboard focus', () => {
         } finally { mounted.unmount(); }
     });
 
+    it.each([
+        { layout: 'AltGr on Windows', platform: 'Win32', init: { key: '@', ctrlKey: true, altKey: true, modifierAltGraph: true } },
+        { layout: 'Option on a Mac', platform: 'MacIntel', init: { key: '@', altKey: true } },
+    ])('types the character $layout produces instead of a chord', ({ platform, init }) => {
+        const gestures: HappierLiveStreamInputGesture[] = [];
+        const reported = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+        const mounted = mountThroughReactNativeWeb(<HappierLiveStreamInputLayer inputAccepted supports={() => true}
+            onGesture={({ action }) => gestures.push(action)} testID="viewer" />);
+        try {
+            const capture = mounted.container.querySelector<HTMLElement>('[data-testid="viewer-capture"]')!;
+            act(() => capture.focus());
+            act(() => capture.dispatchEvent(new KeyboardEvent('keydown', { key: 'AltGraph', bubbles: true })));
+            act(() => capture.dispatchEvent(new KeyboardEvent('keydown', { ...init, bubbles: true })));
+            expect(gestures).toEqual([{ kind: 'keyboard_text', text: '@' }]);
+        } finally { mounted.unmount(); reported.mockRestore(); }
+    });
+
+    it('keeps typing meant for the picture out of the app when the picture goes away under it', () => {
+        const reached: string[] = [];
+        const hostKeys = (event: KeyboardEvent) => { reached.push(event.key); };
+        window.addEventListener('keydown', hostKeys);
+        const mounted = mountThroughReactNativeWeb(<HappierLiveStreamInputLayer inputAccepted supports={() => true}
+            onGesture={() => {}} testID="viewer" />);
+        const field = document.createElement('input');
+        document.body.appendChild(field);
+        const press = (target: EventTarget, init: KeyboardEventInit) => {
+            const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
+            target.dispatchEvent(event);
+            return event;
+        };
+        try {
+            act(() => mounted.container.querySelector<HTMLElement>('[data-testid="viewer-capture"]')!.focus());
+            mounted.unmount();
+            for (const key of ['p', ' ', 'Enter']) expect(press(document.body, { key }).defaultPrevented).toBe(true);
+            // The app's own shortcuts and leaving the page still work.
+            press(document.body, { key: 'k', ctrlKey: true });
+            press(document.body, { key: 'Escape' });
+            expect(reached).toEqual(['k', 'Escape']);
+            // The next place the person chooses receives their typing again.
+            field.focus();
+            press(field, { key: 'a' });
+            field.blur();
+            press(document.body, { key: 'b' });
+            expect(reached).toEqual(['k', 'Escape', 'a', 'b']);
+        } finally { window.removeEventListener('keydown', hostKeys); field.remove(); }
+    });
+
     it('withholds dead keys and IME candidates and sends only committed composition as text', () => {
         const gestures: HappierLiveStreamInputGesture[] = [];
         const mounted = mountThroughReactNativeWeb(<HappierLiveStreamInputLayer inputAccepted supports={() => true}

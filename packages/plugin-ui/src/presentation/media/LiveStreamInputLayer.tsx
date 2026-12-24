@@ -5,6 +5,7 @@ import type { HappierStyleProp } from '../portableTypes.js';
 import type { HappierLiveStreamInputMode, HappierLiveStreamViewTransform } from './inputGesture.js';
 import { createLiveStreamGestureMapper } from './gestureMapping.js';
 import { HAPPIER_GESTURE_TIMING } from './inputGesture.js';
+import { resolveHappierPointerPlatform } from '../collection/multiSelection.js';
 
 type KeyboardEventLike = Readonly<{
     key?: string;
@@ -14,6 +15,7 @@ type KeyboardEventLike = Readonly<{
     altKey?: boolean;
     isComposing?: boolean;
     nativeEvent?: Readonly<{ key?: string; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; isComposing?: boolean }>;
+    getModifierState?: (key: string) => boolean;
     preventDefault?: () => void;
     stopPropagation?: () => void;
 }>;
@@ -53,6 +55,26 @@ function readMultiTouch(event: GestureResponderEvent): readonly [InputPoint, Inp
     const first = readTouchPoint(touches[0]);
     const second = readTouchPoint(touches[1]);
     return first && second ? [first, second] : undefined;
+}
+
+/**
+ * The picture went away while the person was typing into it. What they type next was meant for it, so it reaches
+ * nothing here (the app would otherwise put it into the message being written) until they choose another place.
+ */
+function holdTypingUntilNextFocus(): void {
+    const keyDown = (event: KeyboardEvent) => {
+        if (event.ctrlKey || event.metaKey || (Array.from(event.key).length !== 1 && event.key !== 'Enter' && event.key !== 'Backspace')) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    };
+    const release = () => {
+        document.removeEventListener('keydown', keyDown, true);
+        document.removeEventListener('focusin', release, true);
+        document.removeEventListener('pointerdown', release, true);
+    };
+    document.addEventListener('keydown', keyDown, true);
+    document.addEventListener('focusin', release, true);
+    document.addEventListener('pointerdown', release, true);
 }
 
 // The capture owns every touch on the picture: a pinch or pan zooms or moves the viewer's picture (or reaches the
@@ -244,7 +266,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
         const key = event.key ?? event.nativeEvent?.key;
         if (!key) return;
         // Candidate keys belong to the local input method; only its committed text is relayed.
-        if ((event.isComposing ?? event.nativeEvent?.isComposing) || key === 'Dead' || key === 'Process') return;
+        if ((event.isComposing ?? event.nativeEvent?.isComposing) || key === 'Dead' || key === 'Process' || key === 'AltGraph') return;
         // Keep the browser's reverse traversal available to leave the viewer; plain Tab stays guest input.
         if (key === 'Tab' && (event.shiftKey ?? event.nativeEvent?.shiftKey)) return;
         const command = (event.metaKey ?? event.nativeEvent?.metaKey) || (event.ctrlKey ?? event.nativeEvent?.ctrlKey);
@@ -262,8 +284,11 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
             const property = modifier === 'control' ? 'ctrlKey' : `${modifier}Key` as const;
             return event[property] ?? event.nativeEvent?.[property];
         });
+        // AltGr (Control+Alt on Windows) and Option on a Mac choose a character, not a chord.
+        const composesCharacter = event.getModifierState?.('AltGraph') === true
+            || (modifiers.includes('alt') && !command && resolveHappierPointerPlatform(Platform.OS) === 'macos');
         // Space is also activation/scroll input. Let the remote native focus decide its effect.
-        if (key.length === 1 && key !== ' ' && !command && !modifiers.includes('alt') && supports('keyboard_text')) {
+        if (key.length === 1 && key !== ' ' && (composesCharacter || (!command && !modifiers.includes('alt'))) && supports('keyboard_text')) {
             sendAction({ eventId: `keyboard_text:${Date.now()}`, action: { kind: 'keyboard_text', text: key } });
             event.preventDefault?.();
             event.stopPropagation?.();
@@ -366,6 +391,10 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
             target.removeEventListener?.('drop', listener);
         };
     }, [inputAccepted, props.onFileDrop]);
+
+    React.useLayoutEffect(() => () => {
+        if (focusedRef.current && Platform.OS === 'web') holdTypingUntilNextFocus();
+    }, []);
 
     const keyboardProps: Record<string, unknown> = {
         onKeyDown: handleKeyDown,

@@ -355,6 +355,29 @@ describe.skipIf(process.platform !== 'linux')('native input settlement and recov
     } finally { await routes.dispose(); }
   });
 
+  it('types a space and keeps the person in control after a key the native driver has no name for', async () => {
+    const pressed: unknown[] = [];
+    native.call.mockImplementation(async ({ name, arguments: args }) => {
+      if (name === 'press_key') {
+        pressed.push(args.key);
+        // Recorded from the pinned driver: a DOM key it cannot name fails before anything is injected.
+        return args.key === 'space' ? { structuredContent: { effect: 'unverifiable' } }
+          : { isError: true, structuredContent: { code: 'tool_invocation_failed' }, content: [{ type: 'text', text: `Unknown key: ${args.key}` }] };
+      }
+      return name === 'type_text' ? { structuredContent: { effect: 'unverifiable' } } : captureResult();
+    });
+    const source = createComputerCaptureSource({ sessionId: 'session', target, executablePath: '/managed/cua-driver' });
+    const input = async (operation: Parameters<typeof source.input>[1]) =>
+      source.input((await source.observe('human')).captureId, operation, 'human');
+    try {
+      expect(await input({ kind: 'press', key: ' ' })).toMatchObject({ status: 'dispatched' });
+      expect(await input({ kind: 'press', key: 'AudioVolumeUp' })).toMatchObject({ status: 'failed', code: 'input_not_supported' });
+      expect(source.status()).toMatchObject({ uncertain: false });
+      expect(await input({ kind: 'type', text: 'on' })).toMatchObject({ status: 'dispatched' });
+      expect(pressed).toEqual(['space', 'AudioVolumeUp']);
+    } finally { await source.close(); }
+  });
+
   it('reports unknown completion for an input failure that does not prove refusal before dispatch', async () => {
     native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? captureResult() : {
       isError: true, content: [], structuredContent: { effect: 'refused', error: { code: 'tool_error' } },
