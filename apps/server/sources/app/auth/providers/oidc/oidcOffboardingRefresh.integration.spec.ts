@@ -1,8 +1,9 @@
+import { signExternalOAuthFinalize } from "@/app/api/routes/connect/testkit/externalOAuthFinalizeProof";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { generateKeyPairSync, createSign, randomBytes } from "node:crypto";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { generateKeyPairSync, createSign } from "node:crypto";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 
@@ -17,14 +18,15 @@ import type { ClientConnection } from "@/app/events/eventPayloadTypes";
 import { createAppCloseTracker } from "@/app/api/testkit/appLifecycle";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { applyEnvValues } from "@/testkit/env";
+import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
 function createTestApp() {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     enableAuthentication(typed);
     return trackApp(typed);
@@ -67,6 +69,7 @@ function applyOidcOffboardingEnv(providersConfig: unknown, strict?: string): voi
         AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
         AUTH_PROVIDERS_CONFIG_JSON: JSON.stringify(providersConfig),
         HAPPIER_WEBAPP_URL: "https://app.example.test",
+        HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
     });
 }
 
@@ -283,7 +286,7 @@ describe("OIDC offboarding refresh (integration)", () => {
         holdNextRefreshGrant = null;
         await db.repeatKey.deleteMany();
         await db.accountIdentity.deleteMany();
-        await db.account.deleteMany();
+        await deleteAccountFixtures();
     });
 
     afterAll(async () => {
@@ -324,16 +327,12 @@ describe("OIDC offboarding refresh (integration)", () => {
         const pending = new URL(callbackLocation!).searchParams.get("pending");
         expect(pending).toBeTruthy();
 
-        const challenge = randomBytes(32);
-        const signature = tweetnacl.sign.detached(challenge, kp.secretKey);
         const finalizeRes = await app.inject({
             method: "POST",
             url: "/v1/auth/external/okta/finalize",
             payload: {
                 pending,
-                publicKey,
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+                ...(await signExternalOAuthFinalize({ providerId: "okta", pending: pending!, signingKeyPair: kp })),
             },
         });
         expect(finalizeRes.statusCode).toBe(200);
@@ -393,17 +392,13 @@ describe("OIDC offboarding refresh (integration)", () => {
         const pending = redirect.searchParams.get("pending");
         expect(pending).toBeTruthy();
 
-        const challenge = randomBytes(32);
-        const signature = tweetnacl.sign.detached(challenge, kp.secretKey);
 
         const finalizeRes = await app.inject({
             method: "POST",
             url: "/v1/auth/external/okta/finalize",
             payload: {
                 pending,
-                publicKey,
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+                ...(await signExternalOAuthFinalize({ providerId: "okta", pending: pending!, signingKeyPair: kp })),
             },
         });
         expect(finalizeRes.statusCode).toBe(200);
@@ -813,17 +808,13 @@ describe("OIDC offboarding refresh (integration)", () => {
         const pending = redirect.searchParams.get("pending");
         expect(pending).toBeTruthy();
 
-        const challenge = randomBytes(32);
-        const signature = tweetnacl.sign.detached(challenge, kp.secretKey);
 
         const finalizeRes = await app.inject({
             method: "POST",
             url: "/v1/auth/external/okta/finalize",
             payload: {
                 pending,
-                publicKey,
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+                ...(await signExternalOAuthFinalize({ providerId: "okta", pending: pending!, signingKeyPair: kp })),
             },
         });
         expect(finalizeRes.statusCode).toBe(200);
@@ -895,17 +886,13 @@ describe("OIDC offboarding refresh (integration)", () => {
         const pending = redirect.searchParams.get("pending");
         expect(pending).toBeTruthy();
 
-        const challenge = randomBytes(32);
-        const signature = tweetnacl.sign.detached(challenge, kp.secretKey);
 
         const finalizeRes = await app.inject({
             method: "POST",
             url: "/v1/auth/external/okta/finalize",
             payload: {
                 pending,
-                publicKey,
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+                ...(await signExternalOAuthFinalize({ providerId: "okta", pending: pending!, signingKeyPair: kp })),
             },
         });
         expect(finalizeRes.statusCode).toBe(200);
@@ -977,17 +964,13 @@ describe("OIDC offboarding refresh (integration)", () => {
         const pending = redirect.searchParams.get("pending");
         expect(pending).toBeTruthy();
 
-        const challenge = randomBytes(32);
-        const signature = tweetnacl.sign.detached(challenge, kp.secretKey);
 
         const finalizeRes = await app.inject({
             method: "POST",
             url: "/v1/auth/external/okta/finalize",
             payload: {
                 pending,
-                publicKey,
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+                ...(await signExternalOAuthFinalize({ providerId: "okta", pending: pending!, signingKeyPair: kp })),
             },
         });
         expect(finalizeRes.statusCode).toBe(200);
@@ -1056,17 +1039,13 @@ describe("OIDC offboarding refresh (integration)", () => {
         const pending = redirect.searchParams.get("pending");
         expect(pending).toBeTruthy();
 
-        const challenge = randomBytes(32);
-        const signature = tweetnacl.sign.detached(challenge, kp.secretKey);
 
         const finalizeRes = await app.inject({
             method: "POST",
             url: "/v1/auth/external/okta/finalize",
             payload: {
                 pending,
-                publicKey,
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+                ...(await signExternalOAuthFinalize({ providerId: "okta", pending: pending!, signingKeyPair: kp })),
             },
         });
         expect(finalizeRes.statusCode).toBe(200);

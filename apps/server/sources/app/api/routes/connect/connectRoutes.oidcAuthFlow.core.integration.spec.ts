@@ -1,6 +1,7 @@
+import { signExternalOAuthFinalize } from "./testkit/externalOAuthFinalizeProof";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 
@@ -14,13 +15,14 @@ import { startOidcStubServer, type OidcStubServer } from "../../testkit/oidcStub
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
+import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 
 function createTestApp() {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     typed.decorate(
         "authenticate",
@@ -64,7 +66,7 @@ describe("connectRoutes (OIDC callback) external auth flow (integration)", () =>
         oidcStub.reset();
         await db.repeatKey.deleteMany();
         await db.accountIdentity.deleteMany();
-        await db.account.deleteMany();
+        await deleteAccountFixtures();
     });
 
     afterAll(async () => {
@@ -82,6 +84,7 @@ describe("connectRoutes (OIDC callback) external auth flow (integration)", () =>
                 redirectUrl: "https://api.example.test/v1/oauth/okta/callback",
             }]),
             HAPPIER_WEBAPP_URL: "https://app.example.test",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
         });
         const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
         const query = new URLSearchParams({
@@ -114,6 +117,7 @@ describe("connectRoutes (OIDC callback) external auth flow (integration)", () =>
                 allow: { emailDomains: ["example.test"], groupsAny: ["eng"] },
             }]),
             HAPPIER_WEBAPP_URL: "https://app.example.test",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
         });
         const runtime = await resolveOAuthRuntimeById(process.env, "okta", { kind: "home" }, "identity_connection_test");
         expect(runtime).not.toBeNull();
@@ -170,6 +174,7 @@ describe("connectRoutes (OIDC callback) external auth flow (integration)", () =>
             AUTH_SIGNUP_PROVIDERS: "okta",
             AUTH_PROVIDERS_CONFIG_JSON: JSON.stringify([config]),
             HAPPIER_WEBAPP_URL: "https://app.example.test",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
         });
         const kp = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
         const publicKey = privacyKit.encodeBase64(new Uint8Array(kp.publicKey));
@@ -205,15 +210,12 @@ describe("connectRoutes (OIDC callback) external auth flow (integration)", () =>
             expect(pending, response.headers.location).toBeTruthy();
             changeConfiguration();
             globalThis.fetch = network;
-            const challenge = new Uint8Array(32).fill(9);
             const finalized = await app.inject({
                 method: "POST",
                 url: "/v1/auth/external/okta/finalize",
                 payload: {
                     pending,
-                    publicKey,
-                    challenge: privacyKit.encodeBase64(challenge),
-                    signature: privacyKit.encodeBase64(new Uint8Array(tweetnacl.sign.detached(challenge, kp.secretKey))),
+                    ...(await signExternalOAuthFinalize({ providerId: "okta", pending: pending!, signingKeyPair: kp, username: "oidcuser" })),
                     username: "oidcuser",
                 },
             });
@@ -241,6 +243,7 @@ describe("connectRoutes (OIDC callback) external auth flow (integration)", () =>
                 },
             ]),
             HAPPIER_WEBAPP_URL: "https://app.example.test",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
         });
 
         const seed = new Uint8Array(32).fill(1);
@@ -302,6 +305,7 @@ describe("connectRoutes (OIDC callback) external auth flow (integration)", () =>
                 },
             ]),
             HAPPIER_WEBAPP_URL: "https://app.example.test",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
         });
         const account = await db.account.create({
             data: {

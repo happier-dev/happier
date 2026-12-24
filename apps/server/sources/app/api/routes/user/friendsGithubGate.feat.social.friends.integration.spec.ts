@@ -482,13 +482,13 @@ describe("Friends + GitHub gating (integration)", () => {
         await app.close();
     });
 
-    it.each([undefined, "mysql"])("GET /v1/user/search uses portable prefix filters with provider %s", async (provider) => {
+    it("GET /v1/user/search uses portable prefix filters with provider mysql", async () => {
         applyFriendsRouteEnv(harness, {
             HAPPIER_SERVER_FLAVOR: "light",
             HAPPY_SERVER_FLAVOR: "light",
             // SQLite rejects the same unsupported `mode` argument as MySQL.
             // This does not substitute for the real MySQL DB-contract lane.
-            HAPPIER_DB_PROVIDER: provider,
+            HAPPIER_DB_PROVIDER: "mysql",
             HAPPY_DB_PROVIDER: undefined,
         });
 

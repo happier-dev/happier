@@ -1,7 +1,7 @@
+import { signExternalOAuthFinalize } from "./testkit/externalOAuthFinalizeProof";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { randomBytes } from "node:crypto";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 
@@ -14,13 +14,14 @@ import { startOidcStubServer, type OidcStubServer } from "../../testkit/oidcStub
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
+import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 
 function createTestApp() {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     enableAuthentication(typed);
     return trackApp(typed);
@@ -49,7 +50,7 @@ describe("connectRoutes (OIDC allowlists) external auth finalize (integration)",
         oidcStub.reset();
         await db.repeatKey.deleteMany();
         await db.accountIdentity.deleteMany();
-        await db.account.deleteMany();
+        await deleteAccountFixtures();
     });
 
     afterAll(async () => {
@@ -74,6 +75,7 @@ describe("connectRoutes (OIDC allowlists) external auth finalize (integration)",
                 },
             ]),
             HAPPIER_WEBAPP_URL: "https://app.example.test",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
         });
 
         const seed = new Uint8Array(32).fill(1);
@@ -106,17 +108,13 @@ describe("connectRoutes (OIDC allowlists) external auth finalize (integration)",
         const pending = redirect.searchParams.get("pending");
         expect(pending).toBeTruthy();
 
-        const challenge = randomBytes(32);
-        const signature = tweetnacl.sign.detached(challenge, kp.secretKey);
 
         const finalizeRes = await app.inject({
             method: "POST",
             url: "/v1/auth/external/okta/finalize",
             payload: {
                 pending,
-                publicKey,
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+                ...(await signExternalOAuthFinalize({ providerId: "okta", pending: pending!, signingKeyPair: kp })),
             },
         });
 
