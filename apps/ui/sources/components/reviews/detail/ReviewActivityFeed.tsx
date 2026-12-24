@@ -55,6 +55,7 @@ export const ReviewActivityFeed = React.memo(function ReviewActivityFeed(
       const actor = event.actor
         ? presentActor(event.actor, viewerAccountId, names, theme)
         : null;
+      const sentence = eventSentence(event);
       return {
         glyph: actor?.mark ?? (
           <Icon
@@ -81,7 +82,7 @@ export const ReviewActivityFeed = React.memo(function ReviewActivityFeed(
               </Text>
             ) : null}
             {actor ? ' ' : null}
-            {withInlineCode(eventSentence(event))}
+            {sentence === null ? null : withInlineCode(sentence)}
           </Text>
         ),
         time: (
