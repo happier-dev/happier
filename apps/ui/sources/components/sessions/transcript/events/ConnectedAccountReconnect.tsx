@@ -1,0 +1,70 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+
+import { formatUsageLimitAccountLabel } from '@/components/sessions/usageLimitRecovery/useUsageLimitAccountLabel';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Text } from '@/components/ui/text/Text';
+import { useProjectedQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
+import { connectedAccountNeedsSignIn } from '@/sync/domains/connectedServices/connectedAccountsNeedingSignIn';
+import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useSessionSelector } from '@/sync/domains/state/storage';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { t } from '@/text';
+
+type Props = Readonly<{
+    sessionId: string;
+    serverId: string | null | undefined;
+    serviceId: string;
+    accountId: string;
+}>;
+
+/**
+ * Under "Connected account needs reconnect": which account, and its sign-in while the account still needs it.
+ * The account is the Session owner's, so another reader gets neither: theirs with the same id is a different one.
+ */
+export function ConnectedAccountReconnect(props: Props) {
+    const owned = useSessionSelector(props.sessionId, props.serverId,
+        session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
+    return owned ? <OwnedConnectedAccountReconnect {...props} /> : null;
+}
+
+function OwnedConnectedAccountReconnect({ serverId, serviceId, accountId }: Props) {
+    const account = React.useMemo(() => {
+        const key = resolveQualifiedConnectedAccountServiceKey(serviceId);
+        const service = key ? parseQualifiedPluginContributionKey(key) : null;
+        return service ? { service, accountId } : null;
+    }, [accountId, serviceId]);
+    const targets = React.useMemo(() => account ? [{ key: 'account', target: { kind: 'account' as const, account } }] : [], [account]);
+    const { presentationsByKey, serviceTitleByKey, accounts } = useProjectedQualifiedConnectedAccountTargetPresentations(serverId, targets);
+    const { binding } = useServerCredentialAccountScopeBinding(serverId);
+    const presentation = presentationsByKey.account;
+    const label = formatUsageLimitAccountLabel(presentation);
+    if (!account || !label) return null;
+    const needsSignIn = connectedAccountNeedsSignIn(accounts.find(candidate => candidate.ref.accountId === accountId
+        && candidate.ref.service.pluginId === account.service.pluginId && candidate.ref.service.localId === account.service.localId)?.status);
+    return <ConnectedAccountReconnectContent
+        name={joinHappierFacts(presentation?.serviceFallback ? null : serviceTitleByKey.account, label)}
+        onReconnect={needsSignIn && binding ? () => {
+            if (binding.isCurrent()) void presentConnectSheet({ intent: 'reconnect', account, scope: binding.scope });
+        } : undefined} />;
+}
+
+export function ConnectedAccountReconnectContent(props: Readonly<{ name: string | undefined; onReconnect?: () => void }>) {
+    return <>
+        <Text selectable variant="meta" style={styles.name} testID="transcript-event-reconnect-account-name">{props.name}</Text>
+        {props.onReconnect ? <View style={styles.footer}>
+            <RoundButton testID="transcript-event-reconnect-account" size="small" display="secondary"
+                title={t('connectedServices.detail.actions.reconnect')} onPress={props.onReconnect} />
+        </View> : null}
+    </>;
+}
+
+const styles = StyleSheet.create((theme) => ({
+    name: { color: theme.colors.text.tertiary },
+    footer: { marginTop: theme.space.s2, alignItems: 'flex-start' },
+}));

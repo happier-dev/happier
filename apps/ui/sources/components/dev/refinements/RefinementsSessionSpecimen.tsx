@@ -5,6 +5,7 @@ import type { AgentEvent } from '@happier-dev/session-core/raw';
 
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
+import { ConnectedAccountReconnectContent } from '@/components/sessions/transcript/events/ConnectedAccountReconnect';
 import { TranscriptEventRow } from '@/components/sessions/transcript/events/TranscriptEventRow';
 import { presentMultiProviderPoolRecovery } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
 import { SessionUsageLimitRecoveryBanner } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
@@ -37,8 +38,21 @@ const FAILOVER_EVENT = {
     },
 } as unknown as AgentEvent;
 
+const CODEX_SERVICE = 'happier.agent.codex/openai-codex';
+/** The pool went on by itself: what happened, nothing to do. */
+const ACCOUNT_SWITCH_EVENT = {
+    type: 'connected-service-account-switch', serviceId: CODEX_SERVICE, groupId: 'team', fromProfileId: 'work', toProfileId: 'backup',
+    reason: 'auth_failure', mode: 'hot_apply',
+} as unknown as AgentEvent;
+/** No account is left to go on with: this one needs its sign-in again. */
+const RECONNECT_EVENT = {
+    type: 'connected-service-runtime-auth-recovery', status: 'cancelled', terminal: true, serviceId: CODEX_SERVICE, profileId: 'backup', groupId: 'team',
+    diagnostic: { code: 'connected_service_credential_reconnect_required', failurePhase: 'runtime_auth_recovery', source: 'runtime_auth_recovery',
+        serviceId: CODEX_SERVICE, retryable: false, suggestedActions: ['reconnect_profile'] },
+} as unknown as AgentEvent;
+
 /**
- * Dev-only `/dev/refinements-session`: the Session's pool failover row, the pool recovery card (with a provider
+ * Dev-only `/dev/refinements-session`: the Session's pool failover row, an account that needs its sign-in again, the pool recovery card (with a provider
  * that was never reached), and an MCP App's loading card and in-frame failure, through their real owners.
  */
 export function RefinementsSessionSpecimen(props: Readonly<{ frame: string | null }>) {
@@ -57,6 +71,14 @@ export function RefinementsSessionSpecimen(props: Readonly<{ frame: string | nul
             <Text variant="meta" style={styles.caption}>Pool failover</Text>
             <SessionTranscriptSourceProvider source={transcriptSource}>
                 <TranscriptEventRow localId={DIVIDER_LOCAL_ID} event={FAILOVER_EVENT} />
+            </SessionTranscriptSourceProvider>
+        </View> : null}
+        {show('reconnect') ? <View style={styles.column}>
+            <Text variant="meta" style={styles.caption}>Account needs reconnect</Text>
+            <SessionTranscriptSourceProvider source={transcriptSource}>
+                <TranscriptEventRow event={ACCOUNT_SWITCH_EVENT} />
+                <TranscriptEventRow event={RECONNECT_EVENT} footer={<ConnectedAccountReconnectContent name="ChatGPT · Backup · backup@example.com" onReconnect={noop} />} />
+                <TranscriptEventRow event={RECONNECT_EVENT} footer={<ConnectedAccountReconnectContent name="ChatGPT · Backup · backup@example.com" />} />
             </SessionTranscriptSourceProvider>
         </View> : null}
         {show('recovery') && recovery ? <View style={styles.column}>

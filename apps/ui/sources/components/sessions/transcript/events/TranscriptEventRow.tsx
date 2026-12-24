@@ -10,6 +10,7 @@ import {
     SESSION_OPEN_URL_ACTION_LABEL_KEYS,
     type SessionOpenUrlActionV1,
 } from '@happier-dev/protocol/sessions/messages/sessionEventActionV1';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { isConnectedServiceRuntimeAuthRecoveryCancellation } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
@@ -40,6 +41,7 @@ import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { TranscriptEventEmphasis } from './transcriptEventEmphasis';
 
+import { ConnectedAccountReconnect } from './ConnectedAccountReconnect';
 import { buildConnectedServiceAccountSwitchMessage } from './connectedServiceAccountSwitchMessage';
 import { describeSessionStopMarker } from './sessionStopMarker';
 import { describeCapabilityNotice, type CapabilityNoticePresentation } from './capabilityNotice';
@@ -542,6 +544,7 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
     let testID: string | undefined;
     let capabilityNotice: CapabilityNoticePresentation | null = null;
     let openUrlAction: SessionOpenUrlActionV1 | null = null;
+    let reconnect: Readonly<{ serviceId: string; accountId: string }> | null = null;
     /** Background work nobody asked for: its glyph and words take tertiary ink. */
     let quiet = false;
     const stopRecord = readSessionStopTranscriptRecordV1(props.event);
@@ -731,6 +734,10 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
             iconName = 'check-circle';
         }
         text = formatRuntimeAuthRecoveryText(props.event);
+        if (props.event.profileId && resolveConnectedServiceUxDiagnosticPresentation(props.event.diagnostic)?.code
+            === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) {
+            reconnect = { serviceId: props.event.serviceId, accountId: props.event.profileId };
+        }
     } else if (props.event.type === 'connected-service-account-switch-deferral') {
         // O1: switch-deferral — policy
         testID = 'transcript-event-connected-service-account-switch-deferral';
@@ -781,6 +788,7 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
                             {detailText}
                         </Text>
                     ) : null}
+                    {reconnect && props.sessionId ? <ConnectedAccountReconnect sessionId={props.sessionId} serverId={props.serverId} {...reconnect} /> : null}
                     {openUrlAction ? <TranscriptOpenUrlAction action={openUrlAction} /> : null}
                     {capabilityNotice && props.navigationEnabled !== false ? <CapabilityNoticeLink notice={capabilityNotice} /> : null}
                     {capabilityNotice?.technicalDetails.length && props.navigationEnabled !== false ? (

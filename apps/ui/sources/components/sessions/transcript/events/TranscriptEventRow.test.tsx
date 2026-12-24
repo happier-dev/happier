@@ -32,6 +32,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 const executeDefaultAction = vi.fn();
 const modalConfirm = vi.fn();
 const modalAlert = vi.fn();
+const modalShow = vi.fn((_config: unknown) => 'modal');
 const workerUpdateRouter = vi.hoisted(() => ({ push: vi.fn() }));
 
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -53,6 +54,7 @@ vi.mock('@/modal', async () => {
         spies: {
             confirm: (...args: unknown[]) => modalConfirm(...args),
             alert: (...args: unknown[]) => modalAlert(...args),
+            show: config => modalShow(config),
         },
     }).module;
 });
@@ -548,6 +550,66 @@ describe('TranscriptEventRow', () => {
             resetRuntimeFetch();
             invalidateAccountEncryptionModeCache();
             storage.setState({ profile: initial.profile, profileScope: initial.profileScope });
+            storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: initial.localSettings.hideConnectedAccountIdentities });
+            browserLocks.restore(); browserStorage.restore();
+        }
+    });
+
+    it.each([
+        { viewer: 'owner', status: 'needs_reauth', named: true, offered: true },
+        { viewer: 'owner', status: 'connected', named: true, offered: false },
+        // The Session is somebody else's: the reader's own account with the same id is a different one.
+        { viewer: 'guest', status: 'needs_reauth', named: false, offered: false },
+    ] as const)('names the account that needs a reconnect and leads there only while it does (%j)', async ({ viewer, status, named, offered }) => {
+        const browserStorage = installLocalStorageMock();
+        const browserLocks = installWebLockManagerMock();
+        const initial = storage.getState();
+        let row: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            const target = await upsertAndActivateServer({ serverUrl: 'https://transcript-reconnect.test', scope: 'tab' });
+            await setServerProfileIdentityForUrl(target.serverUrl, 'srv_transcript_reconnect');
+            const reader = `transcript-reconnect-${viewer}-${status}`;
+            expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id },
+                { token: createAccountTokenForTests(reader, { currentAccount: true }) })).toBe(true);
+            const scope = { serverId: target.id, accountId: reader };
+            const account = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'backup-routing-id' };
+            storage.getState().activateProfileScope(scope);
+            storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: reader, connectedAccountsV4: [{
+                ref: account, displayName: 'Backup', providerIdentity: { email: 'backup@example.com' }, status,
+                authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz',
+                configurationReady: true, configurationRevision: null, scopes: [],
+            }] });
+            storage.setState({ sessions: { ...initial.sessions, reconnect: createSessionFixture({
+                id: 'reconnect', serverId: target.id, ...(viewer === 'guest' ? { accessLevel: 'view' as const } : {}),
+            }) } });
+            storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: false });
+            setRuntimeFetch(async () => Response.json({ error: 'not_found' }, { status: 404 }));
+            row = await renderScreen(<TranscriptEventRow sessionId="reconnect" serverId={target.id} event={{
+                type: 'connected-service-runtime-auth-recovery', status: 'cancelled', terminal: true,
+                serviceId: 'happier.agent.codex/openai-codex', profileId: 'backup-routing-id', groupId: 'pool-routing-id',
+                diagnostic: {
+                    code: 'connected_service_credential_reconnect_required', failurePhase: 'runtime_auth_recovery',
+                    source: 'runtime_auth_recovery', serviceId: 'happier.agent.codex/openai-codex', retryable: false,
+                    suggestedActions: ['reconnect_profile'],
+                },
+            }} />);
+            expect(row.getTextContent()).toContain(t('connectedServices.diagnostics.status.connected_service_credential_reconnect_required'));
+            expect(row.getTextContent()).not.toContain('routing-id');
+            expect(row.getTextContent().includes('Backup · backup@example.com')).toBe(named);
+            const reconnect = row.findByTestId('transcript-event-reconnect-account');
+            expect(Boolean(reconnect)).toBe(offered);
+            if (!offered) return;
+            modalShow.mockClear();
+            await row.pressByTestIdAsync('transcript-event-reconnect-account');
+            expect(modalShow).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+                request: expect.objectContaining({ intent: 'reconnect', account, scope: expect.objectContaining({ accountId: reader }) }),
+            }) }));
+        } finally {
+            await row?.unmount();
+            retireActiveServerAccountScopeLifetime();
+            resetRuntimeFetch();
+            invalidateAccountEncryptionModeCache();
+            storage.setState({ profile: initial.profile, profileScope: initial.profileScope, sessions: initial.sessions });
             storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: initial.localSettings.hideConnectedAccountIdentities });
             browserLocks.restore(); browserStorage.restore();
         }
