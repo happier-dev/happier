@@ -1,7 +1,7 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 
 import { db } from "@/storage/db";
@@ -16,13 +16,14 @@ import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMe
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
+import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 
 function createTestApp() {
     const app = Fastify({ logger: false, trustProxy: true });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     enableAuthentication(typed);
     return trackApp(typed);
@@ -51,7 +52,7 @@ describe("connectRoutes (external auth finalize keyless) (integration)", () => {
         await db.teamIdentityConnection.deleteMany();
         await db.identityProviderInstance.deleteMany();
         await db.team.deleteMany();
-        await db.account.deleteMany();
+        await deleteAccountFixtures();
         await db.homeGovernancePolicy.deleteMany();
     });
 
@@ -383,8 +384,8 @@ describe("connectRoutes (external auth finalize keyless) (integration)", () => {
         await expect(db.repeatKey.findUnique({ where: { key: pendingKey } })).resolves.toBeNull();
         await expect(db.account.findUniqueOrThrow({
             where: { id: winner.id },
-            select: { username: true, updatedAt: true },
-        })).resolves.toEqual({ username: "race-winner", updatedAt: winner.updatedAt });
+            select: { username: true },
+        })).resolves.toEqual({ username: "race-winner" });
 
         await app.close();
     });

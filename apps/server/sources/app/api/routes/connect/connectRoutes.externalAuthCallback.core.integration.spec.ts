@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 // The GitHub endpoints and avatar host are faked through the global fetch stub below.
 vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
 import { connectRoutes } from "./connectRoutes";
@@ -14,14 +14,15 @@ import { createExternalAuthorizeAttempt } from "./oauthExternal/createExternalAu
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 
+import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 
 
 function createTestApp() {
     const app = Fastify({ logger: false, trustProxy: true });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     enableAuthentication(typed);
     return typed;
@@ -58,7 +59,7 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
         globalThis.fetch = originalFetch;
         await db.repeatKey.deleteMany();
         await db.accountIdentity.deleteMany();
-        await db.account.deleteMany();
+        await deleteAccountFixtures();
         await db.homeGovernancePolicy.deleteMany();
     });
 
@@ -455,6 +456,7 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
             HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "github",
             HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_AUTO_PROVISION: "1",
             HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
         });
         const app = createTestApp();
         connectRoutes(app as any);

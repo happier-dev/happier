@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +12,8 @@ import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { connectRoutes } from "./connectRoutes";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { startOidcStubServer, type OidcStubServer } from "../../testkit/oidcStub";
+import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
@@ -20,8 +22,7 @@ const DEVBOX_CLIENT_ID = "devbox_client";
 
 function createTestApp() {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>();
     enableAuthentication(typed);
     return trackApp(typed);
@@ -99,7 +100,7 @@ describe("connectRoutes (OIDC token exchange) (integration)", () => {
         onUserInfoRequest = undefined;
         await db.repeatKey.deleteMany();
         await db.accountIdentity.deleteMany();
-        await db.account.deleteMany();
+        await deleteAccountFixtures();
     });
 
     afterAll(async () => {

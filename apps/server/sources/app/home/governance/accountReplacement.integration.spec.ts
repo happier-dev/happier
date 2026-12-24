@@ -187,7 +187,7 @@ describe("Provider-reset Account replacement", () => {
         const session = await db.session.create({ data: {
             accountId: ownerAccountId, tag: nextId("session"), metadata: "{}",
             encryptionMode: "plain", currentStorageState: "hosted", responsibleAccountId: oldAccountId,
-            teamGrants: { create: { teamId: membership.teamId, accessLevel: "edit", effectiveAt: new Date() } },
+            grants: { create: { principalKind: "team", teamId: membership.teamId, accessLevel: "edit", effectiveAt: new Date() } },
         } });
         const key = sessionDraftPhysicalKey({ kind: "session", sessionId: session.id });
         if (!key) throw new Error("expected Session draft key");
@@ -290,7 +290,7 @@ describe("Provider-reset Account replacement", () => {
         });
         expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
             accountId: viewerAccountId, kind: "account", entityId: TEAM_CHANGE_ENTITY_ID,
-        } } })).toMatchObject({ hint: null, cursor: viewerSeqBefore + 1 });
+        } } })).toMatchObject({ hint: { teamId: membership.teamId }, cursor: viewerSeqBefore + 1 });
         expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
             accountId: viewerAccountId,
             kind: "account",

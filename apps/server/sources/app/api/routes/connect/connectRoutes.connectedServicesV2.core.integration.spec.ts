@@ -2,7 +2,7 @@ import { openConnectedServiceCredentialCiphertext, prepareConnectedServiceCreden
 import type { SealedConnectedServiceCredentialV1 } from '@happier-dev/protocol/connect/connectedServiceSchemas';
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { eventRouter, type ClientConnection } from "@/app/events/eventRouter";
 import { createFakeSocket } from "../../testkit/socketHarness";
@@ -19,6 +19,8 @@ const updateObservers = new Map<string, {
     modernMachine: ReturnType<typeof createFakeSocket>;
     connections: ClientConnection[];
 }>();
+
+vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
 
 function observeAccountUpdates(userId: string) {
     const existing = updateObservers.get(userId);
@@ -70,13 +72,13 @@ const openAiCodexChange = buildConnectedServicesAccountChangeV1({
     pluginId: openAiCodexIdentity.servicePluginId, localId: openAiCodexIdentity.serviceLocalId,
 });
 
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 
 function createTestApp() {
     const app = Fastify();
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
 
     typed.decorate("authenticate", async (request: any, reply: any) => {
@@ -425,7 +427,6 @@ describe("connectRoutes (connected services v2) sealed credential endpoints (int
                     refresh_token: "refresh_token_1",
                     expires_in: 3600,
                 }),
-                text: async () => "",
             } as any;
         }));
 
@@ -480,7 +481,6 @@ describe("connectRoutes (connected services v2) sealed credential endpoints (int
                 refresh_token: "refresh_token_1",
                 expires_in: 3600,
             }),
-            text: async () => "",
         }) as any);
         vi.stubGlobal("fetch", fetchSpy);
 
@@ -1021,6 +1021,11 @@ describe("connectRoutes (connected services v2) sealed credential endpoints (int
         const reconnect = await write("credential-b", revisionA);
         const revisionB = (reconnect.json() as { credentialRevision: string }).credentialRevision;
 
+        // The Account update follows the committed write; let the last one arrive before watching for more.
+        await vi.waitFor(async () => {
+            const { seq } = await db.account.findUniqueOrThrow({ where: { id: user.id }, select: { seq: true } });
+            expect(observeAccountUpdates(user.id).user.emit).toHaveBeenCalledWith("update", expect.objectContaining({ seq }));
+        });
         vi.clearAllMocks();
         const stale = await write("stale-refresh", revisionA);
         expect(stale.statusCode).toBe(409);

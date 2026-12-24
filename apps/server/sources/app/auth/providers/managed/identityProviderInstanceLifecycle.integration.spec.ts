@@ -1,10 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 const randomUUID = vi.hoisted(() => vi.fn<() => `${string}-${string}-${string}-${string}-${string}`>());
-vi.mock("node:crypto", async (importOriginal) => ({
-    ...await importOriginal<typeof import("node:crypto")>(),
-    randomUUID,
-}));
+vi.mock("node:crypto", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("node:crypto")>();
+    // A case fixes the next ids it asserts; every other caller gets a real one.
+    return { ...actual, randomUUID: () => randomUUID() ?? actual.randomUUID() };
+});
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";

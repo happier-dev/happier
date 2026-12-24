@@ -286,7 +286,7 @@ describe('external Action mint availability classification', () => {
             sessionActionSource: { machineId: machine.id, installationId: machine.installationId! } };
         try {
             expect(await dispatch(request)).toMatchObject({ kind: 'response' });
-            expect(await dispatch(request)).toMatchObject({ kind: 'placement_error', code: 'action_not_admitted' });
+            expect(await dispatch(request)).toMatchObject({ kind: 'placement_error', code: 'invalid_token' });
         } finally { await new Promise<void>(resolve => { io.close(() => resolve()); }); }
     });
 

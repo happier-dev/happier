@@ -39,7 +39,7 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
                 AUTH_REQUIRED_LOGIN_PROVIDERS: "",
                 HAPPIER_CANONICAL_SERVER_URL: "https://stable.example.test/base",
                 HAPPIER_PUBLIC_SERVER_URL: "https://public.example.test/edge",
-                HAPPIER_SERVER_IDENTITY_ID: "stable-policy-server",
+                HAPPIER_SERVER_IDENTITY_ID: "srv_stable_policy_server",
             },
         });
     }, 120_000);
@@ -48,7 +48,7 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
         harness.resetEnv({
             HAPPIER_CANONICAL_SERVER_URL: "https://stable.example.test/base",
             HAPPIER_PUBLIC_SERVER_URL: "https://public.example.test/edge",
-            HAPPIER_SERVER_IDENTITY_ID: "stable-policy-server",
+            HAPPIER_SERVER_IDENTITY_ID: "srv_stable_policy_server",
         });
     });
 
@@ -255,7 +255,7 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
         harness.resetEnv({
             HAPPIER_CANONICAL_SERVER_URL: "https://stable.example.test/base",
             HAPPIER_PUBLIC_SERVER_URL: "https://public.example.test/edge",
-            HAPPIER_SERVER_IDENTITY_ID: "stable-policy-server",
+            HAPPIER_SERVER_IDENTITY_ID: "srv_stable_policy_server",
             // A required provider the deployment never registered is exactly the
             // catalog-resolution failure `enforceLoginEligibility` types as 503.
             AUTH_REQUIRED_LOGIN_PROVIDERS: "never-registered-provider",

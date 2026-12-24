@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -17,13 +17,13 @@ import {
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 
 function createTestApp() {
     const app = Fastify();
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
 
     typed.decorate("authenticate", async (request: any, reply: any) => {
@@ -294,10 +294,7 @@ describe("connectRoutes (vendor tokens) presence-only reads (integration)", () =
                 content: { t: "encrypted", c: "qualified-ciphertext" },
                 metadata: { scopes: [] },
             });
-        expect(qualifiedCreate).toMatchObject({
-            status: "superseded",
-            reason: "credential_revision_mismatch",
-        });
+        expect(qualifiedCreate).toEqual({ status: "revision_required" });
         expect(await db.serviceAccountToken.count({
             where: { accountId: user.id },
         })).toBe(1);

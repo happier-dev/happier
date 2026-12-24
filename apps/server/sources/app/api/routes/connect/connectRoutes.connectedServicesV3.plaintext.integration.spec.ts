@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
 
 import { eventRouter, type ClientConnection } from "@/app/events/eventRouter";
@@ -86,13 +86,13 @@ const openAiCodexMainGroupIdentity = {
 };
 const fixtureCredentialRevision = "csr_abcdefghijklmnopqrstuvwxyz";
 
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 
 function createTestApp() {
     const app = Fastify();
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
 
     typed.decorate("authenticate", async (request: any, reply: any) => {
@@ -207,7 +207,7 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
         });
         expect(change).toEqual(expect.objectContaining({ cursor: expect.any(Number) }));
         expect(change!.hint).toEqual(openAiCodexChange.hint);
-        expect(observeAccountUpdates(user.id).user.emit).toHaveBeenCalledWith(
+        await vi.waitFor(() => expect(observeAccountUpdates(user.id).user.emit).toHaveBeenCalledWith(
             "update", expect.objectContaining({
                 seq: change!.cursor,
                 body: expect.objectContaining({
@@ -220,7 +220,7 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
                     ]),
                 }),
             }),
-        );
+        ));
     });
 
     it("keeps an unfenced V3 row readable without publishing a mutable revision", async () => {
@@ -414,7 +414,7 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
         });
         expect(change).toEqual(expect.objectContaining({ cursor: expect.any(Number) }));
         expect(change!.hint).toEqual(openAiCodexChange.hint);
-        expect(observeAccountUpdates(user.id).user.emit).toHaveBeenCalledWith(
+        await vi.waitFor(() => expect(observeAccountUpdates(user.id).user.emit).toHaveBeenCalledWith(
             "update", expect.objectContaining({
                 seq: change!.cursor,
                 body: expect.objectContaining({
@@ -422,7 +422,7 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
                     connectedServicesV2: [],
                 }),
             }),
-        );
+        ));
     });
 
     it("does not delete a qualified credential whose legacy shadows claim another service", async () => {
@@ -986,7 +986,7 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
             expect.objectContaining({ profileId: "work", status: "needs_reauth" }),
         ]);
 
-        expect(observeAccountUpdates(user.id).user.emit).toHaveBeenCalledWith(
+        await vi.waitFor(() => expect(observeAccountUpdates(user.id).user.emit).toHaveBeenCalledWith(
             "update", expect.objectContaining({
                 body: expect.objectContaining({
                     t: "update-account",
@@ -998,7 +998,7 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
                     ]),
                 }),
             }),
-        );
+        ));
 
         await db.account.update({
             where: { id: user.id },

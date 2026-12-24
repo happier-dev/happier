@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
+import { plainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { upsertAccountHomeDirectoryEntry } from "@/app/accountDirectory/accountDirectoryService";
 import { createHomeConnectionDescriptorContinuityStoreForServer } from "./homeConnectionDescriptorContinuity";
@@ -43,10 +44,10 @@ describe("relocation descriptor authority", () => {
         });
         expect(descriptor.revision).toBe(first.revision + 1);
         expect(descriptor.endpoints.map((endpoint) => endpoint.kind).sort()).toEqual(["https", "iroh"]);
-        const account = await db.account.create({ data: { publicKey: "relocation-descriptor-account" } });
+        const account = await db.account.create({ data: { publicKey: "relocation-descriptor-account", encryptionMode: "plain" } });
         const row = await upsertAccountHomeDirectoryEntry({
             accountId: account.id, homeServerIdentityId: descriptor.homeServerIdentityId,
-            label: "Moved Home", connectionDescriptor: descriptor,
+            label: plainPrivateLabel("Moved Home"), connectionDescriptor: descriptor,
         });
         expect(row.connectionDescriptor).toEqual(descriptor);
     });
