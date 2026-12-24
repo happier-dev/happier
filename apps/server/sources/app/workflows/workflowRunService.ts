@@ -248,11 +248,8 @@ export function projectWorkflowRunSummary(row: WorkflowRunRow, viewerAccountId: 
 }
 
 function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId): WorkflowRunSummaryV1 {
+    // Null until a computer is assigned: skipped times, hosted jobs, and Runs still waiting for a cloud computer or failed before it existed.
     const machineId = row.assignments[0]?.machineId ?? null;
-    // A skipped time ran on no computer.
-    if (!machineId && row.state !== 'skipped' && row.cloudJobKind !== 'workflow_template' && row.cloudJobKind !== 'data_view_run') {
-        throw new WorkflowRunServiceError("content_unavailable");
-    }
     const state = row.state as WorkflowRunState;
     const failureUnseen = workflowRunFailureUnseen(row, viewerAccountId);
     const invocationAttentionRequired = state !== 'cancelled' && row.invocationAttentionRequired;

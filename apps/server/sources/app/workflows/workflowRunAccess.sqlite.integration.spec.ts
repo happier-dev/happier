@@ -449,26 +449,30 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const outcomes = [
             { id: crypto.randomUUID(), state: 'skipped', errorCode: 'overlap_coalesced' },
             { id: crypto.randomUUID(), state: 'failed', errorCode: 'invalid_input' },
+            // Its cloud computer could not be made, so the Run never had one.
+            { id: crypto.randomUUID(), state: 'failed', errorCode: 'provider_unavailable', machineId: null },
         ] as const;
         await db.automationRun.update({ where: { id: f.runId }, data: { state: 'failed', startedAt: now, finishedAt: now } });
-        for (const outcome of outcomes) {
+        const placement = (run: Readonly<{ machineId?: null }>) => run.machineId === null ? {}
+            : { assignments: { create: { machineId: f.machine.id, priority: 0 } } };
+        for (const { machineId, ...outcome } of outcomes.map(outcome => ({ machineId: undefined, ...outcome }))) {
             await db.automationRun.create({ data: {
                 ...outcome, automationId: automation.id, accountId: f.owner.id, linkedAccountId: f.owner.id, originKind: 'automation',
                 causeKind: 'manual', causeOccurredAt: now, workflowCustodyState: 'settled',
-                scheduledAt: now, dueAt: now, finishedAt: now,
-                assignments: { create: { machineId: f.machine.id, priority: 0 } },
+                scheduledAt: now, dueAt: now, finishedAt: now, ...placement({ machineId }),
             } });
         }
         const unsealed = [
             { id: crypto.randomUUID(), state: 'queued' },
             { id: crypto.randomUUID(), state: 'claimed' },
+            // Waiting for its cloud computer.
+            { id: crypto.randomUUID(), state: 'queued', machineId: null },
         ] as const;
-        for (const run of unsealed) {
+        for (const { machineId, ...run } of unsealed.map(run => ({ machineId: undefined, ...run }))) {
             await db.automationRun.create({ data: {
                 ...run, automationId: automation.id, accountId: f.owner.id, linkedAccountId: f.owner.id, originKind: 'automation',
                 causeKind: 'manual', causeOccurredAt: now, workflowCustodyState: 'pending',
-                scheduledAt: now, dueAt: now,
-                assignments: { create: { machineId: f.machine.id, priority: 0 } },
+                scheduledAt: now, dueAt: now, ...placement({ machineId }),
             } });
         }
         const unreadableRunId = crypto.randomUUID();
