@@ -119,7 +119,7 @@ describe('host ready after a provider successor starts', () => {
           transcriptAnchors: m.action === 'complete' ? m.transcriptAnchors : inputAnchors.get(m.turnId),
           ...(m.action === 'fail' ? { lastRuntimeIssue: m.issue } : {}),
         })) } };
-      if (String(url).includes('/messages?')) return { status: 200, data: { messages: transcriptRows } };
+      if (String(url).includes('/messages?')) return { status: 200, data: { messages: transcriptRows, hasMore: false } };
       throw new Error(`Unexpected account GET: ${String(url)}`);
     });
     const accountPost = vi.spyOn(axios, 'post').mockImplementation(async url => {

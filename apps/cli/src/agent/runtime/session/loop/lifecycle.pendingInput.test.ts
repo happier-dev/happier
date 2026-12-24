@@ -31,6 +31,7 @@ describe('native turn completion and Pending delivery', () => {
     const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
     let pending = timing === 'during native turn';
     let materializations = 0;
+    let nativeTurnRunning = false;
     const prompt = 'Queued multiline input\nSECOND-LINE';
     const session = createMutableApiSessionClientFixture({
       sessionId: 'session-1', metadata: createMetadata(),
@@ -39,6 +40,8 @@ describe('native turn completion and Pending delivery', () => {
         shouldAttemptPendingMaterialization: () => pending,
         materializeNextPendingMessageSafely: async () => {
           if (!pending) return { type: 'no_pending' as const };
+          // Home owns row eligibility: ordinary input waits while a turn is running.
+          if (nativeTurnRunning) return { type: 'deferred' as const, reason: 'runtime_activity_active' as const };
           materializations += 1;
           pending = false;
           queue.push({ text: prompt, localId: 'pending-multiline' }, { permissionMode: 'default' });
@@ -52,6 +55,8 @@ describe('native turn completion and Pending delivery', () => {
     let sequence = 0;
     const emit = (event: Readonly<Record<string, unknown>>) => {
       if (!listener) throw new Error('Native runtime subscription missing');
+      if (event.kind === 'turn-start') nativeTurnRunning = true;
+      if (event.kind === 'turn-complete') nativeTurnRunning = false;
       listener(AgentSessionRuntimeEventV1Schema.parse({ sessionId: session.sessionId, sequence: ++sequence,
         emittedAtMs: sequence, ...event }));
     };
