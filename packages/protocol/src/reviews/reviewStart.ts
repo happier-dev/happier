@@ -171,6 +171,38 @@ export function reviewReviewerIdentitiesForStartV1(input: Pick<ReviewStartInput,
   return { reviewerDisplayNames, reviewerAgentIds, reviewerEngineIds };
 }
 
+/** The engine another reviewer takes over with in a new round, chosen like any engine reviewer. */
+export const ReviewReviewerChangeV1Schema = lazyZodSchema(() => ReviewEngineReviewerSelectionV1Schema.check(
+  z.refine(value => value.teamCredentialSessionBindingConsent === undefined,
+    'A new round cannot share a Session with a Team; share it first'),
+));
+
+/** Launch choices a Review may name once for all its engine reviewers. */
+const SHARED_ENGINE_LAUNCH_KEYS = ['runnerAgentTarget', 'modelId', 'modelSelection', 'launchProfileId', 'profileId', 'profileSourceCustody',
+  'connectedServices', 'secretReferenceOverlay', 'requiredMachineSecretNames', 'teamCredentialModel', 'sessionConfigOptionOverrides'] as const;
+
+/**
+ * The same Review with another engine in the named roster slots, or null when a slot holds no reviewer that runs.
+ * The slot keeps its role and whether it reads the transcript. Launch choices the Review named once for everyone
+ * stay with the other reviewers: another engine never takes over the model of the one it replaces.
+ */
+export function changeReviewReviewersV1(input: ReviewStartInput,
+  changes: Readonly<Record<string, ReviewEngineReviewerSelectionV1>>): ReviewStartInput | null {
+  const ids = new Set(reviewReviewerIdsForStartV1(input));
+  if (Object.keys(changes).some(id => !ids.has(id))) return null;
+  const fields: Record<string, unknown> = input;
+  const shared = Object.fromEntries(SHARED_ENGINE_LAUNCH_KEYS.flatMap(key => fields[key] === undefined ? [] : [[key, fields[key]]]));
+  const roster = (reviewers: readonly ReviewReviewerSelectionV1[], stepIndex: number) => reviewers.map((reviewer, reviewerIndex) => {
+    const change = changes[reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex)];
+    if (!change) return reviewer.kind === 'engine' ? { ...shared, ...reviewer } : reviewer;
+    return { ...(reviewer.kind === 'engine' && reviewer.roleId ? { roleId: reviewer.roleId } : {}),
+      ...(reviewer.kind !== 'person' && reviewer.includeSessionTranscript ? { includeSessionTranscript: true } : {}), ...change };
+  });
+  return ReviewStartInputSchema.parse({ ...Object.fromEntries(Object.entries(input).filter(([key]) => !(key in shared))),
+    reviewers: roster(input.reviewers, 0),
+    ...(input.steps ? { steps: input.steps.map((step, index) => ({ ...step, reviewers: roster(step.reviewers, index) })) } : {}) });
+}
+
 /** Read compatibility for observed persisted pre-roster Run inputs, once at this owner. */
 export function decodeLegacyReviewStartInput(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;

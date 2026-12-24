@@ -5,7 +5,7 @@ import { ScmComparisonSchema } from '../scm/comparison.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
 import { ReviewRoundBindingV1Schema } from './reviewArtifactV1.js';
 import { ReviewScmScopeV1Schema } from './scope.js';
-import { ReviewStartInputSchema } from './reviewStart.js';
+import { ReviewReviewerChangeV1Schema, ReviewStartInputSchema } from './reviewStart.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
 import { ExecutionRunStartResponseSchema, type ExecutionRunPublicState } from '../execution/runs/responseSchemas.js';
 import { WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
@@ -100,6 +100,8 @@ export function resolveReviewRunContinuityV1(
 /** `fresh` asks for a new reviewer although the previous one could continue; one that cannot starts fresh anyway. */
 export const ReviewNativeNewRoundInputV1Schema = lazyZodSchema(() => z.strictObject({
   fresh: z.optional(z.boolean()),
+  /** Another Agent or model reads this round, starting fresh. Omission repeats the Run's own reviewer. */
+  reviewer: z.optional(ReviewReviewerChangeV1Schema),
   scope: z.optional(ReviewNewRoundScopeV1Schema),
   /** Fresh acknowledgement of the paid reviewers displayed for this launch. */
   costConsent: z.optional(z.boolean()),
@@ -111,7 +113,9 @@ export const ReviewNewRoundInputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ runId: z.string().check(z.minLength(1)), costConsent: z.optional(z.boolean()),
     scope: z.optional(ReviewNewRoundScopeV1Schema),
     /** Retry only these admitted reviewers in a new round; earlier findings carry over by identity. */
-    reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))) })
+    reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
+    /** Another Agent or model per reviewer id; the others run as before. */
+    reviewers: z.optional(z.record(z.string().check(z.minLength(1)), ReviewReviewerChangeV1Schema)) })
     .check(z.refine(input => input.scope !== 'new_commits' || input.reviewerIds === undefined)),
   z.strictObject({ runId: z.string().check(z.minLength(1)), sessionId: z.string().check(z.minLength(1)),
     ...ReviewNativeNewRoundInputV1Schema.shape }),

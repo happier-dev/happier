@@ -1,10 +1,10 @@
 import type { WorkflowDefinitionV1, WorkflowActionLeafV1, WorkflowActionFieldBindingV1, WorkflowBlock } from '../workflowV1.js';
 import type { WorkflowCondition } from '../workflowReferenceV1.js';
 import { StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValue.js';
-import type { ScmComparison } from '../../scm/comparison.js';
-import type { ScmComparisonCaptureInput } from '../../scm/diffSummary.js';
-import type { ReviewRoundBindingV1 } from '../../reviews/reviewArtifactV1.js';
-import { reviewReviewerIdForSelectionV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
+import { ScmComparisonSchema, type ScmComparison } from '../../scm/comparison.js';
+import { ScmComparisonCaptureInputSchema, type ScmComparisonCaptureInput } from '../../scm/diffSummary.js';
+import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1 } from '../../reviews/reviewArtifactV1.js';
+import { changeReviewReviewersV1, reviewReviewerIdForSelectionV1, ReviewReviewerChangeV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { ReviewStartNativeTerminalValueV1Schema } from '../../actions/specs/executionRunCompletion.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
@@ -161,6 +161,21 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
       sessionId: reviewInput.sessionId ? literal(reviewInput.sessionId) : { kind: 'origin_session_id' },
     } });
   return { definition: { version: 1, defaults: {}, inputs: declarations, blocks, finalOutput: result(reviewInput.then === 'fix' ? 'review-result' : 'settle') }, inputs };
+}
+
+/** The Review's program again with another engine in the named reviewers' places, or null when it can't take one. */
+export function changeReviewStepsWorkflowV1(accepted: Readonly<{ inputs: Readonly<Record<string, JsonValue>>; title?: string }>,
+  changes: Readonly<Record<string, JsonValue>>): ReturnType<typeof buildReviewStepsWorkflowV1> | null {
+  const { reviewInput, reviewRound, comparison, comparisonCapture, transcriptInput } = accepted.inputs;
+  const review = ReviewStartInputSchema.safeParse(reviewInput);
+  const round = ReviewRoundBindingV1Schema.safeParse(reviewRound);
+  if (!review.success || !round.success) return null;
+  const changed = changeReviewReviewersV1(review.data, Object.fromEntries(Object.entries(changes)
+    .map(([id, value]) => [id, ReviewReviewerChangeV1Schema.parse(value)])));
+  return changed && buildReviewStepsWorkflowV1(changed, round.data,
+    comparison === undefined ? undefined : ScmComparisonSchema.parse(comparison),
+    comparisonCapture === undefined ? undefined : ScmComparisonCaptureInputSchema.parse(comparisonCapture),
+    typeof transcriptInput === 'string' ? transcriptInput : undefined, accepted.title);
 }
 
 const starterReferences = ['Reviewers', 'Review instructions'].map((label, index) => {

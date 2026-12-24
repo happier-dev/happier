@@ -647,6 +647,27 @@ describe('Review round preparation', () => {
       { surface: 'ui', serverId: 'home' })).resolves.toEqual({ ok: true, result: receipt });
   });
 
+  it('carries another Agent and model for a reviewer to the owner of its next round', async () => {
+    const requests: unknown[] = [];
+    const executor = createActionExecutor({
+      resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
+      executionRunAction: async (_sessionId, request) => {
+        requests.push(request);
+        return { ok: true, result: { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain',
+          reviewRound: { reviewId: 'same-review', roundOrdinal: 2 } } };
+      },
+    });
+    const reviewer = { kind: 'engine', engineId: 'opencode', modelId: 'second-model' };
+    const start = (input: object) => executor.execute('review.new_round',
+      { runId: 'previous-native-run', sessionId: 'actual-session', ...input }, { surface: 'ui', serverId: 'home' });
+    await expect(start({ reviewer })).resolves.toMatchObject({ ok: true });
+    expect(requests).toEqual([expect.objectContaining({ input: expect.objectContaining({ reviewer }) })]);
+    // Sharing a Session with a Team is its own decision, never a side effect of another round.
+    await expect(start({ reviewer: { ...reviewer, teamCredentialSessionBindingConsent: true } })).resolves.toMatchObject({ ok: false });
+    await expect(start({ reviewer: { kind: 'person', accountId: 'someone' } })).resolves.toMatchObject({ ok: false });
+    expect(requests).toHaveLength(1);
+  });
+
   it('retries only the selected reviewers in a new round; the other reviewer leaves are skipped', async () => {
     const records = createInMemoryReviewRecordPortV1();
     const reviewInput = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Find defects.',

@@ -2065,6 +2065,62 @@ describe('ExecutionRunManager (review intent)', () => {
     }
   });
 
+  it('gives a new round to another Agent and model without what the first reviewer ran on', async () => {
+    const provisioned: Array<Readonly<{ backendId: string; modelId?: string; resume: string | null }>> = [];
+    const createRuntime = (created: Readonly<{ backendId: string; modelId?: string }>) => createPromptRuntime((promptRuntime) => {
+      promptRuntime.emitMessage({ type: 'event', name: 'provider_session_id', payload: { sessionId: 'vendor_review_first' } } as AgentMessage);
+      promptRuntime.emitMessage({ type: 'model-output', fullText: JSON.stringify({ summary: 'Read.', overviewMarkdown: 'Overview.',
+        findings: [], questions: [], assumptions: [] }) });
+    }, { resumeSupported: true, onProvisionRuntime: async (opts) => {
+      provisioned.push({ backendId: created.backendId, modelId: created.modelId, resume: opts?.resumeRuntimeId ?? null });
+    } });
+    let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
+    let revision = 0;
+    const save = (input: Omit<NonNullable<typeof row>, 'revision'>) => {
+      revision++;
+      row = { ...input, revision: { headerVersion: revision, bodyVersion: revision } };
+      return row;
+    };
+    // The Review store is the network boundary.
+    const reviewRecords = createReviewRecordPortV1({ read: async () => row, create: async input => save(input),
+      update: async input => ({ ok: true, revision: save(input).revision }) });
+    const { reviewRound } = await reviewRecords.start({ reviewId: 'changed-reviewer-review', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'direct', reviewerIds: ['first'], startedAt: 1 });
+    const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), createRuntime, sendAcp: async () => {},
+      reviewComments: createReviewRunCommentService({ cwd: defaultExecutionRunManagerTestCwd,
+        scope: { workspace: { machineId: 'manager-fixture-machine', path: defaultExecutionRunManagerTestCwd } },
+        execute: async () => { throw new Error('No findings to save'); }, reviewRecords }),
+    });
+    try {
+      const started = await manager.start({
+        sessionId: 'parent_session_1', intent: 'review',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: 'Review.', permissionMode: 'read_only', modelId: 'first-model',
+        intentInput: { instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
+          reviewRound, reviewReviewerId: 'first', reviewRoundSettlement: 'execution' },
+        retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+      });
+      await manager.waitForTerminal(started.runId);
+      const next = await runWithScmAccountScope(managerFixtureAccountId, () =>
+        manager.applyAction(started.runId, { actionId: 'review.new_round',
+          input: { reviewer: { kind: 'engine', engineId: TEST_SECONDARY_BACKEND_ID, modelId: 'second-model' } } }));
+      expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 2 } } });
+      const nextRunId = String((next as { result?: { runId?: string } }).result?.runId ?? '');
+      await manager.waitForTerminal(nextRunId);
+      expect(manager.get(nextRunId)?.status, JSON.stringify(manager.get(nextRunId)?.error)).toBe('succeeded');
+      expect(provisioned).toEqual([
+        { backendId: TEST_PRIMARY_BACKEND_ID, modelId: 'first-model', resume: null },
+        { backendId: TEST_SECONDARY_BACKEND_ID, modelId: 'second-model', resume: null },
+      ]);
+      expect(manager.get(nextRunId)).toMatchObject({ backendId: TEST_SECONDARY_BACKEND_ID, intentInput: {
+        instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: TEST_SECONDARY_BACKEND_ID, modelId: 'second-model' }] } });
+    } finally {
+      await manager.dispose();
+    }
+  });
+
   it('keeps a reviewer launch secret masked in its Run scope for every follow-up round that borrows its runtime', async () => {
     // Each launch (start and resume) materializes this value, as the exec owner registers Project secrets.
     const secret = 'review-launch-secret-value';

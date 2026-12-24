@@ -8,6 +8,9 @@ import type { ExecutionRunRequestedBy, ExecutionRunReviewRoundCustody, Execution
 import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
 import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
+import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
@@ -137,6 +140,16 @@ function executionRunSetupFailure(error: unknown, providerFallback?: string): Ex
     error: error instanceof Error ? error.message : providerCode.success ? providerFallback ?? providerCode.data : 'Execution setup failed',
     ...(provider.success && provider.data.failureCause ? { failureCause: provider.data.failureCause } : {}),
   };
+}
+
+/** The Agent and model a changed reviewer runs on, in the shape caller limits read. */
+function readChangedReviewRun(reviewer: ReviewEngineReviewerSelectionV1) {
+  const selection = readReviewEngineRunSelectionV1(reviewer.engineId, reviewer);
+  if (!selection) return {};
+  const { runnerAgentTarget, modelId, teamCredentialModel } = selection;
+  const backendTarget = resolveExecutionRunRuntimeBackendTarget(selection.backendTarget);
+  const modelSelection = selection.modelSelection ?? undefined;
+  return { ...(backendTarget ? { backendTarget } : {}), launch: { runnerAgentTarget, modelId, modelSelection, teamCredentialModel } };
 }
 
 /** A caller's own turn: Voice belongs to the present user, not its opener, and any Run to a caller whose limits cover it. */
@@ -1313,7 +1326,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (!runState && (parsed.actionId !== 'review.triage'
         || (sessionId !== null && params.manager.hasAttachedRun(parsed.runId)))) return executionRunNotFound();
       // Only a Review's next Run takes over this Run's model and access. Other actions name their own.
-      const refusal = runState ? admitExecutionRunCallerTurn(runState, opts?.authority,
+      // With another reviewer the next Run names its own Agent and model.
+      const newRound = parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 ? ReviewNativeNewRoundInputV1Schema.safeParse(parsed.input ?? {}) : null;
+      const reviewer = newRound?.data?.reviewer;
+      const refusal = runState ? admitExecutionRunCallerTurn(reviewer
+        ? { ...runState, launch: undefined, ...readChangedReviewRun(reviewer) } : runState, opts?.authority,
         isReviewRunStartActionIdV1(parsed.actionId) ? opts?.runtimeAccountContext : undefined) : null;
       if (refusal) return refusal;
       if (isRuntimeActionIdV1(parsed.actionId)) {

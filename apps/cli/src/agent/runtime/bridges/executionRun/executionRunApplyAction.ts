@@ -13,6 +13,8 @@ import { ReviewTriageOverlaySchema } from '@happier-dev/protocol/messages/struct
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
+import { changeReviewReviewersV1, reviewReviewerIdForSelectionV1, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
@@ -26,6 +28,7 @@ import {
 } from '@/agent/executionRuns/profiles/intentRegistry';
 import { VoiceAgentError, type VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import { normalizeVoiceAgentTurnError } from '@/agent/voice/agent/voiceAgentTurnError';
+import { resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
 import { buildExecutionRunProfileStartParams } from './profileStart';
 import { projectExecutionRunPublicState } from './publicState';
 import type {
@@ -100,6 +103,15 @@ function projectActionFailure(
   };
 }
 
+/** What a Review Run keeps when another Agent or model reads its next round: everything but the engine it ran on. */
+function readRetainedReviewLaunch(retained: ReturnType<typeof resolveRetainedExecutionRunStartOptions>) {
+  const { runnerAgentTarget: _runner, modelId: _modelId, modelSelection: _model, modelSelectionSource: _source, teamCredentialModel: _team,
+    sessionConfigOptionOverrides: _options, connectedServices: _connections, secretReferenceOverlay: _secrets, acpSessionModeId: _mode,
+    runtimeDescriptorV1: _descriptor, allowedTools: _allowed, unlistedTools: _unlisted, profileId: _profile, profileSourceCustody: _custody,
+    ...launch } = retained;
+  return launch;
+}
+
 export async function applyExecutionRunAction(args: ApplyExecutionRunActionArgs): Promise<ExecutionRunActionResult> {
   try {
     return await dispatchExecutionRunAction(args);
@@ -140,7 +152,8 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid new-round input' };
     }
     const continuity = resolveReviewRunContinuityV1(current, newRound?.success
-      ? { kind: 'new_round', ...newRound.data } : { kind: 'follow_up' });
+      // Another Agent or model never continues what the previous one held.
+      ? { kind: 'new_round', fresh: newRound.data.fresh || newRound.data.reviewer !== undefined } : { kind: 'follow_up' });
     if (!continuity.ok) return continuity;
     const continueRetained = continuity.continuity === 'continues' && !continuity.savedWork;
     const retainedStartContext = {
@@ -154,9 +167,15 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
     };
 
     if (newRound?.success) {
+      const { reviewer } = newRound.data;
+      const selection = reviewer && readReviewEngineRunSelectionV1(reviewer.engineId, reviewer);
+      const changedTarget = selection && resolveExecutionRunRuntimeBackendTarget(selection.backendTarget);
+      const changedSelection = selection && changedTarget ? { ...selection, backendTarget: changedTarget } : undefined;
+      if (reviewer && !changedSelection) return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid reviewer' };
       let paidSelection: ReviewEngineListItem | undefined;
       try {
-        const selected = args.profileCatalog ? resolveExecutionRunProfileSelectionForAgent(args.profileCatalog, {
+        // The changed reviewer brings its own answer to what it costs.
+        const selected = args.profileCatalog && !reviewer ? resolveExecutionRunProfileSelectionForAgent(args.profileCatalog, {
           intent: 'review', agentId: run.backendId, profileId: run.profileId, profileSourceCustody: run.profileSourceCustody,
         }) : null;
         const profile = selected && args.profileCatalog ? resolveExecutionRunProfileContributionDescriptor(args.profileCatalog, selected.profileId) : null;
@@ -172,7 +191,10 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       if (!args.reviewComments) return { ok: false, errorCode: 'review_record_unavailable', error: 'Review records are unavailable' };
       const consent = newRound.data.costConsent ?? (paidSelection
         ? resolveReviewCostConsentDefaultV1(undefined, await args.readPaidAutomaticWork?.()) : undefined);
-      const round = { ...run, requesterReviewPorts: undefined, ...args.reviewRoundCustody };
+      const changedInput = reviewer && { ...changeReviewReviewersV1(ReviewStartInputSchema.parse(run.intentInput),
+        { [reviewReviewerIdForSelectionV1(0)]: reviewer }),
+        engineId: reviewer.engineId, engines: { [reviewer.engineId]: reviewer.options ?? {} } };
+      const round = { ...run, ...(changedInput ? { intentInput: changedInput } : {}), requesterReviewPorts: undefined, ...args.reviewRoundCustody };
       let preparedReview: Awaited<ReturnType<ReviewRunCommentService['prepareNewRound']>>;
       try { preparedReview = await args.reviewComments.prepareNewRound(round, args.reviewRoundCapture, newRound.data.scope); }
       catch (error) {
@@ -181,8 +203,9 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       const { reviewInput, linkRun, ...prepared } = preparedReview;
       const { reviewRetryFromRunId: _previousRetry, ...roundInput } = paidSelection
         ? refreshReviewNewRoundCostConsentV1(reviewInput, paidSelection, consent)
-        : readRecord(run.intentInput);
-      const retainedStart = resolveRetainedExecutionRunStartOptions(run);
+        : readRecord(round.intentInput);
+      const retained = resolveRetainedExecutionRunStartOptions(run);
+      const retainedStart = changedSelection ? readRetainedReviewLaunch(retained) : retained;
       const previousInput = run.intentInput && typeof run.intentInput === 'object' ? run.intentInput : {};
       const previousRoundContext = {
         reviewRound: 'reviewRound' in previousInput ? previousInput.reviewRound : null,
@@ -197,6 +220,8 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
           installedReviewCustody: round.installedReviewCustody,
           requesterReviewPorts: round.requesterReviewPorts,
           sessionId: run.sessionId, intent: 'review', backendTarget: run.backendTarget,
+          ...changedSelection,
+          ...(reviewer?.profileId ? { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody } : {}),
           instructions: run.instructions,
           ...(newRound.data.scope === 'new_commits' && prepared.scmReviewScope
             ? { preparedReviewScmScope: prepared.scmReviewScope } : {}),

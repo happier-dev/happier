@@ -187,6 +187,8 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
       scope: z.optional(ReviewNewRoundScopeV1Schema),
       /** Another round of a Review that retries only these reviewers. */
       reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
+      /** Another round of a Review with another engine per reviewer id; the Review owner reads the choices. */
+      reviewers: z.optional(z.record(z.string().check(z.minLength(1)), StrictJsonValueSchema)),
       agentOverride: zMini.optional(WorkflowReplayAgentOverrideV1Schema) })),
     testStep: z.optional(z.strictObject({ fromOccurrencePath: WorkflowInvocationPathV1Schema,
       seed: z.optional(WorkflowRunSeedAddressV1Schema), mockOutputs: z.optional(WorkflowRunMockOutputsV1Schema) })),
@@ -198,7 +200,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
     if (replay?.intent === 'from_occurrence') {
       if (!replay.fromOccurrencePath || replay.fromOccurrencePath.blockId === '$root' || !replay.sourceAttemptId
         || !source.sourceArtifactId || source.visibleTeamId !== undefined || source.testStep
-        || replay.costConsent !== undefined || replay.scope !== undefined || replay.reviewerIds !== undefined || replay.agentOverride !== undefined) {
+        || replay.costConsent !== undefined || replay.scope !== undefined || replay.reviewerIds !== undefined || replay.reviewers !== undefined || replay.agentOverride !== undefined) {
         context.addIssue({ code: 'custom', path: ['replay'], message: 'A partial replay needs a Workflow and exact source occurrence and attempt' });
       }
     } else if (replay && (source.sourceArtifactId !== undefined || source.visibleTeamId !== undefined
@@ -209,7 +211,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
       || source.testStep.fromOccurrencePath.blockId === '$root')) {
       context.addIssue({ code: 'custom', path: ['testStep'], message: 'Test Step needs a private draft and an exact occurrence; using a Run also requires the same Workflow' });
     }
-    if (source.replay?.reviewerIds !== undefined && source.replay.intent !== 'another_round') {
+    if ((source.replay?.reviewerIds ?? source.replay?.reviewers) !== undefined && source.replay?.intent !== 'another_round') {
       context.addIssue({ code: 'custom', path: ['replay', 'reviewerIds'], message: 'Retrying reviewers starts another round' });
     }
     if (replay?.scope !== undefined && replay.intent !== 'another_round') {

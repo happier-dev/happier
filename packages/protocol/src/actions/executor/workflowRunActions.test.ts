@@ -2448,6 +2448,27 @@ definition:
       expect(deltaContext).toMatchObject({ kind: 'available', content: { inputs: {
         previousRoundContext: { scope: 'new_commits', runId: priorRunId },
       } } });
+      const writesBefore = childRunId;
+      await expect(executor.execute('review.new_round', { runId: priorRunId,
+        reviewers: { 'step-1-reviewer-99': { kind: 'engine', engineId: 'opencode' } } }, roundContext))
+        .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
+      expect(childRunId).toBe(writesBefore);
+      const changed = await executor.execute('review.new_round', { runId: priorRunId, reviewerIds: ['step-1-reviewer-1'],
+        reviewers: { 'step-1-reviewer-1': { kind: 'engine', engineId: 'opencode', modelId: 'second-model' } } }, roundContext);
+      expect(changed, JSON.stringify(changed)).toMatchObject({ ok: true });
+      const changedRound = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: childRunId } });
+      if (changedRound.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
+      expect(changedRound.content).toMatchObject({ workspaceTarget: opened.content.workspaceTarget,
+        metadata: opened.content.metadata, origin: { originSessionId: 'origin-1' }, inputs: {
+          reviewRound: opened.content.inputs.reviewRound,
+          reviewInput: { instructions: 'Review without modifying files.', reviewers: [
+            { kind: 'engine', engineId: 'opencode', modelId: 'second-model' }, { kind: 'session' }] },
+          previousRoundContext: { runId: priorRunId, reviewerIds: ['step-1-reviewer-1'] },
+        } });
+      // The program itself runs the new reviewer; the engine it replaces is in no block.
+      expect(JSON.stringify(changedRound.content.definition)).not.toContain('"engineId":"codex"');
     } else {
       expect(origin).not.toHaveProperty('authenticatedStarterV1');
       expect(confirmation).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });

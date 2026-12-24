@@ -846,6 +846,25 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(readers).toEqual(reader ? [reader] : []);
   });
 
+  it('holds the Agent and model a new Review round changes to against the caller limits', async () => {
+    const granted = { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: null, modelId: 'granted-model' };
+    const applyAction = vi.fn(async () => ({ ok: true as const, result: { runId: 'run_2', callId: 'call_2', sidechainId: 'sidechain_2',
+      reviewRound: { reviewId: 'review_1', roundOrdinal: 2 } } }));
+    const rounds = createExecutionRunRpcActionExecutor({
+      manager: createExecutionRunBridgeWithRun({ applyAction }),
+      context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home' },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    });
+    const start = (modelId: string) => rounds.execute('execution.run.action', { runId: 'run_1', actionId: 'review.new_round',
+      input: { reviewer: { kind: 'engine', engineId: 'opencode', modelId } } },
+    { ...ownerCall, callerInputConstraints: { models: [granted], permissionModes: null } });
+    await expect(start('other-model')).resolves.toMatchObject({ ok: false, errorCode: 'model_not_granted' });
+    expect(applyAction).not.toHaveBeenCalled();
+    // The Run being repeated has no model of its own here: the choice alone decides.
+    await expect(start('granted-model')).resolves.toMatchObject({ ok: true });
+  });
+
   it('keeps Home-qualified Discussion provenance without treating it as Session authority', async () => {
     const start = vi.fn(async () => ({
       runId: 'run_started_1',

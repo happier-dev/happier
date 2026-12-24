@@ -12,7 +12,7 @@ import { ReviewCommentGetResponseV1Schema } from '../../../reviews/comments/acti
 import { buildAcceptedReviewFindingsForVerifyV1, REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../../../reviews/reviewFindingsApplyInputV1.js';
 import { ReviewWalkthroughRequestSchema, ReviewExplainFindingsRequestSchema, ReviewExplainFindingsRefinementSchema } from '../../../reviews/reviewNarration.js';
 import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
-import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
+import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
 import { deriveAdmittedDetachedReviewIdV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdentitiesForStartV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, SessionTranscriptGetResultSchema } from '../../specs/session/transcript.js';
@@ -36,9 +36,9 @@ import { dispatchReviewPublicationPreviewV1 } from './publicationPreview.js';
 import { collectReviewRoundOutcomes, dispatchReviewSettlementAction } from './settlement.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
 import type { JsonObject } from '../../../json/strictJsonValue.js';
-import { resolveBackendTargetKeyV2 } from '../../../backends/targets/backendTargetRefV2.js';
 import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompletion.js';
 import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
+import { readReviewEngineRunSelectionV1 } from './engineRunSelection.js';
 import { takeReviewSessionSetupV1 } from './sessionSetup.js';
 import { readReviewStartEngineInventoryV1, selectReviewEngineItemV1, type ReviewEngineAdmissionV1 } from './engineAdmission.js';
 
@@ -623,16 +623,12 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         for (const entry of engineSelections) {
           const hostLaunch = ctx.reviewReviewerLaunchInputs?.[entry.index];
           const engineInput = { ...reviewInput, ...entry.selection, ...hostLaunch, intent: hostLaunch?.intent };
-          const connections = resolveFanoutConnectedServicesSelections(engineInput, [entry.selection.engineId]);
-          const modelTarget = engineInput.runnerAgentTarget
-            ? resolveBackendTargetKeyV2(engineInput.runnerAgentTarget) : entry.selection.engineId;
-          const team = resolveFanoutTeamCredentialModel(engineInput, [modelTarget]);
-          if (!connections.ok || !team.ok || (engineInput.teamCredentialSessionBindingConsent
+          const runSelection = readReviewEngineRunSelectionV1(entry.selection.engineId, engineInput);
+          if (!runSelection || (engineInput.teamCredentialSessionBindingConsent
             && engineInput.teamCredentialSessionBindingConsent.sessionId !== sessionId)) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           }
-          admittedEngineSelections.push({ ...entry, engineInput,
-            connectedSelection: connections.selections.get(entry.selection.engineId)!, teamCredentialModel: team.selection });
+          admittedEngineSelections.push({ ...entry, engineInput, runSelection });
         }
         const selectedById = new Map(admittedEngineSelections.map(entry => [entry.reviewerId, entry]));
         const engineIds = engineSelections.map(entry => entry.selection.engineId);
@@ -771,7 +767,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           keys: engineSelections.map(entry => entry.reviewerId),
           recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
           startOne: async (reviewerId, index) => {
-            const { selection, engineInput, connectedSelection, teamCredentialModel } = selectedById.get(reviewerId)!;
+            const { selection, engineInput, runSelection } = selectedById.get(reviewerId)!;
             const engineId = selection.engineId;
             const selectedItem = selectedReviewEngineItems.get(reviewerId);
             if (!selectedItem || selectedItem.disabled === true) {
@@ -796,42 +792,25 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               {
                 ...readFanoutPlace(ctx, index),
                 intent,
-                ...(engineInput.runnerAgentTarget ? { runnerAgentTarget: engineInput.runnerAgentTarget } : {}),
+                ...runSelection,
                 ...(engineInput.roleId ? { roleId: engineInput.roleId } : {}),
-                ...(engineInput.launchProfileId ? { launchProfileId: engineInput.launchProfileId } : {}),
                 display: { groupId: reviewGroupId },
                 ...(machineTarget?.project ? { cwd: machineTarget.project.directory }
                   : detached && typeof engineInput.cwd === 'string' ? { cwd: engineInput.cwd } : {}),
                 ...(reviewInput.notifyParentOnCompletion !== undefined
                   ? { notifyParentOnCompletion: reviewInput.notifyParentOnCompletion }
                   : {}),
-                backendTarget: normalizeExecutionBackendTargetValue(engineId),
                 instructions: selection.includeSessionTranscript === true && transcript?.ok
                   ? `${instructions}\n\n${transcript.instructions}` : instructions,
                 reviewOutputSelection: reviewInput.outputs && walkthroughLeftOut === null ? { outputs: reviewInput.outputs, narrator } : null,
-                ...(engineInput.childSelection ? { childSelection: engineInput.childSelection } : {}),
-                ...(typeof engineInput.modelId === 'string' ? { modelId: engineInput.modelId } : {}),
-                ...(engineInput.modelSelection !== undefined ? { modelSelection: engineInput.modelSelection } : {}),
-                ...(engineInput.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: engineInput.sessionConfigOptionOverrides } : {}),
-                ...(connectedSelection.bindings !== undefined ? { connectedServices: connectedSelection.bindings } : {}),
-                ...(connectedSelection.defaultServiceIds.length > 0
-                  ? { connectedServicesDefaultServiceIds: connectedSelection.defaultServiceIds }
-                  : {}),
                 permissionMode,
                 ...(engineInput.approvalProfileId !== undefined ? { approvalProfileId: engineInput.approvalProfileId } : {}),
                 retentionPolicy: importInput ? 'ephemeral' : selectedReviewEngineItems.get(reviewerId)?.retentionPolicy ?? 'resumable',
                 runClass: continueSingleReview ? 'long_lived' : 'bounded',
                 // Reviews should stream sidechain progress (and tool traffic) into the parent session.
                 ioMode: 'streaming',
-                ...(teamCredentialModel
-                  ? {
-                      modelId: teamCredentialModel.modelId,
-                      teamCredentialModel,
-                      ...(engineInput.teamCredentialSessionBindingConsent
-                        ? { teamCredentialSessionBindingConsent: engineInput.teamCredentialSessionBindingConsent }
-                        : {}),
-                    }
-                  : {}),
+                ...(runSelection.teamCredentialModel && engineInput.teamCredentialSessionBindingConsent
+                  ? { teamCredentialSessionBindingConsent: engineInput.teamCredentialSessionBindingConsent } : {}),
                 launchOrigin: resolveExecutionRunLaunchOrigin(ctx),
                 ...(profile.profileId && profile.profileSourceCustody
                   ? {
@@ -839,10 +818,6 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                       profileSourceCustody: profile.profileSourceCustody,
                     }
                   : {}),
-                ...(engineInput.secretReferenceOverlay
-                  ? { secretReferenceOverlay: engineInput.secretReferenceOverlay }
-                  : {}),
-                ...(engineInput.requiredMachineSecretNames ? { requiredMachineSecretNames: engineInput.requiredMachineSecretNames } : {}),
                 ...(!engineInput.intent || engineInput.intent === 'review' ? { intentInput: {
                   ...intentInputBase, engineId, reviewers: [reviewer],
                   engines: { [engineId]: reviewer.options ?? selectedOptions ?? {} },

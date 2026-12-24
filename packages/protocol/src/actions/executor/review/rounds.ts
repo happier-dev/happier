@@ -215,6 +215,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       const context = detached ? { ...inv.ctx, executionRunTargetMachineId: resolveDetachedRunTargetMachineId(inv.ctx) } : inv.ctx;
       const response = await inv.executeHostChild('execution.run.action', { sessionId, runId: input.runId,
         actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { ...(input.fresh === undefined ? {} : { fresh: input.fresh }),
+          ...(input.reviewer === undefined ? {} : { reviewer: input.reviewer }),
           ...(input.costConsent === undefined ? {} : { costConsent: input.costConsent }),
           ...(input.scope === undefined ? {} : { scope: input.scope }) } }, context);
       if (!response.ok) return response;
@@ -227,7 +228,8 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       source: { kind: 'inline', definition: { blocks: ['replay'] }, replay: { runId: input.runId, intent: 'another_round',
         ...(input.costConsent === undefined ? {} : { costConsent: input.costConsent }),
         ...(input.scope === undefined ? {} : { scope: input.scope }),
-        ...(input.reviewerIds ? { reviewerIds: input.reviewerIds } : {}) } },
+        ...(input.reviewerIds ? { reviewerIds: input.reviewerIds } : {}),
+        ...(input.reviewers ? { reviewers: input.reviewers } : {}) } },
     };
     return await invokeHostReviewedChildV1({
       parent: { actionId: inv.actionId, input }, context: inv.ctx,

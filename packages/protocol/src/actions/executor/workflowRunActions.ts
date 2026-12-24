@@ -1521,6 +1521,27 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           state: replaySource.snapshot.run.state, outcomes, costConsent: replayRequest.costConsent === true,
           ...(replayRequest.scope === undefined ? {} : { scope: replayRequest.scope }),
           ...(replayRequest.reviewerIds ? { reviewerIds: replayRequest.reviewerIds } : {}) }) };
+      if (replayRequest.reviewers) {
+        // Another engine is a new choice: its program is admitted like any start, in the place of the round before.
+        const { bindReviewWorkflowPreparedScopeV1, changeReviewStepsWorkflowV1 } = await import('../../workflows/builtins/reviewAndConverge.js');
+        const { accepted } = replaySource;
+        const changed = readHostReviewedChildRootV1(args.context, args.actionId, input)?.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+          ? changeReviewStepsWorkflowV1({ inputs: previousInputs, title: accepted.metadata?.title }, replayRequest.reviewers) : null;
+        if (!changed) throw workflowError('invalid_input');
+        const { replay: _replay, ...inlineSource } = rawSource.kind === 'inline' ? rawSource : { kind: 'inline' as const };
+        const start = { ...args, context: { ...args.context,
+          workflowStartProject: requestedTarget ?? { ...accepted.workspaceTarget.project, sessionPlacement: accepted.workspaceTarget.sessionPlacement },
+          ...(accepted.origin?.originSessionId ? { defaultSessionId: accepted.origin.originSessionId } : {}),
+        }, input: { ...input, executionTarget: accepted.executionTarget,
+          source: { ...inlineSource, definition: replayRequest.scope === 'new_commits'
+            ? bindReviewWorkflowPreparedScopeV1(changed.definition) : changed.definition },
+          inputs: { ...changed.inputs, [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: startInputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]! },
+          ...(accepted.metadata ? { metadata: accepted.metadata } : {}),
+          ...(accepted.roleOverrides ? { roleOverrides: accepted.roleOverrides } : {}),
+        } };
+        return await (approvalOnly ? prepareStart(start, ingressContext, combined, true, approvalPresentationDeps!)
+          : prepareStart(start, ingressContext, combined));
+      }
     }
     const admittedTarget = requestedTarget ?? (replaySource ? {
       ...replaySource.accepted.workspaceTarget.project,
