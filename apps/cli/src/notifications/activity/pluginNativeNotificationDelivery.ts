@@ -3,6 +3,7 @@ import { PushNotificationClient } from '@/api/pushNotifications';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
   isActiveAccountSettingsSnapshotLifetimeCurrent } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -20,6 +21,8 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 export function createPluginNativeNotificationDelivery(params: Readonly<{
   credentials: StoredCredentials;
   readCredentials(): Promise<StoredCredentials | null>;
+  /** Another person whose work this is; their sign-in, devices and channels are used instead. */
+  readOtherRequester?(seed: Parameters<NonNullable<StablePluginNotificationsHost['sendNative']>>[0]): SavedSecretOperationContextV1 | null;
   serverUrl: string;
   serverHttpBaseUrl: string;
   serverId: string;
@@ -32,13 +35,15 @@ export function createPluginNativeNotificationDelivery(params: Readonly<{
   let pushSender = params.pushSender;
   return async (seed, request, signal) => runWithServerHttpBaseUrl(params.serverHttpBaseUrl, async () => {
     const none = { attemptedChannels: 0, deliveredChannels: 0 };
-    const accountId = readAccountIdFromToken(params.credentials.token);
+    const requester = params.readOtherRequester?.(seed) ?? null;
+    const credentials = requester?.credentials ?? params.credentials;
+    const accountId = readAccountIdFromToken(credentials.token);
     const scopeKey = resolveAccountSettingsScopeKey(params.credentials);
     const lifetime = { scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() };
     const isCurrent = async () => !signal.aborted && seed.isOccurrenceCurrent()
-      && await params.isCurrent() && isActiveAccountSettingsSnapshotLifetimeCurrent(lifetime);
+      && (requester ? await requester.isCurrent(signal) : await params.isCurrent() && isActiveAccountSettingsSnapshotLifetimeCurrent(lifetime));
     if (!accountId || !await isCurrent()) return none;
-    const currentCredentials = await params.readCredentials();
+    const currentCredentials = requester ? credentials : await params.readCredentials();
     if (!currentCredentials || readAccountIdFromToken(currentCredentials.token) !== accountId || !await isCurrent()) return none;
     let data: Record<string, unknown>;
     if (request.notice) {
@@ -56,11 +61,26 @@ export function createPluginNativeNotificationDelivery(params: Readonly<{
       const destination = readPluginSessionDestination({ sessionId, serverUrl: params.serverUrl,
         serverFeaturesSnapshot: params.resolveServerFeaturesSnapshot?.() });
       if (!destination) return none;
-      const session = await fetchSessionById({ reason: 'session-notification', token: params.credentials.token, sessionId, serverUrl: params.serverHttpBaseUrl,
+      const session = await fetchSessionById({ reason: 'session-notification', token: credentials.token, sessionId, serverUrl: params.serverHttpBaseUrl,
         accessProjectionVersion: 1, signal });
       if (session?.id !== sessionId || !await isCurrent()) return none;
       data = PluginSessionPushDataV1Schema.parse({ v: 1, topic: 'plugin_session', ...destination, accountId,
         ...(request.pluginNotification ? { pluginNotification: request.pluginNotification } : {}) });
+    }
+    const event = { topic: 'plugin_notification' as const, title: request.title, eventId: request.eventId, data,
+      ...(request.body === undefined ? {} : { body: request.body }), ...(request.type ? { type: request.type } : {}) };
+    const createPushSender = () => new PushNotificationClient(credentials.token, { encryption: credentials.encryption }, params.serverHttpBaseUrl, params.serverId, params.serverUrl);
+    const unavailable = (error: unknown) => {
+      if (error instanceof NotificationChannelCatalogUnavailableError && error.reason !== 'scope-retired') {
+        return { ...none, unavailableCode: error.code };
+      }
+      throw error;
+    };
+    if (requester) {
+      const held = requester.readSnapshot();
+      if (!held) return none;
+      return await dispatchActivityNotificationAsync({ settings: held.settings, operationContext: requester, isCurrent, event,
+        pluginNotifications: null, expoPushSender: createPushSender() }).catch(unavailable);
     }
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot || snapshot.scopeKey !== scopeKey) return none;
@@ -75,16 +95,8 @@ export function createPluginNativeNotificationDelivery(params: Readonly<{
     try {
       return await dispatchActivityNotificationAsync({ settings: current.settings, isCurrent,
         notificationChannelCatalog: (catalog?.status === 'loading' ? hydrated ?? catalog : catalog ?? hydrated) ?? { status: 'loading' },
-        event: { topic: 'plugin_notification', title: request.title, eventId: request.eventId, data,
-          ...(request.body === undefined ? {} : { body: request.body }), ...(request.type ? { type: request.type } : {}) },
-        pluginNotifications: null,
-        expoPushSender: pushSender ??= new PushNotificationClient(params.credentials.token, { encryption: params.credentials.encryption }, params.serverHttpBaseUrl, params.serverId, params.serverUrl),
+        event, pluginNotifications: null, expoPushSender: pushSender ??= createPushSender(),
       });
-    } catch (error) {
-      if (error instanceof NotificationChannelCatalogUnavailableError && error.reason !== 'scope-retired') {
-        return { ...none, unavailableCode: error.code };
-      }
-      throw error;
-    }
+    } catch (error) { return unavailable(error); }
   });
 }

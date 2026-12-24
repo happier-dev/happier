@@ -307,6 +307,12 @@ settings and secret custody, idempotency, currentness, cancellation, and
 delivery outcomes. A plugin channel supplies the delivery boundary the host
 calls; it does not own preference state, dispatch, or its own settings store.
 
+A notification belongs to the person whose work sends it, not to the Machine's
+owner. When their preferences can't be read there, `send` fails, for example with
+`requester_account_material_unavailable` and `preferences` answers that every
+channel is off. For work on someone else's Machine, `watchPreferences` doesn't
+report changes yet; changed preferences count from the next load.
+
 ## Rules
 
 - Respect user preferences and host availability results.

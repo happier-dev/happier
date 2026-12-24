@@ -4251,6 +4251,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const currentDomainEdgeObservation = createCurrentDomainEdgeObservation();
     consumerAssembly.allRetirementSignal.addEventListener('abort', () => currentDomainEdgeObservation.dispose(), { once: true });
     const notificationAccountId = sessionCredentials ? readAccountIdFromToken(sessionCredentials.token) : null;
+    // A notification belongs to the person whose work sends it, on somebody else's computer too.
+    const readOtherNotificationRequesterId = (seed: Pick<PluginInvocationServicesSeed, 'requesterAccount' | 'admittedRequesterAccountId'>): string | null => {
+        const accountId = seed.requesterAccount ? readAccountIdFromToken(seed.requesterAccount.credentials.token) : seed.admittedRequesterAccountId;
+        return !scopedActionRuntime && accountId && accountId !== notificationAccountId ? accountId : null;
+    };
+    const readOtherNotificationRequester = (seed: Pick<PluginInvocationServicesSeed, 'requesterAccount' | 'admittedRequesterAccountId'>) =>
+        readOtherNotificationRequesterId(seed) ? seed.requesterAccount ?? null : null;
     const telemetryMachineId = params?.resolveCurrentMachineId?.();
     // Keep the collector on the daemon's Home even when registry preparation inherits a finite request's HTTP scope.
     const collectorConnection = params?.deploymentAccountExecution;
@@ -4645,9 +4652,24 @@ export async function resolveExecutablePluginRuntimeRegistry(
             categories: authoritativeContributes.notifications ?? Object.freeze([]),
             channels: authoritativeContributes.notificationChannels ?? Object.freeze([]),
             readFailedActivationPluginIds: () => activatedRegistry.failedActivationPluginIds,
-            readAttentionPolicy: () => scopedActionRuntime ? undefined : getActiveAccountSettingsSnapshot()?.settings.attentionDeliveryPolicyV1,
+            readOtherRequesterId: readOtherNotificationRequesterId,
+            async readAttentionPolicy(seed, signal) {
+                if (scopedActionRuntime) return undefined;
+                if (!readOtherNotificationRequesterId(seed)) return getActiveAccountSettingsSnapshot()?.settings.attentionDeliveryPolicyV1;
+                const requester = seed.requesterAccount;
+                const code = 'requester_account_material_unavailable';
+                try { await requester?.prepareSettings?.(signal); }
+                catch (error) {
+                    signal.throwIfAborted();
+                    throw new PluginError({ code: parseActionExecuteFailure(error)?.errorCode ?? code, message: 'The notification settings of the person who asked are unavailable here' });
+                }
+                const snapshot = requester?.readSnapshot();
+                if (!snapshot) throw new PluginError({ code, message: 'The sign-in of the person who asked is unavailable here' });
+                return snapshot.settings.attentionDeliveryPolicyV1;
+            },
             ...(!scopedActionRuntime && sessionCredentials ? {
                 sendNative: createPluginNativeNotificationDelivery({ credentials: sessionCredentials,
+                    readOtherRequester: readOtherNotificationRequester,
                     readCredentials: readSessionCredentials, serverUrl: notificationServerUrl,
                     serverHttpBaseUrl: notificationServerHttpBaseUrl,
                     serverId: params?.accountExecution?.serverId ?? sessionCredentialsServerId,
@@ -4661,8 +4683,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 // Restricted Session credentials do not gain private Account
                 // Artifact authority through a plugin notification.
                 if (scopedActionRuntime || !sessionCredentials) return null;
-                const accountId = readAccountIdFromToken(sessionCredentials.token);
-                const current = await readSessionCredentials();
+                const requester = readOtherNotificationRequester(seed);
+                if (!requester && readOtherNotificationRequesterId(seed)) return null;
+                const readCredentials = async () => !requester ? await readSessionCredentials()
+                    : await requester.isCurrent(seed.signal) ? requester.credentials : null;
+                const accountId = readAccountIdFromToken((requester?.credentials ?? sessionCredentials).token);
+                const current = await readCredentials();
                 if (!accountId || !current || readAccountIdFromToken(current.token) !== accountId) return null;
                 const store = createCredentialedAccountArtifactStore(current);
                 return { accountId, store: { writeNotice: async input => {
@@ -4671,7 +4697,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         throw new PluginError({ code: 'plugin_notification_page_undeclared', message: 'Notification page is not declared by this plugin' });
                     }
                     return await store.writeNotice({ ...input, beforeWrite: async () => {
-                        const active = await readSessionCredentials();
+                        const active = await readCredentials();
                         if (!active || readAccountIdFromToken(active.token) !== accountId) {
                             throw new PluginError({ code: 'plugin_notification_account_retired', message: 'Notification Account custody is no longer current' });
                         }
@@ -4687,7 +4713,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             revision: 'unavailable',
                         });
                     }
-                    const snapshot = getActiveAccountSettingsSnapshot();
+                    const isForOther = readOtherNotificationRequesterId(preference) !== null;
+                    const snapshot = isForOther ? preference.requesterAccount?.readSnapshot() ?? null : getActiveAccountSettingsSnapshot();
+                    // Somebody else's work never answers with the owner's choices.
+                    if (isForOther && !snapshot) return Object.freeze({ enabled: false, revision: 'unavailable' });
                     const enabled = preference.channelKind === 'plugin'
                         ? true
                         : resolveAttentionDeliveryPolicyDecision({
@@ -4704,7 +4733,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     });
                 },
                 watch(preference) {
-                    if (scopedActionRuntime) {
+                    // The settings watched here are this computer's own Account's.
+                    if (scopedActionRuntime || readOtherNotificationRequesterId(preference)) {
                         return Object.freeze({ dispose: () => {} });
                     }
                     const unsubscribe = subscribeActiveAccountSettingsKeys({ settings: ['attentionDeliveryPolicyV1'] }, () => {

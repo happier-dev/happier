@@ -75,7 +75,10 @@ export type StablePluginNotificationsHost = Readonly<{
     readFailedActivationPluginIds?(): ReadonlySet<string>;
     activateChannel(ref: PluginContributionRef): Promise<void>;
     readChannel(ref: PluginContributionRef, seed?: PluginInvocationServicesSeed): PluginNotificationSenderBinding | null;
-    readAttentionPolicy?(): unknown;
+    /** Who else than this runtime's own Account the notification belongs to. */
+    readOtherRequesterId?(seed: PluginInvocationServicesSeed): string | null;
+    /** The delivery choices of the person who asked; refuses when they can't be read here. */
+    readAttentionPolicy?(seed: PluginInvocationServicesSeed, signal: AbortSignal): unknown;
     sendNative?(seed: PluginInvocationServicesSeed, request: PluginNativeNotificationRequest, signal: AbortSignal): Promise<Readonly<{
         attemptedChannels: number; deliveredChannels: number;
         unavailableCode?: 'notification_channel_catalog_unavailable';
@@ -93,11 +96,15 @@ export type StablePluginNotificationsHost = Readonly<{
             eventIds: readonly string[];
             channelId: string;
             channelKind: ResolvedNotificationChannelContribution['definition']['kind'];
+            requesterAccount?: PluginInvocationServicesSeed['requesterAccount'];
+            admittedRequesterAccountId?: PluginInvocationServicesSeed['admittedRequesterAccountId'];
         }>): Readonly<{ enabled: boolean; revision: string }>;
         watch(params: Readonly<{
             pluginId: string;
             categoryId: string;
             occurrenceId: string;
+            requesterAccount?: PluginInvocationServicesSeed['requesterAccount'];
+            admittedRequesterAccountId?: PluginInvocationServicesSeed['admittedRequesterAccountId'];
             listener(): void;
         }>): Disposable;
     }>;
@@ -703,6 +710,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                     key: string;
                     channel: ResolvedNotificationChannelContribution;
                 }>,
+                choicesUnreadable = false,
             ): Readonly<{ enabled: boolean; revision: string }> => {
                 const availability = readAvailability(selectedChannel.channel);
                 if (availability.outcome !== 'visible') {
@@ -714,6 +722,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                 if (selectedChannel.channel.definition.defaultEnabled === false) {
                     return Object.freeze({ enabled: false, revision: 'manifest-disabled' });
                 }
+                if (choicesUnreadable) return Object.freeze({ enabled: false, revision: 'unavailable' });
                 if (!host.preferencePolicy) {
                     return Object.freeze({ enabled: true, revision: 'manifest-enabled' });
                 }
@@ -723,15 +732,18 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                     eventIds: getCategoryEventIds(category),
                     channelId: selectedChannel.key,
                     channelKind: selectedChannel.channel.definition.kind,
+                    ...(seed.requesterAccount ? { requesterAccount: seed.requesterAccount } : {}),
+                    ...(seed.admittedRequesterAccountId ? { admittedRequesterAccountId: seed.admittedRequesterAccountId } : {}),
                 }));
             };
             const buildPreferences = (
                 category: NotificationCategoryDeclaration,
+                choicesUnreadable = false,
             ): PluginNotificationPreferences => {
                 const selected = resolveSelectedChannels(category, undefined);
                 const decisions = selected.map((entry) => Object.freeze({
                     channelId: entry.key,
-                    ...readChannelPreference(category, entry),
+                    ...readChannelPreference(category, entry, choicesUnreadable),
                 }));
                 const channelIds = Object.freeze(decisions
                     .filter((decision) => decision.enabled)
@@ -779,7 +791,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                     ...(request.noticeActivity === undefined ? {} : { noticeActivity: request.noticeActivity }),
                 });
                 const requestFingerprint = fingerprint(normalizedRequest);
-                const key = operationKey(seed, request.categoryId, request.clientRequestId);
+                const key = `${host.readOtherRequesterId?.(seed) ?? ''}\u0000${operationKey(seed, request.categoryId, request.clientRequestId)}`;
                 const existing = operations.get(key);
                 if (existing) {
                     if (existing.fingerprint !== requestFingerprint) {
@@ -801,7 +813,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                     let noticePushWorthy: boolean | undefined;
                     const eventReference = category.definition.eventIds?.[0] ?? category.definition.id;
                     const event = typeof eventReference === 'string' ? eventReference : qualifiedKey(eventReference);
-                    const attentionPolicy = host.readAttentionPolicy?.();
+                    const attentionPolicy = await host.readAttentionPolicy?.(seed, operationSignal);
                     const decisionNow = new Date();
                     const attentionDecision = (channel: string) => resolveAttentionDeliveryPolicyDecision({
                         policy: attentionPolicy, event, channel, now: decisionNow,
@@ -1035,7 +1047,13 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
             const preferences: PluginNotificationsService['preferences'] = async (categoryId, options) => {
                 ensureCurrent(seed, options?.signal);
                 const category = ensureCategory(categoryId);
-                return buildPreferences(category);
+                let choicesUnreadable = false;
+                if (host.readOtherRequesterId?.(seed)) {
+                    // Loads the choices of the person who asked. Unreadable here means nothing is sent to them.
+                    try { await host.readAttentionPolicy?.(seed, options?.signal ?? seed.signal); } catch { choicesUnreadable = true; }
+                    ensureCurrent(seed, options?.signal);
+                }
+                return buildPreferences(category, choicesUnreadable);
             };
             const watchPreferences: PluginNotificationsService['watchPreferences'] = (categoryId, listener): Disposable => {
                 ensureCurrent(seed);
@@ -1066,6 +1084,8 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                             pluginId: seed.plugin.id,
                             occurrenceId: seed.occurrenceId,
                             categoryId,
+                            ...(seed.requesterAccount ? { requesterAccount: seed.requesterAccount } : {}),
+                            ...(seed.admittedRequesterAccountId ? { admittedRequesterAccountId: seed.admittedRequesterAccountId } : {}),
                             listener: () => publish(buildPreferences(category)),
                         }))
                         : host.watchPreferences!(Object.freeze({
