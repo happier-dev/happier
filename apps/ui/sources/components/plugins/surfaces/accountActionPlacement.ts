@@ -1,4 +1,5 @@
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { randomUUID } from '@/platform/randomUUID';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -100,11 +101,15 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
             const confirmation = params.confirmedInvocation && sameStrictJsonValue(params.confirmedInvocation.input, input)
                 ? { actionId: ACTION_INVOKE_ACTION_ID_V1, inputDigest: params.confirmedInvocation.inputDigest, requestId,
                     accountId: params.accountScope.accountId, serverId: account.serverIdentityId ?? account.serverId, target } : undefined;
+            const caller = params.context.actionCaller ?? { kind: 'host' as const };
             const context: ActionExecutorContext = {
                 ...params.context, presentUserConfirmation: confirmation, actionRequestId: requestId, serverId: account.serverId,
                 ...(account.serverIdentityId ? { serverIdentityId: account.serverIdentityId } : {}),
                 runtimeAccountId: params.accountScope.accountId, externalActionTarget: target,
-                actionCaller: params.context.actionCaller ?? { kind: 'host' }, signal: params.signal,
+                actionCaller: caller, signal: params.signal,
+                // The person answered this exact question for the App itself, so the App sends it as theirs.
+                ...(confirmation && caller.kind === 'host' ? { authority: resolveInvocationAuthority({
+                    credential: account.credentialAuthorityKind, surface: params.context.surface ?? 'ui' }) } : {}),
                 mountedHostedUiAction: params.activeOwnHostedUi && account.credentialAuthorityKind === 'account' ? true : undefined,
             };
             const execute = createUiAccountAction({ account });

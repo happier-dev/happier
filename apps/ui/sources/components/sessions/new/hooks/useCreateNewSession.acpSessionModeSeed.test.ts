@@ -776,6 +776,110 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
   });
 
   it.each([
+    { target: 'its own Action', requester: 'the person' },
+    { target: "another plugin's Action", requester: 'nobody' },
+  ] as const)('starts $target after creation for $requester', async ({ target, requester }) => {
+    const { useCreateNewSession } = await setupHarness();
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { createPluginOpenNewSessionHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { PLUGIN_MANIFEST, activateAccount } = await import('../../../../../../../packages/plugins/design/src/manifest');
+    const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('../../../../../../../packages/plugins/design/src/actions/designActionIds');
+    const { designPanelStartInput } = await import('../../../../../../../packages/plugins/design/src/ui/designWorkIntents');
+    const { designPanelStartAction } = await import('../../../../../../../packages/plugins/design/src/actions/designPanelActions');
+    const { createActionExecutorWithEmptyAutomationPort } = await import('../../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit');
+    const { createSessionMembershipReadFixture } = await import('../../../../../../../packages/protocol/src/sessions/read/sessionReadBatchV1.testkit');
+    const machineTransport = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { buildDeferredDaemonProjectionSections, PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const external = await import('@/sync/api/externalActionAccountTransport');
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected creator Account custody');
+    const { scope } = accountLifetime;
+    const authoredTitle = designPanelStartAction.confirmation?.title;
+    const reviewTitle = typeof authoredTitle === 'string' ? authoredTitle : authoredTitle?.fallback;
+    const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST, accountLifetime,
+      publishProjection: true, activate: activateAccount });
+    // The person's Machine is reachable and offers the same Design Action the App has installed.
+    await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'm1', active: true, activeAt: Date.now(),
+      access: createPlainMachineRowFixture({ id: 'm1', accountId: scope.accountId }).access })]);
+    const { hostAccountOrigin: _origin, accountActionDeclaration: _declaration, ...offered }
+      = installed.projection.actionsById[`${DESIGN_PLUGIN_ID}/${DESIGN_ACTION_IDS.panelStart}`]!;
+    const offer = buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: {
+      v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
+      actionsById: { [`${DESIGN_PLUGIN_ID}/${DESIGN_ACTION_IDS.panelStart}`]: PluginProjectedActionV2Schema.parse(offered) },
+    } });
+    const callMachine = machineTransport.machineRpcWithServerScope;
+    const offers = vi.spyOn(machineTransport, 'machineRpcWithServerScope').mockImplementation(async request => {
+      if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return callMachine(request);
+      const read = (request.payload as { sectionRead?: Readonly<{ digest: string; offset: number; includeDigests?: readonly string[] }> }).sectionRead;
+      return (read ? offer.read(read.digest, read.offset, read.includeDigests) : offer.manifest) as never;
+    });
+    // The signed Machine transport is the boundary: what the App sends there is admitted by the real executor.
+    const requesters: unknown[] = [];
+    const machine = vi.spyOn(external, 'executeOriginalAccountMachineAction').mockImplementation(async request => {
+      const { invocation, machineId } = request;
+      if (!invocation) throw new Error('Expected the requester invocation');
+      const executor = createActionExecutorWithEmptyAutomationPort({
+        listContributedActionDefinitions: () => [{
+          kindVersion: 1, id: `${DESIGN_PLUGIN_ID}/actions/${DESIGN_ACTION_IDS.panelStart}`, title: 'Start', description: 'Start',
+          safety: 'safe', sideEffectClass: 'write', placements: [], slash: null, bindings: null, examples: null,
+          surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false, api: false, plugin: true },
+          sessionTarget: { field: 'sessionId', cardinality: 'one' }, inputSchema: { type: 'object' },
+        }],
+        resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: scope.serverId, sessionId } }),
+        sessionRead: async ({ sessionIds }) => createSessionMembershipReadFixture(sessionIds, sessionIds),
+        invokeContributedAction: async ({ context }) => {
+          requesters.push(context.actionRequestAttributionV1?.requester);
+          return { ok: true, result: null };
+        },
+      });
+      return await executor.execute(request.actionId, request.input, {
+        surface: invocation.surface, authority: invocation.authority, actionCaller: invocation.caller,
+        presentUserConfirmation: invocation.presentUserConfirmation,
+        ...(invocation.mountedHostedUiAction ? { mountedHostedUiAction: true } : {}),
+        serverId: scope.serverId, serverIdentityId: scope.serverId, runtimeAccountId: scope.accountId, actionRequestId: request.requestId,
+        externalActionExecutionAuthorization: { v: 1, token: 'verified-home-receipt', binding: {
+          actionId: request.actionId, requestId: request.requestId, accountId: scope.accountId, custodianAccountId: scope.accountId,
+          authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: scope.serverId, machineId, installationId: 'installed',
+          accountEncryptionMode: 'plain', admittedMachineRole: 'manage', requestEnvelopeDigest: 'a'.repeat(43),
+          target: { kind: 'machine', machineId },
+        } },
+      });
+    });
+    let unmountHook: (() => Promise<void>) | undefined;
+    try {
+      const open = createPluginOpenNewSessionHandler({ contributionLocalId: 'design-studio',
+        pluginId: target === 'its own Action' ? DESIGN_PLUGIN_ID : 'com.acme.other',
+        accountLifetime, isCurrent: accountLifetime.isCurrent,
+        executeSelectedOperation: async () => { throw new Error('No workspace preparation is requested'); } });
+      newSessionPush.mockClear();
+      expect(await open({ placement: { kind: 'exactTarget', serverId: scope.serverId, machineId: 'm1', directory: '/tmp' },
+        postCreateAction: { action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart }, sessionIdPath: 'sessionId',
+          input: designPanelStartInput({ brief: 'A bolder hero', ref: { serverId: scope.serverId, artifactId: 'design' },
+            revision: { headerVersion: 1, bodyVersion: 4 }, frame: { frameId: 'home', frameRevision: 1 },
+            engines: ['agent:happier.agent.claude/claude'] }) } })).toBeNull();
+      const route = newSessionPush.mock.calls[0]?.[0] as { params: { draftId: string } };
+      const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({ draftId: route.params.draftId,
+        draftScope: scope, targetServerId: scope.serverId, selectedMachineId: 'm1', selectedPath: '/tmp' }) as never));
+      unmountHook = () => hook.unmount();
+      designPanelReview.pendingTitle = reviewTitle;
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      // The question about drawing designs is still the person's to answer.
+      expect(designPanelReview.pendingTitle).toBeUndefined();
+      expect(requesters, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([
+        requester === 'the person' ? { serverId: scope.serverId, accountId: scope.accountId } : undefined,
+      ]);
+    } finally {
+      designPanelReview.pendingTitle = undefined;
+      await unmountHook?.();
+      machine.mockRestore();
+      offers.mockRestore();
+      await installed.dispose();
+    }
+  });
+
+  it.each([
     'agent', 'linked', 'refused', 'confirmation', 'account-mismatch',
     'docked-fix-start', 'docked-add-instructions', 'docked-investigate', 'docked-refused', 'docked-plain',
     'docked-fix-review', 'docked-add-instructions-review',

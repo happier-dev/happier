@@ -11042,8 +11042,11 @@ New Session retains the intent with the seeded draft's device-local state.
 The host records the seeding plugin and source contribution from its binding.
 When the person submits the draft and creation returns the Session ID, the
 existing post-create checkpoint writes that ID at the declared path and makes
-one ordinary Action invocation as that contribution with Account automation
-authority. Existing Action confirmation rules apply. If the Session lands in a
+one ordinary Action invocation. When the Action belongs to the plugin that
+opened New Session, the App calls it for the person who pressed Send: the
+Action's declared question is still asked, and later questions go to that
+person. Another plugin's Action keeps the seeding contribution as its caller,
+with Account automation authority and no person to ask. If the Session lands in a
 different Account, the checkpoint discards the intent and shows a follow-up
 notice. For ordinary Machine creation, the launcher attempts the Action before
 it automatically opens the Session or starts another draft. An Action refusal
