@@ -1,5 +1,5 @@
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
-import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
+import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode, readHomeClientCertificateRefusal } from '@/sync/runtime/homeClientCertificates/types';
 import { desktopCertificateFetch } from '@/utils/platform/tauri/transferFetch';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { runtimeFetch, runtimeFetchManualResponse, type RuntimeFetchAtIssue } from '@/utils/system/runtimeFetch';
@@ -35,6 +35,11 @@ export function createHomeTransportFetch(
                 const failure = certificate.endpoint.host && typeof error === 'string' ? readHomeClientCertificateFailureCode(error) : undefined;
                 if (failure) throw new HomeClientCertificateTransportError(failure.code);
                 throw error;
+            }
+            // A certificate was offered, so a gateway that still reports none doesn't take this one: the phone keeps back
+            // a certificate whose issuer the gateway doesn't list.
+            if (response.status === 400 && (await readHomeClientCertificateRefusal(response.clone())).code !== 'http_bad_request') {
+                throw new HomeClientCertificateTransportError('client_certificate_rejected');
             }
             // The native listener strips these fields from upstream responses.
             // Read them only for this acquired loopback route.

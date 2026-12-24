@@ -170,7 +170,8 @@ it('offers explicit certificate reuse at a verified advertised origin, and Cance
 
 it.each([
     ['{}', 'application/json', 'http_bad_request'],
-    ['<title>400 No required SSL certificate was sent</title>', 'text/html', 'client_certificate_required'],
+    // A certificate is chosen here: the phone keeps back one whose issuer the gateway doesn't list, so none arrives.
+    ['<title>400 No required SSL certificate was sent</title>', 'text/html', 'client_certificate_rejected'],
     ['<title>400 The SSL certificate error</title>', 'text/html', 'client_certificate_rejected'],
 ])('uses the certificate selected for the displayed origin before signed-in Home discovery and names the refusal %s', async (body, contentType, code) => {
     await account.restore({ machines: [], currentAccount: true });
