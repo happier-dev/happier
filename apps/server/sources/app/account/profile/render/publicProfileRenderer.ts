@@ -9,7 +9,7 @@ import type {
     HappierPublicProfileStorePublishedHost,
     UsagePlanetSpec,
 } from '@happier-dev/plugin-ui/presentation';
-import { buildHappierSeriesPath, createHappierSeriesCategoryPoint, HAPPIER_DATA_METRICS, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor } from '@happier-dev/plugin-ui/presentation';
+import { buildHappierSeriesPath, createHappierPeriodReading, createHappierSeriesCategoryPoint, HAPPIER_DATA_METRICS, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor } from '@happier-dev/plugin-ui/presentation';
 import { createPlanetDots, createPlanetScene, planetLightForProgress } from '@happier-dev/brand/planet';
 import { registryKindWordEn } from '@happier-dev/protocol/registries/registryKindCopy';
 import type { PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
@@ -106,15 +106,15 @@ export function renderReportSnapshotBody(input: ReportSnapshotBodyInput): Readon
     widget.kind === 'failure'
         ? createElement('p', { style: { margin: 0, color: '#8a2d25' } }, `Unavailable: ${widget.errorCode}`)
         : createElement('div', null,
-            createElement('p', null, `Captured ${widget.preview.asOf}`),
+            widget.preview.asOf === snapshot.asOf ? null : createElement('p', null, `Captured ${formatReportInstant(widget.preview.asOf)}`),
             widget.preview.provenance.map((source, sourceIndex) =>
                 createElement('p', { key: sourceIndex }, source.label)),
             renderReportNode(widget.preview.document.root, charts))));
     const content = createElement('main', { style: { maxWidth: 720, margin: '0 auto', padding: 24, color: '#1c1b1f', backgroundColor: '#ffffff', fontFamily: 'Inter, Arial, sans-serif' } },
         createElement('header', { style: { marginBottom: 20 } },
             createElement('h1', { style: { margin: 0, fontSize: 24 } }, title),
-            createElement('p', { style: { margin: '6px 0 0', color: '#5f5d64', fontSize: 13 } }, `Captured ${input.snapshot.asOf}`)),
-        charts.length ? createElement('img', { src: `cid:${input.chartCid}`, alt: 'Frozen report charts', style: { display: 'block', width: '100%', height: 'auto', marginBottom: 20 } }) : null,
+            createElement('p', { style: { margin: '6px 0 0', color: '#5f5d64', fontSize: 13 } }, `Captured ${formatReportInstant(snapshot.asOf)}`)),
+        charts.length ? createElement('img', { src: `cid:${input.chartCid}`, alt: charts.map(chart => chart.label).join(', '), style: { display: 'block', width: '100%', height: 'auto', marginBottom: 20 } }) : null,
         widgets);
     return {
         markup: renderToStaticMarkup(createElement(HappierUiEnvironmentProvider, {
@@ -179,15 +179,17 @@ function renderReportNode(node: unknown, charts: ReportChart[]): ReturnType<type
                     groups.set(id, group);
                 }
                 const series = [...groups.values()];
+                const readPeriod = record.x.period
+                    ? createHappierPeriodReading(series.flatMap(entry => entry.points.map(point => point.x)), PUBLIC_PROFILE_LOCALE, 'UTC') : undefined;
                 charts.push({ label, style: record.style, series });
                 return createElement('section', null, createElement('h3', null, label), series.map((entry, seriesIndex) =>
                     createElement('div', { key: entry.id },
                         namedSeries ? createElement('h4', null,
                             createElement('span', { 'aria-hidden': true, style: { color: REPORT_SERIES_COLORS[seriesIndex % REPORT_SERIES_COLORS.length] } }, '\u25A0 '), entry.label) : null,
                         createElement('ul', null, entry.points.map((point, index) => {
-                            const coordinate = String(point.x);
+                            const coordinate = readPeriod?.(point.x) ?? String(point.x);
                             const annotation = point.annotation && !coordinate.endsWith(` ${point.annotation}`)
-                                ? ` (${point.annotation})` : '';
+                                ? point.annotation.startsWith('(') ? ` ${point.annotation}` : ` (${point.annotation})` : '';
                             const value = point.y === null ? '' : formatReportValue(point.y);
                             return createElement('li', { key: index }, `${coordinate}: ${value}${annotation}`);
                         })))));
@@ -223,7 +225,7 @@ function renderReportNode(node: unknown, charts: ReportChart[]): ReturnType<type
 function renderReportChartsSvg(charts: readonly ReportChart[]): string {
     const width = 640;
     const chartHeight = 220;
-    return renderToStaticMarkup(createElement('svg', { xmlns: 'http://www.w3.org/2000/svg', width, height: charts.length * (chartHeight + 36), viewBox: `0 0 ${width} ${charts.length * (chartHeight + 36)}` },
+    return renderToStaticMarkup(createElement('svg', { xmlns: 'http://www.w3.org/2000/svg', fontFamily: 'Inter, Arial, sans-serif', width, height: charts.length * (chartHeight + 36), viewBox: `0 0 ${width} ${charts.length * (chartHeight + 36)}` },
         charts.map((chart, chartIndex) => {
             const geometry = resolveHappierSeriesGeometry(chart.series, { width: width - 48, height: chartHeight - 36, variant: chart.style, fitLine: true });
             const originY = chartIndex * (chartHeight + 36) + 28;
@@ -278,6 +280,15 @@ function renderReportChartsSvg(charts: readonly ReportChart[]): string {
 }
 
 const PUBLIC_PROFILE_REPORT_NUMBER_FORMAT = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 15 });
+
+/** A report is read in any time zone, so its one capture time names the zone it is written in. */
+const PUBLIC_PROFILE_REPORT_INSTANT_FORMAT = new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short', year: 'numeric',
+    hour: 'numeric', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' });
+
+function formatReportInstant(instant: string): string {
+    // Some runtimes put a narrow no-break space before AM and PM, which plain mail readers may not show.
+    return PUBLIC_PROFILE_REPORT_INSTANT_FORMAT.format(new Date(instant)).replaceAll('\u202f', ' ');
+}
 
 function formatReportValue(value: string | number | boolean): string {
     return typeof value === 'number' ? PUBLIC_PROFILE_REPORT_NUMBER_FORMAT.format(value) : String(value);

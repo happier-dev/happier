@@ -230,15 +230,16 @@ const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z$/u;
 /**
  * How a time axis reads its period starts: days and weeks start at UTC midnight and read as that date ("Dec 23");
  * anything finer reads in the viewer's own clock too ("Dec 23, 2:00 PM"). The year shows only when the axis crosses one.
+ * `timeZone` stands in for the viewer's clock where there is no viewer, as in a mail.
  * A start that is not an instant keeps the source's own text.
  */
-export function createHappierPeriodReading(starts: readonly (string | number)[], locale?: string): (start: string | number) => string | undefined {
+export function createHappierPeriodReading(starts: readonly (string | number)[], locale?: string, timeZone?: string): (start: string | number) => string | undefined {
   const times = starts.flatMap(start => typeof start === 'string' && ISO_INSTANT.test(start) ? [new Date(start)] : []);
   const dates = times.every(time => time.getTime() % 86_400_000 === 0);
   const years = new Set(times.map(time => dates ? time.getUTCFullYear() : time.getFullYear()));
   const formatter = new Intl.DateTimeFormat(locale, {
     day: 'numeric', month: 'short', ...(years.size > 1 ? { year: 'numeric' as const } : {}),
-    ...(dates ? { timeZone: 'UTC' } : HAPPIER_CLOCK_TIME_FORMAT),
+    ...(dates ? { timeZone: 'UTC' } : { ...HAPPIER_CLOCK_TIME_FORMAT, ...(timeZone ? { timeZone } : {}) }),
   });
   return start => typeof start === 'string' && ISO_INSTANT.test(start) ? formatter.format(new Date(start)) : undefined;
 }

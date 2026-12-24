@@ -163,12 +163,12 @@ export function freezePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataNod
       ...node, data: { kind: 'value', value: rows.map(row => ({
         x: readPluginDeclarativeDataFieldV1(row, node.x), y: readPluginDeclarativeDataFieldV1(row, node.y),
         ...(node.partial ? { partial: readPluginDeclarativeDataFieldV1(row, node.partial.field) } : {}),
-      })) }, rows: [], x: { path: ['x'], type: node.x.type }, y: { path: ['y'], type: 'number' },
+      })) }, rows: [], x: { ...node.x, path: ['x'] }, y: { path: ['y'], type: 'number' },
       ...(node.partial ? { partial: { ...node.partial, field: { path: ['partial'], type: 'boolean' } } } : {}),
     };
     return { ...node, data: { kind: 'value', value: rows.map(row => ({ x: readPluginDeclarativeDataFieldV1(row, node.x),
       series: readPluginDeclarativeDataFieldV1(row, node.series), value: readPluginDeclarativeDataFieldV1(row, node.value) })) },
-      rows: [], x: { path: ['x'], type: node.x.type }, series: { path: ['series'], type: 'string' }, value: { path: ['value'], type: 'number' } };
+      rows: [], x: { ...node.x, path: ['x'] }, series: { path: ['series'], type: 'string' }, value: { path: ['value'], type: 'number' } };
   }
   return { ...node, data: { kind: 'value', value: rows.map((row) => ({
     ...Object.fromEntries(node.columns.map((entry, index) => [`c${index}`, readPluginDeclarativeDataFieldV1(row, entry.field)])),

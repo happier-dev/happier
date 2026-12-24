@@ -96,6 +96,18 @@ describe('renderReportSnapshotHtml', () => {
         expect(tuesday).toMatch(/^url\(/u);
     });
 
+    it('reads its days as dates and says once when it was captured', async () => {
+        const { svg, markup } = await renderDocument({ kind: 'chart', label: 'Daily revenue', style: 'bar',
+            data: { kind: 'value', value: [{ day: '2026-12-22T00:00:00.000Z', total: 1200, open: false }, { day: '2026-12-23T00:00:00.000Z', total: 4200, open: true }] },
+            rows: [], x: { path: ['day'], type: 'string', period: true }, y: { path: ['total'], type: 'number' },
+            partial: { field: { path: ['open'], type: 'boolean' }, label: '(to date)' } });
+        expect(markup).toContain('Dec 22: 1,200');
+        expect(markup).toContain('Dec 23: 4,200 (to date)<');
+        expect(markup).not.toMatch(/\d{4}-\d{2}-\d{2}T/u);
+        expect(markup.match(/Dec 7, 2026, 10:00 AM UTC/gu)).toHaveLength(1);
+        expect(svg).toContain('sans-serif');
+    });
+
     it('renders one frozen board snapshot as portable HTML with a CID chart PNG', async () => {
         const rendered = await renderReportSnapshotHtml(ReportSnapshotV1Schema.parse(snapshot));
 

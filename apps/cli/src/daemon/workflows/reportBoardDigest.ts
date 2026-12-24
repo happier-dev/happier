@@ -148,7 +148,7 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
         ...(installedSurface && availableInstalled?.documentSource ? { installedDocumentSource: availableInstalled.documentSource } : {}),
         ...(excludeFields ? { excludeFields } : {}),
         instance: placement.instance, surface: placement.ref.surface,
-        groupBindings: access.board.context, asOf: request.asOf, provenance: [{ label: 'Machine digest' }], readResource: request.readResource });
+        groupBindings: access.board.context, asOf: request.asOf, provenance: [], readResource: request.readResource });
       return captured.kind === 'snapshot'
         ? { kind: 'snapshot', ref: placement.ref, title, preview: captured.preview }
         : { kind: 'failure', ref: placement.ref, title, errorCode: captured.errorCode };
