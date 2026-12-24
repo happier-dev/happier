@@ -1,13 +1,7 @@
 name: Publish curated marketplace catalog
 
 on:
-  push:
-    branches: [v0.3]
-    paths:
-      - apps/website/marketplace/catalog.source.json
-      - apps/website/scripts/generate-marketplace-catalog.mjs
-      - packages/protocol/src/marketplace/**
-      - packages/protocol/src/registries/**
+  # Started by hand until the first 0.3 alpha: a deploy here is public.
   workflow_dispatch:
     inputs:
       deploy_target:

@@ -20,14 +20,8 @@ async function loadWorkflow() {
 
 test('the v0.3 catalog workflow builds the website generator without deploy credentials', async () => {
   const workflow = await loadWorkflow();
-  assert.deepEqual(workflow.on.push.branches, ['v0.3']);
-  for (const path of [
-    'apps/website/marketplace/catalog.source.json',
-    'apps/website/scripts/generate-marketplace-catalog.mjs',
-    'packages/protocol/src/marketplace/**',
-  ]) {
-    assert.ok(workflow.on.push.paths.includes(path), `Missing deploy trigger for ${path}`);
-  }
+  // Nothing from v0.3 publishes by itself before the first alpha.
+  assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch']);
   const input = workflow.on.workflow_dispatch.inputs.deploy_target;
   assert.equal(input.default, 'workers_dev');
   assert.deepEqual(input.options, ['workers_dev', 'custom_domain']);
