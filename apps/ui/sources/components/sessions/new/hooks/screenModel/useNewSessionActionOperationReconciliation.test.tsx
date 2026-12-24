@@ -30,7 +30,8 @@ vi.mock('@/sync/domains/state/persistence', () => ({
     clearNewSessionDraft: clearNewSessionDraftMock,
     loadNewSessionDraft: vi.fn(() => ({ input: 'persisted prompt' })),
 }));
-vi.mock('@/components/sessions/new/modules/newSessionDraftLifecycle', () => ({
+vi.mock('@/components/sessions/new/modules/newSessionDraftLifecycle', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/sessions/new/modules/newSessionDraftLifecycle')>(),
     clearCapturedNewSessionDraftAfterLaunch: clearCapturedDraftMock,
     preserveCreatedSessionDraftAfterUnacceptedFirstTurn: preserveCreatedDraftMock,
     readCapturedNewSessionFirstTurnText: readCapturedFirstTurnTextMock,
@@ -76,6 +77,8 @@ vi.mock('@/components/appShell/workspace/destinationRoute', () => ({
 }));
 
 import { useNewSessionActionOperationReconciliation } from './useNewSessionActionOperationReconciliation';
+import { captureNewSessionDraftLaunchCurrentness } from '@/components/sessions/new/modules/newSessionDraftLifecycle';
+import { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -185,6 +188,10 @@ describe('useNewSessionActionOperationReconciliation', () => {
             await expect(acquireSpawnAttemptCustody({ scope: draftScope, machineId: 'machine-a',
                 targetFingerprint: 'retained-after-reload', userAttemptId: 'request-1', submissionState: 'submitted' }))
                 .resolves.toMatchObject({ status: 'acquired' });
+            writeNewSessionDraftToRepository({ scope: draftScope, draftId: 'draft-a', draft: { input: 'Persisted first turn' } });
+            captureNewSessionDraftLaunchCurrentness({ scope: draftScope, draftId: 'draft-a', launchUserAttemptId: 'request-1' });
+            const savedDraft = () => readNewSessionDraftFromRepository({ scope: draftScope, draftId: 'draft-a' });
+            expect(savedDraft()?.launchUserAttemptId).toBe('request-1');
             mergeOperations([operation(state)]);
             const resetLaunchRequestId = vi.fn();
             const disableDraftPersistence = vi.fn();
@@ -204,6 +211,9 @@ describe('useNewSessionActionOperationReconciliation', () => {
 
             await vi.waitFor(() => expect(resetLaunchRequestId).toHaveBeenCalledWith(null));
             await vi.waitFor(() => expect(readSpawnAttemptCustodyState(draftScope)).toEqual({ status: 'missing' }));
+            // A draft opened again must not send the ended attempt a second time.
+            expect(savedDraft()).toMatchObject({ input: 'Persisted first turn' });
+            expect(savedDraft()?.launchUserAttemptId).toBeUndefined();
             expect(disableDraftPersistence).not.toHaveBeenCalled();
             expect(clearNewSessionDraftMock).not.toHaveBeenCalled();
             expect(router.replace).not.toHaveBeenCalled();

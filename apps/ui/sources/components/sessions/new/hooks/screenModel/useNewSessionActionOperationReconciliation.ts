@@ -17,6 +17,7 @@ import {
     clearCapturedNewSessionDraftAfterLaunch,
     preserveCreatedSessionDraftAfterUnacceptedFirstTurn,
     readCapturedNewSessionFirstTurnText,
+    releaseNewSessionDraftLaunchAttempt,
 } from '@/components/sessions/new/modules/newSessionDraftLifecycle';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { buildManualSessionCreationKey, readManualSessionSpawnOperation, readManualSessionSpawnOperationDetails } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
@@ -214,6 +215,9 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
             return;
         }
         handledTerminalOperationIdRef.current = operation.operationId;
+        // The saved draft lets go of the ended attempt too, or its next Send would only repeat this refusal.
+        if (params.draftScope) releaseNewSessionDraftLaunchAttempt({
+            scope: params.draftScope, draftId: params.draftId, launchUserAttemptId: params.requestId });
         params.resetLaunchRequestId(null);
         if (operation.state === 'failed' && operation.error) {
             params.onOperationFailure?.(operation);
@@ -222,7 +226,7 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
             userAttemptId: params.requestId, failedMachineId: operation.scope.machineId }).catch(error => {
             captureExceptionIfEnabled(error, { tags: { area: 'new_session', action: 'settle_reconciled_launch' } });
         });
-    }, [executionScope, operation, params.localCreationInFlight, params.onOperationFailure, params.requestId, params.resetLaunchRequestId]);
+    }, [executionScope, operation, params.draftId, params.draftScope, params.localCreationInFlight, params.onOperationFailure, params.requestId, params.resetLaunchRequestId]);
 
     React.useEffect(() => {
         if (
