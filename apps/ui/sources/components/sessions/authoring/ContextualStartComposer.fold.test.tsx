@@ -394,7 +394,7 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
   });
 
   it('keeps a search\'s matches in their kinds\' sections and counts each kind\'s matches on its chip (lab qa-1216 start-search)', async () => {
-    const searched = { ...source({ models: 1, sessions: 2, bots: 1 }), search: { value: 'review', onChange: () => undefined } };
+    const searched = { ...source({ models: 1, sessions: 2, bots: 1 }), search: { value: 'o', onChange: () => undefined } };
     const screen = await renderScreen(<Composer source={searched} />);
     const list = screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!;
     const grids = (list.props.rootStep.sections as Array<{ id: string; options?: SelectionListOption[] }>)
@@ -434,6 +434,25 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     await screen.update(<Composer source={{ ...empty, search: { value: 'lint', onChange } }} />);
     expect(screen.getTextContent()).toContain(t('selectionList.emptyMatch'));
     expect(screen.getTextContent()).not.toContain(t('session.collaboration.discussion.controls.whoEmpty'));
+    await screen.unmount();
+  });
+
+  it('says it is loading, never No matches, while the choices are still being read', async () => {
+    const { t } = await import('@/text');
+    const empty = source({ models: 0, sessions: 0, bots: 0 });
+    const onChange = () => undefined;
+    const screen = await renderScreen(<Composer source={{ ...empty, loading: true, search: { value: 'lint', onChange } }} />);
+    expect(screen.getTextContent()).toContain(t('common.loading'));
+    expect(screen.getTextContent()).not.toContain(t('selectionList.emptyMatch'));
+    await screen.unmount();
+  });
+
+  it('counts on a chip only the rows the search shows', async () => {
+    const screen = await renderScreen(<Composer source={{ ...source({ models: 1, sessions: 12, bots: 1 }),
+      search: { value: 'session 11', onChange: () => undefined } }} />);
+    const chips = screen.findAllByType(SelectionListFilterChips)
+      .find((node) => node.props.testID === 'contextual-start-who-filters')?.props.filters as Array<{ id: string; count?: string }> | undefined;
+    expect(chips?.find((chip) => chip.id === 'who:session')?.count).toBe('1');
     await screen.unmount();
   });
 

@@ -231,7 +231,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     memberTitle: {
         color: theme.colors.text.primary,
+        paddingHorizontal: theme.space.s12,
+        paddingTop: theme.space.s12,
     },
+    // The options popover gives its content no inset of its own.
+    setupPanel: { padding: theme.space.s8 },
     foot: {
         color: theme.colors.text.secondary,
         ...Typography.variant('meta'),
@@ -1258,6 +1262,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const contextualSource = React.useMemo<ContextualStartSource>(() => ({
         enabled: accountLifetime !== null,
         busy: !editable,
+        loading: checkingCapabilities || (machineId !== null && reviewInventory.status === 'loading'),
         sections: [{ category: 'newAgent', section: { kind: 'static', id: 'new-agents', options: [...(crewRowId ? [{
             id: CREW_ROW_SETUP_OPTION_ID, testID: 'contextual-start-agent:crew-row',
             label: crewRow?.setupLabel ?? t('common.default'),
@@ -1290,7 +1295,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             machines: choosingReviewWorkspace ? reviewMachines ?? undefined : undefined,
             machineHomeDir: session ? readSessionOwnerMetadataView(session)?.homeDir : null,
             testIDPrefix: 'run-start', choose: chooseContextualWorkspace },
-    }), [accountLifetime, choosingReviewWorkspace, crewRow, crewRowId, draftModelSelection, editable, exactModelPresentation.subtitle, intent, machine.name, reviewMachines,
+    }), [accountLifetime, checkingCapabilities, reviewInventory.status, choosingReviewWorkspace, crewRow, crewRowId, draftModelSelection, editable, exactModelPresentation.subtitle, intent, machine.name, reviewMachines,
         options.backendChoices, options.inheritedDraftSelection, options.selectedBackendTargetKeys, selectBackend, machineId,
         selectedChoice?.targetKey, serverId, session, addedReviewerInheritedModel, setActionInput, teamCredential.selected, whereTarget, workspace, chooseContextualWorkspace]);
     const contextualComposer = useContextualStartComposer(contextualSource,
@@ -1302,9 +1307,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const reviewModelTarget = reviewModelChoice ? options.selectedBackendChoice?.targetKey ?? null : null;
     const setupDetails = React.useMemo(() => options.backendChoices.flatMap(choice => {
         const setup = choice.setup && !options.selectedBackendTargetKeys.includes(choice.targetKey) ? choice.setup : null;
-        return setup && serverId && machineId ? [[choice.targetKey, () => <MachineAgentSetupPane agent={setup.agent} serverId={serverId}
+        return setup && serverId && machineId ? [[choice.targetKey, () => <View style={styles.setupPanel}><MachineAgentSetupPane agent={setup.agent} serverId={serverId}
             machineId={machineId} machineName={machine.name}
-            {...(intent === 'review' ? { onInstallationChecked: reviewInventory.refresh } : {})} />] as const] : [];
+            {...(intent === 'review' ? { onInstallationChecked: reviewInventory.refresh } : {})} /></View>] as const] : [];
     }), [intent, machine.name, machineId, options.backendChoices, options.selectedBackendTargetKeys, reviewInventory.refresh, serverId]);
     const agentPickerInput = intent === 'review' ? null : actionInput;
     const agentDetails = React.useMemo(() => new Map<string, () => React.ReactNode>([...setupDetails, ...intent === 'review' ? reviewModelTarget ? [[reviewModelTarget, () => reviewModelChoice] as const] : [] : options.backendChoices.flatMap(choice => choice.setup && !options.selectedBackendTargetKeys.includes(choice.targetKey) ? [] : [[choice.targetKey, () =>

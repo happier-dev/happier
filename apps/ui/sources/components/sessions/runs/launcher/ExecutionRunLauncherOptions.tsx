@@ -39,8 +39,8 @@ export function ExecutionRunProfileOptionFields(props: Readonly<{
     const fields = React.useMemo(() => resolveEffectiveInputFields({ inputHints: hints },
         props.predicateContext ? { ...props.options, ...props.predicateContext } : props.options),
     [hints, props.options, props.predicateContext]);
-    return <ActionInputFields fields={fields} input={props.options} editable={props.editable}
-        resolveFieldOptions={resolveProfileFieldOptions} onPatch={props.onPatch} />;
+    return fields.length === 0 ? null : <View style={stylesheet.root}><ActionInputFields fields={fields} input={props.options}
+        editable={props.editable} resolveFieldOptions={resolveProfileFieldOptions} onPatch={props.onPatch} /></View>;
 }
 
 const alwaysCustomFieldPaths = new Set([

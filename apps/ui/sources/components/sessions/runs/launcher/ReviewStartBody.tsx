@@ -365,7 +365,7 @@ function ParticipantStepWho(props: Props & Readonly<{
     }, props.participantDiscovery);
     // A Review step asks for Focus, not a question: the shared participant source's question field stays out.
     const { question: _question, ...participantFields } = participantSource;
-    const source: ContextualStartSource = { ...participantFields,
+    const source: ContextualStartSource = { ...participantFields, loading: props.source.loading,
         sections: [...participantSource.sections, ...props.source.sections],
         selectedIds: new Set([...participantSource.selectedIds, ...props.source.selectedIds]),
     };

@@ -7,7 +7,8 @@ import { useFirstConnection } from '@/components/projects/deployments/useFirstCo
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ConnectedAccountPurposeTargetChooser } from '@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser';
 import * as React from 'react';
-import { useUnistyles } from 'react-native-unistyles';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -128,7 +129,7 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
     const selectAccount = React.useCallback((value: SessionModelPickerProps['connectedServices']) => {
         setSelection(previous => ({ ...clearExecutionRunChildSelection(previous), connectedServices: value }));
     }, [setSelection]);
-    return <>
+    return <View style={styles.panel}>
     {catalog?.connectedAccounts.length ? <SessionAuthoringConnectedServicesField agentId={props.choice.agentId} agentIdentity={catalog.identity}
         nativeAgentTargetKey={props.choice.targetKey} connectedAccounts={catalog.connectedAccounts}
         context={{ serverId: props.serverId }} value={connectedServices}
@@ -150,5 +151,10 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
         fallbackLabel={t('runPage.menu.selectionChoose')}
         onSelect={(ref, binding) => setSelection(previous => ref
             ? applyExecutionRunChildSelection(previous, ref, binding) : clearExecutionRunChildSelection(previous))}
-    /></>;
+    /></View>;
 }
+
+const styles = StyleSheet.create((theme) => ({
+    // The options popover gives its content no inset of its own; the model rows bring the rest of theirs.
+    panel: { paddingHorizontal: theme.space.s8, paddingTop: theme.space.s8 },
+}));

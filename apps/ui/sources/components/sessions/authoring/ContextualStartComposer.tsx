@@ -11,6 +11,7 @@ import { WorkflowProjectTargetControl } from '@/components/workflows/editor/Work
 import { SelectionList, type SelectionListFilter, type SelectionListOption, type SelectionListSectionDescriptor, type SelectionListStep } from '@/components/ui/selectionList';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { SelectionListTileFactButton } from '@/components/ui/selectionList/SelectionListTile';
+import { filterSelectionListSections } from '@/components/ui/selectionList/filterSelectionListSections';
 import { SELECTION_LIST_TILE_COLUMNS } from '@/components/ui/selectionList/_constants';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -128,6 +129,8 @@ export type ContextualStartAdmissibleSet = Readonly<{
 export type ContextualStartSource = Readonly<{
     enabled: boolean;
     busy?: boolean;
+    /** Some choices are still being read, so an empty list doesn't yet say there is nothing. */
+    loading?: boolean;
     sections: readonly Readonly<{ category: ContextualStartAdmissibleSet['who'][number]; section: SelectionListSectionDescriptor }>[];
     selectedIds: ReadonlySet<string>;
     participants?: Readonly<{ input: ContextualStartComposerInput; who: ReturnType<typeof useExecutableParticipantSections> }>;
@@ -152,10 +155,10 @@ export function useContextualStartComposer(source: ContextualStartSource, admiss
                 ? t('session.collaboration.discussion.manage.invitePlaceholder') : undefined,
             // Nothing typed is not a search: an empty list says there is no one to choose yet, and No matches is
             // kept for a search that found nothing.
-            emptyStateLabel: t('session.collaboration.discussion.controls.whoEmpty'),
-            emptyStateForQuery: () => ({ label: t('selectionList.emptyMatch') }),
+            emptyStateLabel: t(source.loading ? 'common.loading' : 'session.collaboration.discussion.controls.whoEmpty'),
+            emptyStateForQuery: () => ({ label: t(source.loading ? 'common.loading' : 'selectionList.emptyMatch') }),
         };
-    }, [admissible.who, source.sections]);
+    }, [admissible.who, source.loading, source.sections]);
     const previousWhere = React.useRef(source.where);
     const where = source.where === null ? null : retainShallow(previousWhere.current ?? undefined, source.where);
     React.useLayoutEffect(() => { previousWhere.current = where; }, [where]);
@@ -503,16 +506,18 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             : 'session.collaboration.discussion.controls.whoSearch') } : display.step, [display.step, source.search, whoKinds]);
     // While a search is typed, each agent kind's chip says how many it found (lab qa-1216 start-search).
     const whoMatchCounts = React.useMemo(() => {
-        if (whoQuery.trim() === '') return null;
+        if (whoQuery.trim() === '' || source.loading) return null;
         const counts = new Map<string, number>();
         for (const entry of source.sections) {
-            if (entry.section.kind !== 'static' || !model.admissible.who.includes(entry.category)) continue;
-            const found = entry.section.options.filter(option => !isWhoListRow(option)).length;
+            if (!model.admissible.who.includes(entry.category)) continue;
+            // The list narrows these rows by the same filter, so a chip counts what the list shows.
+            const [section] = filterSelectionListSections([entry.section], whoQuery);
+            const found = section?.kind === 'static' ? section.options.filter(option => !isWhoListRow(option)).length : 0;
             counts.set(entry.category, (counts.get(entry.category) ?? 0) + found);
             counts.set('all', (counts.get('all') ?? 0) + found);
         }
         return counts;
-    }, [model.admissible.who, source.sections, whoQuery]);
+    }, [model.admissible.who, source.loading, source.sections, whoQuery]);
     const whoFilters = React.useMemo<readonly SelectionListFilter[]>(() => whoKinds.length < 2 ? []
         : (['all', ...whoKinds] as const).map(kind => ({ id: `who:${kind}`, testID: `contextual-start-who-filter:${kind}`,
             label: t(WHO_FILTER_LABEL_KEYS[kind]), selected: whoFilter === kind, disabled: busy,
