@@ -262,7 +262,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         description: 'Check a saved Environment Domain, or request a temporary public Caddy name before adding a Domain. For an own-server ingress, use mode: "preview" and content: { hostname: null, target } with the native service target and current Environment and target link revisions. If addressOffer is available, use a hostname from its choices as content.hostname in the reviewed deployments.domains.add Action with the same target and content.addressKind: "generatedCaddy".',
       } : {}),
       ...(id === deploymentActionIds.DEPLOYMENT_LOGS_READ_ACTION_ID_V1 ? {
-        description: 'Read a finite deployment log page. For Vercel runtime logs, use kind: "runtime" and follow: true to read the first available entry from the live feed. A finite read without this option returns follow_only. For a continuous stream, choose Follow in Runtime logs. Platform targets need serverId, environmentId, deploymentId and kind; the receipt supplies routing. Native Machine logs also need targetLinkId, machineId and installationId, plus service for runtime logs.',
+        description: 'Read a finite deployment log page. For Vercel runtime logs, use kind: "runtime" and follow: true to read the first available entry from the live feed. A finite read without this option returns follow_only. For a continuous stream, choose Follow in Runtime logs. Platform targets need serverId, environmentId, deploymentId and kind; the receipt supplies routing. Native Machine logs also need targetLinkId, machineId and installationId, plus service for runtime logs: the identity that machines.services.list returns for this Environment\'s service. tail is for build logs only.',
       } : {}),
       fields: [
       { path: 'serverId', title: 'Home', widget: 'text', required: true },
@@ -287,7 +287,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         { path: 'targetLinkId', title: id === deploymentActionIds.DEPLOYMENT_LOGS_READ_ACTION_ID_V1 ? 'Native Machine deployment target' : 'Deployment target', widget: 'text' as const, required: id !== deploymentActionIds.DEPLOYMENT_LOGS_READ_ACTION_ID_V1 },
         { path: 'machineId', title: 'Selected Machine', widget: 'text' as const, required: id !== deploymentActionIds.DEPLOYMENT_LOGS_READ_ACTION_ID_V1 },
         { path: 'installationId', title: 'Machine installation', widget: 'text' as const, required: id !== deploymentActionIds.DEPLOYMENT_LOGS_READ_ACTION_ID_V1 },
-        { path: 'service', title: 'Stable service identity', widget: 'json' as const,
+        { path: 'service', title: 'Stable service identity', description: 'The identity that machines.services.list returns for this Environment\'s service.', widget: 'json' as const,
           required: id !== deploymentActionIds.DEPLOYMENT_LOGS_READ_ACTION_ID_V1 && id !== deploymentActionIds.DEPLOYMENT_DRIFT_READ_ACTION_ID_V1 },
         ...(id === deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1 ? [{ path: 'expectedGeneration', title: 'Service generation', widget: 'text' as const, required: true }] : []),
         ...(id === deploymentActionIds.DEPLOYMENT_DRIFT_READ_ACTION_ID_V1 ? [
@@ -297,7 +297,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         ...(id === deploymentActionIds.DEPLOYMENT_LOGS_READ_ACTION_ID_V1 ? [{ path: 'kind', title: 'Build or runtime logs', widget: 'text' as const, required: true },
           { path: 'ref', title: 'Receipt step log reference', widget: 'text' as const },
           { path: 'follow', title: 'Wait for the next live Vercel runtime log', widget: 'boolean' as const },
-          { path: 'tail', title: 'Latest masked log window', widget: 'boolean' as const },
+          { path: 'tail', title: 'Latest masked log window (build logs only)', widget: 'boolean' as const },
           { path: 'cursor', title: 'Native log cursor', widget: 'json' as const }] : []),
       ] : []),
       ...(id === deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_CANCEL_ACTION_ID_V1

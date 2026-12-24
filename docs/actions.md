@@ -2709,8 +2709,11 @@ Agent, MCP, CLI and Voice discovery expose shared definitions as named `schemaSe
 read a definition with the same Action `id` and its `schemaPath`. The response's
 `schemaSection.schema` contains that definition's root; nested definitions have
 their own advertised sections. Its local references
-still resolve against the original `inputSchema` or `outputSchema` root, rather
-than the section itself. Reattach the listed definitions before compiling the
+still resolve against the original `inputSchema`, `outputSchema` or
+`completion.terminalOutputSchema` root, rather than the section itself. For an
+Action whose caller can wait for an operation or Run, the root answer names the
+final result as one section, `/completion/terminalOutputSchema`; read it only when
+that result matters. Reattach the listed definitions before compiling the
 schema with a JSON Schema validator. No fields or allowed values are truncated.
 Voice preserves these catalog section pointers when file-path sharing is off;
 filesystem values and path examples still pass through the privacy projection.

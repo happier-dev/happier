@@ -92,6 +92,41 @@ describe('Action schema sections', () => {
       completion: freezeActionCompletionContractV1(spec.completion!) });
   });
 
+  it.each(['agent', 'mcp'] as const)('names the terminal output grammar of a deploy as one section for %s', async surface => {
+    const executor = createActionExecutor({});
+    const read = async (input: Readonly<{ id: string; includeOutputSchema?: boolean; schemaPath?: string }>) => {
+      const result = await executor.execute('action.spec.get', input, { surface });
+      if (!result.ok) throw new Error(result.errorCode);
+      return result.result as ReturnType<typeof projectActionSpecSchemaSections>;
+    };
+    const root = await read({ id: 'deployments.deploy' });
+    expect(root.actionSpec.completion).toEqual({ awaits: 'action_operations',
+      terminalOutputSchema: { $ref: '#/completion/terminalOutputSchema' } });
+    expect(root.schemaSections.filter(section => section.path.startsWith('/completion/')))
+      .toEqual([{ path: '/completion/terminalOutputSchema' }]);
+
+    const terminal = freezeActionCompletionContractV1(getActionSpec('deployments.deploy').completion!).terminalOutputSchema;
+    const section = await read({ id: 'deployments.deploy', schemaPath: '/completion/terminalOutputSchema' });
+    expect(section.schemaSection?.schema).not.toHaveProperty('definitions');
+    expect(section.schemaSections.map(item => item.path)).toEqual(Object.keys(terminal.definitions ?? {})
+      .map(name => `/completion/terminalOutputSchema/definitions/${name}`));
+
+    const restored = await readCompleteActionSpecV1({ actionId: 'deployments.deploy', read });
+    const { inputSchema, outputSchema, completion } = actionSpecToActionDefinitionV1(getActionSpec('deployments.deploy'),
+      { surface, includeOutputSchema: true });
+    expect(restored).toMatchObject({ inputSchema, outputSchema, completion });
+    expect(restored.completion).toEqual(completion);
+    expect(freezeWorkflowActionContractV1(restored)).toEqual(freezeWorkflowActionContractV1({ id: 'deployments.deploy', inputSchema, outputSchema, completion }));
+
+    // An input-only reader downloads no terminal grammar and keeps no reference to it.
+    const paths: (string | undefined)[] = [];
+    const inputOnly = await readCompleteActionSpecV1({ actionId: 'deployments.deploy', includeOutputSchema: false,
+      read: async input => { paths.push(input.schemaPath); return await read(input); } });
+    expect(inputOnly.inputSchema).toEqual(inputSchema);
+    expect(inputOnly).not.toHaveProperty('completion');
+    expect(paths.filter(path => path?.startsWith('/completion'))).toEqual([]);
+  });
+
   it('uses the supplied declaration for qualified Actions and keeps ordinary contributed outputs immediate', () => {
     const completion = freezeActionCompletionContractV1(getActionSpec('subagents.plan.start').completion!);
     const definition = projectActionDefinitionForExternalDiscovery({ ...actionSpecToActionDefinitionV1(getActionSpec('action.spec.get')),

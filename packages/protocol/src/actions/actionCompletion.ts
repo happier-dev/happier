@@ -220,7 +220,7 @@ export function freezeActionCompletionContractV1(declaration: ActionCompletionDe
   const frozen: ActionCompletionContractV1 = deepFreezeContractValue({
     awaits: declaration.awaits,
     terminalOutputSchema: normalizePluginJsonSchema(zodSchemaToJsonSchemaObject(
-      declaration.terminalOutputSchema, { target: 'draft-7' },
+      declaration.terminalOutputSchema, { target: 'draft-7', reused: 'ref' },
     )),
   });
   frozenActionCompletionCache.set(declaration, frozen);

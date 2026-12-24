@@ -175,10 +175,14 @@ function describeDefinition(body: unknown): string | undefined {
   return undefined;
 }
 
+const TERMINAL_OUTPUT_SCHEMA_PATH = '/completion/terminalOutputSchema';
+
 function schemaSectionPathParts(path: string): string[] {
   const parts = path.split('/').slice(1).map(part => part.replace(/~1/g, '/').replace(/~0/g, '~'));
-  if (!path.startsWith('/') || !['inputSchema', 'outputSchema'].includes(parts[0])) throw new Error('invalid_schema_path');
-  if (parts.length % 2 !== 1 || parts.some((part, index) => index % 2 === 1 && part !== 'definitions')) throw new Error('invalid_schema_path');
+  const below = parts[0] === 'inputSchema' || parts[0] === 'outputSchema' ? parts.slice(1)
+    : parts[0] === 'completion' && parts[1] === 'terminalOutputSchema' ? parts.slice(2) : null;
+  if (!path.startsWith('/') || !below || below.length % 2 !== 0
+    || below.some((part, index) => index % 2 === 0 && part !== 'definitions')) throw new Error('invalid_schema_path');
   return parts;
 }
 
@@ -224,7 +228,12 @@ export function projectActionSpecSchemaSections(definition: ActionDiscoveryDefin
     };
   }
   const actionSpec = { ...definition, inputSchema: project(definition.inputSchema, 'inputSchema'),
-    ...(definition.outputSchema ? { outputSchema: project(definition.outputSchema, 'outputSchema') } : {}) };
+    ...(definition.outputSchema ? { outputSchema: project(definition.outputSchema, 'outputSchema') } : {}),
+    // What a waiting caller finally receives can be hundreds of kilobytes. Name it
+    // as one section, with the contract-relative reference a frozen Workflow uses.
+    ...(definition.completion ? { completion: { ...definition.completion,
+      terminalOutputSchema: { $ref: `#${TERMINAL_OUTPUT_SCHEMA_PATH}` } } } : {}) };
+  if (definition.completion) schemaSections.push({ path: TERMINAL_OUTPUT_SCHEMA_PATH });
   return { actionSpec, schemaSections };
 }
 
@@ -305,11 +314,22 @@ export async function readCompleteActionSpecV1(params: Readonly<{
   const inputSections = sections.filter(section => schemaSectionPathParts(section.path)[0] === 'inputSchema');
   const outputSections = sections.filter(section => schemaSectionPathParts(section.path)[0] === 'outputSchema');
   if (!root.actionSpec.outputSchema && outputSections.length) throw new Error('invalid_action_schema_section');
-  const [inputSchema, outputSchema] = await Promise.all([
+  // UI, CLI and API reads carry the terminal schema whole and name no section for it.
+  const restoreTerminal = async () => {
+    const section = await read(TERMINAL_OUTPUT_SCHEMA_PATH);
+    if (!section.schemaSection) throw new Error('invalid_action_schema_section');
+    const { ActionCompletionContractV1Schema } = await import('./actionCompletion.js');
+    return ActionCompletionContractV1Schema.shape.terminalOutputSchema.parse(
+      await restore(section.schemaSection.schema, TERMINAL_OUTPUT_SCHEMA_PATH, section.schemaSections ?? []));
+  };
+  const terminalSectioned = sections.some(section => section.path === TERMINAL_OUTPUT_SCHEMA_PATH);
+  const [inputSchema, outputSchema, terminalOutputSchema] = await Promise.all([
     restore(root.actionSpec.inputSchema, '/inputSchema', inputSections),
     includeOutputSchema && root.actionSpec.outputSchema
       ? restore(root.actionSpec.outputSchema, '/outputSchema', outputSections) : undefined,
+    includeOutputSchema && terminalSectioned ? restoreTerminal() : undefined,
   ]);
-  const { outputSchema: _advertisedOutput, ...definition } = root.actionSpec;
-  return { ...definition, inputSchema, ...(outputSchema ? { outputSchema } : {}) };
+  const { outputSchema: _advertisedOutput, completion, ...definition } = root.actionSpec;
+  return { ...definition, inputSchema, ...(outputSchema ? { outputSchema } : {}),
+    ...(includeOutputSchema && completion ? { completion: terminalOutputSchema ? { ...completion, terminalOutputSchema } : completion } : {}) };
 }
