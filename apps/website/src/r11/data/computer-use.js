@@ -1126,7 +1126,7 @@ export default {
           text: 'Share machines with your team and remove access anytime.',
           href: '/features/teams',
         },
-        { icon: 'machines', href: '/features/machines#handoff', title: 'Move a session to another machine', text: 'Hand a running session to a different computer and keep going where you left off.' },
+        { icon: 'check', href: '/features/app-testing', title: 'Test your desktop app', text: 'Have an agent try a change in your app, then keep the recording with the review.' },
       ],
     },
 

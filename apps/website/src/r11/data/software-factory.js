@@ -1,15 +1,9 @@
 import { SURFACE_COUNTS } from '../generated/actions-catalog.js';
-// Round 11 · Software Factory v5. Copy: the locked Neon Copy Sheet r11/copy/software-factory.md, verbatim.
-// Composition: centred hero over Runs "Now" + phone duo → 14-mark 48px dotted brand wall (#ecosystem) →
-// 18-row clickable feature index (#capabilities) → 7-stop interactive Factory Loop (#loop) →
-// 7 alternating 50/50 unclipped spotlights (#queue, #overnight, #incident, #delegate, #verify, #fleet, #bots) →
-// Tabbed Deploy & Ship showcase (#ship, 3 tabs) → Tabbed Factory Tools showcase (#factory-tools, 7 tabs) →
-// 16 clickable Everything Else tiles (#everything-else) → 4-row Under the Hood ledger (#under-the-hood) →
-// 12 FAQs (#faq) → dusk planet close.
-//
-// All screenshots are real 2× dark & light WebP exports (r11/media/software-factory/, r11/media/bots/,
-// r11/media/workflows/, r11/assets/lab/) and real phone captures. Zero fake monospace boxes, zero Without/With
-// contrast strip, zero Gemini CLI, zero leeroy, zero purple new badges, zero unshipped PLAN/PROP claims.
+// Software Factory. The page tells one job from its goal to accepted work first (#goal walk, then #work spotlights: the Crew,
+// several attempts), then what keeps running by itself (#loop from issue to Production, #drivers, #start-from-issues, the
+// queue spotlights), then the index, shipping, tools and answers.
+// The #goal and #attempts pictures are frames of the approved goal design (.happier/design-lab/goal-directed-work-1220:
+// launch, progress, results, experiments); the rest are real captures or lab exports under r11/media and r11/assets/lab.
 
 import { customActionsHTML, mountCustomActions } from '../engines/custom-actions.js';
 import { REVIEW_FINDINGS, FINDING_PHONE } from '../shared/reviewCaptures.js';
@@ -49,6 +43,8 @@ const driversHTML = () => `<div class="sf-drv">
   </div>`;
 
 const LAB = [2880, 1880];
+/** A frame of the goal walkthrough (Checkout rounding, 24 currency carts). */
+const GOAL = (id) => ({ r11: `software-factory/goal-${id}`, size: [2880, 1800] });
 /* PRs & Issues lab capture (prs-and-issues c8): the list sorted by who acts next and a Sentry alert's detail. */
 const TRIAGE = { lab: 'issues/detail-error', size: [2880, 1800] };
 
@@ -69,18 +65,14 @@ export default {
 
   hero: {
     layout: 'center',
-    title: 'Issues and errors become reviewed pull requests. You decide what merges.',
-    lede: 'Turn issues, production errors, and labelled backlogs into durable Tasks. Agents on your own machines claim them without collisions, build in isolated worktrees, get checked by independent reviewers, and open pull requests. Nothing merges or ships to Production until you say yes.',
+    title: 'Give your agents a goal. Get back work you can accept.',
+    lede: 'Say what done means. One session plans it, tries it with a single worker, then a Crew finishes it and shows you the proof. Queues keep taking issues overnight, and nothing merges or ships until you say so.',
     desk: {
-      r11: 'software-factory/runs-now',
-      size: [2880, 1392],
-      alt: 'Runs "Now" showing Needs you waiting questions and reviews at the top, followed by live Automation slots across build-1, build-2, Daytona, and build-3 with Pause all.',
+      ...GOAL('run'),
+      mcrop: [880, 190, 1400, 760],
+      alt: 'A session with the goal “All 24 currency carts match the ledger, and nothing that passes today breaks”: 22 of 24 match, three tasks with their worker, and the Crew that is fixing the last two.',
     },
-    phone: {
-      phone: 'workflow-run.hero-phone',
-      alt: 'The same multi-agent run on a phone: Prepare changes with Claude completed, Review changes with Codex completed, and Deploy preview running.',
-    },
-    cap: 'Runs "Now" puts every waiting approval at the top, followed by live automation slots on each machine.',
+    cap: 'One goal, how close it is, and who is working on what.',
     disc: '0.38,0.12,1.15',
   },
 
@@ -109,40 +101,114 @@ export default {
     },
 
     {
-      type: 'gets',
-      id: 'capabilities',
-      eyebrow: 'Everything on the factory floor',
-      title: 'Durable queues, parallel workers, independent reviews, and approved deploys',
-      lede: 'Click any capability to jump straight to how it works.',
+      type: 'walk',
+      id: 'goal',
+      eyebrow: 'One job, start to finish',
+      title: 'From a goal to work you accept',
+      lede: 'Cart totals are a cent off when someone changes currency. Here is that fix, from the first sentence to the merge.',
+      beats: [
+        {
+          station: 'Set the goal',
+          icon: 'target',
+          title: 'Say what done means',
+          text: 'Type /goal in any session, or start from a Task. The agent answers with a plan: how it will prove the result, what must not break, who does the work, where it runs and which accounts pay for it.',
+          pic: { ...GOAL('proposal'), crop: [870, 84, 1690, 1366], mcrop: [880, 190, 1400, 1000], alt: 'The proposal: the goal, the proof, no regressions, start with a pilot of 2 carts, a Crew of 5 in one worktree, and Save tasks or Start pilot.' },
+        },
+        {
+          station: 'Save the plan',
+          icon: 'plan',
+          title: 'Nothing runs until you start it',
+          text: 'Change the brief, the checks or the people, then save the plan as one job with its Tasks. Start it now, or leave it for tomorrow or a teammate.',
+          pic: { ...GOAL('proposal'), crop: [870, 768, 1690, 676], mcrop: [880, 768, 1690, 676], alt: 'How it will run, with Customize, and “Saving keeps the goal and 3 tasks in one job. Nothing runs.” beside Save tasks and Start pilot.' },
+        },
+        {
+          station: 'Try it once',
+          icon: 'agent',
+          title: 'One worker goes first',
+          text: 'A pilot tries the approach on a real example. If it holds, the rest starts by itself. If it doesn’t, the lead stops and tells you before five agents repeat the mistake.',
+          pic: { ...GOAL('pilot'), crop: [870, 84, 1690, 1216], mcrop: [880, 370, 1250, 860], alt: 'Pilot passed: one EUR and one CHF cart match, 2 of 24 done, and QA is checking the other 22.' },
+        },
+        {
+          station: 'The Crew takes over',
+          icon: 'subagents',
+          title: 'Everyone works, one page shows it',
+          text: 'Builder, QA, reviewer and writer each take their Task. The Overview keeps the goal, the checks, what is blocked and what needs you together. Open any worker to read along.',
+          pic: { ...GOAL('run'), crop: [870, 84, 1690, 1336], mcrop: [880, 190, 1400, 1000], alt: 'The goal at 22 of 24 with two failed cases, three tasks with their workers, and the lead’s summary.' },
+        },
+        {
+          station: 'Step in',
+          icon: 'pointer',
+          title: 'Hold, steer or take over, at any level',
+          text: 'Send a correction to one worker. Hold a Task, a phase or the whole job, and nothing new starts there until you continue. Stop what is running and see which agents confirmed it. Or take a Task yourself.',
+          pic: { ...GOAL('stop'), crop: [650, 84, 2160, 1306], mcrop: [2010, 84, 800, 800], alt: 'Stopping: the lead and Builder have stopped, QA has not confirmed yet with Try again, 4 other sessions kept running, and Resume this work.' },
+        },
+        {
+          station: 'Ask for changes',
+          icon: 'review',
+          title: 'A finished claim needs its proof',
+          text: 'Results arrive with the exact commit, files and checks they rest on. If a check failed, send the Task back with the failing cases attached. The same worker picks it up with everything it already knows.',
+          pic: { ...GOAL('request'), crop: [1180, 255, 1145, 770], mcrop: [1180, 255, 1145, 770], alt: 'Request changes: what should change, the two failed cases attached, and Send to Builder.' },
+        },
+        {
+          station: 'Accept and ship',
+          icon: 'check',
+          title: 'Accept what you got, then ship it',
+          text: 'Everything the job returned is in one list: the pull request, the report, screenshots and the preview. Accept a document, merge the code, deploy. Each is its own decision, and it is yours.',
+          pic: { ...GOAL('accept'), crop: [650, 84, 2200, 1396], mcrop: [2030, 90, 830, 760], alt: 'All results of the job: a verified pull request, the currency report at version 2 with Accept version 2, test carts, screenshots and a preview.' },
+        },
+      ],
+    },
+
+    {
+      type: 'spotlights',
+      id: 'work',
+      label: 'The Crew and several attempts',
       items: [
-        { icon: 'issue', href: '#queue', title: 'Durable Tasks & Ready queue', text: 'Unclaimed Tasks whose blockers are done, ready for an agent to pick up.' },
-        { icon: 'lock', href: '#queue', title: 'Race-free Task claims', text: 'One agent wins each Task via version check; two agents never overwrite each other.' },
-        { icon: 'clock', href: '#overnight', title: 'Overnight labelled backlog', text: 'Label issues or Tasks agent-ok; a Workflow claims each one, builds, reviews, and opens a PR.' },
-        { icon: 'gauge', href: '#overnight', title: 'Priority & concurrency caps', text: 'High-priority incidents jump ahead of the backlog; per-rule limits protect your machines.' },
-        { icon: 'pulse', href: '#incident', title: 'Fix an incident end to end', text: 'Sentry or health alerts open a linked Task, investigate, fix, watch CI, and stop at PR opened.' },
-        { icon: 'branch', href: '#incident', title: 'Watch CI without holding a slot', text: 'PR watches run once when CI fails, a comment lands, or a deadline hits, with zero sleep loops.' },
-        { icon: 'workflow', href: '/features/workflows#in-session', title: 'One-off Workflows in a session', text: 'Ask for a short multi-stage subagent Workflow without saving anything, then watch it finish.' },
-        { icon: 'subagents', href: '#delegate', title: 'Lead & parallel workers', text: 'Approve a plan once; workers build in parallel worktrees and report back with checks and PRs.' },
-        { icon: 'review', href: '#verify', title: 'Independent multi-model review', text: 'A different model checks the diff, and a read-only Double-check verifies every finding.' },
-        { icon: 'factory', href: '#fleet', title: 'Runs "Now" & Automation slots', text: 'See what needs you first, what is running on every machine, and which slots are free.' },
-        { icon: 'pointer', href: '#fleet', title: 'Pause all with one tap', text: 'Stop new schedules, triggers, and Channel messages across your Bots while active work finishes.' },
-        { icon: 'bot', href: '#bots', title: 'Scheduled Bots & upkeep', text: 'Nightly self-repair, repo hygiene Hunts, backup drills, and morning digests on your schedule.' },
-        { icon: 'check', href: '#bots', title: 'Before & after Action checks', text: 'Run a Workflow before any Production deploy; failures refuse the deploy or ask a person.' },
-        { icon: 'browser', href: '#loop', title: 'A live preview for every PR', text: 'Each pull request deploys its own preview; every push redeploys it, and it goes away when the PR closes.' },
-        { icon: 'rocket', href: '#ship', title: 'Describe your app → preview → ship', text: 'An agent builds your app, checks its preview health, and waits for you to approve Production.' },
-        { icon: 'database', href: '#ship', title: 'One-step rollback', text: 'Return any Environment to an earlier deployment straight from History.' },
-        { icon: 'plan', href: '#factory-tools', title: `${WORKFLOW_STARTERS.length} Workflow starters & ${BUILTIN_WORKFLOW_COUNT} built-ins`, text: 'Start from working recipes for overnight queues, incident fixes, self-repair, and PR reviews.' },
-        { icon: 'workflow', href: '#factory-tools', title: 'Automate from any live event', text: 'Click "Automate this…" on a real event in the feed, build a trigger, and test it in place.' },
-        { icon: 'chat', href: '#factory-tools', title: 'Encrypted Task & Internal comments', text: 'Discuss Tasks privately with your team, or keep @agent replies internal on public GitHub issues.' },
-        { icon: 'plan', href: '#factory-tools', title: 'Work Boards, Git worktrees & Artifacts', text: 'Track active sessions and PRs on live boards, isolate dev server ports per worktree, and save shareable Artifacts.' },
-        { icon: 'terminal', href: '#under-the-hood', title: 'CLI, SDK and scoped tokens', text: 'Drive the whole factory from GitHub Actions, your terminal, or an automation-scoped API token.' },
+        {
+          id: 'attempts',
+          flip: false,
+          eyebrow: 'Several attempts',
+          title: 'Try three fixes and keep the best one that holds',
+          text: 'When there is more than one way to do it, give each idea its own worker and worktree. They are measured the same way, on the same machine, against the version you have now.',
+          points: [
+            '<span><b>Fast but broken never wins</b>. A version that fails a check can’t be picked, however good its number is.</span>',
+            '<span><b>Noise is shown</b>. If the difference is smaller than the normal spread between runs, it says so.</span>',
+            '<span><b>The winner is measured again</b>. Another agent repeats the measurement before the change goes to review.</span>',
+          ],
+          pic: { r11: 'software-factory/attempts', size: [2880, 1800], crop: [650, 84, 1480, 1216], mcrop: [650, 84, 1480, 1216], alt: 'Attempts at a faster cart total: the current version at 270 ms, version A at 221 ms meets the goal, version C is faster but fails a case. Keep A.' },
+        },
+        {
+          id: 'delegate',
+          flip: true,
+          eyebrow: 'The Crew',
+          title: 'Parallel workers that finish and report back',
+          text: 'Give a lead session a multi-part job and run workers across separate Git worktrees under your approval profile. Routine worker questions go to the lead first, which answers what it can and passes up what belongs to you, with a fallback if the lead stops. Lasting decisions come straight to you, and the lead holds its Finished state while active workers report back.',
+          points: [
+            '<span><b>One summary, not five pings</b>. Each worker wakes the lead when it finishes; Happier holds your Finished notification until the full job settles.</span>',
+            '<span><b>Mix models across roles</b>. Plan with Claude Code, build parallel lanes with Codex and Antigravity, and verify with a fresh reviewer.</span>',
+            '<span><b>Built-in Work › Tasks view</b>. Open any lead or Bot\'s Work tab to see the exact Tasks it currently holds.</span>',
+          ],
+          // The lead session and its Work pane, without the sidebar; phones show the worker's report, then Work.
+          pic: {
+            r11: 'software-factory/worker-report',
+            size: [2880, 1840],
+            crop: [710, 90, 2120, 1370],
+            narrow: {
+              pair: [
+                { r11: 'software-factory/worker-report', size: [2880, 1840], crop: [760, 420, 1300, 760], alt: 'Retry reconnect with backoff finished: 412 checks passed, pull request #2481, screenshots and a preview URL.' },
+                { r11: 'software-factory/worker-report', size: [2880, 1840], crop: [2110, 220, 740, 590], alt: 'The lead’s Work pane: two workers still working and the finished Retry reconnect with backoff.' },
+              ],
+            },
+            alt: 'Lead session Reconnect overhaul receiving a finished worker report for Retry reconnect with backoff showing 412 checks passed, PR #2481, screenshots, and preview URL, beside its Work pane.',
+          },
+        },
       ],
     },
 
     {
       type: 'loop',
       id: 'loop',
-      eyebrow: 'How work moves',
+      eyebrow: 'When it runs by itself',
       title: 'From issue to Production, one pipeline you can watch',
       lede: 'Issue, plan, build, review, pull request, preview, Production. Every step runs on your own machines and accounts, and merging code and shipping to Production stay your decisions.',
       gateLabel: 'Runs before Production deploy',
@@ -264,6 +330,7 @@ export default {
           points: [
             '<span><b>Race-free claims</b>. Version-checked claims guarantee only one agent wins a Task at a time.</span>',
             '<span><b>Nothing gets stranded</b>. Questions never drop a claim. If a run ends or a machine drops offline, the claim releases cleanly while keeping the branch and report.</span>',
+            '<span><b>Take it, or take it back</b>. Pick a Task up yourself, or Reclaim one from an agent and continue where it stopped.</span>',
             '<span><b>Plans become Task graphs</b>. Approve a lead agent\'s plan that lists its steps and Happier creates them as linked Tasks, each with its blockers and the branch it starts from.</span>',
           ],
           pic: {
@@ -304,31 +371,6 @@ export default {
             r11: 'software-factory/incident-pr',
             size: [2880, 1840],
             alt: 'Fix incident run for TypeError in checkout total: Investigate, Second opinion, Fix, and Watch CI completed, PR #2493 opened in Reviews, automation slot freed.',
-          },
-        },
-        {
-          id: 'delegate',
-          flip: true,
-          eyebrow: 'Orchestration',
-          title: 'Parallel workers that finish and report back',
-          text: 'Give a lead session a multi-part job and run workers across separate Git worktrees under your approval profile. Routine worker questions go to the lead first, which answers what it can and passes up what belongs to you, with a fallback if the lead stops. Lasting decisions come straight to you, and the lead holds its Finished state while active workers report back.',
-          points: [
-            '<span><b>One summary, not five pings</b>. Each worker wakes the lead when it finishes; Happier holds your Finished notification until the full job settles.</span>',
-            '<span><b>Mix models across roles</b>. Plan with Claude Code, build parallel lanes with Codex and Antigravity, and verify with a fresh reviewer.</span>',
-            '<span><b>Built-in Work › Tasks view</b>. Open any lead or Bot\'s Work tab to see the exact Tasks it currently holds.</span>',
-          ],
-          // The lead session and its Work pane, without the sidebar; phones show the worker's report, then Work.
-          pic: {
-            r11: 'software-factory/worker-report',
-            size: [2880, 1840],
-            crop: [710, 90, 2120, 1370],
-            narrow: {
-              pair: [
-                { r11: 'software-factory/worker-report', size: [2880, 1840], crop: [760, 420, 1300, 760], alt: 'Retry reconnect with backoff finished: 412 checks passed, pull request #2481, screenshots and a preview URL.' },
-                { r11: 'software-factory/worker-report', size: [2880, 1840], crop: [2110, 220, 740, 590], alt: 'The lead’s Work pane: two workers still working and the finished Retry reconnect with backoff.' },
-              ],
-            },
-            alt: 'Lead session Reconnect overhaul receiving a finished worker report for Retry reconnect with backoff showing 412 checks passed, PR #2481, screenshots, and preview URL, beside its Work pane.',
           },
         },
         {
@@ -399,6 +441,38 @@ export default {
             alt: 'Release captain Bot running scheduled release checks alongside its Automations panel and Bot-wide Pause switch.',
           },
         },
+      ],
+    },
+
+    {
+      type: 'gets',
+      id: 'capabilities',
+      eyebrow: 'Everything on the factory floor',
+      title: 'Goals, queues, parallel workers, independent reviews and approved deploys',
+      lede: 'Click any capability to jump straight to how it works.',
+      items: [
+        { icon: 'target', href: '#goal', title: 'A goal with its proof', text: 'Say what done means, and see each result against the checks you agreed on.' },
+        { icon: 'plan', href: '#goal', title: 'Plan first, run later', text: 'Save the plan as one job with its Tasks. Edit the brief before anyone starts.' },
+        { icon: 'chart', href: '#attempts', title: 'Several attempts, one winner', text: 'Measure different fixes under the same conditions and keep the best that passes.' },
+        { icon: 'issue', href: '#queue', title: 'Durable Tasks & Ready queue', text: 'Unclaimed Tasks whose blockers are done, ready for an agent to pick up.' },
+        { icon: 'lock', href: '#queue', title: 'Race-free Task claims', text: 'One agent wins each Task via version check; two agents never overwrite each other.' },
+        { icon: 'clock', href: '#overnight', title: 'Overnight labelled backlog', text: 'Label issues or Tasks agent-ok; a Workflow claims each one, builds, reviews, and opens a PR.' },
+        { icon: 'gauge', href: '#overnight', title: 'Priority & concurrency caps', text: 'High-priority incidents jump ahead of the backlog; per-rule limits protect your machines.' },
+        { icon: 'pulse', href: '#incident', title: 'Fix an incident end to end', text: 'Sentry or health alerts open a linked Task, investigate, fix, watch CI, and stop at PR opened.' },
+        { icon: 'branch', href: '#incident', title: 'Watch CI without holding a slot', text: 'PR watches run once when CI fails, a comment lands, or a deadline hits, with zero sleep loops.' },
+        { icon: 'subagents', href: '#delegate', title: 'Lead & parallel workers', text: 'Approve a plan once; workers build in parallel worktrees and report back with checks and PRs.' },
+        { icon: 'review', href: '#verify', title: 'Independent multi-model review', text: 'A different model checks the diff, and a read-only Double-check verifies every finding.' },
+        { icon: 'factory', href: '#fleet', title: 'Runs "Now" & Automation slots', text: 'See what needs you first, what is running on every machine, and which slots are free.' },
+        { icon: 'pointer', href: '#fleet', title: 'Pause all with one tap', text: 'Stop new schedules, triggers, and Channel messages across your Bots while active work finishes.' },
+        { icon: 'bot', href: '#bots', title: 'Scheduled Bots & upkeep', text: 'Nightly self-repair, repo hygiene Hunts, backup drills, and morning digests on your schedule.' },
+        { icon: 'check', href: '#bots', title: 'Before & after Action checks', text: 'Run a Workflow before any Production deploy; failures refuse the deploy or ask a person.' },
+        { icon: 'browser', href: '#loop', title: 'A live preview for every PR', text: 'Each pull request deploys its own preview; every push redeploys it, and it goes away when the PR closes.' },
+        { icon: 'rocket', href: '#ship', title: 'Describe your app → preview → ship', text: 'An agent builds your app, checks its preview health, and waits for you to approve Production.' },
+        { icon: 'database', href: '#ship', title: 'One-step rollback', text: 'Return any Environment to an earlier deployment straight from History.' },
+        { icon: 'plan', href: '#factory-tools', title: `${WORKFLOW_STARTERS.length} Workflow starters & ${BUILTIN_WORKFLOW_COUNT} built-ins`, text: 'Start from working recipes for overnight queues, incident fixes, self-repair, and PR reviews.' },
+        { icon: 'workflow', href: '#factory-tools', title: 'Automate from any live event', text: 'Click "Automate this…" on a real event in the feed, build a trigger, and test it in place.' },
+        { icon: 'chat', href: '#factory-tools', title: 'Encrypted Task & Internal comments', text: 'Discuss Tasks privately with your team, or keep @agent replies internal on public GitHub issues.' },
+        { icon: 'terminal', href: '#under-the-hood', title: 'CLI, SDK and scoped tokens', text: 'Drive the whole factory from GitHub Actions, your terminal, or an automation-scoped API token.' },
       ],
     },
 
@@ -500,7 +574,7 @@ export default {
           label: 'Sandboxes & machines',
           icon: 'machines',
           title: 'Sandboxes & machines',
-          text: 'Run each Workflow on your own macOS, Linux, or Windows machine, or isolate it in a Lima VM or Docker container today, with Lume, Docker Sandboxes, Hetzner, DigitalOcean, Daytona, E2B and the other machine providers in 0.3 preview.',
+          text: 'Run each Workflow on your own macOS, Linux, or Windows machine, or isolate it in a Lima VM, a container, Docker Sandboxes, or a cloud sandbox on Hetzner, DigitalOcean, Daytona, E2B and the other machine providers.',
           pic: {
             lab: 'machines/isolation-page',
             size: [2880, 1892],
@@ -584,7 +658,7 @@ export default {
       title: 'Scriptable CLI, stable JSON, end-to-end encryption, and your hardware',
       rows: [
         {
-          title: 'CLI, CI, and scoped triggers (0.3 preview)',
+          title: 'CLI, CI, and scoped triggers',
           claim: 'Start, rejoin, and wait on factory runs from GitHub Actions, your terminal, or your backend, with idempotency keys and automation-scoped tokens.',
           body: 'Start, rejoin, and wait on factory runs from GitHub Actions, your terminal, or your backend, with idempotency keys and automation-scoped tokens.',
           specs: [
@@ -654,7 +728,7 @@ export default {
           claim: 'Use your own Claude, Codex, Antigravity, OpenCode, or local model subscriptions with zero token markup, on Happier Cloud or your own self-hosted server.',
           body: 'Use your own Claude, Codex, Antigravity, OpenCode, or local model subscriptions with zero token markup, on Happier Cloud or your own self-hosted server.',
           specs: [
-            ['Compute', 'macOS, Linux, Windows, Lima; Docker, Lume &amp; cloud sandboxes in 0.3 preview'],
+            ['Compute', 'macOS, Linux, Windows, Lima, Docker, Lume &amp; cloud sandboxes'],
             ['Self-host', '<code>happier home create --ssh user@host</code> · <code>backup</code> · <code>relocate</code>'],
             ['Deploy CLI', '<code>happier deployments deploy | promote | rollback</code>'],
             ['License', 'MIT open source'],
@@ -675,6 +749,14 @@ export default {
       id: 'faq',
       title: 'Questions about the Software Factory',
       items: [
+        [
+          'What if I don’t know how to prove a goal?',
+          'Write it in plain words. The agent proposes a check it can run, such as a test, a measurement or a review by another agent, and you change it before saving. Until something has been checked, the goal says “Not checked”, not “Done”.',
+        ],
+        [
+          'What does a job cost, and can I stop it?',
+          'The proposal names the accounts that pay and how much of their limit is left. Hold a Task or the whole job so nothing new starts, or stop what is running. What agents already finished stays where it is.',
+        ],
         [
           'What stops two agents from working on the same issue?',
           'Tasks › Ready uses a version-checked claim. If two agents try to take the same Task at once, one wins and the other gets a clean conflict, so two agents never overwrite each other\'s work.',
@@ -724,9 +806,9 @@ export default {
   ],
 
   close: {
-    title: 'Let your machines work the queue, and keep the final say',
-    text: 'Join the 0.3 alpha for early access to durable Tasks, overnight queues, Runs "Now", and #0-3-alpha on Discord.',
-    gaTitle: 'Let your machines work the queue, and keep the final say',
-    gaText: 'An open-source app, running durable Tasks, overnight queues, and Runs "Now" on your own machines.',
+    title: 'Set the goal, and keep the final say',
+    text: 'Join the 0.3 Alpha and hand your first goal to a Crew.',
+    gaTitle: 'Set the goal, and keep the final say',
+    gaText: 'An open-source app that plans, builds and checks on your own machines.',
   },
 };

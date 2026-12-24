@@ -668,7 +668,32 @@ const MC_CONTEXT = sheet(
   ${group({ rows: [row({ title: 'Context budget', right: meter(0.45, '3.6k of 8k') })] })}`,
 );
 
+/* ── Connect your assistant: Claude working through a Home (the same Home as the cli-sdk/connect captures) ─────────── */
+
+const ASSISTANT_SKILL = plain(
+  'A Claude chat using Happier: asked what the sessions are working on, it answers that two are working and one, Import speed-up, needs a decision.',
+  `${head({ mark: 'm:claude', title: 'Claude', sub: 'Happier connected · Limited access' })}
+  ${you('What are my Happier sessions working on?')}
+  ${say('Two are working and one needs you.')}
+  ${group({
+    rows: [
+      row({ title: 'Checkout redesign', sub: 'devbox', meta: 'Working' }),
+      row({ title: 'Release notes', sub: 'MacBook Pro', meta: 'Working' }),
+      row({ title: 'Import speed-up', sub: 'Asks: keep the old CSV format?', meta: 'Needs you' }),
+    ],
+  })}`,
+);
+
+const ASSISTANT_APPROVE = plain(
+  'A request in Happier: Claude wants to send “Keep the old CSV format” to Import speed-up, with Deny and Allow once.',
+  `${head({ mark: 'm:claude', title: 'Claude wants to send a message', sub: 'Connected assistant · Import speed-up', more: false })}
+  ${you('Keep the old CSV format and add the new one beside it.')}
+  ${notice({ tone: 'needs', title: 'Waiting for you', text: 'Nothing reaches the session until you allow it.', acts: `${btn('Deny')}${btn('Allow once', 'primary')}` })}`,
+);
+
 const steps = {
+  'assistant/skill': ASSISTANT_SKILL,
+  'assistant/approve': ASSISTANT_APPROVE,
   'orch/make': ORCH_MAKE,
   'orch/scope': ORCH_SCOPE,
   'orch/put-under': ORCH_PUT_UNDER,

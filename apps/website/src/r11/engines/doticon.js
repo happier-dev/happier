@@ -203,6 +203,7 @@ export const DOT_ICONS = {
   subagents: '<rect x="8" y="2.8" width="8" height="6" rx="1.6"/><rect x="2.8" y="15.2" width="7.6" height="6" rx="1.6"/><rect x="13.6" y="15.2" width="7.6" height="6" rx="1.6"/><path d="M12 8.8v3.2M6.6 15.2V12h10.8v3.2"/>',
   bot: '<path d="M5 9.5a7 7 0 0 1 14 0v6.5a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4z"/><path d="M9.2 12.6h.01M14.8 12.6h.01M9.8 16.2c1.3.9 3.1.9 4.4 0M5 11H3M19 11h2"/>',
   workflow: '<rect x="2.8" y="3.5" width="7" height="5.4" rx="1.5"/><rect x="14.2" y="9.3" width="7" height="5.4" rx="1.5"/><rect x="2.8" y="15.1" width="7" height="5.4" rx="1.5"/><path d="M9.8 6.2h2.2a2 2 0 0 1 2 2V12M9.8 17.8h2.2a2 2 0 0 0 2-2V12"/>',
+  inbox: '<path d="M4 13.5 6.6 5h10.8L20 13.5V19H4z"/><path d="M4 13.5h4.6l1.4 2.4h4l1.4-2.4H20"/>',
   issue: '<circle cx="12" cy="12" r="8.6"/><path d="M12 7.4v5.4M12 16.4h.01"/>',
   channels: '<path d="M9.6 3.5 7.6 20.5M16.4 3.5l-2 17M4.2 8.6h16.4M3.4 15.4h16.4"/>',
   pointer: '<path d="M5.2 3.2 18.6 10.6l-5.8 1.6 3.4 6.6-2.6 1.4-3.4-6.6-4.2 4.2z"/>',

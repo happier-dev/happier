@@ -1,0 +1,38 @@
+/* Decisions inbox only: #answer, three questions and one Send, drawn on the shared .aui sheet. Every state keeps its size. */
+.ed--decisions .di-set { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); max-width: 1080px; margin-inline: auto; overflow: hidden; text-align: left; }
+.ed--decisions .di-set__qs { display: grid; gap: 26px; padding: 28px; }
+.ed--decisions .di-q { min-width: 0; margin: 0; padding: 0; border: 0; }
+.ed--decisions .di-q legend { display: grid; gap: 6px; padding: 0; margin-bottom: 12px; }
+.ed--decisions .di-q__who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; color: var(--fg-2); }
+.ed--decisions .di-q__who b { font-weight: 600; color: var(--fg); }
+.ed--decisions .di-q__who small { font-size: 12.5px; color: var(--fg-3); }
+.ed--decisions .di-q__q { font-size: 16px; font-weight: 600; line-height: 1.35; color: var(--fg); text-wrap: pretty; }
+.ed--decisions .di-q__as { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.ed--decisions .di-q label { position: relative; display: flex; cursor: pointer; }
+.ed--decisions .di-q input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
+.ed--decisions .di-q label > span { display: flex; flex: 1; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 8px; min-height: 44px; padding: 9px 14px; border-radius: 10px; font-size: 14px; color: var(--fg); box-shadow: inset 0 0 0 1px var(--aui-hair); transition: background-color .12s ease-out; }
+.ed--decisions .di-q label small { font-size: 12px; color: var(--fg-3); }
+.ed--decisions .di-q input:checked + span { background: var(--aui-fill-2); box-shadow: inset 0 0 0 1.5px var(--fg); }
+.ed--decisions .di-q input:focus-visible + span { outline: 2px solid var(--fg); outline-offset: 2px; }
+.ed--decisions .di-q input:disabled { cursor: default; }
+.ed--decisions .di-set__out { display: flex; flex-direction: column; min-width: 0; padding: 28px; background: var(--aui-fill); border-left: 1px solid var(--aui-hair); }
+.ed--decisions .di-set__h { display: grid; gap: 4px; margin: 0; }
+.ed--decisions .di-set__h b { font-size: 16px; font-weight: 600; color: var(--fg); }
+.ed--decisions .di-set__h small { font-size: 13px; line-height: 1.4; color: var(--fg-3); }
+.ed--decisions .di-set__out ul { display: grid; margin: 18px 0 24px; padding: 0; list-style: none; }
+.ed--decisions .di-set__out li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; align-items: center; padding: 14px 0; border-top: 1px solid var(--aui-hair); }
+.ed--decisions .di-set__out li span { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.ed--decisions .di-set__out li b { font-weight: 600; color: var(--fg); }
+.ed--decisions .di-set__out li em { grid-column: 1 / -1; font-size: 13.5px; font-style: normal; color: var(--fg-3); }
+.ed--decisions .di-set__out li small { display: inline-flex; align-items: center; gap: 6px; min-height: 20px; font-size: 12.5px; color: var(--fg-3); }
+.ed--decisions .di-set__out li:is([data-on="ready"], [data-on="sent"], [data-on="work"]) em { color: var(--fg); }
+.ed--decisions .di-set__out li[data-on="work"] small { color: var(--fg); }
+.ed--decisions .di-set__foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; min-height: 44px; margin: auto 0 0; font-size: 13px; color: var(--fg-3); }
+.ed--decisions .di-set__foot .btn[disabled] { opacity: .45; cursor: default; }
+.ed--decisions .di-set__foot [hidden] { display: none; }
+.ed--decisions .di-set__again { min-height: 44px; padding: 0 16px; border: 0; border-radius: 999px; font: 500 14px/1 var(--sans); color: var(--fg); background: var(--aui-fill-2); cursor: pointer; }
+@media (max-width: 860px) {
+  .ed--decisions .di-set { grid-template-columns: minmax(0, 1fr); }
+  .ed--decisions .di-set__qs, .ed--decisions .di-set__out { padding: 20px 18px; }
+  .ed--decisions .di-set__out { border-left: 0; border-top: 1px solid var(--aui-hair); }
+}

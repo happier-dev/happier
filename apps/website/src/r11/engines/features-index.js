@@ -19,6 +19,7 @@ const A = 'lanes/features-a-people-agents.md', B = 'lanes/features-b-machines-in
 const PAGES = {
   agents:              { palette: 'aurora', sky: 'warm', brief: 'r9 page-data.js chapter "together"', related: ['sessions', 'bots', 'workflows'] },
   sessions:            { palette: 'glacier', sky: 'warm', brief: 'R11 Sessions', related: ['agents', 'actions', 'boards'] },
+  decisions:           { palette: 'orchid', sky: 'dawn', brief: 'Decisions and Inbox (.project/plans/2026-12-24-decisions-inbox)', related: ['sessions', 'actions', 'mobile'] },
   actions:             { palette: 'daybreak', sky: 'warm', brief: 'R11 Actions & Approvals', related: ['workflows', 'cli-sdk', 'teams'] },
   bots:                { palette: 'daybreak', sky: 'warm', brief: `${A} § Bots`, related: ['discussions', 'channels', 'workflows'] },
   workflows:           { palette: 'glacier', sky: 'blue', brief: `${A} § Workflows and automations`, related: ['software-factory', 'reviews', 'bots'] },
@@ -49,6 +50,7 @@ const PAGES = {
   'cli-sdk':           { palette: 'aurora', sky: 'calm', brief: 'R11 CLI & SDK', related: ['plugins', 'workflows', 'agents'] },
   profiles:            { palette: 'sand', sky: 'warm', brief: 'R11 Public Profiles', related: ['usage', 'boards', 'teams'] },
   deployments:         { palette: 'sand', sky: 'ember', brief: `${C} § 1 (+ § 3 App installation)`, related: ['servers', 'databases', 'monitoring'] },
+  'app-testing':       { palette: 'aurora', sky: 'blue', brief: 'Application QA (.project/plans/2026-12-20-application-qa)', related: ['reviews', 'browser', 'workflows'] },
   servers:             { palette: 'moss', sky: 'blue', brief: `${C} § 2 + ${B} § 3`, related: ['machines', 'deployments', 'monitoring'] },
   databases:           { palette: 'lagoon', sky: 'calm', brief: `${C} § 4`, related: ['deployments', 'monitoring', 'secrets'] },
   monitoring:          { palette: 'daybreak', sky: 'ember', brief: `${C} § 5`, related: ['issues', 'telemetry', 'servers'] },

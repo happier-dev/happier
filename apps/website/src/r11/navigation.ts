@@ -111,6 +111,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         items: [
             { slug: 'agents', href: '/features/agents', icon: 'subagents', label: 'Agents and subagents', hint: `${NAMED_AGENTS.length} coding agents working together` },
             { slug: 'sessions', href: '/features/sessions', icon: 'chat', label: 'Sessions', hint: 'Queue, steer, fork & organize' },
+            { slug: 'decisions', href: '/features/decisions', icon: 'inbox', label: 'Decisions inbox', hint: 'Answer every waiting agent at once' },
             { slug: 'actions', href: '/features/actions', icon: 'lock', label: 'Actions & approvals', hint: 'Decide what agents may do' },
             { slug: 'bots', href: '/features/bots', icon: 'bot', label: 'Bots', hint: 'Teammates on schedules & in chat' },
             { slug: 'workflows', href: '/features/workflows', icon: 'workflow', label: 'Workflows', hint: 'Repeat a job on demand or trigger' },
@@ -173,6 +174,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         lead: ['deployments', 'insights'],
         items: [
             { slug: 'deployments', href: '/features/deployments', icon: 'rocket', label: 'Deployments', hint: 'Repo to production, with previews' },
+            { slug: 'app-testing', href: '/features/app-testing', icon: 'check', label: 'App testing', hint: 'An agent tries it, then it’s a test' },
             { slug: 'servers', href: '/features/servers', icon: 'server', label: 'Servers', hint: 'Provision & harden your own VPS' },
             { slug: 'databases', href: '/features/databases', icon: 'database', label: 'Databases', hint: 'Deploy, inspect, tune & back up' },
             { slug: 'monitoring', href: '/features/monitoring', icon: 'pulse', label: 'Monitoring', hint: 'Health checks, alerts & triage' },

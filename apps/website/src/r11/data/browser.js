@@ -399,7 +399,7 @@ export default {
         { icon: 'terminal', href: '/features/terminal', title: 'Open links from the terminal', text: 'Click printed localhost URLs from your terminal to inspect running dev servers.' },
         { icon: 'rocket', href: '/features/deployments', title: 'Deployments &amp; PR Previews', text: 'Move from local dev previews to hosted PR previews and Production.' },
         { icon: 'team', href: '/features/teams', title: 'Teams &amp; Saved Secrets', text: 'Share session access with your team, and keep the secrets used for password fill end-to-end encrypted.' },
-        { icon: 'gauge', href: '/features/usage-limits', title: 'Automatic account switching', text: 'When an account runs low, the session moves to a fresh account in your pool before the limit hits.' },
+        { icon: 'check', href: '/features/app-testing', title: 'Turn a browser check into a test', text: 'Save what the agent clicked and checked, and run it again on every pull request.' },
         { icon: 'workflow', href: '/features/workflows#in-session', title: 'One-off multi-stage Workflows', text: 'Ask a session to run a short Workflow of subagents, such as build, test and report, then watch it finish.' },
       ],
     },

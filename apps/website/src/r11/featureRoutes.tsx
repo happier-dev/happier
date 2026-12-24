@@ -11,6 +11,7 @@ import { EditorialFeaturePage } from './components/EditorialFeaturePage';
 
 import actionsData from './data/actions.js';
 import agentsData from './data/agents.js';
+import appTestingData from './data/app-testing.js';
 import artifactsData from './data/artifacts.js';
 import boardsData from './data/boards.js';
 import botsData from './data/bots.js';
@@ -20,6 +21,7 @@ import cliSdkData from './data/cli-sdk.js';
 import computerUseData from './data/computer-use.js';
 import databasesData from './data/databases.js';
 import alwaysOnData from './data/always-on.js';
+import decisionsData from './data/decisions.js';
 import deploymentsData from './data/deployments.js';
 import designData from './data/design.js';
 import desktopData from './data/desktop.js';
@@ -155,12 +157,12 @@ const NEW_FEATURES: FeatureMeta[] = [
     },
     {
         slug: 'software-factory',
-        title: 'Software factory — issue to preview with gates | Happier',
+        title: 'Software factory — from a goal to checked work | Happier',
         description:
-            'Move work from issue to plan, parallel implementation, review, and live preview with boards, worktrees, artifacts, and human approval gates.',
-        ogTitle: 'Take an issue from plan to live preview, with you at every gate',
+            'Give a session a goal. It proposes the plan, tries it with one worker, then a Crew of agents finishes it. Accept, request changes or ship.',
+        ogTitle: 'Give your agents a goal and get back work you can accept',
         ogDescription:
-            'An end-to-end software factory on your own machines: boards, isolated worktrees, automated reviews, and instant previews.',
+            'A plan you save before anything runs, a first try, a Crew that finishes it, results with their proof, and queues that keep working overnight.',
         data: softwareFactoryData,
     },
     {
@@ -314,6 +316,16 @@ const NEW_FEATURES: FeatureMeta[] = [
         data: deploymentsData,
     },
     {
+        slug: 'app-testing',
+        title: 'App testing — agents try your app, then test it | Happier',
+        description:
+            'An agent uses your app in a browser, iPhone simulator or desktop while you watch. Save what it did as a test and run it on every pull request.',
+        ogTitle: 'Let an agent use your app, and keep what it did as a test',
+        ogDescription:
+            'Live app checks with recordings, tests that replay without AI, suites on pull requests, in CI or on a schedule, and before and after comparisons.',
+        data: appTestingData,
+    },
+    {
         slug: 'databases',
         title: 'Databases — a database client for dev & production | Happier',
         description:
@@ -412,6 +424,16 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Everyday session superpowers: pending queues, live steering, branching forks, transcript navigation, tool detail levels, and spaces.',
         data: sessionsData,
+    },
+    {
+        slug: 'decisions',
+        title: 'Decisions inbox — answer all your agents | Happier',
+        description:
+            'See every question your coding agents have, what each one holds up and what they suggest. Answer several in one go and see who is working again.',
+        ogTitle: 'Every question your agents have, in one place',
+        ogDescription:
+            'See what waits and why, ask for a second opinion, answer a whole set at once by typing or voice, and look back at every decision.',
+        data: decisionsData,
     },
     {
         slug: 'actions',

@@ -98,7 +98,7 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
               .uc-sibs { display: flex; flex-wrap: wrap; gap: 12px 22px; align-items: center; justify-content: center; border-top: 1px solid var(--line); padding-top: 28px; }
               .uc-sibs__label { font-size: 13.5px; color: var(--fg-3); }
               .uc-cv__fig { margin-top: clamp(28px, 4vw, 48px); }
-              .uc-doc { margin-top: 28px; text-align: center; }
+              .ed .uc-doc { margin-top: 28px; text-align: center; }
               .uc-cv .ed-bn { margin-top: clamp(36px, 4.4vw, 60px); }
             `}</style>
             <div className="ed" id="main" data-r11-agents="">

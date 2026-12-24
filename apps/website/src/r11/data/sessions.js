@@ -1842,7 +1842,7 @@ export default {
         { icon: 'subagents', href: '/features/agents#subagents-vs-sessions', title: 'Subagents on any engine', text: 'Run a Codex or Antigravity review inside a Claude Code session and steer it live from Work.' },
         { icon: 'plan', href: '/features/agents#orchestrate', title: 'Orchestrator sessions', text: 'One session plans the work, runs workers in their own worktrees and asks you only what matters.' },
         { icon: 'lock', href: '/features/agents#session-tools', title: 'Permission modes', text: 'Read-only, Default, Auto or YOLO per session, plus Plan mode and an AI approval reviewer.' },
-        { icon: 'bell', href: '/features/agents#attention-routing', title: 'Needs you and the Inbox', text: 'Questions and approvals collect in one place; answer from your desk, notch or phone.' },
+        { icon: 'inbox', href: '/features/decisions', title: 'Decisions inbox', text: 'Every question and approval in one place. Answer several in one go, from your desk, notch or phone.' },
         { icon: 'clock', href: '/features/agents#undo', title: 'Rewind and rollback', text: 'Rewind to any earlier turn from the app or MCP, roll code back, or discard one hunk.' },
         { icon: 'machines', href: '/features/machines#vitals', title: 'Session Resources', text: 'Inspect per-session CPU, memory, processes and ports, end a process, and sort sessions by CPU or memory.' },
         { icon: 'chat', href: '/features/agents#session-tools', title: 'Compose to many sessions', text: 'Send one message or settings change to many sessions and retry the ones that failed.' },

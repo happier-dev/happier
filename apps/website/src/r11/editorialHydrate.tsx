@@ -16,6 +16,7 @@ type AnyRec = Record<string, any>;
 const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     actions: () => import('./data/actions.js'),
     agents: () => import('./data/agents.js'),
+    'app-testing': () => import('./data/app-testing.js'),
     boards: () => import('./data/boards.js'),
     artifacts: () => import('./data/artifacts.js'),
     bots: () => import('./data/bots.js'),
@@ -24,6 +25,7 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     'cli-sdk': () => import('./data/cli-sdk.js'),
     'computer-use': () => import('./data/computer-use.js'),
     databases: () => import('./data/databases.js'),
+    decisions: () => import('./data/decisions.js'),
     'always-on': () => import('./data/always-on.js'),
     deployments: () => import('./data/deployments.js'),
     design: () => import('./data/design.js'),
