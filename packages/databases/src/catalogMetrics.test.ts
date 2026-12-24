@@ -34,23 +34,18 @@ describe('catalog directory metrics', () => {
             reads++;
             const known = ['known', 'BASE TABLE', 'app'];
             const unknown = ['unknown', 'VIEW', 'app'];
+            const measured = [[...known, '0', '9007199254741000', '9007199254740993', '7'], [...unknown, null, null, null, null]];
             if (!text.includes('estimated_rows')) return { fields: fields.slice(0, 3), rows: [known, unknown] };
-            return { fields, rows: values.includes('known')
-                ? [[...known, '0', '9007199254741000', '9007199254740993', '7']]
-                : [[...unknown, null, null, null, null]] };
+            return { fields, rows: values.includes('known') ? measured.slice(0, 1) : measured };
         };
-        const bulk = DatabaseOperationResultV1Schema.parse(await executeMysqlOperation(input, query));
-        expect(bulk).toEqual({ ok: true, operation: 'relations.list', relations: [
-            { relation: { schema: 'app', name: 'known' }, kind: 'table' },
-            { relation: { schema: 'app', name: 'unknown' }, kind: 'view' },
-        ], completeness: { complete: true } });
+        const knownTable = { relation: { schema: 'app', name: 'known' }, kind: 'table', estimatedRows: '0',
+            size: { bytes: '9007199254741000', tableBytes: '9007199254740993', indexBytes: '7', measurement: 'table_bytes_estimate' } };
+        // The list a person looks through carries the same figures as the one table they open.
+        expect(DatabaseOperationResultV1Schema.parse(await executeMysqlOperation(input, query))).toEqual({ ok: true, operation: 'relations.list',
+            relations: [knownTable, { relation: { schema: 'app', name: 'unknown' }, kind: 'view' }], completeness: { complete: true } });
         expect(reads).toBe(1);
-        const exact = (exactName: string) => executeMysqlOperation({ ...input, exactName, page: { rows: 1 } }, query);
-        expect(DatabaseOperationResultV1Schema.parse(await exact('known'))).toMatchObject({ ok: true, relations: [
-            { estimatedRows: '0', size: { bytes: '9007199254741000', tableBytes: '9007199254740993', indexBytes: '7', measurement: 'table_bytes_estimate' } },
-        ] });
-        expect(DatabaseOperationResultV1Schema.parse(await exact('unknown'))).toEqual({ ok: true, operation: 'relations.list',
-            relations: [{ relation: { schema: 'app', name: 'unknown' }, kind: 'view' }], completeness: { complete: true } });
-        expect(reads).toBe(3);
+        expect(DatabaseOperationResultV1Schema.parse(await executeMysqlOperation({ ...input, exactName: 'known', page: { rows: 1 } }, query)))
+            .toMatchObject({ ok: true, relations: [knownTable] });
+        expect(reads).toBe(2);
     });
 });

@@ -20,7 +20,7 @@ import { admitMysqlWorkbenchStatement, type MysqlLexicalOptions } from './statem
 import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
 import { projectDatabaseCellRange } from '../cellRange.js';
 import { databaseRowsBindingV1 } from '../rows.js';
-import { compileMysqlStatsV1, compileMysqlStatsVisibilityFallbackV1, decodeMysqlTableEstimates, mysqlSelectedTableEstimateHint, mysqlTableEstimateColumns } from './stats.js';
+import { compileMysqlStatsV1, compileMysqlStatsVisibilityFallbackV1, decodeMysqlTableEstimates, mysqlTableEstimateHint, mysqlTableEstimateColumns } from './stats.js';
 import { statsNativeRowsV1, statsOperationResultV1, type DatabaseStatsExecutionContextV1, type DatabaseStatsSqlPlanV1 } from '../stats.js';
 
 export interface MysqlNativeField { name: string; columnType: number; characterSet: number }
@@ -371,10 +371,10 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
                 conditions.push('(CAST(TABLE_SCHEMA AS BINARY),CAST(TABLE_NAME AS BINARY))>(CAST(? AS BINARY),CAST(? AS BINARY))');
                 values.push(input.page.after.schema, input.page.after.name);
             }
-            // Bulk pages need only identities. A qualified detail read can
-            // acquire a lock on its one table when estimates aren't cached.
-            const estimates = input.schema !== undefined && input.exactName !== undefined;
-            const native = await query({ text: `SELECT ${estimates ? mysqlSelectedTableEstimateHint : ''}
+            // A search across schemas needs names only. Within one schema an uncached
+            // estimate opens its table; the hint bounds the wait behind DDL there.
+            const estimates = input.schema !== undefined;
+            const native = await query({ text: `SELECT ${estimates ? mysqlTableEstimateHint : ''}
                 TABLE_NAME,TABLE_TYPE,TABLE_SCHEMA${estimates ? `,${mysqlTableEstimateColumns}` : ''} FROM information_schema.TABLES t
                 WHERE ${conditions.join(' AND ')} ORDER BY CAST(TABLE_SCHEMA AS BINARY),CAST(TABLE_NAME AS BINARY) LIMIT ?`,
                 values: [...values, input.page.rows + 1] });

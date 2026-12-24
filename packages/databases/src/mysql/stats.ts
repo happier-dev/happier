@@ -10,8 +10,8 @@ export const mysqlTableEstimateColumns = `CAST(t.TABLE_ROWS AS CHAR) AS estimate
     CAST(${mysqlTableTotalBytes} AS CHAR) AS size_bytes,
     CAST(t.DATA_LENGTH AS CHAR) AS table_bytes,CAST(t.INDEX_LENGTH AS CHAR) AS index_bytes`;
 
-// MySQL's minimum metadata-lock wait, scoped to the selected statement.
-export const mysqlSelectedTableEstimateHint = '/*+ SET_VAR(lock_wait_timeout=1) */';
+// MySQL's minimum metadata-lock wait, scoped to this statement.
+export const mysqlTableEstimateHint = '/*+ SET_VAR(lock_wait_timeout=1) */';
 
 export function decodeMysqlTableEstimates(row: DatabaseStatsNativeRowV1) {
     const estimatedRows = statsCounter(row, 'estimated_rows');
