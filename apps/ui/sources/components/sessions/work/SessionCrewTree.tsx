@@ -89,7 +89,10 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
                 expanded={expanded}
                 onExpandedChange={setExpanded}
                 header={({ headerProps }) => (
-                    <Item {...headerProps} title={props.title} titleQualifier={t('crews.lead')} treeHasChildren={expanded && started.length > 0}
+                    <Item {...headerProps} title={props.title}
+                        // A member's own tree starts at that member; only the Session that started the Crew leads it.
+                        titleQualifier={props.roles.crew?.branchRowId === undefined ? t('crews.lead') : undefined}
+                        treeHasChildren={expanded && started.length > 0}
                         icon={<ExecutionRunAgentMark agentId={props.leadAgentId ?? null} size={MARK_SIZE} />}
                         subtitle={props.roles.startedCrewRow?.job || undefined} density="compact"
                         rightElement={props.leadStatus ? <StatusWord word={props.leadStatus.word} tone={props.leadStatus.tone} /> : undefined} />

@@ -6,6 +6,8 @@ import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
+import { t } from '@/text';
+
 import { projectSessionCrewTree } from './projectSessionCrewTree';
 import { SessionCrewTree } from './SessionCrewTree';
 import type { WorkItem } from './workProjection';
@@ -40,4 +42,22 @@ it('draws the started rows as elbows under the lead, then who has not started, t
     await act(async () => { screen.findAllByType(ExpandableItem).find(row => row.props.testID === 'session-crew-pending')!.props.onExpandedChange(true); });
     await act(async () => { screen.findAllByType(Item).find(row => row.props.testID === 'session-crew-pending-row:writer')!.props.onPress!(); });
     expect(onEditRow).toHaveBeenCalledWith(rows[2]);
+});
+
+const crewRows: SessionCrewRowV1[] = [
+    { rowId: 'deckhand', as: 'session', label: 'Deckhand', job: 'Do the work' },
+    { rowId: 'scribe', as: 'subagent', label: 'Scribe', job: 'Write it down', parentRowId: 'deckhand' },
+];
+
+it('calls only the Session that leads the crew its lead', async () => {
+    const qualifier = async (branchRowId?: string) => {
+        const screen = await renderScreen(<SessionCrewTree inner={[]} title="Deckhand" sessionId="member" serverId="home" presented
+            roles={{ ...snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows: crewRows, ...(branchRowId ? { branchRowId } : {}) } }) }}
+            onOpenItem={() => {}} renderRun={() => null} renderArchivedAction={() => null} />);
+        const found = screen.findAllByType(Item)[0]!.props.titleQualifier;
+        await screen.unmount();
+        return found;
+    };
+    expect(await qualifier()).toBe(t('crews.lead'));
+    expect(await qualifier('deckhand')).toBeUndefined();
 });
