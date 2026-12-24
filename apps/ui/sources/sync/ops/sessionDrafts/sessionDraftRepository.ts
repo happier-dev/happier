@@ -2545,6 +2545,8 @@ export class SessionDraftRepository {
             while (isCurrent()) {
                 const replica = this.readReplica(scope, address);
                 if (!replica || replica.conflict || (replica.status !== 'pending' && replica.status !== 'offline')) break;
+                // A sent message without an answer: its handover or return saves the draft, a retry has nothing to send.
+                if (replica.localSupplement.submittedComposers) break;
                 let failure: { error: unknown } | undefined;
                 const result = await this.flushSessionDraftWithScopedRuntime({
                     scope, address, runtime, isCurrent,

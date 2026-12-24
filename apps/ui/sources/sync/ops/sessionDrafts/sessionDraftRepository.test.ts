@@ -140,6 +140,25 @@ describe('a sent message until its handover', () => {
         expect(remote.readCurrent()?.content).toBeNull();
         expect(repository.getSessionDraftSnapshot(scope, sessionAddress)).toBeNull();
     });
+
+    it('lets a start or reconnect go on, and save the other drafts, while the message has no answer', async () => {
+        const memory = createMemoryStorage();
+        const first = createSessionDraftRepository({ storage: memory, cipher: plainCipher(), transport: createRemote().transport, syncEnabled: true });
+        first.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: sent });
+        first.holdSubmittedComposerDraft({ scope, address: sessionAddress, localId: 'sent-1',
+            currentness: first.captureSessionDraftCurrentness({ scope, address: sessionAddress }) });
+        const other = { kind: 'newSession', draftId: uuid(881) } as const;
+        first.writeNewSessionDraft({ scope, draftId: other.draftId, materializationIntent: 'userEdit', patch: { text: 'another draft' } });
+
+        // The reloaded page. A retry that never lets go would also hang this test, so the storage ends it.
+        let flushes = 0;
+        const storage = { ...memory, prepare: async () => { if ((flushes += 1) > 50) throw new Error('the retry never lets go'); } };
+        const reloaded = createSessionDraftRepository({ storage, cipher: plainCipher(), transport: createRemote().transport, syncEnabled: true });
+        await reloaded.retryPendingSessionDrafts(scope);
+
+        expect(reloaded.getSessionDraftSnapshot(scope, other)?.status).toBe('clean');
+        expect(reloaded.takeAbandonedSubmittedComposerDrafts({ scope, address: sessionAddress })).toMatchObject([{ localId: 'sent-1' }]);
+    });
 });
 
 it('re-reads only the transferred draft after subscribe while retaining sibling draft ownership', async () => {
