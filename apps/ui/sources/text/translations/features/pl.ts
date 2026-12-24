@@ -11915,6 +11915,7 @@ const machineDetailPageTranslations = { pl: translated({
                 terminals: "Terminale",
                 runs: "Uruchomienia i przepływy pracy",
                 openInSessions: "Otwórz w Sesjach",
+                terminalsEmpty: "Terminal otwiera się w projekcie. Na tej maszynie nie ma jeszcze żadnego.",
             },
             connectionFollowsAccount: "Według ustawień konta",
             security: {
@@ -13250,7 +13251,6 @@ const machineDetailPageTranslations = { pl: translated({
                 whereTrashNever: "Przechowywane, dopóki go nie opróżnisz, więc możesz wszystko przywrócić. Miejsce wróci po opróżnieniu.",
                 whereTrashFull: ({ volume, date }) => `${volume} pozostanie prawie pełny, dopóki Kosz nie zostanie opróżniony ${date} albo dopóki go nie opróżnisz.`,
                 whereTrashFullRebuild: ({ volume, date }) => `${volume} pozostanie prawie pełny, dopóki Kosz nie zostanie opróżniony ${date} albo dopóki go nie opróżnisz. Wszystko to można odbudować, więc usunięcie teraz też jest bezpieczne.`,
-                whenItEmpties: "po opróżnieniu",
                 whereDelete: "Usuń teraz",
                 whereDeleteNote: "Zwalnia miejsce od razu. Tego nie można cofnąć.",
                 frees: "Zwalnia",

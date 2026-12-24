@@ -11874,6 +11874,7 @@ const machineDetailPageTranslations = { pt: translated({
                 terminals: "Terminais",
                 runs: "Execuções e fluxos de trabalho",
                 openInSessions: "Abrir em Sessões",
+                terminalsEmpty: "Um terminal abre num projeto. Ainda não há nenhum nesta máquina.",
             },
             connectionFollowsAccount: "Segue a sua conta",
             security: {
@@ -13209,7 +13210,6 @@ const machineDetailPageTranslations = { pt: translated({
                 whereTrashNever: "Guardado até a esvaziar, para poder repor o que quiser. O espaço volta quando for esvaziada.",
                 whereTrashFull: ({ volume, date }) => `${volume} fica quase cheio até a Lixeira ser esvaziada a ${date}, ou até a esvaziar.`,
                 whereTrashFullRebuild: ({ volume, date }) => `${volume} fica quase cheio até a Lixeira ser esvaziada a ${date}, ou até a esvaziar. Tudo isto pode ser reconstruído, por isso eliminar agora também é seguro.`,
-                whenItEmpties: "quando for esvaziada",
                 whereDelete: "Eliminar agora",
                 whereDeleteNote: "Liberta o espaço de imediato. Não é possível anular.",
                 frees: "Liberta",

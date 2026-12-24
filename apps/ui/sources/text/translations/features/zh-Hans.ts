@@ -11775,6 +11775,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 terminals: "终端",
                 runs: "运行和工作流",
                 openInSessions: "在会话中打开",
+                terminalsEmpty: "终端会在项目中打开。这台机器上还没有项目。",
             },
             connectionFollowsAccount: "跟随你的账户",
             security: {
@@ -13110,7 +13111,6 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 whereTrashNever: "保留到你清空为止，期间可以放回任何内容。清空后空间就会回来。",
                 whereTrashFull: ({ volume, date }) => `在回收站于 ${date} 清空或你手动清空之前，${volume} 会一直接近满载。`,
                 whereTrashFullRebuild: ({ volume, date }) => `在回收站于 ${date} 清空或你手动清空之前，${volume} 会一直接近满载。这些都可以重新生成，所以现在删除也很安全。`,
-                whenItEmpties: "清空时",
                 whereDelete: "立即删除",
                 whereDeleteNote: "立即释放空间。此操作无法撤销。",
                 frees: "释放",

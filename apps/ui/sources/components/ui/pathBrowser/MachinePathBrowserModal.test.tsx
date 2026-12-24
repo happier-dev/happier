@@ -1318,6 +1318,15 @@ describe('MachinePathBrowserModal', () => {
         expect(machineWorkspaceFileListMock).not.toHaveBeenCalled();
     });
 
+    it('goes to a path typed from the home folder, the form it shows a chosen folder in, instead of searching for it', async () => {
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" onResolve={vi.fn()} onClose={vi.fn()} />);
+        await waitForTestId(screen, getPathBrowserToggleTestId('/'));
+
+        await act(async () => { screen.changeTextByTestId('path-browser-search', '~/'); });
+        expect(await waitForTestId(screen, getPathBrowserRowTestId('/Users/leeroy'))).toBeTruthy();
+        expect(machineWorkspaceFileListMock).not.toHaveBeenCalled();
+    });
+
     it('finds a typed path inside a capped folder by asking the Machine for that name (QA-BREADTH Q11)', async () => {
         // `/tmp` has more entries than one listing carries; the typed folder is not in the first page.
         const capped = Array.from({ length: 500 }, (_, index) => ({ name: `a-${index}`, path: `/tmp/a-${index}`, type: 'directory' as const }));

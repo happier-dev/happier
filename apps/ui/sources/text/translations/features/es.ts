@@ -11775,6 +11775,7 @@ const machineDetailPageTranslations = { es: translated({
                 terminals: "Terminales",
                 runs: "Ejecuciones y flujos de trabajo",
                 openInSessions: "Abrir en Sesiones",
+                terminalsEmpty: "Un terminal se abre en un proyecto. Aún no hay ninguno en esta máquina.",
             },
             connectionFollowsAccount: "Sigue tu cuenta",
             security: {
@@ -13110,7 +13111,6 @@ const machineDetailPageTranslations = { es: translated({
                 whereTrashNever: "Se guarda hasta que la vacíes, para que puedas devolver lo que quieras. El espacio vuelve cuando se vacía.",
                 whereTrashFull: ({ volume, date }) => `${volume} seguirá casi lleno hasta que la Papelera se vacíe el ${date}, o hasta que la vacíes tú.`,
                 whereTrashFullRebuild: ({ volume, date }) => `${volume} seguirá casi lleno hasta que la Papelera se vacíe el ${date}, o hasta que la vacíes tú. Todo esto se puede reconstruir, así que eliminarlo ahora también es seguro.`,
-                whenItEmpties: "cuando se vacíe",
                 whereDelete: "Eliminar ahora",
                 whereDeleteNote: "Libera el espacio al instante. No se puede deshacer.",
                 frees: "Libera",

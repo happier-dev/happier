@@ -37,8 +37,13 @@ describe('Machine to admitted Project terminal', () => {
             const route = new URL(push.mock.calls[0][0], 'https://happier.test');
             expect(route.pathname).toBe('/projects/accepted/overview');
             expect(route.searchParams.get('mobileSurface')).toBe('terminal');
+            expect(route.searchParams.get('right')).toBe('terminal');
             expect(route.searchParams.get('serverId')).toBe(serverId);
             await screen.unmount();
+            // A Machine without a Project says where a terminal opens and leads to opening one, never an empty page.
+            const without = await renderScreen(<MachineProjectTerminalsSection machineId="machine-without-project" serverId={serverId} />);
+            expect(without.findByTestId('machine-project-terminals-empty')).not.toBeNull();
+            await without.unmount();
         } finally { await home.dispose(); }
     });
 });

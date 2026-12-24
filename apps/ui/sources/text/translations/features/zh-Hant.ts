@@ -11795,6 +11795,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 terminals: "終端機",
                 runs: "執行和工作流程",
                 openInSessions: "在工作階段中開啟",
+                terminalsEmpty: "終端機會在專案中開啟。這台機器上還沒有專案。",
             },
             connectionFollowsAccount: "跟隨你的帳號",
             security: {
@@ -13130,7 +13131,6 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 whereTrashNever: "保留到你清空為止，期間可以放回任何內容。清空後空間就會回來。",
                 whereTrashFull: ({ volume, date }) => `在垃圾桶於 ${date} 清空或你手動清空之前，${volume} 會一直接近全滿。`,
                 whereTrashFullRebuild: ({ volume, date }) => `在垃圾桶於 ${date} 清空或你手動清空之前，${volume} 會一直接近全滿。這些都可以重建，所以現在刪除也很安全。`,
-                whenItEmpties: "清空時",
                 whereDelete: "立即刪除",
                 whereDeleteNote: "立即釋放空間。此操作無法復原。",
                 frees: "釋放",

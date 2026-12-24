@@ -1391,8 +1391,11 @@ describe('MachineStorageTab', () => {
         const sheet = await renderScreen(<Sheet {...shown.props} onClose={() => {}} />);
         await act(async () => { await vi.waitFor(() => expect(sheet.findByTestId('machine-storage-review-where')).not.toBeNull()); });
         const where = sheet.root.find(node => typeof node.type !== 'string' && node.props.testID === 'machine-storage-review-where');
+        const { formatStorageDay } = await import('./storageCategoryText');
         const label = summary.volumes.find(volume => volume.volume.volumeId === volumeId)!.volume.label;
         expect(where.props.title).toBe(full ? t('machineStorage.review.whereTrashOn', { volume: label }) : t('machineStorage.review.whereTrash'));
+        // What moves now leaves the Trash after the machine's own number of days: a day, never "on when it empties".
+        if (full) expect(where.props.subtitle).toBe(t('machineStorage.review.whereTrashFullRebuild', { volume: label, date: formatStorageDay(Date.now() + 7 * 86_400_000) }));
         expect(sheet.getTextContent()).toContain(t('machineStorage.review.moveToTrash', { count: 1 }));
     });
 

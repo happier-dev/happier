@@ -178,7 +178,8 @@ export function showLeftBehindReview(
 const styles = StyleSheet.create((theme) => ({
   body: {
     gap: theme.space.s12,
-    paddingBottom: theme.space.s4,
+    paddingHorizontal: theme.space.s16,
+    paddingBottom: theme.space.s16,
   },
   paragraph: {
     ...Typography.default(),

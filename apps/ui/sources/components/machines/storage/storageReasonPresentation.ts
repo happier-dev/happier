@@ -117,7 +117,7 @@ export function describeStorageLosses(
     reasons: readonly StorageReasonV1[],
     item?: Readonly<{ file?: boolean }>,
 ): string {
-    return reasons.map(reason => {
+    const losses = reasons.map(reason => {
         const raw = reason.detail?.count;
         const count = typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
         // One file in use loses the file; the folder sentence is a folder's.
@@ -125,5 +125,7 @@ export function describeStorageLosses(
         return LOSS_CODES.has(reason.code)
             ? t(`machineStorage.loses.${reason.code as 'in_use'}`, { count })
             : t('machineStorage.loses.other', { reason: storageReasonLabel(reason) });
-    }).join(' ');
+    });
+    // Two findings can lose the same thing; it reads once.
+    return [...new Set(losses)].join(' ');
 }

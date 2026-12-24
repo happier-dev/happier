@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import { AccessibilityInfo, Platform, ScrollView, View } from 'react-native';
+import { AccessibilityInfo, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { WidgetSizePicker, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -14,7 +14,6 @@ import { InputTypePickerHostProvider } from '@/components/sessions/actions/Input
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX } from '@/components/ui/lists/itemGroupSpacing';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
 import { getWidgetSizeFootprintV1, WidgetBindingResolutionV1Schema, type WidgetBindingResolutionV1 } from '@happier-dev/protocol/widgets';
@@ -55,11 +54,6 @@ const SIDE_BY_SIDE_MIN_WIDTH_PX = POPOVER_PREVIEW_WIDTH_PX + 260;
 const NO_OPTIONS: readonly WidgetSetupValue[] = Object.freeze([]);
 const UNRESOLVED_ADMISSION: WidgetBindingResolutionV1 = { status: 'unavailable', fields: [] };
 const ADMITTED_GROUP: WidgetBindingResolutionV1 = { status: 'ready', input: {} };
-/** Cancels the untitled group's top spacer, so its sheet starts at the pane's top edge. The pane owns its own
- * sides (a contained list scope), so the sheet adds no inset there to cancel with a negative margin. */
-const PANE_SHEET_FLUSH = {
-    marginTop: -(Platform.select(ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX) ?? 0),
-} as const;
 
 /**
  * One widget's inputs, live body and size, then one button (lab `widget-add` wsplit A, `dashboards`
@@ -309,8 +303,8 @@ export function WidgetSetupStep(props: Readonly<{
         <ListPresentationProvider value="page" {...(pane ? { pageInsets: 'contained' as const } : {})}>
             {optionsFailed ? <WidgetSetupOptionsNotice label={setup.title} onRetry={options.retry} disabled={busy}
                 testID={`${props.testID}.optionsFailed`} /> : null}
-            {/* In the Add pane the inputs' sheet shares the title's and the preview's edges (lab A2/A2p). */}
-            <ItemGroup surface={pane ? 'sheet' : 'none'} density="compact" {...(pane ? { style: PANE_SHEET_FLUSH } : {})}>
+            {/* In the Add pane the inputs' sheet shares the title's and the preview's edges and starts at the pane's top (lab A2/A2p). */}
+            <ItemGroup surface={pane ? 'sheet' : 'none'} density="compact" {...(pane ? { header: 'none' as const } : {})}>
                 {fieldsWithOptions.map(({ entry, facts, request, state, dependency }) => {
                     const values = state.options.length === 0 ? NO_OPTIONS : state.options.map((option): WidgetSetupValue => ({
                         value: option.value as JsonValue,

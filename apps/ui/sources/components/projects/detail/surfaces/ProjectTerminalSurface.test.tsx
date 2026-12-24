@@ -206,11 +206,16 @@ describe('Project terminal through the incumbent pane workspace', () => {
                 [{ enabled: true, memberProvisioning: 'linuxUsersV1' }, 'machines.sharing.memberUsersDetail'],
             ] as const) {
                 await act(async () => storage.getState().applyMachines([
-                    { ...base!, metadata: { ...base!.metadata!, platform: 'linux', agentIsolation } },
+                    { ...base!, isShared: true, metadata: { ...base!.metadata!, platform: 'linux', agentIsolation } },
                 ], true, { sourceServerId: serverId }));
                 const notice = screen.findAllByType(SessionTerminalWorkspaceView)[0]!.props.notice;
                 expect.soft(notice.detail).toContain(t(detailKey, { machine: getMachineDisplayName(base!) ?? workspace.machineId }));
             }
+            // On the person's own Machine there is no other owner to trust.
+            await act(async () => storage.getState().applyMachines([
+                { ...base!, isShared: false, metadata: { ...base!.metadata!, platform: 'linux', agentIsolation: { enabled: false } } },
+            ], true, { sourceServerId: serverId }));
+            expect(screen.findAllByType(SessionTerminalWorkspaceView)[0]!.props.notice).toBeUndefined();
         } finally { await screen?.unmount(); await home.dispose(); }
     });
     it.each(['running', 'missing'])('keeps desktop-created Shell Close, phone renderer and each New intent usable when the native Shell is %s', async nativeState => {

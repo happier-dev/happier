@@ -415,16 +415,14 @@ function StorageReviewBody(props: ReviewProps) {
           subtitle={
             mode === 'delete'
               ? t('machineStorage.review.whereDeleteNote')
-              : nearlyFull && headline
+              : nearlyFull && headline && days !== null
                 ? t(
                     allRebuild
                       ? 'machineStorage.review.whereTrashFullRebuild'
                       : 'machineStorage.review.whereTrashFull',
                     {
                       volume: storageVolumeName(headline),
-                      date: props.summary.trash.emptiesNextAt
-                        ? formatStorageDay(props.summary.trash.emptiesNextAt)
-                        : t('machineStorage.review.whenItEmpties'),
+                      date: formatStorageDay(Date.now() + days * 86_400_000),
                     },
                   )
                 : days === null

@@ -10,13 +10,16 @@ import { createProjectCommitDetailsTab } from './projectDetailsTabBuilders';
 import { createSessionPaneDetailsTab } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { useProjectRouteRouterRef } from './useProjectRouteRouterRef';
+import { openEmbeddedTerminalInDockLocation } from '@/components/sessions/terminal/embeddedTerminalDocking';
+import { resolveSessionTerminalDockLocation } from '@/components/sessions/terminal/useSessionTerminalAvailability';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 function resourceAdmissionKey(scopeId: string, resource: Parameters<typeof serializeProjectInitialResource>[0]): string | null {
     return resource ? `${scopeId}:${JSON.stringify(serializeProjectInitialResource(resource))}` : null;
 }
 
 /** Destination-owned admission of the initial resource carried by its route. */
-export function useProjectInitialResource(pane: Pick<AppPaneScopeApi, 'scopeId' | 'openDetailsTab' | 'selectRightDestination'>,
+export function useProjectInitialResource(pane: Pick<AppPaneScopeApi, 'scopeId' | 'openDetailsTab' | 'selectRightDestination' | 'openBottom' | 'setBottomTab' | 'openRight' | 'setRightTab'>,
     workspaceRef: WorkspaceRefV1 | null): boolean {
     const paneContext = React.useContext(AppPaneContext);
     const routerRef = useProjectRouteRouterRef();
@@ -31,6 +34,7 @@ export function useProjectInitialResource(pane: Pick<AppPaneScopeApi, 'scopeId' 
             viewer: tab?.kind === 'file' ? readWorkspaceFileView(details?.tabState[tab.key]).viewer : undefined };
     });
     const canAdmit = workspaceRef !== null;
+    const deviceType = useDeviceType();
     const companion = React.useMemo(() => readProjectRouteCompanion({ right: params.right, rightDestination: params.rightDestination }),
         [params.right, params.rightDestination]);
     const companionKey = companion ? JSON.stringify(companion) : null;
@@ -41,9 +45,14 @@ export function useProjectInitialResource(pane: Pick<AppPaneScopeApi, 'scopeId' 
         const key = `${pane.scopeId}:${companionKey}`;
         if (lastCompanion.current === key) return;
         lastCompanion.current = key;
+        // The terminal stands where its rail button opens it: the bottom pane of a wide window, else the side pane.
+        if (companion === 'terminal') {
+            openEmbeddedTerminalInDockLocation({ pane, dockLocation: resolveSessionTerminalDockLocation(deviceType) });
+            return;
+        }
         // Availability and unavailable selection are still owned by the sidebar registry/host.
         pane.selectRightDestination(typeof companion === 'string' ? { kind: 'builtin', id: companion } : companion);
-    }, [canAdmit, companion, companionKey, pane.scopeId, pane.selectRightDestination]);
+    }, [canAdmit, companion, companionKey, deviceType, pane.scopeId, pane.selectRightDestination, pane.openBottom, pane.setBottomTab, pane.openRight, pane.setRightTab]);
     const resource = fileTarget ?? (commit ? { kind: 'commit' as const, sha: commit } : null);
     const admissionKey = canAdmit && tab ? resourceAdmissionKey(pane.scopeId, resource) : null;
     const lastAdmitted = React.useRef<string | null>(null);

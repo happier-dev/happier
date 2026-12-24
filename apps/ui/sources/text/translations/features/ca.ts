@@ -11880,6 +11880,7 @@ const machineDetailPageTranslations = { ca: translated({
                 terminals: "Terminals",
                 runs: "Execucions i fluxos de treball",
                 openInSessions: "Obre a Sessions",
+                terminalsEmpty: "Un terminal s’obre en un projecte. Encara no hi ha cap projecte en aquesta màquina.",
             },
             connectionFollowsAccount: "Segueix el teu compte",
             security: {
@@ -13215,7 +13216,6 @@ const machineDetailPageTranslations = { ca: translated({
                 whereTrashNever: "Es guarda fins que la buidis, perquè puguis retornar el que vulguis. L’espai torna quan es buida.",
                 whereTrashFull: ({ volume, date }) => `${volume} seguirà gairebé ple fins que la paperera es buidi el ${date}, o fins que la buidis tu.`,
                 whereTrashFullRebuild: ({ volume, date }) => `${volume} seguirà gairebé ple fins que la paperera es buidi el ${date}, o fins que la buidis tu. Tot això es pot reconstruir, així que eliminar-ho ara també és segur.`,
-                whenItEmpties: "quan es buidi",
                 whereDelete: "Elimina ara",
                 whereDeleteNote: "Allibera l’espai de seguida. No es pot desfer.",
                 frees: "Allibera",

@@ -40,6 +40,7 @@ function ProjectResourceProbe(_props: Readonly<{
     selectDefaultViewer: () => void;
     hide: () => void;
     right: NonNullable<AppPaneScopeApi['scopeState']>['right'] | undefined;
+    bottom: NonNullable<AppPaneScopeApi['scopeState']>['bottom'] | undefined;
     initialFile: string | undefined;
     close: (path?: string) => void;
     selectFile: () => void;
@@ -69,6 +70,7 @@ function Body(props: Readonly<{ onDismiss?: () => void; workspaceRef?: Workspace
             if (key) pane.patchDetailsTabState(key, buildWorkspaceFileViewPatch(pane.scopeState?.details.tabState[key], { viewer: 'default', mode: 'file' }));
         },
         right: pane.scopeState?.right,
+        bottom: pane.scopeState?.bottom,
         initialFile: params.initialFile, close: (path = 'src/index.ts') => pane.closeDetailsTab(`file:${path}`),
         selectFile: () => pane.openDetailsTab(createWorkspaceFileDetailsTab('src/current.ts'), { intent: 'pinned' }),
         selectAnchoredFile: () => pane.openDetailsTab(createWorkspaceFileDetailsTab('src/current.ts',
@@ -180,6 +182,15 @@ describe('project initial resource admission', () => {
         expect(screen.root.findByType(ProjectResourceProbe).props.right).toMatchObject({ isOpen: true, selectedDestination: companion });
         await screen.update(renderDestination(acceptedRef, { ...companion, destination: { pluginId: 'acme.other', localId: 'other' }, launchInput: { grant: true } }));
         expect(screen.root.findByType(ProjectResourceProbe).props.right?.selectedDestination).toEqual(companion);
+    });
+    it('opens the terminal a Project route asks for where a wide window keeps it, never an empty side pane', async () => {
+        const screen = await renderScreen(<AppPaneProvider><DestinationInstanceHost tabId="terminal-route"
+            ref={{ kind: 'project', params: { workspaceRefId: 'project-a', serverId: 'home-a', right: 'terminal' } }}
+            pathname="/projects/project-a/overview" focused visible navigation={{ push: vi.fn(), back: vi.fn(), replace: vi.fn(), setParams: vi.fn() }}>
+            <Body /></DestinationInstanceHost></AppPaneProvider>);
+        const probe = screen.root.findByType(ProjectResourceProbe).props;
+        expect(probe.bottom).toMatchObject({ isOpen: true, activeTabId: 'terminal' });
+        expect(probe.right?.isOpen).not.toBe(true);
     });
     it('restores a closed companion destination only after exact checkout admission on a cold return', async () => {
         const renderDestination = (workspaceRef: WorkspaceRefV1 | null, right = 'browser') => <AppPaneProvider><DestinationInstanceHost

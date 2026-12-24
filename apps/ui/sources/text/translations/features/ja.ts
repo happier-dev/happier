@@ -11835,6 +11835,7 @@ const machineDetailPageTranslations = { ja: translated({
                 terminals: "ターミナル",
                 runs: "実行とワークフロー",
                 openInSessions: "セッションで開く",
+                terminalsEmpty: "ターミナルはプロジェクトの中で開きます。このマシンにはまだプロジェクトがありません。",
             },
             connectionFollowsAccount: "アカウントの設定に従う",
             security: {
@@ -13170,7 +13171,6 @@ const machineDetailPageTranslations = { ja: translated({
                 whereTrashNever: "空にするまで保持されるので、いつでも元に戻せます。空にすると容量が戻ります。",
                 whereTrashFull: ({ volume, date }) => `${date} にゴミ箱が空になるか、あなたが空にするまで、${volume} はほぼ満杯のままです。`,
                 whereTrashFullRebuild: ({ volume, date }) => `${date} にゴミ箱が空になるか、あなたが空にするまで、${volume} はほぼ満杯のままです。これらはすべて再構築できるので、今すぐ削除しても安全です。`,
-                whenItEmpties: "空になったとき",
                 whereDelete: "今すぐ削除",
                 whereDeleteNote: "すぐに容量を解放します。取り消せません。",
                 frees: "解放",

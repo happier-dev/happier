@@ -11889,6 +11889,7 @@ const machineDetailPageTranslations = { de: translated({
                 terminals: "Terminals",
                 runs: "Läufe und Workflows",
                 openInSessions: "In Sessions öffnen",
+                terminalsEmpty: "Ein Terminal öffnet sich in einem Projekt. Auf dieser Maschine gibt es noch keins.",
             },
             connectionFollowsAccount: "Folgt deinem Konto",
             security: {
@@ -13224,7 +13225,6 @@ const machineDetailPageTranslations = { de: translated({
                 whereTrashNever: "Bleibt erhalten, bis du ihn leerst, damit du alles zurücklegen kannst. Der Speicherplatz wird beim Leeren frei.",
                 whereTrashFull: ({ volume, date }) => `${volume} bleibt fast voll, bis der Papierkorb am ${date} geleert wird oder du ihn leerst.`,
                 whereTrashFullRebuild: ({ volume, date }) => `${volume} bleibt fast voll, bis der Papierkorb am ${date} geleert wird oder du ihn leerst. Alles davon lässt sich neu aufbauen, also ist auch sofortiges Löschen sicher.`,
-                whenItEmpties: "beim Leeren",
                 whereDelete: "Jetzt löschen",
                 whereDeleteNote: "Gibt den Speicherplatz sofort frei. Lässt sich nicht rückgängig machen.",
                 frees: "Gibt frei",

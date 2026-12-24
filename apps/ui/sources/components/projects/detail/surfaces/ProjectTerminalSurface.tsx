@@ -83,8 +83,8 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
     });
     const targetMachineId = authority?.machineId ?? '';
     const targetServerId = authority?.workspace.serverId ?? props.serverId;
-    const [platform, isolationPolicy, isolation] = useServerScopedMachine(targetServerId, targetMachineId,
-        useShallow(machine => [machine?.metadata?.platform, machine?.metadata?.agentIsolation, machine?.daemonState?.agentIsolation] as const));
+    const [shared, platform, isolationPolicy, isolation] = useServerScopedMachine(targetServerId, targetMachineId,
+        useShallow(machine => [machine?.isShared === true, machine?.metadata?.platform, machine?.metadata?.agentIsolation, machine?.daemonState?.agentIsolation] as const));
     const privateKeys = React.useRef<readonly string[]>([]);
     const clearPrivatePresentation = React.useCallback(() => {
         for (const key of privateKeys.current) {
@@ -192,7 +192,7 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
         machine: terminalMachine, count: presentedWorkspace.tabs.reduce((total, tab) => total + tab.terminals.length, 0) }) : undefined;
     const { separateUsers } = presentMachineAuthorityV1({ platform: platform ?? undefined,
         isolationPolicy: isolationPolicy ?? undefined, isolation: isolation ?? undefined });
-    const notice = managed ? undefined : describeMachineShareTrust(separateUsers.placement, true, terminalMachine);
+    const notice = managed || !shared ? undefined : describeMachineShareTrust(separateUsers.placement, true, terminalMachine);
     // The desktop pane carries the line in its own strip; a page without a strip carries it as one quiet row.
     const noticeRow = notice ? <View style={{ paddingHorizontal: 12, paddingVertical: 6 }}><SessionTerminalTrustNotice notice={notice} /></View> : null;
     if (props.terminalInstanceId) {

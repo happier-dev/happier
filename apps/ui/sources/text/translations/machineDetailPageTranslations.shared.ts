@@ -419,6 +419,7 @@ export const english = {
             terminals: "Terminals",
             runs: "Runs and workflows",
             openInSessions: "Open in Sessions",
+            terminalsEmpty: "A terminal opens in a project. This machine has none yet.",
         },
         connectionFollowsAccount: "Follows your account",
         security: {
@@ -1743,7 +1744,6 @@ export const english = {
             whereTrashNever: 'Kept until you empty it, so you can put anything back. The space returns when it empties.',
             whereTrashFull: ({ volume, date }: { volume: string; date: string }) => `${volume} stays nearly full until the Trash empties on ${date}, or you empty it.`,
             whereTrashFullRebuild: ({ volume, date }: { volume: string; date: string }) => `${volume} stays nearly full until the Trash empties on ${date}, or you empty it. All of these can be rebuilt, so deleting them now is also safe.`,
-            whenItEmpties: 'when it empties',
             whereDelete: 'Delete now',
             whereDeleteNote: 'Frees the space at once. It can’t be undone.',
             frees: 'Frees',

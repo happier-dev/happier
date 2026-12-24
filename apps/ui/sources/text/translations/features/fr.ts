@@ -11913,6 +11913,7 @@ const machineDetailPageTranslations = { fr: translated({
                 terminals: "Terminaux",
                 runs: "Exécutions et workflows",
                 openInSessions: "Ouvrir dans Sessions",
+                terminalsEmpty: "Un terminal s’ouvre dans un projet. Il n’y en a pas encore sur cette machine.",
             },
             connectionFollowsAccount: "Suit ton compte",
             security: {
@@ -13248,7 +13249,6 @@ const machineDetailPageTranslations = { fr: translated({
                 whereTrashNever: "Conservé jusqu’à ce que tu la vides, pour que tu puisses tout remettre en place. L’espace revient quand elle est vidée.",
                 whereTrashFull: ({ volume, date }) => `${volume} reste presque plein jusqu’à ce que la corbeille soit vidée le ${date}, ou que tu la vides.`,
                 whereTrashFullRebuild: ({ volume, date }) => `${volume} reste presque plein jusqu’à ce que la corbeille soit vidée le ${date}, ou que tu la vides. Tout cela peut être reconstruit, donc les supprimer maintenant est aussi sûr.`,
-                whenItEmpties: "quand elle est vidée",
                 whereDelete: "Supprimer maintenant",
                 whereDeleteNote: "Libère l’espace tout de suite. C’est irréversible.",
                 frees: "Libère",

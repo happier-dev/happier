@@ -43,4 +43,9 @@ describe('storage losses', () => {
         expect(file).not.toContain('folder');
         expect(file).toContain('file');
     });
+
+    it('says a loss once when several reasons say the same thing', () => {
+        const once = describeStorageLosses([{ code: 'in_use' }]);
+        expect(describeStorageLosses([{ code: 'in_use' }, { code: 'in_use' }])).toBe(once);
+    });
 });

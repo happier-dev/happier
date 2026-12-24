@@ -48,6 +48,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { isManagedWorkspaceRefV2, type ManagedWorkspaceLocatorV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -620,12 +621,13 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     }, [nodesByPath, rootDirectoryPath, selectedPath]);
 
     const typedPath = React.useMemo(() => {
-        const parsed = readTypedMachinePath(searchQuery);
+        // `~/…` is the form this picker shows a chosen folder in, so it reads that form too.
+        const parsed = readTypedMachinePath(resolveAbsolutePath(searchQuery.trim(), machineHomeDir));
         if (!parsed || !rootDirectoryPath) return parsed;
         const directory = normalizeAbsoluteLocalPath(parsed.directory.replace(/\\/g, '/'));
         return resolvePathRelativeToRoot({ path: directory, root: rootDirectoryPath }) === null
             ? null : { ...parsed, directory: normalizeAbsolutePath(directory) ?? directory };
-    }, [rootDirectoryPath, searchQuery]);
+    }, [machineHomeDir, rootDirectoryPath, searchQuery]);
     const deepSearchEnabled = !workspace && typedPath === null && deepSearchRootDirectoryPath !== '' && searchQuery.trim().length > 0;
     // A typed name in a folder whose listing is capped may sit past the first page: ask the Machine for
     // that name among the folder's children instead of filtering the capped page (QA-BREADTH Q11).

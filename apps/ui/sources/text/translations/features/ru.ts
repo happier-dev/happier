@@ -11924,6 +11924,7 @@ const machineDetailPageTranslations = { ru: translated({
                 terminals: "Терминалы",
                 runs: "Запуски и рабочие процессы",
                 openInSessions: "Открыть в сеансах",
+                terminalsEmpty: "Терминал открывается в проекте. На этой машине проектов пока нет.",
             },
             connectionFollowsAccount: "Как в аккаунте",
             security: {
@@ -13259,7 +13260,6 @@ const machineDetailPageTranslations = { ru: translated({
                 whereTrashNever: "Хранится, пока вы её не очистите, так что всё можно вернуть. Место освободится после очистки.",
                 whereTrashFull: ({ volume, date }) => `${volume} останется почти заполненным, пока корзина не очистится ${date} или пока вы её не очистите.`,
                 whereTrashFullRebuild: ({ volume, date }) => `${volume} останется почти заполненным, пока корзина не очистится ${date} или пока вы её не очистите. Всё это можно пересобрать, так что удалить сейчас тоже безопасно.`,
-                whenItEmpties: "после очистки",
                 whereDelete: "Удалить сейчас",
                 whereDeleteNote: "Освобождает место сразу. Это нельзя отменить.",
                 frees: "Освободит",

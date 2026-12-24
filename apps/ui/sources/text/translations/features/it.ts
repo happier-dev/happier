@@ -11888,6 +11888,7 @@ const machineDetailPageTranslations = { it: translated({
                 terminals: "Terminali",
                 runs: "Esecuzioni e workflow",
                 openInSessions: "Apri in Sessioni",
+                terminalsEmpty: "Un terminale si apre in un progetto. Su questa macchina non ce n’è ancora nessuno.",
             },
             connectionFollowsAccount: "Segue il tuo account",
             security: {
@@ -13223,7 +13224,6 @@ const machineDetailPageTranslations = { it: translated({
                 whereTrashNever: "Conservato finché non lo svuoti, così puoi rimettere a posto qualsiasi cosa. Lo spazio torna libero quando viene svuotato.",
                 whereTrashFull: ({ volume, date }) => `${volume} resta quasi pieno finché il Cestino non viene svuotato il ${date}, o finché non lo svuoti tu.`,
                 whereTrashFullRebuild: ({ volume, date }) => `${volume} resta quasi pieno finché il Cestino non viene svuotato il ${date}, o finché non lo svuoti tu. Tutto questo si può ricostruire, quindi eliminarlo ora è altrettanto sicuro.`,
-                whenItEmpties: "quando viene svuotato",
                 whereDelete: "Elimina ora",
                 whereDeleteNote: "Libera subito lo spazio. Non si può annullare.",
                 frees: "Libera",
