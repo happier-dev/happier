@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { db } from '@/storage/db';
@@ -18,13 +19,14 @@ import { registerAccountProfileRoute } from '../account/registerAccountProfileRo
 import { createFileHomeConnectionDescriptorContinuityStore } from '@/app/features/homeConnectionDescriptorContinuity';
 import { readHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
 import { seedCliTokenOnlyAuthForServer, seedCliDataKeyAuthForServer } from '../../../../../../../packages/tests/src/testkit/cliAuth';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import tweetnacl from 'tweetnacl';
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { defineMachineProvisionerSchemas, MachineProvisionerCheckResultProtocolV1Schema, MachineProvisionerBootstrapCarrierV1Schema,
     MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
+import { resolveMachineRegistrationPath } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { terminateProcessTreeByPid } from '../../../../../../../packages/tests/src/testkit/process/processTree';
 
 describe('remote managed enrollment through real CLI processes and Home', () => {
@@ -42,7 +44,7 @@ describe('remote managed enrollment through real CLI processes and Home', () => 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-qb73-', initAuth: true, initEncrypt: true,
             env: { HAPPIER_SERVER_IDENTITY_ID: 'srv_qb73_home', TERMINAL_AUTH_REQUEST_TTL_SECONDS: '60' } });
-        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         // Inject Home unavailability at its HTTP boundary; keep claim, approval,
         // registration and both real CLI processes unchanged beneath it.
         app.addHook('onRequest', async (request, reply) => {
@@ -100,16 +102,18 @@ describe('remote managed enrollment through real CLI processes and Home', () => 
         const descriptor = await readHomeConnectionDescriptor({ visibility: 'authenticated',
             continuityStore: createFileHomeConnectionDescriptorContinuityStore(join(harness.baseDir, 'descriptor.json')) });
         expect(descriptor).toBeDefined();
-        const contentKeys = tweetnacl.box.keyPair();
-        const account = await db.account.create({ data: e2ee
-            ? { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(contentKeys.publicKey) }
-            : { encryptionMode: 'plain' } });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        const enrolled = e2ee ? await createEnrolledE2eeFixtureAccount() : undefined;
+        const account = enrolled ?? await db.account.create({ data: { encryptionMode: 'plain' } });
+        // The controller's own sign-in belongs to its computer; only such a sign-in may approve the guest.
+        const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+        const signInId = (await auth.verifyToken(token))?.signIn?.id;
+        if (!signInId) throw new Error('missing controller sign-in');
         const controllerHome = join(harness.baseDir, `controller-${admission}`);
         const guestHome = join(harness.baseDir, `guest-${admission}`);
         await mkdir(guestHome, { recursive: true });
-        const seeded = e2ee
-            ? await seedCliDataKeyAuthForServer({ cliHome: controllerHome, serverUrl: endpoint, token, machineKey: contentKeys.secretKey })
+        const seeded = enrolled
+            ? await seedCliDataKeyAuthForServer({ cliHome: controllerHome, serverUrl: endpoint, token,
+                machineKey: enrolled.cliEncryption.machineKey, contentRoot: enrolled.cliEncryption.contentRoot })
             : await seedCliTokenOnlyAuthForServer({ cliHome: controllerHome, serverUrl: endpoint, token });
         const settingsPath = join(controllerHome, 'settings.json');
         const settings = JSON.parse(await readFile(settingsPath, 'utf8'));
@@ -117,7 +121,7 @@ describe('remote managed enrollment through real CLI processes and Home', () => 
         await writeFile(settingsPath, JSON.stringify(settings), { mode: 0o600 });
         const controller = { machineId: seeded.machineId, installationId: randomUUID() };
         const controllerKeys = tweetnacl.sign.keyPair();
-        await db.machine.create({ data: { id: controller.machineId, accountId: account.id, installationId: controller.installationId,
+        await db.machine.create({ data: { id: controller.machineId, accountId: account.id, signInId, installationId: controller.installationId,
             installationPublicKey: Buffer.from(controllerKeys.publicKey), pluginMaterializationRevision: BigInt(1), metadata: '{}' } });
         const launch = defineProtocolObject({}, { policy: 'closed' });
         const native = defineProtocolObject({ id: defineProtocolString({ minLength: 1 }) }, { policy: 'closed' });
@@ -178,15 +182,23 @@ describe('remote managed enrollment through real CLI processes and Home', () => 
                 misbind: admission === 'misbound-approval', correlation: { homeId: descriptor!.homeServerIdentityId,
                 managedId: row.id, requestId: row.admittedActionRequestId, expectedIntentRevision: row.intentRevision, controller, resource } }));
         });
+        const readGuestMachineId = async () => {
+            const servers = join(guestHome, 'servers');
+            const ids = await Promise.all((await readdir(servers)).map(async serverId =>
+                JSON.parse(await readFile(resolveMachineRegistrationPath(servers, serverId), 'utf8').catch(() => '{}')).machineId as unknown));
+            const [machineId, ...others] = ids.filter(id => id !== undefined);
+            expect(others).toEqual([]);
+            return machineId;
+        };
         let result = await runController();
         if (admission === 'retry-after-partial') {
             expect(result.status).toBe(1);
             expect(JSON.parse(result.stdout).operation.error.error).toContain('AUTH_WAIT_HOME_UNAVAILABLE');
             expect(requests).toContainEqual({ path: '/v1/auth/request/claim', status: 200 });
             expect(requests).toContainEqual({ path: '/v1/machines', status: 503 });
-            const partialSettings = JSON.parse(await readFile(join(guestHome, 'settings.json'), 'utf8'));
-            const partialMachineIds = Object.values(partialSettings.machineIdByServerId ?? {});
-            expect(partialMachineIds).toHaveLength(1);
+            // The guest keeps its Machine id beside its Home's sign-in (b1f81bbd417).
+            const partialMachineId = await readGuestMachineId();
+            expect(partialMachineId).toEqual(expect.any(String));
             expect(await db.machine.count({ where: { accountId: account.id } })).toBe(1);
             // The product starts a fresh bootstrap against the same retained
             // guest and admission. Do not reset guest state between attempts.
@@ -195,8 +207,7 @@ describe('remote managed enrollment through real CLI processes and Home', () => 
             result = await runController();
             expect(successfulClaims).toBe(2);
             expect(requests).toContainEqual({ path: '/v1/account/encryption', status: 503 });
-            const retriedSettings = JSON.parse(await readFile(join(guestHome, 'settings.json'), 'utf8'));
-            expect(Object.values(retriedSettings.machineIdByServerId ?? {})).toEqual(partialMachineIds);
+            expect(await readGuestMachineId()).toBe(partialMachineId);
         }
         if (admission !== 'claim-reset') {
             expect(result.stdout, JSON.stringify(requests)).toContain(succeeds ? '"ok":true' : ['retired', 'claim-unavailable', 'wait-process-killed', 'registration-unavailable'].includes(admission) ? 'auth wait' : admission === 'expired-consent' ? 'auth_request_expired' : 'approval_wiring_failed');

@@ -158,6 +158,8 @@ export async function seedCliDataKeyAuthForServer(params: {
   token: string;
   machineKey: Uint8Array;
   publicKey?: Uint8Array;
+  /** The Account content root a signed-in device holds; without it the CLI asks to pair again. */
+  contentRoot?: Uint8Array;
   replacementCandidate?: SeedReplacementCandidate;
 }): Promise<{ serverId: string; machineId: string; publicKey: Uint8Array }> {
   const publicKey = params.publicKey ?? Uint8Array.from(
@@ -172,6 +174,7 @@ export async function seedCliDataKeyAuthForServer(params: {
       encryption: {
         publicKey: Buffer.from(publicKey).toString('base64'),
         machineKey: Buffer.from(params.machineKey).toString('base64'),
+        ...(params.contentRoot ? { contentRoot: Buffer.from(params.contentRoot).toString('base64') } : {}),
       },
     },
     replacementCandidate: params.replacementCandidate,
