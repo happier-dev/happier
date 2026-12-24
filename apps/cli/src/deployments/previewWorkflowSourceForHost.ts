@@ -12,10 +12,13 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
 import type { StoredCredentials } from '@/persistence';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
+import { preparePreviewWatchEndForHost } from './previewEnrollment';
+import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { startsOnlyPreviewDatabase } from './previewDataProvision';
 import { openDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost } from './readReceiptForHost';
 import { resolvePreviewWorkflowForHost, type PreviewTemplateRefForHost, type PreviewWorkflowForHostInput } from './previewWorkflowForHost';
@@ -66,6 +69,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
         type Page = Extract<ReturnType<typeof DeploymentEnvironmentListResultV1Schema.parse>, { ok: true }>;
         const environments: Page['items'] = [];
         const serving: NonNullable<Page['servingDeployments']> = [];
+        let complete = true;
         let cursor: string | undefined;
         do {
             const result = await input.executor.execute('deployments.environments.list', { ...selection,
@@ -75,9 +79,10 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
             if (!page.ok) throw createActionExecuteFailureError({ ok: false, errorCode: page.error, error: page.error });
             environments.push(...page.items);
             serving.push(...page.servingDeployments ?? []);
+            complete &&= page.coverage === 'complete';
             cursor = page.nextCursor ?? undefined;
         } while (cursor);
-        return { environments, serving };
+        return { environments, serving, complete };
     };
     let activeChildPage: ReturnType<typeof readEnvironments> | undefined;
     const childSelection = { previewRepository: input.event.baseRepository,
@@ -101,6 +106,23 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
         const result = await input.executor.execute(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId, includeUsage: false }, context);
         if (!result.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
         return WorkflowRunGetResultV1Schema.parse(result.result);
+    };
+    /** Previews that are off need the watch only until their last open one closes. */
+    const readWatchEnd = async (close: WorkflowDefinitionV1) => {
+        try {
+            const template = await readEnvironment(input.templateRef, input.expectedOwner);
+            if (template.content.previewTemplate?.enabled) return undefined;
+            const open = await readEnvironments({ previewTemplateEnvironmentId: input.templateRef.environmentId });
+            if (!open.complete || open.environments.some(environment => environment.previewPullRequestId !== input.event.id)) return undefined;
+            const listed = await input.executor.execute('workflow.trigger.list', { deploymentPreviewEnrollment: input.templateRef }, context);
+            if (!listed.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: listed.errorCode, error: listed.errorCode }), { cause: listed });
+            return preparePreviewWatchEndForHost(listed.result, close.blocks);
+        } catch (error) {
+            // Removing the preview comes first; the watch stays and reads on.
+            input.signal?.throwIfAborted();
+            recordFailureCause(error, 'deployment.preview.watch_end');
+            return undefined;
+        }
     };
     return resolvePreviewWorkflowForHost({ templateRef: input.templateRef, event: input.event, occurrenceKey: input.occurrenceKey,
         ...(input.expectedHeadSha === undefined ? {} : { expectedHeadSha: input.expectedHeadSha }),
@@ -158,29 +180,33 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
                 ...(domain ? { domainRevision: domain.revision } : {}),
                 nativeData: ready ? 'ready' : 'incomplete', ...(unfinished ? { unfinished } : {}) };
         },
-        readCloseDefinition: async () => readPreviewCloseWorkflowForHost({
-            readEnvironments: () => readChildren(true), readCompanions,
-            readEnvironment: async environmentId => {
-                const child = await readPreviewChild(environmentId);
-                return child && { ...child, targetLinks: child.targetLinks.map(targetLink => ({ targetLink })) };
-            },
-            readInvocations,
-            readDatabaseCleanup: async environment => {
-                const receipts = readDeploymentReceiptHistoryHeadersForHost({ environmentId: environment.id, readPage: async cursor => {
-                    const result = await input.executor.execute('deployments.receipts.list', { serverId: input.templateRef.serverId,
-                        environmentId: environment.id, operation: 'deploy', ...(cursor ? { cursor } : {}) }, context);
-                    if (!result.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
-                    return result.result;
-                } });
-                for await (const receipt of receipts) {
-                    if (receipt.targetLinkId !== environment.runtimeTargetLinkId || !startsOnlyPreviewDatabase(receipt)
-                        || !hasDeploymentReceiptContentV1(receipt)) continue;
-                    const { content } = await openDeploymentReceiptForHost(receipt, context, {
-                        open: artifactId => open(artifactId, input.expectedOwner), assertCurrent: async () => { input.signal?.throwIfAborted(); } });
-                    if (content.ownServer?.previewCleanup) return content.ownServer.previewCleanup;
-                }
-                return undefined;
-            },
-        }),
+        readCloseDefinition: async () => {
+            const close = await readPreviewCloseWorkflowForHost({
+                readEnvironments: () => readChildren(true), readCompanions,
+                readEnvironment: async environmentId => {
+                    const child = await readPreviewChild(environmentId);
+                    return child && { ...child, targetLinks: child.targetLinks.map(targetLink => ({ targetLink })) };
+                },
+                readInvocations,
+                readDatabaseCleanup: async environment => {
+                    const receipts = readDeploymentReceiptHistoryHeadersForHost({ environmentId: environment.id, readPage: async cursor => {
+                        const result = await input.executor.execute('deployments.receipts.list', { serverId: input.templateRef.serverId,
+                            environmentId: environment.id, operation: 'deploy', ...(cursor ? { cursor } : {}) }, context);
+                        if (!result.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
+                        return result.result;
+                    } });
+                    for await (const receipt of receipts) {
+                        if (receipt.targetLinkId !== environment.runtimeTargetLinkId || !startsOnlyPreviewDatabase(receipt)
+                            || !hasDeploymentReceiptContentV1(receipt)) continue;
+                        const { content } = await openDeploymentReceiptForHost(receipt, context, {
+                            open: artifactId => open(artifactId, input.expectedOwner), assertCurrent: async () => { input.signal?.throwIfAborted(); } });
+                        if (content.ownServer?.previewCleanup) return content.ownServer.previewCleanup;
+                    }
+                    return undefined;
+                },
+            });
+            const watchEnd = close && await readWatchEnd(close);
+            return watchEnd ? { ...close, blocks: [...close.blocks, watchEnd] } : close;
+        },
     });
 }

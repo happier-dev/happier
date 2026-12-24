@@ -7,7 +7,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PluginEventAutomationSetupResultV1Schema, readGithubRepositoryIdFromEventSourceV1,
     readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
-import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { WorkflowTriggerListResultV1Schema, type WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
@@ -15,6 +15,7 @@ import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/host
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, isDeploymentReceiptChangedEventV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { WorkflowBlock } from '@happier-dev/protocol/workflows';
 import type { z } from 'zod/mini';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
@@ -54,6 +55,23 @@ function readReceiptEvent(lease: PreviewEnrollmentLease) {
     return lease.registry.contributes.automationEligibleEvents?.find(item =>
         item.event.identity.pluginId === DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.pluginId
         && item.event.identity.localId === DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId);
+}
+
+const readPreviewTriggerSet = (sets: readonly z.infer<typeof WorkflowTriggerSetV1Schema>[]) =>
+    sets.find(set => set.deploymentEnvironment?.previewRole === 'preview_admission');
+
+/** The last step of the last close once previews are off: the same switch as turning them off with none open. */
+export function preparePreviewWatchEndForHost(listed: unknown, close: readonly WorkflowBlock[]): WorkflowBlock | undefined {
+    const set = readPreviewTriggerSet(WorkflowTriggerListResultV1Schema.parse(listed).sets);
+    const trigger = set?.triggers.find(item => item.kind === 'pluginEvent');
+    if (!set || !trigger?.enabled) return undefined;
+    // The expected revision keeps the watch when somebody turns previews on again meanwhile.
+    return { kind: 'action', id: 'preview-watch-end', actionId: 'workflow.trigger.update',
+        // A preview that could not be deleted still needs the watch.
+        onlyWhen: { kind: 'all', conditions: close.flatMap(block => block.kind === 'action' && block.actionId === 'deployments.environments.delete'
+            ? [{ kind: 'exists' as const, value: { kind: 'result' as const, producer: { blockId: block.id, scope: { kind: 'current' as const } }, path: [] } }] : []) },
+        input: { automationId: { kind: 'literal', value: set.automationId }, triggerId: { kind: 'literal', value: trigger.id },
+            expectedRevision: { kind: 'literal', value: set.revision }, patch: { kind: 'literal', value: { enabled: false } } } };
 }
 
 /** The existing Account Event owner retains the source; no deployment-local watcher or trigger-id store. */
@@ -206,7 +224,7 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                         input: { deploymentPreviewEnrollment: address } });
                     if (!listed.ok) return refused(listed);
                     const sets = WorkflowTriggerListResultV1Schema.parse(listed.result).sets;
-                    const existing = sets.find(set => set.deploymentEnvironment?.previewRole === 'preview_admission');
+                    const existing = readPreviewTriggerSet(sets);
                     if (!policy.enabled && !existing) return { status: 'disabled' };
                     if (edit.controllerMachineId !== host.machineId) return unavailable('machine_unavailable');
                     // A preview that is still open needs its pull request's close event; with none open, nothing is watched.

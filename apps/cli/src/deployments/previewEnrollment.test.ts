@@ -72,7 +72,7 @@ import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScop
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import type { AutomationDefinitionCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationDefinitionCreateRequest, AutomationDefinitionReconcileRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import type { StoredCredentials } from '@/persistence';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -416,6 +416,26 @@ it.each([false, null])('detaches the managed hook, retains the terminal listener
 });
 
 /** Saves the enrollment the Previews settings write, then claims the pull request event it was saved for. */
+function savedPreviewTrigger(request: AutomationDefinitionCreateRequest) {
+    const selected = request.triggers[0];
+    if (selected?.trigger.kind !== 'pluginEvent') throw new Error('Expected the pull request Event');
+    const { trigger } = selected;
+    const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001');
+    const envelope = 'triggerDefinitionEnvelope' in trigger ? trigger.triggerDefinitionEnvelope : JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, automationId: request.automationId, triggerId: AutomationTriggerIdSchema.parse(selected.triggerId),
+            triggerRevision: 0, triggerKind: 'pluginEvent', eventRef: trigger.eventRef, sourceSelectorId },
+        definition: { v: 1, sourceInstanceId: trigger.sourceInstanceId, sourceConfig: trigger.sourceConfig,
+            displayLabel: trigger.displayLabel, filter: trigger.filter, maximumObservationAgeMs: trigger.maximumObservationAgeMs } }));
+    return AutomationDefinitionDetailSchema.parse({ id: request.automationId, name: request.name, description: null, enabled: request.enabled,
+        targetType: null, existingSessionId: null, lastRunAt: null, createdAt: 1, updatedAt: 1, templateVersion: 3, workflowDefinitionId: null,
+        scopeSessionId: null, executionRecipe: request.executionRecipe,
+        deploymentEnvironment: request.executionRecipe?.v === 2 ? request.executionRecipe.deploymentEnvironment : undefined,
+        assignments: request.assignments?.map(assignment => ({ ...assignment, enabled: assignment.enabled ?? true, priority: assignment.priority ?? 0, updatedAt: 1 })),
+        triggers: [{ kind: 'pluginEvent', id: selected.triggerId, revision: 0, createdAt: 1, updatedAt: 1, enabled: true, eventRef: trigger.eventRef,
+            sourceSelectorId, sourceContractVersion: trigger.sourceContractVersion, observation: { kind: 'checkpointedPull', watcher: null },
+            sourceStatus: null, sourceCatalogStatus: null, triggerDefinitionEnvelope: envelope }] });
+}
+
 async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
     const f = await fixture();
     f.environment.environment.owner = { kind: 'account', accountId: 'owner' };
@@ -453,6 +473,9 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
     }).add(authored, { surface: 'cli' }).catch(() => undefined);
     if (written?.executionRecipe?.v !== 2) throw new Error('Expected the saved preview Trigger');
     const savedEnvelope = JSON.stringify(written.executionRecipe.workflow);
+    const request = written;
+    /** The enrollment as the Home lists it. */
+    const readSavedTrigger = () => savedPreviewTrigger(request);
     const contentReads: string[] = [];
     const artifactGet = vi.mocked(axios.get).getMockImplementation()!;
     const contentKey = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials, mode });
@@ -489,6 +512,12 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
         store(child);
         children.push(child);
     };
+    /** The Home's own columns for each listed preview. */
+    const listAsPreviews = () => {
+        for (const child of children) Object.assign(child.environment, { purpose: 'preview', previewTemplateEnvironmentId: template.environment.id,
+            previewRepositoryId: 'github:https://github.com:owner/app', previewPullRequestId: child.content.previewProvenance!.pullRequestId,
+            previewTargetLinkId: template.environment.runtimeTargetLinkId });
+    };
     const currentness = await createAccountSealCurrentnessFixture(credentials, 'srv_home');
     if (mode === 'e2ee') serveHomeIdentity('srv_home');
     const environmentReads: (string | undefined)[] = [];
@@ -522,6 +551,9 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
         else if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 1 } };
         return artifactGet(url);
     });
+    const post = vi.mocked(axios.post).getMockImplementation();
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => url.includes('/v3/automations/query')
+        ? { status: 200, data: { automations: [readSavedTrigger()], nextCursor: null } } : post!(url, body, config));
     const repository = template.content.previewTemplate!.repository;
     const triggerId = AutomationTriggerIdSchema.parse('preview-trigger');
     const evidence = { v: 1 as const, kind: 'pluginEvent' as const,
@@ -533,7 +565,9 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
     const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
     const claim = async (definitionEnvelope = savedEnvelope, action: 'opened' | 'closed' = 'opened') => {
         const { executor } = createCliActionExecutorHarness({ token, credentials, sessionId: '', mode: 'plain', ctx: null, serverId: 'home',
-            serverIdentityId: 'home', serverHttpBaseUrl: 'https://preview.test' }, createUnavailableActionTransportDeps());
+            serverIdentityId: 'home', serverHttpBaseUrl: 'https://preview.test',
+            resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                features: { automations: { enabled: true }, workflows: { enabled: true } } }) }) }, createUnavailableActionTransportDeps());
         const programs: WorkflowBlock[] = [];
         const accepted: WorkflowBlock[] = [];
         const coordinate = createProductionWorkflowRunCoordinator({ token, accountId: 'owner', machineId: 'controller',
@@ -583,7 +617,7 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
                 installationId: 'installation', role: 'manage', encryptionMode: mode }, verifyMachineAdmissionCurrent: async () => true };
         return { input, deps, context, result: await deps.prepareDeploymentEnvironmentCreate({ input, context }) };
     };
-    return { created, rows: artifacts.rows, children, serving, receipts, storeContent, storeLink, claim, template, environmentReads, contentReads, authored, seal, savedEnvelope, store, addChild, provenance, prepareCreate, writes: artifacts.writes };
+    return { readSavedTrigger, listAsPreviews, created, rows: artifacts.rows, children, serving, receipts, storeContent, storeLink, claim, template, environmentReads, contentReads, authored, seal, savedEnvelope, store, addChild, provenance, prepareCreate, writes: artifacts.writes };
 }
 
 it.each(['plain', 'e2ee'] as const)('starts the preview an enrollment was saved for (%s)', async mode => {
@@ -732,6 +766,53 @@ it.each(['plain', 'e2ee'] as const)('removes only the preview whose content name
         ['deployments.teardown', { kind: 'literal', value: 'genuine' }],
         ['deployments.environments.delete', { kind: 'literal', value: 'genuine' }],
     ]);
+});
+
+it('stops watching pull requests when the last preview closes after previews were turned off', async () => {
+    const f = await savedPreviewClaim('plain');
+    f.addChild('genuine', f.provenance);
+    f.listAsPreviews();
+    const savedTrigger = f.readSavedTrigger();
+    const close = async () => {
+        const { accepted, outcome } = await f.claim(f.savedEnvelope, 'closed');
+        const last = accepted.at(-1);
+        if (last?.kind !== 'action') throw new Error(JSON.stringify(outcome));
+        return last;
+    };
+    const deletes = { actionId: 'deployments.environments.delete' };
+    expect(await close(), 'previews are still on').toMatchObject(deletes);
+    f.template.content.previewTemplate!.enabled = false;
+    f.store(f.template);
+    const last = await close();
+    expect(last).toMatchObject({ actionId: 'workflow.trigger.update',
+        onlyWhen: { conditions: [{ kind: 'exists', value: { producer: { blockId: 'delete-close-1' } } }] }, input: {
+        automationId: { kind: 'literal', value: savedTrigger.id }, triggerId: { kind: 'literal', value: savedTrigger.triggers[0]!.id },
+        expectedRevision: { kind: 'literal', value: savedTrigger.templateVersion }, patch: { kind: 'literal', value: { enabled: false } } } });
+    // The Home write is the boundary: the trigger owner accepts exactly what the last step carries.
+    const reconcile = vi.fn(async (_id: string, _request: AutomationDefinitionReconcileRequest) => savedTrigger);
+    const unavailable = async (): Promise<never> => { throw new Error('Unexpected Automation storage operation'); };
+    await createAccountWorkflowTriggerActions({ automations: { get: async () => savedTrigger, list: unavailable, listDetails: unavailable,
+        reconcile, delete: unavailable, create: unavailable }, resolveWorkflow: unavailable, newId: () => crypto.randomUUID(), randomBytes: size => new Uint8Array(size),
+        resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        resolveMaterializer: async () => ({ effects: { resolveTargetAvailability: async () => true,
+            readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } }),
+    }).update(WorkflowTriggerUpdateRequestV1Schema.parse(Object.fromEntries(Object.entries(last.input).map(([name, binding]) => [name, readRecord(binding).value]))),
+        { surface: 'agent', authority: 'account_automation', sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+            actionCaller: { kind: 'workflowRun', runId: 'close', authorization: { principal: { kind: 'user' }, admittedPermissionCeiling: 'default' } },
+            agentStartContext: { caller: { kind: 'originless', runId: 'close', runDepth: 0 }, baseline: { machineId: 'controller', directory: '~' },
+                ledSubtreeSessionIds: [], roles: {}, callerPermissionCeiling: 'default', workDepthLimit: 3, allowLists: {} } });
+    expect(reconcile.mock.calls[0]?.[1].triggers).toEqual([expect.objectContaining({ triggerId: savedTrigger.triggers[0]!.id, enabled: false })]);
+});
+
+it('keeps watching while another pull request still has a preview', async () => {
+    const f = await savedPreviewClaim('plain');
+    f.addChild('genuine', f.provenance);
+    f.addChild('another-pull-request', { ...f.provenance, pullRequestId: '78' });
+    f.listAsPreviews();
+    f.template.content.previewTemplate!.enabled = false;
+    f.store(f.template);
+    const { accepted } = await f.claim(f.savedEnvelope, 'closed');
+    expect(accepted.map(block => block.kind === 'action' && block.actionId)).toEqual(['deployments.teardown', 'deployments.environments.delete']);
 });
 
 it('removes the database a later push started, although the first Run never started one', async () => {
