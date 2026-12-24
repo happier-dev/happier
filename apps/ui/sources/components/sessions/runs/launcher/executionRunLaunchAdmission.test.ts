@@ -8,6 +8,7 @@ import { FeatureGatesSchema } from '@happier-dev/protocol/features/payload/featu
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialProviderModelSelectionV1Schema, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams';
 import { RPC_METHODS, SESSION_RPC_METHODS, DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc';
+import { createProviderBindingSecurityFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { projectProviderModelSourceStateV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { MachineAgentInventoryItemSchema, type CapabilitiesDescribeResponse } from '@happier-dev/protocol/capabilities';
@@ -674,6 +675,60 @@ describe('real execution Run launch admission', () => {
         } } }));
         expect(hook.getCurrent().inheritedModelSelection).toBeNull();
         expect(hook.getCurrent().inheritedRoutePresentation?.applied).toEqual({ kind: 'unknown' });
+    });
+
+    it('takes the model the Session names when its runner never confirmed one', async () => {
+        const { input, session } = await launchFixture();
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const chosen = { agentTargetKey, providerConnectionId: 'pc_gateway', modelId: 'deepseek/deepseek-v4.1-flash' };
+        const model = { id: chosen.modelId, name: 'DeepSeek V4.1 Flash' };
+        const contributionKey = 'plugin.gateway/gateway';
+        const prepared = { v: 1, materialization: 'engineConfig', adapterBindingKey: 'gateway' };
+        const runtimeBindingBasis = { v: 1, deployment: { kind: 'external' }, agentTargetKey, connectionId: 'pc_gateway', contributionKey,
+            endpoint: { endpointTemplateId: 'responses', normalizedUrl: 'https://gateway.example.test/v1', protocol: 'openai-responses', publicHeaders: {} },
+            runtimeCredentialTransport: { id: 'runtime-bearer', protocols: ['openai-responses'], uses: ['runtime'],
+                destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
+            prepared, adapterVersion: 1,
+            credentialAuthorization: { connectionSecurityFingerprint: 'connection-v1', grantFingerprint: 'grant-v1',
+                selectedSecretBindingId: 'binding-v1', selectedSecretRecordFingerprint: 'record-v1' },
+            agentSupport: { acceptsProtocols: ['openai-responses'], required: { streaming: true }, credentialSupport: { supportsNoAuth: false,
+                apiKeyTransports: [{ protocol: 'openai-responses', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } }] },
+                authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: ['OPENAI_API_KEY'] },
+                materialization: 'engineConfig', applyPolicy: 'live', supportsFreeformModelIds: true } } as const;
+        const providerBindingV1 = { v: 1, connectionId: 'pc_gateway', contributionKey, connectionRevision: 1, protocol: 'openai-responses',
+            materialization: 'engineConfig', adapterBindingKey: 'gateway', compatibilityFingerprint: 'compatibility-v1', model, runtimeBindingBasis,
+            bindingSecurityFingerprint: createProviderBindingSecurityFingerprintV1({ agentTargetKey, connectionId: 'pc_gateway', modelId: model.id,
+                modelCapabilities: {}, endpointTemplateId: 'responses', endpointUrl: runtimeBindingBasis.endpoint.normalizedUrl,
+                protocol: 'openai-responses', publicHeaders: {}, materialization: 'engineConfig', adapterBindingKey: 'gateway',
+                credentialDestination: runtimeBindingBasis.runtimeCredentialTransport.destination,
+                compatibilityFingerprint: 'compatibility-v1', adapterVersion: 1 }),
+            displaySnapshot: { providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom' } };
+        const show = async (active: boolean, owner: Record<string, unknown>) => {
+            storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+                sessions: { [session.id]: { ...session, active, metadataLayoutVersion: 1,
+                    ownerMetadataView: MetadataSchema.parse({ ...session.metadata!, ...owner }) } } });
+        };
+        const unconfirmed = { sessionModelsV1: { v: 1, agentId: 'claude', updatedAt: 1, currentModelId: 'claude-native', availableModels: [] } };
+        const named = { ...unconfirmed, providerBindingV1, modelSelectionIntentV1: { v: 1, updatedAt: 3, selection: chosen } };
+        await show(false, named);
+        const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, input.serverId));
+        const names = () => { const { inheritedModelSelection, resolveInheritedModelLabel } = hook.getCurrent();
+            return [inheritedModelSelection, resolveInheritedModelLabel(inheritedModelSelection)]; };
+        expect(names()).toEqual([chosen, 'DeepSeek V4.1 Flash']);
+        await act(() => show(true, named));
+        expect(names()).toEqual([chosen, 'DeepSeek V4.1 Flash']);
+
+        // Waking a stopped Session applies its own choice; a running one stays on what its runner confirmed.
+        const confirmed = { modelSelectionIntentV1: named.modelSelectionIntentV1, sessionModelsV1: { ...unconfirmed.sessionModelsV1, activeSelectionV1: { v: 1, source: 'runtime_apply',
+            runner: { pid: 42, processStartTimeMs: 1 }, selection: { agentTargetKey, providerConnectionId: null, modelId: 'claude-native' } } } };
+        await act(() => show(true, confirmed));
+        expect(hook.getCurrent().inheritedModelSelection?.modelId).toBe('claude-native');
+        await act(() => show(false, confirmed));
+        expect(hook.getCurrent().inheritedModelSelection).toEqual(chosen);
+
+        // It never named or reported a model.
+        await act(() => show(false, {}));
+        expect(names()).toEqual([null, null]);
     });
 
     it('projects the applied browser Team model without a Connected Service binding or pending-intent substitution', async () => {

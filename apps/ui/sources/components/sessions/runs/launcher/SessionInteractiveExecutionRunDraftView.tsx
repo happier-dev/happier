@@ -320,7 +320,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const credentialSelectionOnly = props.reviewSelectionProjection === 'executionRunLaunch';
     const launcher = useExecutionRunLaunchContext(props.sessionId, serverId, workspace, runtimeSessionId === null);
     const { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend,
-        backendTarget, inheritedModelSelection, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, machineReachability, startAction, detachedProtocol } = launcher;
+        backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, machineReachability, startAction, detachedProtocol } = launcher;
     const [mountedComposerRef, setMountedComposerRef] = React.useState<Extract<ComposerRefV1, { kind: 'participantMessage' | 'newSession' }> | null>(null);
     const initialComposerFocusApplied = React.useRef(false);
     const sessionLaunchability = useSessionExecutionRunLaunchability(
@@ -1250,10 +1250,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const chooseContextualWorkspace = React.useCallback((target: unknown) => {
         if (isWorkflowProjectTarget(target)) setChosenWorkspace({ machineId: target.machineId, cwd: target.directory });
     }, []);
-    const reviewSessionRoute = React.useMemo(() => inheritedModelSelection || inheritedConnectedServicesSelection || inheritedTeamCredentialModel ? {
-        selection: inheritedModelSelection, label: resolveInheritedModelLabel(inheritedModelSelection),
+    const reviewSessionRoute = React.useMemo(() => backendTarget ? {
+        agentTargetKey: buildBackendTargetKeyV2(backendTarget),
+        selection: inheritedConnectedAccountModel ?? inheritedModelSelection, label: resolveInheritedModelLabel(inheritedModelSelection),
         connectedServices: inheritedConnectedServicesSelection, teamCredentialModel: inheritedTeamCredentialModel,
-    } : undefined, [inheritedModelSelection, inheritedConnectedServicesSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel]);
+    } : undefined, [backendTarget, inheritedConnectedAccountModel, inheritedModelSelection, inheritedConnectedServicesSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel]);
     const reviewInheritedModel = React.useMemo(() => intent === 'review'
         ? { ...(reviewSessionRoute ?? { selection: null, label: null }), rolesStartApart: reviewLauncherRolesStartApart(actionInput),
             engineRoles: new Map(roles.flatMap(role => role.agentTargetKey ? [[role.roleId, role.engineLabel] as const] : [])) } : undefined,

@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { ReviewReviewerSelectionV1Schema } from '@happier-dev/protocol/reviews/reviewStart';
+import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams';
 import { t } from '@/text';
 import { presentReviewLauncherReviewer, type ReviewLauncherInheritedModel } from './reviewLauncherReviewerPresentation';
 import { resolveExecutionRunLauncherBackendChoices } from './resolveExecutionRunLauncherBackendChoices';
@@ -39,6 +40,33 @@ it('names the unset runner model with the grid owner’s CLI settings choice', (
     const chosen = { ...reviewer, modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null,
         modelId: 'deepseek/deepseek-v4.1-flash' } };
     expect(presentReviewLauncherReviewer(chosen, 0, [chosen], choices[0]!).subtitle).toBe('Codex · deepseek-v4.1-flash');
+});
+
+it('names the model a reviewer takes from its Session, and says so when that model is unknown', () => {
+    const [codex, claude] = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['codex', 'claude'], executionRunsBackends: {},
+        reviewEngines: (['codex', 'claude'] as const).map(id => ({ engineId: id, value: `agent:happier.agent.${id}/${id}`, label: id, enabled: true,
+            available: true, capabilities: { structuredNarration: false } })) });
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const shown = (choice: typeof codex, session: ReviewLauncherInheritedModel, own: object = {}) => {
+        const reviewer = { kind: 'engine' as const, engineId: choice!.agentId, ...own };
+        return presentReviewLauncherReviewer(reviewer, 0, [reviewer], choice!, session).subtitle.split(' · ')[1];
+    };
+    const ownDefault = t('agentInput.model.useCliSettings');
+    const unknown = { agentTargetKey, selection: null, label: null };
+    expect(shown(codex, unknown)).toBe(t('agentInput.agent.sameAsSession'));
+    expect(shown(codex, unknown, { childSelection: 'agentDefault' })).toBe(ownDefault);
+    expect(shown(claude, unknown)).toBe(ownDefault);
+    // Another Agent takes a Provider's model from the Session, unless the Review starts its reviewers apart from it.
+    const provider = { agentTargetKey, label: 'DeepSeek V4.1 Flash', selection: { agentTargetKey, modelId: 'deepseek/deepseek-v4.1-flash',
+        providerConnectionId: ProviderConnectionIdSchema.parse('6a37defb-c9fd-46bd-8b59-5a341cf630a9') } };
+    expect(shown(codex, provider)).toBe('DeepSeek V4.1 Flash');
+    expect(shown(claude, provider)).toBe('DeepSeek V4.1 Flash');
+    expect(shown(claude, { ...provider, rolesStartApart: true })).toBe(ownDefault);
+    const native = { agentTargetKey, label: 'GPT-5.5', selection: { agentTargetKey, providerConnectionId: null, modelId: 'gpt-5.5' } };
+    expect(shown(claude, native)).toBe(ownDefault);
+    const team = { ...unknown, teamCredentialModel: TeamCredentialProviderModelSelectionV1Schema.parse({ kind: 'team_credential_provider_model',
+        teamId: 'team', resourceId: 'resource', expectedResourceRevision: 0, deliveryMode: 'brokered', agentTargetKey, modelId: 'team-model' }) };
+    expect(shown(codex, team)).toBe('team-model');
 });
 
 it('says the Machine sign-in is missing only while the reviewer starts on the engine’s own sign-in', () => {

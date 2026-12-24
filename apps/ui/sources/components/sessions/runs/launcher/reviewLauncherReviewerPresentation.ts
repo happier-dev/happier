@@ -18,6 +18,8 @@ import { canReviewLauncherChoiceTakeRole } from './reviewLauncherSelection';
 
 /** What an attached reviewer takes from its Session when it chooses nothing itself. */
 export type ReviewLauncherInheritedModel = Readonly<{
+    /** The Session's own Agent, known also when its model isn't. */
+    agentTargetKey?: string | null;
     selection: NonNullable<ReviewEngineReviewerSelectionV1['modelSelection']> | null;
     label: string | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
@@ -115,13 +117,20 @@ export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSele
     const namesNoModel = reviewer.childSelection !== 'agentDefault'
         && reviewer.modelSelection === undefined && reviewer.teamCredentialModel === undefined && reviewer.modelId === undefined;
     const roleNamesEngine = namesNoModel && reviewer.roleId !== undefined && inheritedModel?.engineRoles?.has(reviewer.roleId) === true;
-    const inherited = inheritedModel?.selection && target && namesNoModel && !roleNamesEngine
-        && backendTargetKeysMatch(inheritedModel.selection.agentTargetKey, target) ? inheritedModel : null;
-    const modelSelection = reviewer.modelSelection ?? inherited?.selection;
-    const modelId = reviewer.teamCredentialModel?.modelId ?? modelSelection?.modelId ?? reviewer.modelId;
+    const session = target && namesNoModel && !roleNamesEngine ? inheritedModel : undefined;
+    const sessionModel = session?.teamCredentialModel ?? session?.selection;
+    const sessionTargetKey = session?.agentTargetKey ?? sessionModel?.agentTargetKey;
+    const runsSessionAgent = Boolean(target && sessionTargetKey && backendTargetKeysMatch(sessionTargetKey, target));
+    // An attached reviewer on another Agent still takes a model that comes with its own source; a composed Review starts it apart.
+    const inherited = sessionModel && (runsSessionAgent || !session?.rolesStartApart && reviewer.connectedServices === undefined
+        && ('kind' in sessionModel || isSessionModelRefSourceBound(sessionModel))) ? session : null;
+    const teamCredentialModel = reviewer.teamCredentialModel ?? inherited?.teamCredentialModel;
+    const modelSelection = teamCredentialModel ? undefined : reviewer.modelSelection ?? inherited?.selection;
+    const modelId = teamCredentialModel?.modelId ?? modelSelection?.modelId ?? reviewer.modelId;
     const model = modelId ? inherited?.label ?? resolveModelDisplayName({ id: modelId, name: resolveRunNativeModelLabel(target, undefined, {
-            modelSelection: modelSelection ?? null, teamCredentialModel: reviewer.teamCredentialModel ?? null,
-        })(modelId) ?? undefined }, []) : (roleNamesEngine && inheritedModel?.engineRoles?.get(reviewer.roleId!)) || t('agentInput.model.useCliSettings');
+            modelSelection: modelSelection ?? null, teamCredentialModel: teamCredentialModel ?? null,
+        })(modelId) ?? undefined }, []) : (roleNamesEngine && inheritedModel?.engineRoles?.get(reviewer.roleId!))
+            || t(runsSessionAgent ? 'agentInput.agent.sameAsSession' : 'agentInput.model.useCliSettings');
     // A missing sign-in still leaves the chosen model in force, so the row keeps naming it after the reason.
     return { label, subtitle: choice.unavailableReason ?? [reason ?? runnerTitle, model].filter(Boolean).join(' · ') };
 }

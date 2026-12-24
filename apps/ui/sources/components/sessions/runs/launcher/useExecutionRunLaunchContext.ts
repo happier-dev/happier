@@ -27,6 +27,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { readAppliedModelSelection } from '@/sync/domains/models/describeEffectiveModelMode';
 import { resolveSessionModelSelectionDisposition } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
@@ -68,23 +69,31 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     const defaultBackend = React.useMemo(() => session ? resolveSessionActionDefaultBackend({ session, enabledAgentIds,
         fallbackAgentId: readSessionPresentationAgentId(session) }) : null, [enabledAgentIds, session]);
     const backendTarget = React.useMemo(() => resolveSessionActionDefaultTarget(defaultBackend), [defaultBackend]);
-    const inheritedAppliedSelection = React.useMemo(() => {
+    const inheritedSelection = React.useMemo(() => {
         if (!session || !backendTarget || !defaultBackend?.defaultAgentId) return null;
         const metadata = readSessionOwnerMetadataView(session);
         const target = { agentId: defaultBackend.defaultAgentId, agentTargetKey: buildBackendTargetKeyV2(backendTarget), metadata };
-        // This is retained applied presentation, not current-runner authority. The host still admits
-        // inheritance. Use the same strict Protocol fact as the Session chip and runtime publisher.
-        const disposition = resolveSessionModelSelectionDisposition({ ...target,
-            sessionActive: session.active === true, currentRunnerProcessIdentity: null });
-        if (metadata?.sessionModelsV1?.activeSelectionV1 !== undefined) return {
-            model: disposition.lastAppliedSelection, route: disposition.lastAppliedRouteSelection,
-        };
+        // This is presentation, not current-runner authority: the host still admits inheritance. It reads the
+        // facts the Session's own model control reads, as they stand for the Session's next launch.
+        const disposition = resolveSessionModelSelectionDisposition({ ...target, sessionActive: false, currentRunnerProcessIdentity: null });
+        const { boundProviderModel, proposedSelectionV2, proposedIntent } = disposition;
         // Retained 0.2 metadata can carry only its legacy applied model; it cannot assert a Team source.
-        const model = readAppliedModelSelection(target);
-        return { model, route: model };
+        const legacy = metadata?.sessionModelsV1?.activeSelectionV1 === undefined ? readAppliedModelSelection(target) : null;
+        const applied = disposition.lastAppliedRouteSelection
+            ? { model: disposition.lastAppliedSelection, route: disposition.lastAppliedRouteSelection }
+            : legacy ? { model: legacy, route: legacy } : null;
+        const chosen = proposedSelectionV2 || proposedIntent
+            ? { model: disposition.proposedSelection, route: proposedIntent?.selection === null && !proposedSelectionV2 ? null : disposition.contextRouteSelection }
+            : null;
+        // A running Session stays on what its runner confirmed; waking a stopped one applies its own choice.
+        const settled = (session.active === true ? applied ?? chosen : chosen ?? applied)
+            ?? { model: disposition.reportedSelection, route: disposition.contextRouteSelection };
+        return { ...settled, boundProviderModel };
     }, [session, backendTarget, defaultBackend?.defaultAgentId]);
-    const inheritedModelSelection = inheritedAppliedSelection?.model ?? null;
-    const inheritedRouteSelection = inheritedAppliedSelection?.route ?? null;
+    const inheritedModelSelection = inheritedSelection?.model ?? null;
+    const inheritedRouteSelection = inheritedSelection?.route ?? null;
+    const inheritedConnectedAccountModel = inheritedRouteSelection && 'source' in inheritedRouteSelection
+        && inheritedRouteSelection.source === 'connected_account' ? inheritedRouteSelection : null;
     /** A Run on the Session's model also takes the options it was given, such as its thinking level. */
     const inheritedOptionValues = React.useMemo(() => session ? readSessionOptionValues(readSessionOwnerMetadataView(session)) : undefined, [session]);
     const inheritedTeamCredentialModel = React.useMemo<TeamCredentialProviderModelSelectionV1 | null>(() =>
@@ -94,11 +103,14 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
                 deliveryMode: inheritedRouteSelection.deliveryMode, agentTargetKey: inheritedRouteSelection.agentTargetKey,
                 modelId: inheritedRouteSelection.modelId }
         : null, [inheritedRouteSelection]);
-    /** The parent's catalog title for one of its native models; a Provider model's id is already its name. */
+    const inheritedProviderModel = inheritedSelection?.boundProviderModel;
+    /** The name the parent keeps for its Provider model, or its catalog title for one of its native models. */
     const resolveInheritedModelLabel = React.useCallback((selection: ProviderBoundModelRef | null) =>
-        session && defaultBackend?.defaultAgentId && selection && selection.providerConnectionId === null && !inheritedTeamCredentialModel
+        inheritedProviderModel && selection && sessionModelSelectionKey(inheritedProviderModel.ref) === sessionModelSelectionKey(selection)
+            ? inheritedProviderModel.label
+        : session && defaultBackend?.defaultAgentId && selection && selection.providerConnectionId === null && !inheritedTeamCredentialModel
             ? resolveSessionModelLabel(defaultBackend.defaultAgentId, readSessionOwnerMetadataView(session), selection.modelId)
-            : null, [session, defaultBackend?.defaultAgentId, inheritedTeamCredentialModel]);
+            : null, [session, defaultBackend?.defaultAgentId, inheritedTeamCredentialModel, inheritedProviderModel]);
     const inheritedConnectedServicesSelection = React.useMemo(() => session && defaultBackend?.defaultAgentId
         ? readSessionConnectedServiceBindings({ agentId: defaultBackend.defaultAgentId, metadata: readSessionOwnerMetadataView(session) })
         : null, [session, defaultBackend?.defaultAgentId]);
@@ -188,7 +200,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
                 ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) });
     }, [admitExactTarget, executor.execute, machineId, prepareStartInput, sessionId, workspace?.machineId]);
     return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend, detachedProtocol,
-        backendTarget, inheritedModelSelection, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, admitExactTarget, prepareStartInput, startAction,
+        backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, admitExactTarget, prepareStartInput, startAction,
         executeAction: executor.execute,
         isStartCurrent: executor.isCurrent, cancelStart: executor.cancel };
 }
