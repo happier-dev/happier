@@ -5851,13 +5851,17 @@ describe('plugin-surface approval posture (§4.1)', () => {
               id !== 'session.permission.respond')) &&
           // The person approved this bot for one place and set up what is sent there; the Home holds each call to that.
           id !== 'plugin.webhook.endpoint.discordRequest' &&
+          // The address follows the computer the person already chose for this connection, at every daemon start.
+          id !== 'plugin.webhook.endpoint.convergeTarget' &&
           !id.startsWith('approval.request.'),
       ),
     );
   });
 
-  it('sends through the Home Discord bot without a question only for a plugin, and still asks when the person wants it', () => {
-    const actionId = 'plugin.webhook.endpoint.discordRequest';
+  it.each([
+    'plugin.webhook.endpoint.discordRequest',
+    'plugin.webhook.endpoint.convergeTarget',
+  ] as const)('runs %s without a question only for a plugin, and still asks when the person wants it', (actionId) => {
     const spec = getActionSpec(actionId);
     expect(spec).toMatchObject({ safety: 'danger', sideEffectClass: 'write', requiredAuthority: 'account_automation',
       pluginCallerPolicy: { kind: 'caller' } });

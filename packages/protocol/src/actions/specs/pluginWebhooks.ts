@@ -151,6 +151,9 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
         };
       },
     } : {}),
+    // Moving the address to the computer the person already chose for this connection is no new wish: it runs
+    // whenever that computer starts, where a question would only stop their messages.
+    ...(actionId === 'plugin.webhook.endpoint.convergeTarget' ? { approvalPolicy: { directSurfaces: ['plugin' as const] } } : {}),
     // Message text and files are the conversation's, never an observer's.
     ...(actionId === 'plugin.webhook.endpoint.discordRequest' ? {
       // No question per request: the person approved the bot for this one place and set up what the connection sends there.
