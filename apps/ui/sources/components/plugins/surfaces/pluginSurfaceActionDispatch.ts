@@ -1495,10 +1495,11 @@ async function settleDaemonActionPresentUserIntent(
     // refusal can ask this UI for a person's decision on a fresh request.
     if (projectedAction.approvalScope === 'environment' && !requestedByDaemon) return { ok: true };
     // The own-page policy is available to the person whose Account owns the mount: for the page's
-    // admission, and for its direct call when the effect stays local. As on the CLI, an outward or
-    // destructive call still asks. Saved Ask still uses the invoking authority.
+    // admission, and for its direct call when the effect stays local or it is a read that only
+    // a person may make. As on the CLI, an outward or destructive call still asks. Saved Ask still uses the invoking authority.
     const mountScope = input.actionAccountLifetime?.scope;
-    const pressedOnPage = mountScope !== undefined && (input.admissionOnly === true || projectedAction.dangerLevel === 'writesLocal')
+    const pressedOnPage = mountScope !== undefined && (input.admissionOnly === true || projectedAction.dangerLevel === 'writesLocal'
+        || projectedAction.dangerLevel === 'safe' && projectedAction.personOnly === true)
         && acceptsPersonPress(projectedAction) && isPluginsActivePage(input, identity, hostContext);
     const pressedOnOwnPage = pressedOnPage && isPressOnOwnComputersPage(input, hostContext);
     if (pressedOnPage) {

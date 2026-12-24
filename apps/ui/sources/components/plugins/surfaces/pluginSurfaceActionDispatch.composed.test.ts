@@ -13770,6 +13770,10 @@ describe('present-user confirmation for daemon-target Actions', () => {
         // The same holds for an Action that names a Session, which is admitted for that Session first.
         ['own_page', 'channels', 'session-pull-request-binding-v1', 'runs', 'for a Session'],
         ['own_page', 'channels', 'session-pull-request-binding-v1', 'asks', 'for a Session on another person\'s computer'],
+        // A read that only a person may make is that person's too: the page tells the Machine so, and nothing asks.
+        ['own_page', 'database-workbench', 'connections/read-personal-secret', 'runs', 'for a person-only read'],
+        ['own_page', 'database-workbench', 'connections/read-personal-secret', 'refused', 'for a person-only read on another person\'s computer'],
+        ['html', 'database-workbench', 'connections/read-personal-secret', 'refused', 'for a person-only read'],
         // Whose computer the page comes from decides, not the way its call then goes: to a Session the person
         // picked, or to a computer the page names. Naming the person's own computer makes it no less somebody else's page.
         ['own_page', 'channels', 'session-pull-request-binding-v1', 'runs', 'for a picked Session'],
@@ -13785,6 +13789,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
         ['html', 'channels', 'binding/create-v1', 'asks', ''],
     ] as const)('settles a press in %s on the %s Action %s for who chose it (%s) %s', async (from, plugin, localId, outcome, variant) => {
         const { PLUGIN_MANIFEST } = plugin === 'channels' ? await import('../../../../../../packages/plugins/channels/src/manifest')
+            : plugin === 'database-workbench' ? await import('../../../../../../packages/plugins/database-workbench/src/manifest')
             : await import('../../../../../../packages/plugins/scm-github/src/manifest');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
@@ -13801,6 +13806,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
         const action = { ...PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(identity),
             scopes: declared.scopes, surfaces: declared.surfaces, dangerLevel: declared.dangerLevel,
             confirmation: declared.confirmation, confirmationWhen: declared.confirmationWhen,
+            ...(declared.personOnly ? { personOnly: true } : {}),
             ...(declared.sessionTarget ? { sessionTarget: declared.sessionTarget } : {}) }),
             executionOrigin, hostOrigin: { ...CLIENT_ACTION_HOST_ORIGIN, serverId: home.id, executionOrigin } };
         const projection: PluginUiProjectionModel = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: { [qualifiedId]: action } };
@@ -13814,11 +13820,13 @@ describe('present-user confirmation for daemon-target Actions', () => {
             : localId === 'session-pull-request-binding-v1' ? { kind: 'attach', sessionId: 'session-1',
                 pullRequestUrl: 'https://github.com/example/repository/pull/1', target: { triggerKind: 'prComment' } }
             : localId === 'connection/pairing-finalize-v1' ? { generationId: 'generation-1', proposalId: 'proposal-1',
-                connectionId: 'connection-1', finalizeIdempotencyKey: 'finalize-1' } : { bindingId: 'binding-1' };
+                connectionId: 'connection-1', finalizeIdempotencyKey: 'finalize-1' }
+            : localId === 'connections/read-personal-secret' ? { ownerAccountId: 'owner', connectionId: 'connection-1' } : { bindingId: 'binding-1' };
 
         // The Machine is the boundary: it answers the RPC, or the Home's confirmed-Action request.
         const effects: unknown[] = [];
         const settle = (value: unknown) => { effects.push(value); return { saved: true }; };
+        const personRequired = { errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
         daemonRpc.mockImplementation(async (request: Readonly<{ method: string; payload?: unknown }>) => {
             // A call that names its computer reads that computer's own declaration first.
             if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1,
@@ -13828,12 +13836,18 @@ describe('present-user confirmation for daemon-target Actions', () => {
                         executionOrigin, declaresContributionPoints: false } },
                     actionsById: { [qualifiedId]: machineAction } }) };
             if (request.method !== RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) return answerActionSchemasRead(request);
-            return { ok: true, result: settle(DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.payload).input) };
+            const call = DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.payload);
+            // As the Machine does: a page's call alone doesn't show who acts.
+            if (declared.personOnly && call.presentUserIntent !== 'confirmed') return { ok: false, code: 'present_user_required' };
+            return { ok: true, result: settle(call.input) };
         });
         const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl, serverIdentityId: 'srv_client_action',
             accountId: home.accountId, installationId: 'document-fixture-installation', actionId: 'action.invoke',
             machineId: variant.startsWith('naming the person\'s other computer') ? 'machine-own-other' : machineId,
-            tokenEpoch: 0, requesterInvocation: 'optional', execute: value => settle((value as { input?: unknown }).input) });
+            tokenEpoch: 0, requesterInvocation: 'optional',
+            failure: result => result === personRequired ? personRequired : null,
+            execute: (value, { invocation }) => declared.personOnly && !invocation?.presentUserConfirmation
+                ? personRequired : settle((value as { input?: unknown }).input) });
         const viewerMode = from.startsWith('board_button_viewer_') ? from.slice('board_button_viewer_'.length) : null;
         const approvalRequests: string[] = [];
         network.setHttpResponder(async (url, init) => {
@@ -13945,6 +13959,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
         expect(shown, JSON.stringify(refusal)).toHaveBeenCalledTimes(outcome === 'asks' ? 1 : 0);
         expect(effects).toEqual(outcome === 'runs' ? [input] : []);
         if (outcome === 'refused') {
+            // A document is answered with the refusal; a page's own call throws it. Neither read anything.
+            if (declared.personOnly) { if (from === 'own_page') expect(refusal).toMatchObject({ code: 'present_user_required' }); return; }
             const { readPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
             expect(readPresentationNotice()).toMatchObject({ severity: 'error' });
             return;

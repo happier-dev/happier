@@ -1600,7 +1600,8 @@ that Action's own policy decides as the person's UI press in
 `executeContributedAction`. The App applies the same rule before it sends such
 a call to a Machine, so it doesn't ask about a start its declaration lets a
 person make directly. A plugin's own page in front that calls one of its own
-Machine Actions with a local effect (`writesLocal`) is such a direct press too,
+Machine Actions with a local effect (`writesLocal`), or a read declared
+`personOnly`, is such a direct press too,
 also after a setup window the page opened: the App asks only when the declaration
 or a saved Ask does, and tells the Machine that the person decided. An outward or
 destructive Machine Action, such as closing a pull request, still asks there.
