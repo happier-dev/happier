@@ -336,10 +336,15 @@ describe('workflow detached Execution Run step executor', () => {
     { approvalProfileId: null, decision: 'reject' },
     { approvalProfileId: null, decision: 'approve', refusal: true },
     { approvalProfileId: null, decision: 'approve', unknown: true },
+    { approvalProfileId: null, decision: 'approve', live: true },
+    { approvalProfileId: null, decision: 'reject', live: true },
+    { approvalProfileId: null, decision: 'approve', live: true, cancelled: true },
   ] as const)('retains a shared Run send approval across coordinator reclaim (%j)', async (scenario) => {
     const { approvalProfileId, decision } = scenario;
     const refusal = 'refusal' in scenario;
     const unknown = 'unknown' in scenario;
+    const live = 'live' in scenario;
+    const controller = new AbortController();
     const failureCause = { phase: 'execution.run.send', errorClass: 'Error', errorCode: 'ECONNRESET',
       httpStatus: null, requestId: 'original-native-send' } as const;
     let approvals = 0;
@@ -393,10 +398,41 @@ describe('workflow detached Execution Run step executor', () => {
         runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1(params.execution), providerResumeIdentity }),
       resolveProducerConversation: async () => null });
     const store = createInMemoryWorkflowCoordinatorStore();
+    const decide = async () => expect(await actionExecutor.execute('approval.request.decide', { artifactId: 'retained-send-review', decision },
+      { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1',
+        actionCaller: { kind: 'host' }, actionRequestId: 'retained-decision' })).toMatchObject({ ok: true });
     const makeCoordinator = () => createWorkflowCoordinator({ store, executeStep: execute,
+      // The approval feed is the process boundary: it answers once the person has decided.
+      ...(live ? { action: { executor: actionExecutor, buildContext: () => { throw new Error('no Action step runs here'); },
+        observeApproval: async ({ artifactId, actionId, actionRequestId }) => {
+          expect({ artifactId, actionId }).toEqual({ artifactId: 'retained-send-review', actionId: 'execution.run.send' });
+          expect(actionRequestId).toMatch(/:execution-run-send$/);
+          expect(sends).toBe(0);
+          if ('cancelled' in scenario) {
+            controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+            return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+          }
+          await decide();
+          return decision === 'approve' ? { ok: true as const, result: { ok: true } }
+            : { ok: false as const, errorCode: 'approval_rejected', error: 'approval_rejected' };
+        } } } : {}),
       resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
     const input = { runId: params.runId, definition: { version: 1 as const, inputs: [], defaults: params.execution, blocks: [params.step] },
       inputs: {}, executionTarget: params.executionTarget, origin, originSessionId: 'origin', authorization: params.authorization };
+    if ('cancelled' in scenario) {
+      expect(await makeCoordinator().run({ ...input, signal: controller.signal })).toMatchObject({ state: 'cancelled' });
+      expect({ approvals, sends, starts }).toEqual({ approvals: 1, sends: 0, starts: 0 });
+      return;
+    }
+    if (live) {
+      // The Run waits for the answer itself: nobody has to press Resume.
+      expect(await makeCoordinator().run(input)).toMatchObject(decision === 'approve'
+        ? { state: 'succeeded' } : { state: 'interrupted', reason: 'approval_rejected' });
+      expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject(decision === 'approve'
+        ? { lifecycle: 'completed', result: { done: true } } : { lifecycle: 'failed', reason: 'approval_rejected' });
+      expect({ approvals, sends, starts }).toEqual({ approvals: 1, sends: decision === 'approve' ? 1 : 0, starts: 0 });
+      return;
+    }
     expect(await makeCoordinator().run(input)).toMatchObject({ state: 'paused', reason: 'approval_required' });
     expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({ lifecycle: 'waiting_for_approval',
       execution: { kind: 'action', actionId: 'execution.run.send', output: { kind: 'approval_request_created' } } });
@@ -404,9 +440,7 @@ describe('workflow detached Execution Run step executor', () => {
     expect(starts).toBe(0);
     expect(await makeCoordinator().run(input)).toMatchObject({ state: 'paused', reason: 'approval_required' });
     expect(approvals).toBe(1);
-    expect(await actionExecutor.execute('approval.request.decide', { artifactId: 'retained-send-review', decision },
-      { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1',
-        actionCaller: { kind: 'host' }, actionRequestId: 'retained-decision' })).toMatchObject({ ok: true });
+    await decide();
     if (unknown) {
       expect(await makeCoordinator().run(input)).toMatchObject({ state: 'interrupted' });
       expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({

@@ -4239,7 +4239,7 @@ async function executeStepBlock(
     // A refused, steered or interrupted input can settle without a provable new turn.
     let awaitsTurn = context.turnObservation.fromStart && step.inputMode !== 'none';
     if (awaitsTurn) context.turnObservation.unresolvedLeaves += 1;
-    execution = await context.deps.executeStep({
+    const stepExecution: Parameters<WorkflowStepExecutor>[0] = {
       ...(context.turnObservation.fromStart ? { onAgentTurnStarted: (conversationId: string, turnId: string) => {
         if (awaitsTurn) {
           awaitsTurn = false;
@@ -4451,12 +4451,28 @@ async function executeStepBlock(
         });
       },
       ...(context.signal ? { signal: context.signal } : {}),
-    });
-    if (execution.kind === 'needs_attention' && (execution.code === 'approval_required' || execution.code === 'approval_unavailable')
-      && durableExecution?.kind === 'action' && ActionApprovalRequestCreatedResultSchema.safeParse(durableExecution.output).success) {
-      // A reclaimed or non-live observer retains the same existing Artifact.
-      throw new WorkflowControlBoundary('paused', execution.code);
+    };
+    execution = await context.deps.executeStep(stepExecution);
+    const readPendingApproval = () => {
+      if (execution.kind !== 'needs_attention' || execution.code !== 'approval_required' && execution.code !== 'approval_unavailable'
+        || durableExecution?.kind !== 'action') return null;
+      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(durableExecution.output);
+      return approval.success ? { code: execution.code, held: durableExecution, approval: approval.data } : null;
+    };
+    const pending = readPendingApproval();
+    const observeApproval = context.deps.action?.observeApproval;
+    if (pending && observeApproval) {
+      // The Run waits for the person's answer as an Action step does. The step
+      // executor then settles the held input from the recorded decision.
+      await context.holds.track(() => observeApproval({ artifactId: pending.approval.artifactId,
+        actionRequestId: pending.held.actionRequestId, actionId: pending.approval.actionId,
+        authorization: context.authorization, signal: context.signal ?? new AbortController().signal }));
+      assertWorkflowAbortSignal(context);
+      execution = await context.deps.executeStep({ ...stepExecution, invocation: { ...stepExecution.invocation, execution: pending.held } });
     }
+    const unsettled = readPendingApproval();
+    // Without an answer the same existing Artifact stays with the parked Run.
+    if (unsettled) throw new WorkflowControlBoundary('paused', unsettled.code);
     if (execution.kind === 'completed') {
       let result: WorkflowJsonValue;
       try {
