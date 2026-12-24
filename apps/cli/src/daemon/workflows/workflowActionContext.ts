@@ -45,7 +45,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   signal?: AbortSignal;
 }>, requesterWorkAttributionV1?: RequesterWorkAttributionV1): ActionExecutorContext {
   const original = readWorkflowRunRequesterStartV1(execution.authorization) ? undefined
-    : admitAcceptedWorkflowRunAuthorization(execution.authorization.externalActionExecutionAuthorization);
+    : admitAcceptedWorkflowRunAuthorization(execution.authorization.externalActionExecutionAuthorization, execution.runId);
   const binding = original?.binding;
   if (execution.authorization.principal.kind === 'api' && (!original || !binding || 'authentication' in binding)) {
     throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied' });

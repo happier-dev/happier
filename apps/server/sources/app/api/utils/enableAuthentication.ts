@@ -16,7 +16,7 @@ import { parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/account
 import { type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, readSessionOrganizationWorkflowFilingV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { redactHttpRequestUrlForLog } from "@/utils/logging/redactHttpRequestUrlForLog";
 import {
@@ -369,6 +369,7 @@ export function enableAuthentication(app: Fastify) {
                 ...signed,
                 deploymentPreviewArtifactAdmission: readScalarHeader(request.headers[DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1]) ?? undefined,
                 ...(readScalarHeader(request.headers[APPROVED_ASK_REPLAY_VERIFY_HEADER_V1]) === '1' ? { approvedAskReplay: true as const } : {}),
+                workflowRunId: readScalarHeader(request.headers[EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1]) ?? undefined,
                 ...(deploymentChildExecution ? { deploymentChildExecution } : {}),
                 ...(reviewedChild ? { reviewedChild } : {}),
                 ...(restrictedMachineSessionRoute === 'runtime-call' || readScalarHeader(request.headers['idempotency-key']) === null ? {}

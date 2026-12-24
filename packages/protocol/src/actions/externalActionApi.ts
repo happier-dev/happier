@@ -2603,6 +2603,8 @@ export const ExternalActionMachineRpcSourceExecutionV1Schema: z.ZodMiniObject<{
 export const ExternalActionMachineRpcExecutionV1Schema = lazyZodSchema(() => z.strictObject({
   ...ExternalActionMachineRpcSourceExecutionV1Schema.shape,
   deploymentChildExecution: z.optional(DeploymentChildExecutionProofV1Schema),
+  /** The Workflow Run whose step asks; as in `EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1`. */
+  workflowRunId: z.optional(z.string().check(z.minLength(1))),
 }));
 export type ExternalActionMachineRpcExecutionV1 = z.infer<typeof ExternalActionMachineRpcExecutionV1Schema>;
 
@@ -2627,6 +2629,9 @@ export const ExternalActionNativeCredentialSpawnChildV1Schema: z.ZodMiniObject<{
  * older Home ignores it instead of refusing the strict verify body.
  */
 export const APPROVED_ASK_REPLAY_VERIFY_HEADER_V1 = 'x-happier-approved-ask-replay';
+
+/** Names the Workflow Run whose step asks. Home admits the step's own Action only while that Run is active. */
+export const EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1 = 'x-happier-action-workflow-run';
 
 export { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,

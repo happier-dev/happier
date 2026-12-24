@@ -21,7 +21,7 @@ const tokenRoot = () => ExternalActionExecutionAuthorizationV1Schema.parse({
 
 describe('API-token roots on an encrypted Account', () => {
   it('lend the Machine keys only to the accepted Run root that was registered, not to a direct call with the same shape', () => {
-    const runRoot = admitAcceptedWorkflowRunAuthorization(tokenRoot());
+    const runRoot = admitAcceptedWorkflowRunAuthorization(tokenRoot(), 'run');
     const directCall = tokenRoot();
     expect(directCall).toEqual(runRoot);
 

@@ -10,7 +10,8 @@ import { isProjectCheckoutRemovalActionIdV1, isProjectSessionDefaultsPreparation
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
 import { PROJECT_DEFINITION_ACTION_IDS, isRequesterProjectDefinitionActionIdV1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
+import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
 import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -2926,8 +2927,10 @@ export function createExternalActionAuthorizedRequestHeaders(input: Readonly<{
   // As in its Machine RPC, the signed bytes name the bound installation.
   const installationId = 'authentication' in binding && binding.sessionActionOrigin
     && binding.sessionActionSource?.installationId === input.installationId ? binding.installationId : input.installationId;
+  const workflowRunId = readAcceptedWorkflowRunId(input.authorization);
   return {
     ...(mode === undefined ? {} : { [requesterAccountEncryptionMode]: mode }),
+    ...(workflowRunId === undefined ? {} : { [EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1]: workflowRunId }),
     ...(input.idempotencyKey === undefined ? {} : { 'Idempotency-Key': input.idempotencyKey }),
     [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: input.authorization.token,
     [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: input.effectActionId,

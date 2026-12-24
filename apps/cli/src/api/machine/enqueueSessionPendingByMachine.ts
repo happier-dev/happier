@@ -7,6 +7,7 @@ import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMac
 import type { SessionPendingEnqueueByMachineRequestV1, SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
 import type { Socket } from 'socket.io-client';
 
+import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { emitSocketWithAck, SocketAckAbortError, SocketAckError } from '@/session/transport/shared/socketAck';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 
@@ -56,12 +57,14 @@ export async function enqueueSessionPendingByMachineOnSocket(input: Readonly<{
       installation ? 'session.message.machine_admission_root_machine' : 'session.message.machine_admission_installation') };
   }
   const target = { kind: 'session' as const, sessionId: unsignedPayload.sessionId };
+  const workflowRunId = authorization && readAcceptedWorkflowRunId(authorization);
   const externalAction = authorization && installation ? {
     v: 1 as const,
     authorization,
     effectActionId: 'session.message.send',
     target,
     installationId: installation.installationId,
+    ...(workflowRunId === undefined ? {} : { workflowRunId }),
     machineSignature: signExternalActionMachineRpcRequestV1({
       authorizationToken: authorization.token, effectActionId: 'session.message.send',
       requesterAccountContext: authorization.requesterAccountContext,

@@ -9,7 +9,7 @@ import { ACCOUNT_UPGRADE_REQUIRED_REASON, PRESET_NEEDS_MANAGING_COMPUTER_REASON,
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app/artifacts/artifactAccessService';
-import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { findActionSpec, isWorkflowStepActionSpecV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isWidgetSessionBoardRootActionIdV1, WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, isPersonSignedSessionControlActionIdV1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -1769,6 +1769,8 @@ type ExternalActionExecutionRequestProof = Readonly<{
     restrictedMachineSessionRoute?: true;
     /** The daemon's replay of a stored, allowed Ask marked this root verification as the replay's admission. */
     approvedAskReplay?: true;
+    /** The Run whose step asks, as its computer names it. Only `isWorkflowStepEffect` relies on it. */
+    workflowRunId?: string;
     /** Validated HTTP route operands, used only to compare with the canonical Action binding. */
     routeInput?: unknown;
     /** Session selected by the HTTP route's incumbent operation/target policy, never by a header. */
@@ -2169,6 +2171,27 @@ function readGrantedSessionAgentReadinessChild(binding: ExternalActionExecutionA
         actionId, target: binding.target, targetMachineId: binding.machineId }).ok) ? actionId : null;
 }
 
+/**
+ * A step of a signed Run does its own Action from the requester's own computer, while the Run it names is active. Which
+ * Actions a step may be is decided once, by the step catalog; one that needs the person in front of it stays theirs.
+ * A token keeps its limits: the Action, the computer, and only a Session step when it names targets. The route
+ * keeps the requester's own access.
+ */
+async function isWorkflowStepEffect(binding: ExternalActionExecutionAuthorizationBindingV1,
+    effectActionId: string, target: ExternalActionTargetV1, workflowRunId: string | undefined): Promise<boolean> {
+    if (!workflowRunId || binding.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || effectActionId === binding.actionId
+        || binding.accountId !== binding.custodianAccountId) return false;
+    const spec = findActionSpec(effectActionId);
+    if (!spec || !isWorkflowStepActionSpecV1(spec) || spec.requiredAuthority === 'present_user') return false;
+    if (!('authentication' in binding) && !((target.kind === 'session' || !isTargetRestrictedTokenBinding(binding))
+        && evaluateApiTokenGrantV1({ grant: binding.grant, actionId: effectActionId,
+            target: binding.target, targetMachineId: binding.machineId }).ok)) return false;
+    // A pause lets the running step finish, so it still counts as active.
+    return await db.automationRun.findFirst({ where: { id: workflowRunId, accountId: binding.accountId,
+        claimedByMachineId: binding.machineId, workflowCustodyState: 'pending',
+        state: { in: ['claimed', 'running', 'pause_requested'] } }, select: { id: true } }) !== null;
+}
+
 /** The installed root resolves its message child; Session owners retain access decisions. */
 function isAdmittedSessionMessageChild(binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string, target: ExternalActionTargetV1): boolean {
@@ -2503,7 +2526,10 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         || reviewedMachineSetupChild || reviewedSessionAgentReadinessChild || reviewedSetupRead || reviewedDomainEffect
         || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose
         || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.projectExecutionPoolRead || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
-    const effectFamilyAdmitted = (hasMatchingExecutionEffectFamily(binding.actionId, effectActionId) || crossesEffectFamily)
+    // A child the Run start already names keeps its own rule.
+    const workflowStep = !crossesEffectFamily && !Object.values(sibling).some(Boolean)
+        && await isWorkflowStepEffect(binding, effectActionId, target, proof.workflowRunId);
+    const effectFamilyAdmitted = workflowStep || (hasMatchingExecutionEffectFamily(binding.actionId, effectActionId) || crossesEffectFamily)
         && (binding.actionId === effectActionId || !binding.handoffContinuation && !binding.handoffPreflight
             && (isContributedActionRoot(binding.actionId)
                 || !('authentication' in binding) && binding.actionId === 'approval.request.create'
@@ -2515,7 +2541,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const analyticsWorkbenchRead = isAnalyticsWorkbenchHttpRead(binding, effectActionId, proof);
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead || analyticsWorkbenchRead;
-    return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, klipyMediaPurpose, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
+    return { managedProvisionerCatalog, workflowStep, effectFamilyAdmitted, usesRootCredential, klipyMediaPurpose, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
         createPreparationEffect, domainAlertsDefaults, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
         reviewedSetupRead, candidatePublication, rolloutRecoveryScope, prepareSession, deploymentWorkspaceRead, deploymentReferenceRead, deploymentReferenceServices, sibling,
         nativeTransition: readDeploymentNativeTransition(binding, effectActionId, proof, rolloutRecoveryScope),
@@ -3160,7 +3186,10 @@ async function verifyCommon(
         && !await hasCurrentExecutionMachineAdmission(binding, machine)) return refuse('machine_admission_after_principal');
     // A transition without accepted custody skipped the Session source check above.
     if (!purpose && nativeTransition && !await hasCurrentExternalActionSessionSource(binding, retainedCreationAdmission)) return refuse('source_after_principal');
-    return { binding, signedChildPurpose, effectActionId: effectActionId.data, target, principal, effectiveAuthority: principal.authority,
+    return { binding, signedChildPurpose, effectActionId: effectActionId.data, target, principal,
+        // A step acts by itself, also in a Run the person started.
+        effectiveAuthority: signedChildPurpose.workflowStep
+            ? narrowCredentialAuthority(principal.authority, 'account_automation') : principal.authority,
         ...(requesterSignInId ? { requesterSignInId } : {}),
         ...(machineNpmProfileAdmission ? { machineNpmProfileAdmission } : {}),
         ...reviewedAdmission,
@@ -6301,6 +6330,16 @@ async function isWorkflowStepSessionHttpRead(verified: VerifiedSignedChildReques
             target: binding.target, targetMachineId: binding.machineId }).ok;
 }
 
+/** A step's own Action: its Session's routes for reading and for exactly that Action, or its one declared Account request. */
+function isWorkflowStepActionHttpPurpose(verified: VerifiedSignedChildRequest,
+    proof: ExternalActionExecutionRequestProof): boolean {
+    if (!verified.signedChildPurpose.workflowStep || !verified.boundMachineSigned) return false;
+    const route = proof.sessionRouteTarget;
+    if (!route) return isAccountEncryptionCurrentnessHttpRead(proof) || isAccountActionHttpOperation(verified.effectActionId, proof);
+    return verified.target.kind === 'session' && route.sessionId === verified.target.sessionId
+        && (proof.method.toUpperCase() === 'GET' && proof.body === undefined || route.actionId === verified.effectActionId);
+}
+
 /** The Run Action owner spends its storage phases without acquiring a worker claim. */
 function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): boolean {
@@ -6824,7 +6863,8 @@ export async function verifyExternalActionDomainExecutionRequest(
         }
     } else if ((isWorkflowRunActionIdV1(verified.binding.actionId) || verified.signedChildPurpose.sibling.reviewWorkflowAction)
         && !admittedReadRootRequesterGet) {
-        if (!isWorkflowRunActionHttpPurpose(verified, proof) && !await isWorkflowStepSessionHttpRead(verified, proof)) return refuse('workflow_run_purpose');
+        if (!isWorkflowRunActionHttpPurpose(verified, proof) && !isWorkflowStepActionHttpPurpose(verified, proof)
+            && !await isWorkflowStepSessionHttpRead(verified, proof)) return refuse('workflow_run_purpose');
         // Direct and Session-origin Runs use the same requester storage port.
         // Automation workers retain their separate installed-publisher path.
     } else if (verified.binding.actionId === 'discussion.candidates.list' && !admittedReadRootRequesterGet) {
@@ -8553,7 +8593,10 @@ export async function verifyExternalActionMachineRpcExecution(
     // Pending input has no general descendant grant, including under PAT roots.
     const pendingEvent = request.event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1
         || request.event === SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2;
-    const preparePending = isAdmittedSessionMessageChild(binding, execution.effectActionId, execution.target)
+    const workflowStepMessage = execution.effectActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && execution.target.kind === 'session'
+        && await isWorkflowStepEffect(binding, execution.effectActionId, execution.target, execution.workflowRunId)
+        && await isExternalActionSessionTargetWithinGrant(binding, execution.target.sessionId);
+    const preparePending = (workflowStepMessage || isAdmittedSessionMessageChild(binding, execution.effectActionId, execution.target))
         && request.event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 && request.method === request.event
         ? SessionPendingEnqueueByMachineRequestV1Schema.safeParse(request.params) : null;
     // ApiMachine signs this root/effect/Session/payload carrier directly, without an HTTP reviewed-child field.

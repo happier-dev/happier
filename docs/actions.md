@@ -2131,6 +2131,13 @@ Start reads the step's Project and computer from the definition.
 Every step also reads the Session it works on under the signed Start, from the requester's own
 computer or the one the Session runs on: its detail for any starter within the token's Sessions
 and computers, its messages only for a token that may use `session.transcript.get`.
+On the requester's own computer a step also does its own Action under the signed Start. Its request
+names the Run, and Home admits it while that Run is active on that computer. Which
+Actions that can be is the step catalog's one answer (`isWorkflowStepActionSpecV1`), without those
+that need the person present. Home admits the named Session's routes, that Action's own Account
+request and a `session.message.send` into the Session, as automation, never as the person. A token
+must allow the Action; one with named targets reaches only its Sessions. The route keeps deciding what
+the person may do, such as an owner's Home settings.
 `reports.board.digest` declares `artifact.get`, which Home admits only for reading
 a Data View Artifact, so a Data View on the Board reads the same in a direct
 digest as in a scheduled one. The Artifact route still decides whether the
