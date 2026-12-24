@@ -593,6 +593,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
             await vi.waitFor(() => expect(submissions, JSON.stringify({ requests, hostFailures, diagnosticCodes })).toHaveLength(3), { timeout: 30_000 });
             await observe(3);
             expect(usesExpectedCredential).toBe(true);
+            // The person sent these, so the App shows them as their own messages.
+            const sent = await db.sessionMessage.findMany({ where: { sessionId, messageRole: 'user', authorAccountId: owner.id }, orderBy: { seq: 'asc' },
+                select: { content: true } });
+            expect(sent.map(({ content }) => (content as { v: { meta: object } }).v.meta)).toEqual(Array.from({ length: 3 }, () =>
+                expect.objectContaining({ happierProvenanceV1: { v: 1, kind: 'happierApp', actor: { kind: 'owner' } } })));
             expect(submissions).toEqual(agent === 'devin' ? [
                 expect.objectContaining({ prompt: 'first prompt' }), { message: 'different on reopen' }, { message: 'different on reopen' },
             ] : [

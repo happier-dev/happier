@@ -86,7 +86,6 @@ export async function startAdmittedHomeCloudSession(params: AdmittedStart & Read
             requester: params.requester,
             placement,
             localId: initialInput.localId,
-            surface: params.requester.sessionActionOrigin ? 'agent' : 'api',
             text: initialInput.text,
             reportPublicationFailure: params.reportCleanupFailure,
         });

@@ -1,4 +1,3 @@
-import type { ActionSurfaces } from '@happier-dev/protocol/actions';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import {
     buildProtectedSessionInputTextRecordV1,
@@ -17,15 +16,16 @@ export async function enqueueAdmittedHomeCloudInput(params: Readonly<{
     requester: HomeCloudRequester;
     placement: HomeSessionRuntimePlacement;
     localId: string;
-    surface: keyof ActionSurfaces;
     text: string;
     requestedAction?: PendingRequestedActionV1;
     messageMeta?: Readonly<Record<string, unknown>>;
     requestedPermissionCeiling?: AgentPermissionIntentV1;
     reportPublicationFailure(error: unknown): void;
 }>) {
-    const { requester, placement, localId, surface, text, requestedPermissionCeiling } = params;
+    const { requester, placement, localId, text, requestedPermissionCeiling } = params;
     const { sessionId } = placement;
+    // Who sends decides whose words these are: an Agent, a signed-in person or a program with their token.
+    const surface = requester.sessionActionOrigin ? 'agent' : requester.authentication.verifiedPresentAccountCredential ? 'ui' : 'api';
     const admission = buildTrustedHostSessionInputAdmissionV1(surface, requester.sessionActionOrigin?.actionRequestAttributionV1);
     const actorUserId = requester.accountId;
     const result = await enqueuePendingMessage({

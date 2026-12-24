@@ -44,7 +44,7 @@ export async function executeAdmittedHomeCloudSend(params: Readonly<{
                 if (!send.localId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
                 send.signal?.throwIfAborted();
                 const result = await enqueueAdmittedHomeCloudInput({
-                    placement, requester, localId: send.localId, surface: send.callerSurface ?? 'api',
+                    placement, requester, localId: send.localId,
                     text: send.message, requestedAction: send.requestedAction, messageMeta: send.messageMeta,
                     requestedPermissionCeiling: permission?.data, reportPublicationFailure: params.reportPublicationFailure,
                 });
