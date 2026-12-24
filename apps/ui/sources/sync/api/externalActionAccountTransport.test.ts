@@ -1746,8 +1746,8 @@ describe('captured Account Action response decoding', () => {
         expect(opened.workflowRunBirth.signIns).toEqual({ defaultsByAgentTargetKey: {}, accounts: [{ account: { service: ownCodex.service, accountId: 'own-account' },
             content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: ownCodex.revision,
                 payload: { v: 1, values: { accessToken: 'own-access', expiresAtMs: ownCodex.expiry } } } }] });
-        // One read for the start itself; creating the missing list of defaults reads its source once more, that first time only.
-        expect(homes.requestsFor('/v2/account/settings')).toHaveLength(2);
+        // One read for the start itself; creating the missing list of defaults needs no Settings.
+        expect(homes.requestsFor('/v2/account/settings')).toHaveLength(1);
         const carried = JSON.stringify(opened);
         expect([secret, contentRoot].some(key => carried.includes(encodeBase64(key)) || carried.includes(encodeBase64(key, 'base64url')))).toBe(false);
     });
