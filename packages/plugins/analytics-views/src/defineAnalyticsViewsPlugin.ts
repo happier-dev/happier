@@ -49,6 +49,8 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
                 requiredHostMethods: [
                     'readResource', 'watchResource', 'openSideChat', 'publishCurrentUiContext',
                     'openSurface',
+                    // The View is read on a computer. This is how a cold page load knows to choose one.
+                    'executeAction',
                 ],
             }],
             views: [{

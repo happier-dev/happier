@@ -38,6 +38,8 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { resolvePluginPages } from '../pages/pluginPages';
 import { isPluginSurfaceMachineBound, readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
 import { createBoundPluginSurfaceController } from './boundPluginSurfaceController';
+import { ANALYTICS_VIEW_DETAIL_RENDERER_ID } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
+import { plugin as analyticsViewsPlugin } from '../../../../../../packages/plugins/analytics-views/src/manifest';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { CurrentUiContextProvider, useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
@@ -936,6 +938,18 @@ describe('plugin surface execution requirement', () => {
             projection: { ...projection, installedPackagesById: { [installed.id]: { ...installed,
                 declaredExecution: { daemonActions: false, contributionPoints: true } } } },
             surface: { renderer: { ...surface.renderer, requiredHostMethods: ['context'] } } })).toBe(true);
+    });
+    it('binds the reloaded Data View page to a computer before any computer has supplied it', () => {
+        const { id, contributes } = analyticsViewsPlugin.manifest;
+        const renderer = contributes?.ui?.renderers?.find(candidate => candidate.id === ANALYTICS_VIEW_DETAIL_RENDERER_ID);
+        if (renderer?.kind !== 'reactNative') throw new Error('The Data View page is unavailable');
+        const installed = { id, displayName: 'Data Views', enabled: true,
+            source: { kind: 'bundled', locator: `app-bundle:${id}` },
+            declaredExecution: { daemonActions: true, contributionPoints: false } } satisfies PluginUiInstalledPackageProjection;
+        expect(isPluginSurfaceMachineBound({ pluginId: id,
+            projection: { ...EMPTY_PLUGIN_UI_PROJECTION, installedPackagesById: { [id]: installed } },
+            surface: { renderer: { kind: renderer.kind, contributionId: renderer.id, requiredHostMethods: renderer.requiredHostMethods } },
+        })).toBe(true);
     });
     it('presents the bundled Environment Workbench before the Home selects its Action carrier', () => {
         const pluginId = 'happier.database';
