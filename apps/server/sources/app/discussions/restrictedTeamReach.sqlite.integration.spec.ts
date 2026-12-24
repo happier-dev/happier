@@ -241,8 +241,8 @@ describe('people of a Team that requires a sign-in reach each other', () => {
         expect(await computeAuthenticatedAccountActivityBadgeCount(noah.id, authentication)).toBe(2);
     });
 
-    it('lets a member read the comments on a Team Doc only with the sign-in the Team accepts, and still mentions them', async () => {
-        const { olive, noah, team } = await people('inherit');
+    it('lets members comment on a Team Doc, read the comments only with the sign-in the Team accepts, and still mentions them', async () => {
+        const { olive, noah, team } = await people('restricted');
         const bytes = (value: Parameters<typeof encodePlainArtifactStoredContent>[0]) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), ownerTeamId: team.id, teamEncryptionMode: 'plain', kind: 'markdown', headerVersion: 1, bodyVersion: 1,
             header: bytes({ title: 'Plan', kind: 'markdown' }), body: bytes({ body: 'Text' }), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
@@ -254,8 +254,6 @@ describe('people of a Team that requires a sign-in reach each other', () => {
                 v: { kind: 'doc_passage_comment', passage, content: { v: 1, parts: [{ t: 'text', text: 'Is this right?' }] } } } } }) });
         if (!thread.ok) throw new Error(thread.error);
         const discussionId = thread.value.discussion.id;
-        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
-            v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] } } });
 
         const readable = async (current: typeof authentication) => (await inTx(tx => filterDiscussionsWithCurrentReadAccessInTx(tx, {
             discussionIds: [discussionId], accountIds: [noah.id], authentication: current }))).get(noah.id)?.has(discussionId);

@@ -244,7 +244,8 @@ export async function admitDiscussionDocSourceInTx(tx: Tx, input: Readonly<{
     commentedArtifactId?: string | null;
 }>): Promise<DiscussionResult<void>> {
     if (!input.source) return discussionSuccess(undefined);
-    const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorAccountId, artifactId: input.source.ref.artifactId });
+    const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorAccountId,
+        authentication: input.authentication, artifactId: input.source.ref.artifactId });
     if (!read.ok) return discussionFailure('discussion_content_unavailable');
     if (input.requireEdit && !hasResourceAccessLevelV1(read.artifact.access, 'edit')) {
         return discussionFailure('discussion_publication_read_only');
