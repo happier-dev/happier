@@ -266,7 +266,7 @@ function MediaPane({ category, browse, place, onPick, lead, upload, autoFocus, o
   else if (listing.sources && !source) {
     body = <Empty title={say('plugins.design.ui.noHereYet', 'No {noun} here yet', { noun: media.noun })}
       body={say('plugins.design.ui.noSourceIsOnFor', 'No {noun} source is on for this Home and no {noun2} pack is installed. Packs you add from the Store appear here.', { noun: media.noun, noun2: media.noun })}
-      {...(upload ? { action: <button type="button" className="dce-btn secondary" onClick={upload}><DesignIcon name="upload" />Upload…</button> } : {})} />;
+      {...(upload ? { action: <button type="button" className="dce-btn secondary" onClick={upload}><DesignIcon name="upload" />{say('plugins.design.ui.upload', 'Upload…')}</button> } : {})} />;
   } else if (results.error && !results.items.length) body = <Failure message={results.error} retry={results.retry} />;
   else if (!results.settled) body = <Waiting grid={media.grid} count={media.grid === 'icons' ? 24 : 6} />;
   else if (!results.items.length) {
@@ -274,7 +274,7 @@ function MediaPane({ category, browse, place, onPick, lead, upload, autoFocus, o
       ? <Empty title={say('plugins.design.ui.noMatch', 'No {noun} match', { noun: media.noun })} body={say('plugins.design.ui.nothingInIsCalledTry', 'Nothing in {name} is called “{query}”. Try a shorter word.', { name: chosenCollection?.title ?? source?.name ?? '', query: results.query })} />
       : <Empty title={source?.offline ? say('plugins.design.ui.noHereYet', 'No {noun} here yet', { noun: media.noun }) : say('plugins.design.ui.search', 'Search {name}', { name: source?.name ?? '' })}
           body={source?.offline ? say('plugins.design.ui.noSourceIsOnFor', 'No {noun} source is on for this Home and no {noun2} pack is installed. Packs you add from the Store appear here.', { noun: media.noun, noun2: media.noun }) : say('plugins.design.ui.typeAWordToFind', 'Type a word to find {noun}.', { noun: media.noun })}
-          {...(source?.offline && upload ? { action: <button type="button" className="dce-btn secondary" onClick={upload}><DesignIcon name="upload" />Upload…</button> } : {})} />;
+          {...(source?.offline && upload ? { action: <button type="button" className="dce-btn secondary" onClick={upload}><DesignIcon name="upload" />{say('plugins.design.ui.upload', 'Upload…')}</button> } : {})} />;
   } else {
     body = (
       <div className="dci-results" aria-busy={results.loading || undefined}>

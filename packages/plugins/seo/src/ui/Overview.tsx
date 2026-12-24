@@ -630,7 +630,7 @@ function HealthSection(
       }
       action={offlineCrawlMachine === undefined ? (
         <Button
-          title="Re-crawl"
+          title={text('plugins.seo.ui.recrawl', 'Re-crawl')}
           variant="plain"
           size="small"
           icon={<Icon name="refresh" size="small" />}

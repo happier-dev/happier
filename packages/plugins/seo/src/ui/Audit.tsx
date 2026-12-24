@@ -585,7 +585,7 @@ function DeployDiff(props: SeoAuditProps) {
           icon={<Icon name="generate" size="small" />}
           onPress={diff.onInvestigate}
         />
-        <Button title="Re-crawl" variant="plain" onPress={diff.onRecrawl} />
+        <Button title={text('plugins.seo.ui.recrawl', 'Re-crawl')} variant="plain" onPress={diff.onRecrawl} />
       </Row>
       <Row gap="xsmall" align="center">
         <Icon name="info" size="small" tone="muted" />

@@ -730,7 +730,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                     <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.progressiveBlurCanvasHandles', 'Progressive blur canvas handles')} title={say('plugins.design.ui.progressiveBlurCanvasHandles', 'Progressive blur canvas handles')}
                       onClick={() => props.onFocusGradient?.('progressive')}><DesignIcon name="gradient" size={14} /></button>
                   ) : null}
-                  <RemoveButton name="progressive blur"
+                  <RemoveButton name={say('plugins.design.ui.progressiveBlurInline', 'progressive blur')}
                     onRemove={batch ? () => batch(removeDesignProgressiveBlur(tree, layerId)) : undefined} />
                 </>
               }

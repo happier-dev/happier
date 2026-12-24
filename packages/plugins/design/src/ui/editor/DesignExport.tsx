@@ -567,7 +567,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
             options={[['png', 'PNG'], ['jpeg', 'JPEG'], ...(pdfAvailable ? [['pdf', 'PDF'] as const] : [])]} />
         </div>
         {imageFormat === 'jpeg' ? (
-          <Slider name="JPEG quality" value={quality} min={10} max={100} step={5} unit="%" onCommit={setQuality} />
+          <Slider name={say('plugins.design.ui.jpegQuality', 'JPEG quality')} value={quality} min={10} max={100} step={5} unit="%" onCommit={setQuality} />
         ) : null}
         {imageFormat === 'pdf' ? null : (
           <div className="dce-xr">

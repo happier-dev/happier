@@ -588,7 +588,7 @@ export function DesignTokensBody(props: {
               return (
                 <div key={token} className="dce-tokrow other">
                   {label}
-                  <DesignStepper name={`${designTokenLabel(token)} value`} value={current} min={0}
+                  <DesignStepper name={say('plugins.design.ui.tokenValue', '{name} value', { name: designTokenLabel(token) })} value={current} min={0}
                     onStep={(next) => commit(token, `${next}${unit}`)} />
                 </div>
               );

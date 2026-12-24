@@ -444,6 +444,7 @@
   "plugins.seo.ui.historyOnOffline": "History on {machine} · offline",
   "plugins.seo.ui.searchConsoleThrough": "Search Console through {date}",
   "plugins.seo.ui.crawlNow": "Crawl now",
+  "plugins.seo.ui.recrawl": "Re-crawl",
   "plugins.seo.ui.moreSiteActions": "More site actions",
   "plugins.seo.ui.overview": "Overview",
   "plugins.seo.ui.speed": "Speed",

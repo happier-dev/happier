@@ -542,14 +542,14 @@ function DesignGradientBody({
               />
               {tokenOf(stop.color) ? null : (
                 <DesignColorWell
-                  name={`Stop ${index + 1}`}
+                  name={say('plugins.design.ui.stop2', 'Stop {value}', { value: index + 1 })}
                   colour={swatchOf(stop.color, tokens)}
                   onPick={(color) => setStop(index, { color })}
                 />
               )}
               {colorTokens.length ? (
                 <DesignTokenPicker
-                  name={`Stop ${index + 1}`}
+                  name={say('plugins.design.ui.stop2', 'Stop {value}', { value: index + 1 })}
                   value={stop.color}
                   tokens={colorTokens}
                   onPick={(token) => setStop(index, { color: `var(${token})` })}

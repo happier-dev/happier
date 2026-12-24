@@ -310,7 +310,7 @@ function SystemSection({
                 />
               ) : null}
               <Button
-                title="Re-extract"
+                title={say('plugins.design.ui.reExtract', 'Re-extract')}
                 variant="plain"
                 size="small"
                 onPress={() => onFlow(hasRepo ? 'create-repo' : 'create')}

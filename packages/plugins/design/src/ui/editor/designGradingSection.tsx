@@ -226,7 +226,7 @@ export function DesignGradingRow({
       summary={`${grading.kind === 'duotone' ? say('plugins.design.ui.duotone', 'Duotone') : say('plugins.design.ui.levels', 'Levels')} · ${grading.opacity}%`}
       actions={
         <RemoveButton
-          name="color grading"
+          name={say('plugins.design.ui.colorGradingInline', 'color grading')}
           onRemove={
             onBatch
               ? () => onBatch(removeDesignGrading(tree, layerId))
@@ -359,7 +359,7 @@ export function DesignGradingRow({
                   <span className="sw" style={{ background: grading[tone] }} />
                 ) : (
                   <DesignColorWell
-                    name={tone === 'shadows' ? 'Shadows' : 'Highlights'}
+                    name={tone === 'shadows' ? say('plugins.design.ui.shadows', 'Shadows') : say('plugins.design.ui.highlights', 'Highlights')}
                     colour={grading[tone]}
                     onPick={(colour) => set({ ...grading, [tone]: colour })}
                   />
