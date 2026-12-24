@@ -1686,9 +1686,10 @@ admission still waits for Home, preserving ordered foreground observations.
 The host exposes the final Run state after its result is admitted. If local
 admission fails, a Run that finished its work stays succeeded with its answer,
 and its state and its parent's report keep that answer; the custody failure is
-recorded beside it as the Run's `error`. The refused transcript row is not sent
-later. A Run that did not succeed reports the custody failure. Previously observed provider output remains eligible for journal
-recovery. Retained child-completion cards use the same local custody boundary
+recorded beside it as the Run's `error`. A Run that did not succeed
+reports the custody failure. The Session's next host writes the missing result
+row under the same row id, so the Run's call in the conversation ends too.
+Previously observed provider output remains eligible for journal recovery. Retained child-completion cards use the same local custody boundary
 and release the child while their delivery to Home continues. Stop joins a
 finalization already acquiring custody and observes its settled result.
 Stop and the daemon's end wait for a finished turn's answer only until it is in

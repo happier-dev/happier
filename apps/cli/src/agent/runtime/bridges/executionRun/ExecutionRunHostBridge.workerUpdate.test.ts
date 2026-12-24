@@ -249,6 +249,7 @@ describe('Session-owned Run completion and transcript custody', () => {
     const publisher = createCommittedExecutionRunTranscriptPublisher({ readParentToolNormalizationSource: () => null,
       enqueueAgentMessageCommitted: session.enqueueAgentMessageCommitted });
     const parentReports: unknown[] = [];
+    let host: ExecutionRunHostBridge | undefined;
     try {
       // A folder in the outbox file's place refuses every write to it.
       await mkdir(path, { recursive: true });
@@ -259,8 +260,22 @@ describe('Session-owned Run completion and transcript custody', () => {
       expect.soft(args.runs.get(args.runId)).toMatchObject(kept);
       expect.soft((await readRetainedExecutionRunRecord(args.runId))?.state).toMatchObject(kept);
       expect.soft(parentReports).toEqual([expect.objectContaining({ ownerState: 'succeeded', result: answer.summary })]);
-    } finally {
+
+      // The Session's next host writes the missing row, so the call in the conversation ends too.
       await rmdir(path);
+      const results: unknown[] = [];
+      host = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: directory, happyHomeDir: directory,
+        sendAcp: async (provider, body, options) => {
+          const admission = await publisher(provider, body, options);
+          if (body.type === 'tool-result') results.push({ localId: options?.localId, body });
+          return admission;
+        } });
+      host.setWorkerUpdatePublisher(sessionId, async () => {});
+      await vi.waitFor(() => expect(results).toEqual([{ localId: args.runs.get(args.runId)!.terminalOccurrenceId,
+        body: expect.objectContaining({ callId: args.runs.get(args.runId)!.callId, output: answer }) }]));
+    } finally {
+      await host?.dispose();
+      await rmdir(path).catch(() => {}); // Already gone unless an expectation above failed.
       await outbox.close();
     }
   });

@@ -2890,7 +2890,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   ): () => void {
     const binding = { sessionId, publish };
     this.workerUpdatePublisher = binding;
-    void this.recoverWorkerUpdates({ hostLossSessionId: sessionId }).catch(() => {
+    void this.recoverWorkerUpdates({ missedResultsSessionId: sessionId }).catch(() => {
       logger.warn('[EXECUTION RUN] Parent completion publication recovery unavailable', { sessionId });
     });
     return () => {
@@ -2931,28 +2931,29 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   /**
-   * A host that died never sent its Runs' results, so their calls stay open in the transcript.
-   * The Session's next host sends them; each loss keeps one row id, so a repeat changes nothing.
+   * A host that died, or could not store a Run's last row, left the Run's call open in the transcript.
+   * The Session's next host sends the result; each ending keeps one row id, so a repeat changes nothing.
    */
-  private async publishHostLossResults(sessionId: string): Promise<void> {
+  private async publishMissedResults(sessionId: string): Promise<void> {
     for (const run of [...this.runs.values()]) {
-      if (run.sessionId !== sessionId || run.status !== 'failed' || run.error?.code !== 'execution_run_host_lost' || !run.terminalOccurrenceId
+      if (run.sessionId !== sessionId || run.status === 'running' || !run.terminalOccurrenceId
+        || run.error?.code !== 'execution_run_host_lost' && !isExecutionRunTranscriptCustodyError(run.error)
         || !shouldPublishExecutionRunTranscriptMarker(resolveExecutionRunIntentProfile(run.intent), {
           sessionId, launchOrigin: run.launch?.launchOrigin, intent: run.intent, promoted: run.promoted,
         })) continue;
       try {
         await this.sendAcp(this.parentProvider, buildRetainedExecutionRunTranscriptResult(run), { localId: run.terminalOccurrenceId });
       } catch {
-        logger.warn('[EXECUTION RUN] Lost Run result publication unavailable', { runId: run.runId });
+        logger.warn('[EXECUTION RUN] Missed Run result publication unavailable', { runId: run.runId });
       }
     }
   }
 
-  private async recoverWorkerUpdates(options?: Readonly<{ hostLossSessionId?: string }>): Promise<void> {
+  private async recoverWorkerUpdates(options?: Readonly<{ missedResultsSessionId?: string }>): Promise<void> {
     await this.workerUpdateAcknowledgements;
-    if (options?.hostLossSessionId) {
+    if (options?.missedResultsSessionId) {
       await this.recoverRetainedRuns();
-      await this.publishHostLossResults(options.hostLossSessionId);
+      await this.publishMissedResults(options.missedResultsSessionId);
     }
     if (!this.workerUpdateRecovery) {
       this.workerUpdateRecovery = readPendingExecutionRunWorkerUpdates(undefined, this.workerUpdates.values()).then(async (updates) => {
