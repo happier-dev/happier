@@ -771,6 +771,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/approvals/approvalRequestTransition': () => import('../../approvals/approvalRequestTransition.js'),
     '@happier-dev/protocol/approvals/approvalRequestV1': () => import('../../approvals/approvalRequestV1.js'),
     '@happier-dev/protocol/approvals/approvalStaleReason': () => import('../../approvals/approvalStaleReason.js'),
+    '@happier-dev/protocol/approvals/carriedAskV1': () => import('../../approvals/carriedAskV1.js'),
     '@happier-dev/protocol/approvals/confidential': () => import('../../approvals/confidential.js'),
     '@happier-dev/protocol/approvals/creation': () => import('../../approvals/creation.js'),
     '@happier-dev/protocol/approvals/creationErrors': () => import('../../approvals/creationErrors.js'),

@@ -770,6 +770,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/approvals/approvalRequestTransition': () => require('@happier-dev/protocol/approvals/approvalRequestTransition'),
     '@happier-dev/protocol/approvals/approvalRequestV1': () => require('@happier-dev/protocol/approvals/approvalRequestV1'),
     '@happier-dev/protocol/approvals/approvalStaleReason': () => require('@happier-dev/protocol/approvals/approvalStaleReason'),
+    '@happier-dev/protocol/approvals/carriedAskV1': () => require('@happier-dev/protocol/approvals/carriedAskV1'),
     '@happier-dev/protocol/approvals/confidential': () => require('@happier-dev/protocol/approvals/confidential'),
     '@happier-dev/protocol/approvals/creation': () => require('@happier-dev/protocol/approvals/creation'),
     '@happier-dev/protocol/approvals/creationErrors': () => require('@happier-dev/protocol/approvals/creationErrors'),
