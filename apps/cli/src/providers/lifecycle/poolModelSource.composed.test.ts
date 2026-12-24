@@ -403,7 +403,8 @@ it('pays for a Run on the owner\'s pool with the shared account active in it, at
           return await bridge.send(runId, { message: turn, resume: true });
         };
 
-        expect(await reopen('second')).toMatchObject({ ok: true });
+        const second = await reopen('second');
+        expect(second, JSON.stringify(second)).toMatchObject({ ok: true });
         await answered(2);
         expect(opened).toHaveLength(2);
         expect(bridge.get(runId)?.launch?.teamCredentialModel).toMatchObject(borrowed);

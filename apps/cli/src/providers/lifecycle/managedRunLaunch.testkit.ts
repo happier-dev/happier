@@ -184,6 +184,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     return {
       async send(input, options) {
         const turnId = input.delivery.turnId;
+        ${input.resumableConversation ? "emit({ kind: 'provider-session-id', providerSessionId: 'conversation', emittedAtMs: Date.now() });" : ''}
         emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
         emit({ kind: 'turn-start', turnId, startedBy: 'host' });
         try {
@@ -197,7 +198,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
       },
       async cancel(input) { emit({ kind: 'turn-cancelled', turnId: input.turnId, cause: input.reason });
         return { status: 'requested', turnId: input.turnId }; },
-      watch(listener) { listeners.add(listener); ${input.resumableConversation ? "listener({ kind: 'provider-session-id', providerSessionId: 'conversation', emittedAtMs: Date.now() });" : ''} return { dispose() { listeners.delete(listener); } }; },
+      watch(listener) { listeners.add(listener); return { dispose() { listeners.delete(listener); } }; },
       async dispose() { listeners.clear(); }
     };
   }
