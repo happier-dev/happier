@@ -11,7 +11,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createDeploymentActions } = await import('./deploymentActions');
-const { useDeploymentBackupFacts } = await import('./useDeploymentBackupFacts');
+const { deploymentBackupAttention, useDeploymentBackupFacts } = await import('./useDeploymentBackupFacts');
 
 beforeEach(() => homes.reset());
 afterEach(() => standardCleanup());
@@ -78,6 +78,40 @@ it('counts only currently kept database snapshots, including captures whose rece
     await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ restorePoints: { status: 'ready', count: 0 } }));
     expect(hook.getCurrent().inventory?.snapshots).toHaveLength(0);
     expect(reads).toBe(4);
+  } finally { await hook.unmount(); account.dispose(); }
+});
+
+it('lists for one database only the backups that hold it, not those made before it was added', async () => {
+  const serverId = await homes.addHome({ name: 'Added database', serverUrl: 'https://added-database.test',
+    serverIdentityId: 'srv_added_database', accountId: 'owner', currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const environment = createDeploymentEnvironmentHeaderV1({ serverId: 'srv_added_database' });
+  homes.answer(serverId, `/v1/deployments/environments/${environment.id}`, { body: { ok: true, environment, targetLinks: [] } });
+  homes.answer(serverId, 'POST /v3/automations/query', { body: { automations: [], nextCursor: null } });
+  const input = { environmentId: environment.id, expectedRevision: 1, machineId: environment.controllerMachineId,
+    installationId: 'installation-a', targetLinkId: 'target-link', deploymentId: 'deployment-a', configRevision: 3 };
+  const run = (operationId: string, configRevision: number, id: string, completedAt: number, state: 'succeeded' | 'failed' = 'succeeded') =>
+    ({ operationId, action: 'backup', state, configRevision, startedAt: 1, completedAt, snapshotIds: state === 'failed' ? [] : [id.repeat(64)] });
+  await answerExternalActionAccountForHome(homes, serverId, { machineId: input.machineId,
+    installationId: input.installationId, actionId: 'deployments.backups.inventory', tokenEpoch: 0,
+    execute: () => ({ kind: 'inventory', environmentId: input.environmentId, configRevision: 3, repositoryId: 'e'.repeat(64),
+      snapshots: [['a', 'files'], ['b', 'database']].map(([id, sourceId]) => ({
+        snapshot: { snapshotId: id!.repeat(64), treeId: 'f'.repeat(64), hostname: 'backup-host', time: '2026-11-14T10:00:00Z', paths: ['/backup'], tags: [] },
+        source: { sourceId, kind: 'dump' }, verification: { kind: 'unknown', reason: 'captureReceiptUnavailable' } })) }) });
+  await answerExternalActionAccountForHome(homes, serverId, { machineId: input.machineId,
+    installationId: input.installationId, actionId: 'deployments.backups.history', tokenEpoch: 0,
+    execute: () => ({ kind: 'history', environmentId: input.environmentId, configRevision: 3,
+      history: { entries: [run('before-failed', 1, 'x', 5, 'failed'), run('now', 3, 'c', 4), run('kept', 2, 'b', 3), run('before', 1, 'a', 2)] } }) });
+  const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
+  const hook = await renderHook((sources: readonly string[] | null) => useDeploymentBackupFacts(actions, input, true, sources),
+    { initialProps: ['database'] as readonly string[] | null });
+  const listed = () => deploymentBackupAttention(hook.getCurrent().facts).entries.map(entry => entry.operationId);
+  try {
+    await vi.waitFor(() => expect(listed()).toEqual(['now', 'kept']));
+    expect(deploymentBackupAttention(hook.getCurrent().facts).failed).toBeNull();
+    // Settings lists the whole Environment's.
+    await hook.rerender(null);
+    await vi.waitFor(() => expect(listed()).toEqual(['before-failed', 'now', 'kept', 'before']));
   } finally { await hook.unmount(); account.dispose(); }
 });
 

@@ -69,6 +69,7 @@ import {
   DeploymentBackupSectionActions,
   useDeploymentBackupOperations,
   DeploymentBackupDestinationRow,
+  DeploymentBackupMissingDataRow,
   DeploymentBackupRetentionRows,
   DeploymentBackupSetup,
   DeploymentBackupConfigurationResult,
@@ -77,7 +78,8 @@ import {
   deploymentBackupAttention,
   useDeploymentBackupFacts,
 } from './DeploymentBackupControls';
-import { deploymentBackupTargetOperands, isManagedPostgresqlDataLinkV1 } from '@happier-dev/deployments';
+import { createDeploymentDumpBackupSourceV1, deploymentBackupTargetOperands, isManagedPostgresqlDataLinkV1,
+  readDeploymentDataOutsideBackupV1, type DeploymentDataOutsideBackupV1 } from '@happier-dev/deployments';
 import { useDeploymentServiceInterruptions } from '@/sync/domains/actionOperations/useActionOperations';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { createDeploymentActions } from './deploymentActions';
@@ -835,6 +837,21 @@ function ChecksRows(props: SectionProps) {
   );
 }
 
+const NOTHING_OUTSIDE_BACKUP: DeploymentDataOutsideBackupV1 = Object.freeze({ databases: [], volumes: [] });
+
+/** What the saved backups leave out; nothing until the Environment's own definition is read. */
+function useDataOutsideBackup(content: SectionProps['detail']['content'], configuration: DeploymentBackupConfigurationV1 | null) {
+  const [outside, setOutside] = React.useState(NOTHING_OUTSIDE_BACKUP);
+  React.useEffect(() => {
+    let live = true;
+    setOutside(NOTHING_OUTSIDE_BACKUP);
+    if (content && configuration) void readDeploymentDataOutsideBackupV1(content, configuration.sources)
+      .then(value => { if (live) setOutside(value); });
+    return () => { live = false; };
+  }, [content, configuration]);
+  return outside;
+}
+
 /**
  * Saved backup configuration, with explicit run and integrity verification Actions. Historical status is
  * not inferred from configuration or from a successful integrity check.
@@ -868,7 +885,11 @@ function BackupRows(props: SectionProps) {
   }, [openedLinks.rows, props.detail]);
   // A backup only ever copies a linked PostgreSQL database, so the way to its page does not wait for its content.
   const managedLink = detail.targetLinks.find(row => row.targetLink.id === managedLinkId && isManagedPostgresqlDataLinkV1(row, 'postgres'));
-  const operationsHere = !managedLinkId && databases.length === 0;
+  const copied = (service: string) => configured?.sources.some(source => source.service === service) ?? false;
+  // A Database page holds only its own copies: other data's have no home but here.
+  const operationsHere = !managedLinkId && (databases.length === 0
+    || configured?.sources.some(source => !databases.some(data => data.service === source.service)) === true);
+  const outside = useDataOutsideBackup(props.detail.content, managedLinkId ? null : configured);
   const factsInput = operationsHere && configured ? deploymentBackupTargetOperands(props.detail, configured) : null;
   const backupFacts = useDeploymentBackupFacts(actions, factsInput, presented);
   // Without a Database page these operations have no other home; one controller serves the action and the list.
@@ -950,6 +971,12 @@ function BackupRows(props: SectionProps) {
         ...(pausedServices ? [t('projects.deployments.backupPausesService', { services: pausedServices })] : [])].join(' · ')}
         mode="info"
       />
+      {outside.databases.length + outside.volumes.length > 0 ? <DeploymentBackupMissingDataRow testID={`${props.testID}.missing`}
+        detail={props.detail} configuration={backup} title={t('projects.deployments.notBackedUp')}
+        subtitle={[...outside.databases.map(createDeploymentDumpBackupSourceV1),
+          ...outside.volumes.map(row => ({ kind: 'volume' as const, sourceId: row.volume, ...row, consistency: 'stopDuringCopy' as const }))]
+          .map(source => backupSourceTitle(source)).join(', ')}
+        add={outside.databases} setup={setupProps} /> : null}
       <DeploymentBackupDestinationRow detail={props.detail} configuration={backup} actions={actions}
         lifetime={props.lifetime ?? undefined} testID={props.testID} machineName={props.machineName}
         onOpenRecovery={props.review?.openRecovery} setup={setupProps} />
@@ -975,7 +1002,7 @@ function BackupRows(props: SectionProps) {
           copy="setting"
         />
       ) : null}
-      {databases.map(data => (
+      {databases.filter(data => copied(data.service)).map(data => (
         <Item key={data.service} testID={`${props.testID}.database.${data.service}`} title={databaseEngineTitle(data)}
           subtitle={t('projects.deployments.databaseBackupsDescription')} onPress={() => props.onOpenDatabase?.(data.service)} />
       ))}

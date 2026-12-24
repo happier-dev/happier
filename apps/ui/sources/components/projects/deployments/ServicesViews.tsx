@@ -127,6 +127,8 @@ type DatabaseRow = Readonly<{
   size: string;
   /** On line 2 of a phone row, which has no head to name it. */
   sizeInline: string;
+  /** The Environment's saved backups copy other data: its coverage says nothing about this database. */
+  outsideBackup: boolean;
 }>;
 const keyOfDatabase = (row: DatabaseRow) => row.key;
 const NO_DATABASES: readonly DatabaseRow[] = Object.freeze([]);
@@ -158,6 +160,7 @@ export function ServicesDatabasesView(
   const rows = React.useMemo<readonly DatabaseRow[]>(() => items.length === 0 ? NO_DATABASES : items.flatMap((item) =>
     (item.databaseSizes ?? []).map((database) => {
       const declared = item.content?.template?.data?.find((data) => data.service === database.service);
+      const backup = item.content?.backup;
       return {
         key: `${item.environment.id}:${database.service}`,
         environmentId: item.environment.id,
@@ -169,6 +172,8 @@ export function ServicesDatabasesView(
         growth: describeDatabaseGrowth(database.growth),
         size: describeDatabaseSize(database.size, 'labelled'),
         sizeInline: describeDatabaseSize(database.size, 'inline'),
+        outsideBackup: backup !== undefined && !('notNeeded' in backup)
+          && !backup.sources.some((source) => source.service === database.service),
       };
     })), [items]);
   const groups = React.useMemo(() => {
@@ -185,8 +190,9 @@ export function ServicesDatabasesView(
   }, [router, rows, serverId]);
   const model = useHappierCollection<DatabaseRow>({ items: rows, keyOf: keyOfDatabase, groups, openKey: null, onOpenChange: open });
   const anatomy = React.useMemo<CollectionAnatomy<DatabaseRow>>(() => {
+    const statusOf = (row: DatabaseRow) => row.outsideBackup ? 'uncovered' : coverage.get(row.environmentId);
     const backupWord = (row: DatabaseRow) => {
-      const status = coverage.get(row.environmentId);
+      const status = statusOf(row);
       return status === 'uncovered' ? <Status tone="warning" label={t('projects.deployments.notBackedUp')} presentation="inline" />
         : status === 'covered' ? t('projects.deployments.services.backupCovered')
         // Backups exist but none is verified yet: a quiet fact, never "Not backed up" (D13).
@@ -203,7 +209,7 @@ export function ServicesDatabasesView(
       // A phone row (no columns) leads line 2 with "Not backed up" when it speaks; the name keeps line 1 whole.
       byline: (row, layout) => [row.engine, row.growth, ...(layout?.fieldColumns === true ? [] : [row.environmentTitle, row.sizeInline])]
         .filter(Boolean).join(' · ') || null,
-      bylineLead: (row, layout) => layout?.fieldColumns !== true && coverage.get(row.environmentId) === 'uncovered' ? backupWord(row) : null,
+      bylineLead: (row, layout) => layout?.fieldColumns !== true && statusOf(row) === 'uncovered' ? backupWord(row) : null,
       fields: [
         // Lab svcDb "Environment": which Environment holds it, so same-named services read apart.
         { key: 'environment', title: t('projects.deployments.services.columnEnvironment'), minWidth: 160, priority: 3, listColumn: true,
@@ -212,7 +218,7 @@ export function ServicesDatabasesView(
           render: (row) => row.size },
         // Lab svcDb "Last backup": when the Environment's last backup completed, from the same coverage read.
         { key: 'lastBackup', title: t('projects.deployments.databaseLastBackup'), minWidth: 136, priority: 0, listColumn: true,
-          render: (row) => { const at = lastBackups.get(row.environmentId); return at ? formatRelativeTimeShort(at, Date.now()) : null; } },
+          render: (row) => { const at = row.outsideBackup ? null : lastBackups.get(row.environmentId); return at ? formatRelativeTimeShort(at, Date.now()) : null; } },
         { key: 'backups', title: t('projects.deployments.services.columnBackups'), minWidth: 140, priority: 1, align: 'end',
           listColumn: true, render: backupWord },
       ],
@@ -221,7 +227,7 @@ export function ServicesDatabasesView(
       columnTitles: { title: t('projects.deployments.services.columnDatabase') },
     };
   }, [coverage, lastBackups, theme.colors.text.secondary]);
-  const uncovered = backups.coverage?.rows.filter((row) => row.status === 'uncovered').length ?? 0;
+  const uncovered = rows.filter((row) => row.outsideBackup || coverage.get(row.environmentId) === 'uncovered').length;
   const countParts = React.useMemo(() => read.snapshot.value ? [
     rows.length > 0 ? t('projects.deployments.services.countDatabases', { count: rows.length }) : null,
     uncovered > 0 ? { text: t('projects.deployments.notBackedUpCount', { count: uncovered }), tone: 'warning' as const } : null,

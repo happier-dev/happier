@@ -48,7 +48,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
-import { DeploymentBackupControls, DeploymentBackupSectionActions, deploymentBackupAttention, useDeploymentBackupFacts,
+import { DeploymentBackupControls, DeploymentBackupMissingDataRow, DeploymentBackupSectionActions, deploymentBackupAttention, useDeploymentBackupFacts,
   useDeploymentBackupOperations, useDeploymentRestoreDrill } from './DeploymentBackupControls';
 import { databaseEngineTitle, describeDatabaseSize } from './databasePresentation';
 import {
@@ -159,7 +159,11 @@ export function DeploymentDatabasePage(
       ? detail.content.backup
       : null;
   const configuredManagedLink = configuredBackup ? readDeploymentBackupManagedTargetLinkIdV1(configuredBackup.sources) : undefined;
-  const backupConfiguration = (configuredManagedLink ?? null) === selectedManagedLink ? configuredBackup : null;
+  const backupServiceId = database?.kind === 'selfHosted' ? database.data.service : selectedManagedLink;
+  // The saved backups are this database's only where they copy it: the others' copies and operations are not its own.
+  const ownSources = (configuredManagedLink ?? null) === selectedManagedLink
+    ? configuredBackup?.sources.filter(source => source.service === backupServiceId) ?? [] : [];
+  const backupConfiguration = ownSources.length > 0 ? configuredBackup : null;
   // The Environment's configured backup stream also runs here: its triggers read under Also runs here (Plan 05).
   const backupEnvironmentId = backupConfiguration && activeSelfHosted ? detail?.environment.id ?? null : null;
   const backupServerId = detail?.environment.serverId ?? null;
@@ -195,11 +199,11 @@ export function DeploymentDatabasePage(
   const factsInput = target && backupConfiguration && (activeId || selectedManagedLink)
     ? { ...target, ...(activeId ? { deploymentId: activeId } : {}), configRevision: backupConfiguration.configRevision }
     : null;
-  const backupServiceId = database?.kind === 'selfHosted' ? database.data.service : selectedManagedLink;
-  const restorePointSourceIds = backupServiceId && backupConfiguration
-    ? backupConfiguration.sources.filter(source => source.kind === 'dump' && source.service === backupServiceId)
-      .map(source => source.sourceId)
-    : null;
+  // One restore point a run: its dump, or its volume where the database has no dump.
+  const ownDumps = ownSources.filter(source => source.kind === 'dump');
+  const restorePointSourceIds = backupConfiguration
+    ? (ownDumps.length > 0 ? ownDumps : ownSources).map(source => source.sourceId) : null;
+  const addToBackups = React.useMemo(() => backupServiceId ? [backupServiceId] : [], [backupServiceId]);
   const backup = useDeploymentBackupFacts(actions, factsInput, presented, restorePointSourceIds);
   const backupOperations = useDeploymentBackupOperations({ detail: canBackup ? detail : null,
     configuration: backupConfiguration, ...(selectedManagedLink ? { backupInput: factsInput } : {}),
@@ -442,10 +446,11 @@ export function DeploymentDatabasePage(
 
   const runBackup = backupOperations.run;
 
-  const retainedBackup =
+  const retainedCopy =
     retained.result.value && activeId
       ? retainedBackupFromSummary(retained.result.value, null, detail.content?.backup)
       : null;
+  const retainedBackup = retainedCopy?.service === backupServiceId ? retainedCopy : null;
   const restoreOperands = retainedBackup
     ? deploymentRestoreOperands(detail, retainedBackup)
     : null;
@@ -477,10 +482,9 @@ export function DeploymentDatabasePage(
       const inventory = canReuseRetained && retainedInventory
         ? (canReuseRetained = false, retainedInventory)
         : await actions.backupInventory(factsInput, { signal });
-      const dump = backupConfiguration?.sources.find((source) => source.kind === 'dump' && source.service === backupServiceId);
       return deploymentBackupCaptureChoices({ inventory, target, deploymentId: activeId,
-        sourceId: dump?.sourceId ?? null, backupSources: backupConfiguration?.sources,
-        service: backupServiceId, database: retainedBackup?.service === backupServiceId ? retainedBackup.database : '',
+        sourceIds: ownSources.map(source => source.sourceId), backupSources: ownSources,
+        service: backupServiceId, database: retainedBackup?.database ?? '',
         ...(selectedManagedLink ? { managed: true } : {}), retainedChoice });
     };
     showDeploymentRestoreSheet({
@@ -703,8 +707,13 @@ export function DeploymentDatabasePage(
               description={database.kind === 'selfHosted' ? t('projects.deployments.databaseBackupsUnprotected') : undefined}
             >
               {/* Last backup is said once, in the facts row under the header (lab dDb). */}
-              {/* An Environment has one set of backups. Once it copies other data, Settings can't add this database. */}
-              {configuredBackup ? (
+              {/* An Environment has one set of backups. A managed database's holds only itself; any other can take this one in. */}
+              {configuredBackup && backupServiceId && !configuredManagedLink && !selectedManagedLink ? (
+                <DeploymentBackupMissingDataRow testID={`${id}.backups.missing`} detail={detail} configuration={configuredBackup}
+                  title={t('projects.deployments.databaseNotInBackups')} add={addToBackups}
+                  setup={actions && lifetime && detail.environment.capabilities.manage ? { detail, serverId: detail.environment.serverId,
+                    review: props.review, actions, lifetime, onChanged: databaseRead.refresh, machineName, testID: `${id}.backups` } : null} />
+              ) : configuredBackup ? (
                 <Item testID={`${id}.backups.elsewhere`} title={t('projects.deployments.databaseBackupsElsewhere')} mode="info" />
               ) : detail.environment.capabilities.manage ? (
                 <Item

@@ -40,7 +40,7 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
     setState({ kind: 'loading' });
     void actions.backupInventory({ ...target, deploymentId, configRevision: backup.configRevision }, { signal: controller.signal }).then(inventory => {
       if (controller.signal.aborted || !lifetime.isCurrent()) return;
-      const choices = deploymentBackupCaptureChoices({ inventory, target, deploymentId, sourceId: dump.sourceId, service, database: dump.sourceId });
+      const choices = deploymentBackupCaptureChoices({ inventory, target, deploymentId, sourceIds: [dump.sourceId], service, database: dump.sourceId });
       setState({ kind: 'ready', choices: choices.filter((choice): choice is Capture => choice.copyFrom !== null) });
     }).catch(error => {
       if (controller.signal.aborted) return;

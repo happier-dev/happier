@@ -150,7 +150,7 @@ describe('database backup capture choices', () => {
       }],
     });
     const [choice] = deploymentBackupCaptureChoices({ inventory, target, deploymentId: 'current-deploy',
-      sourceId: 'shop', service: 'current-service', database: 'current-schema' });
+      sourceIds: ['shop'], service: 'current-service', database: 'current-schema' });
     expect(choice?.copyFrom).toBeNull();
     expect(choice?.restore?.operands).toMatchObject({
       source: { kind: 'repository', snapshotId, backupOperationId: 'captured-mysql-run' },
@@ -182,11 +182,17 @@ describe('database backup capture choices', () => {
     const dump = { kind: 'dump', sourceId: 'shop', service: 'postgres', consistency: 'logical' } as const;
     const volume = { kind: 'volume', sourceId: 'files', service: 'postgres', volume: 'postgres-data', consistency: 'stopDuringCopy' } as const;
     const choices = deploymentBackupCaptureChoices({ inventory, target, deploymentId: 'current-deploy',
-      sourceId: 'shop', service: 'postgres', database: 'shop', backupSources: [dump, volume], retainedChoice });
-    expect(choices.map(choice => choice.snapshotId)).toEqual(['c'.repeat(64), 'b'.repeat(64), 'a'.repeat(64), 'e'.repeat(64), 'd'.repeat(64)]);
+      sourceIds: ['shop', 'files'], service: 'postgres', database: 'shop', backupSources: [dump, volume], retainedChoice });
+    // Another database's copy isn't one of this database's, so its page doesn't offer to restore it here.
+    expect(choices.map(choice => choice.snapshotId)).toEqual(['c'.repeat(64), 'b'.repeat(64), 'a'.repeat(64), 'd'.repeat(64)]);
     expect(choices.find(choice => choice.snapshotId === 'c'.repeat(64))).toMatchObject({ backupSource: volume });
     expect(choices.find(choice => choice.snapshotId === 'a'.repeat(64))).toMatchObject({ backupSource: dump });
-    expect(choices.find(choice => choice.snapshotId === 'e'.repeat(64))).not.toHaveProperty('backupSource');
+    const list = (sourceIds: readonly string[] | 'all') => deploymentBackupCaptureChoices({ inventory, target,
+      deploymentId: 'current-deploy', sourceIds, service: 'postgres', database: 'shop', backupSources: [dump, volume] });
+    // Data outside the backups has no copies; the whole Environment's list still holds every one.
+    expect(list([])).toEqual([]);
+    expect(list('all').map(choice => choice.snapshotId)).toEqual(['c'.repeat(64), 'b'.repeat(64), 'a'.repeat(64), 'e'.repeat(64)]);
+    expect(list('all').find(choice => choice.snapshotId === 'e'.repeat(64))).not.toHaveProperty('backupSource');
     expect(choices.find(choice => choice.snapshotId === 'a'.repeat(64))?.copyFrom).toEqual({
       environmentId: target.environmentId, targetLinkId: target.targetLinkId, deploymentId: 'current-deploy',
       snapshotId: 'a'.repeat(64), backupOperationId: 'exact-source-run',
@@ -198,7 +204,7 @@ describe('database backup capture choices', () => {
     const listedRetained = { ...retainedChoice, snapshotId: 'a'.repeat(64),
       restore: { ...retainedChoice.restore, backup: { ...backup, restoreBackupId: 'a'.repeat(64) } } };
     const matching = deploymentBackupCaptureChoices({ inventory, target, deploymentId: 'current-deploy',
-      sourceId: 'shop', service: 'postgres', database: 'shop', retainedChoice: listedRetained });
+      sourceIds: ['shop'], service: 'postgres', database: 'shop', retainedChoice: listedRetained });
     const selected = matching.find(choice => choice.snapshotId === 'a'.repeat(64));
     expect(matching.filter(choice => choice.snapshotId === 'a'.repeat(64))).toHaveLength(1);
     expect(selected?.restore).toEqual(listedRetained.restore);

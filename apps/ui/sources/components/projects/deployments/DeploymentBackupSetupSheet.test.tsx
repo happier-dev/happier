@@ -222,6 +222,21 @@ describe('Backup destination setup fields', () => {
             expect(onClose).toHaveBeenCalledOnce();
         });
 
+        it('opens with the data it was asked to add already chosen beside what is saved', async () => {
+            const detail = environmentDetail();
+            const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));
+            const saved = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1, destinationRef: { pluginId: destination.pluginId,
+                localId: destination.definition.id }, occurrenceId: destination.definition.id, config: { layout: 'legacy' }, credentialBindings: [],
+                ownership: { environmentId: detail.environment.id, prefix: '' }, sources: [uploads], retention: { kind: 'keepEverything' } });
+            const own = { kind: 'volume' as const, sourceId: 'database-data', service: database.service, volume: 'database-data', consistency: 'stopDuringCopy' as const };
+            const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination} current={saved}
+                add={[database.service]} sourceChoices={[own, database, uploads]} machine="Controller"
+                review={{ pendingId: null, request() {}, open() {} }} configure={configure} onChanged={() => {}} onClose={() => {}} testID="setup" />);
+            await screen.pressByTestIdAsync('setup.save');
+            expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ intent: 'save',
+                configuration: expect.objectContaining({ sources: [uploads, database] }) }));
+        });
+
         it('says where earlier backups stay only while the place is another one', async () => {
             const { screen, configure, layout, choose } = await open();
             await choose(offsite.id);

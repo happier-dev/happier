@@ -159,7 +159,8 @@ export function deploymentBackupCaptureChoices(input: Readonly<{
     & { snapshot: Readonly<Pick<DeploymentBackupInventoryResultV1['snapshots'][number]['snapshot'], 'snapshotId' | 'time'>> }>[] }>;
   target: NonNullable<ReturnType<typeof deploymentDataTargetOperands>>;
   deploymentId?: string | null;
-  sourceId: string | null;
+  /** The saved sources whose copies are listed; `all` is the whole Environment's list. */
+  sourceIds: readonly string[] | 'all';
   service: string;
   database: string;
   managed?: true;
@@ -167,15 +168,16 @@ export function deploymentBackupCaptureChoices(input: Readonly<{
   retainedChoice?: DeploymentRestoreChoice | null;
 }>): readonly DeploymentBackupCaptureChoice[] {
   const sources = new Map(input.backupSources?.map(source => [source.sourceId, source]));
+  const asked = (sourceId: string | undefined) => sourceId !== undefined && input.sourceIds !== 'all' && input.sourceIds.includes(sourceId);
   const listed = input.inventory.snapshots
-    .filter(entry => !input.managed || (entry.source?.kind === 'dump' && entry.source.sourceId === input.sourceId))
+    .filter(entry => input.sourceIds === 'all' || asked(entry.source?.sourceId))
     .map((entry): DeploymentBackupCaptureChoice => {
     const snapshotId = entry.snapshot.snapshotId;
     const takenAtMs = Date.parse(entry.snapshot.time);
     const verification = entry.verification.kind === 'verified' ? entry.verification : null;
     const run = verification?.backupOperationId;
     const capture = verification?.capture;
-    const copyFrom = !capture && run && input.deploymentId && entry.source?.kind === 'dump' && entry.source.sourceId === input.sourceId ? {
+    const copyFrom = !capture && run && input.deploymentId && entry.source?.kind === 'dump' && asked(entry.source.sourceId) ? {
       environmentId: input.target.environmentId, targetLinkId: input.target.targetLinkId,
       deploymentId: input.deploymentId, snapshotId, backupOperationId: run,
     } : null;
@@ -217,7 +219,7 @@ export function deploymentLastBackupChoice(input: Readonly<{
   const { lastBackup, backupSources, target, deploymentId } = input;
   const [source] = backupSources;
   if (!lastBackup || lastBackup.configRevision !== input.configRevision || backupSources.length !== 1 || source?.kind !== 'volume') return null;
-  const [choice] = deploymentBackupCaptureChoices({ target, deploymentId, backupSources, sourceId: null, service: source.service, database: '',
+  const [choice] = deploymentBackupCaptureChoices({ target, deploymentId, backupSources, sourceIds: 'all', service: source.service, database: '',
     inventory: { snapshots: lastBackup.snapshotIds.map(snapshotId => ({
       snapshot: { snapshotId, time: new Date(lastBackup.completedAt).toISOString() },
       source: { sourceId: source.sourceId, kind: source.kind },

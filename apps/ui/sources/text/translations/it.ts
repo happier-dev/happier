@@ -22268,6 +22268,8 @@ settingsSession: {
       databaseBackupsUnprotected: "Se questa Machine viene persa, il database va perso con essa. Un backup è ciò che lo riporta indietro.",
       databaseBackupsProviderManaged: "Happier non esegue il backup di questo database. Verifica quali opzioni offre il tuo fornitore.",
       databaseBackupsElsewhere: "I backup di questo ambiente sono configurati per altri dati e non possono includere questo database.",
+      databaseNotInBackups: "Questo database non è nei backup",
+      databaseAddToBackups: "Aggiungi…",
       databaseDestinationDetail: "Dove vanno i backup e quanti ne restano",
       databaseHistoryTitle: "Backup recenti",
       databaseHistoryBackup: "Backup",

@@ -24760,6 +24760,8 @@ const enProjects = {
       databaseBackupsUnprotected: "If this Machine is lost, this database goes with it. A backup is how it comes back.",
       databaseBackupsProviderManaged: "Happier doesn't back up this database. Check what your provider offers.",
       databaseBackupsElsewhere: "This environment's backups are set up for other data and can't include this database.",
+      databaseNotInBackups: "This database isn't in the backups",
+      databaseAddToBackups: "Add it…",
       databaseDestinationDetail: "Where backups go and how many are kept",
       databaseHistoryTitle: "Recent backups",
       databaseHistoryBackup: "Backup",

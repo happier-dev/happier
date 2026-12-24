@@ -195,7 +195,7 @@ export function DeploymentBackupControls(props: Readonly<{
   if (!operations.deployed) return <Item title={t('projects.deployments.backupNeedsDeployment')} mode="info" />;
   const ready = facts?.status === 'ready' ? facts : null;
   const verification = ready?.history?.lastVerification;
-  const backups = (ready?.history?.history?.entries ?? []).filter(entry => entry.action === 'backup')
+  const backups = (ready?.entries ?? []).filter(entry => entry.action === 'backup')
     .sort((a, b) => b.completedAt - a.completedAt);
   // The rows part by the section's own row rule even though this component, not the section, lists them.
   return withItemGroupDividers(
@@ -537,7 +537,7 @@ function readSavedBackupPlaceRevision(error: unknown, environmentId: string): nu
  * `open` is null while the sheet can't open: no permission, no controller Machine or no readable destinations.
  */
 function useDeploymentBackupSetupOpener(props: DeploymentBackupSetupProps | null, projection: BackupDestinationProjection,
-  current?: DeploymentBackupConfigurationV1) {
+  current?: DeploymentBackupConfigurationV1, add?: readonly string[]) {
   const environment = props?.detail.environment;
   const controllerMachineId = environment?.controllerMachineId;
   const mounted = React.useRef(true);
@@ -556,7 +556,7 @@ function useDeploymentBackupSetupOpener(props: DeploymentBackupSetupProps | null
       const destination = preferredBackupDestination(destinations, current?.destinationRef ?? defaults.values.backupDestination);
       let { revision } = environment;
       showDeploymentSheet({ component: DeploymentBackupSetupSheet,
-        props: { detail: props.detail, destinations, destination, defaults, ...(current ? { current } : {}),
+        props: { detail: props.detail, destinations, destination, defaults, ...(current ? { current } : {}), ...(add ? { add } : {}),
           sourceChoices: defaults.backupSourceChoices ?? [], projection: projection.pluginUiProjection,
           lifetime: props.lifetime, testID: id, review: props.review,
           configure: async (draft: BackupConfigureDraft) => {
@@ -574,8 +574,31 @@ function useDeploymentBackupSetupOpener(props: DeploymentBackupSetupProps | null
         title: t('projects.deployments.settingsSections.setupSheetTitle'), testID: `${id}.modal`, scrollHost: 'body' });
       return { ok: true };
     });
-  }, [change.press, controllerMachineId, current, destinations, environment, projection.interactionEnabled, projection.pluginUiProjection, props]);
+  }, [add, change.press, controllerMachineId, current, destinations, environment, projection.interactionEnabled, projection.pluginUiProjection, props]);
   return { open, change, destinations };
+}
+
+/** Data the saved backups leave out, said once with the way in: the same sheet, with that data already chosen. */
+export function DeploymentBackupMissingDataRow(props: Readonly<{
+  detail: DeploymentEnvironmentReadDetailV1;
+  configuration: DeploymentBackupConfigurationV1;
+  title: string; subtitle?: string;
+  /** The databases the sheet opens with. */
+  add: readonly string[];
+  /** Absent where this viewer cannot change settings. */
+  setup: DeploymentBackupSetupProps | null;
+  testID: string;
+}>) {
+  const { controllerMachineId, serverId } = props.detail.environment;
+  const projection = usePluginUiProjectionCurrentness({ serverId, machineId: controllerMachineId, sections: BACKUP_DESTINATION_SECTIONS });
+  const { open, change } = useDeploymentBackupSetupOpener(props.setup, projection, props.configuration, props.add);
+  return <>
+    <Item testID={props.testID} title={props.title} subtitle={props.subtitle} subtitleLines={0} mode="info"
+      rightElement={props.setup ? <SectionActionButton testID={`${props.testID}.add`} title={t('projects.deployments.databaseAddToBackups')}
+        disabled={change.running || !open} onPress={open ?? noop} /> : undefined} />
+    {change.outcome ? <DeployOutcomeBanner controller={change.banner}
+      machine={controllerMachineId && props.setup ? props.setup.machineName(controllerMachineId) : null} copy="setting" /> : null}
+  </>;
 }
 
 /** Offers setup where no backup is configured, or says what it still needs. */
@@ -640,6 +663,8 @@ type BackupSetupMode = Readonly<{
   configure: (draft: BackupConfigureDraft) => Promise<DeploymentBackupConfigureResultV1>;
   /** The saved configuration being changed; absent on first setup. */
   current?: DeploymentBackupConfigurationV1;
+  /** Services whose data the change is about: the sheet opens with their sources chosen beside the saved ones. */
+  add?: readonly string[];
   /** After Save: the schedule to add on first setup, null when the existing schedules take over a change. */
   onConfigured?: (configuration: DeploymentBackupConfigurationV1, schedule: BackupSchedule | null) => Promise<void>;
   onChanged: () => void;
@@ -675,7 +700,14 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     ...props.sourceChoices.filter(choice => !current.sources.some(entry => entry.sourceId === choice.sourceId))],
   [current, props.sourceChoices]);
   const [sourceIds, setSourceIds] = React.useState(() => {
-    if (saved) return saved.sources.map(choice => choice.sourceId);
+    if (saved) {
+      const added = (props.mode === 'intent' ? [] : props.add ?? []).flatMap(service => {
+        const own = props.sourceChoices.filter(choice => choice.service === service);
+        const dumps = own.filter(choice => choice.kind === 'dump');
+        return dumps.length > 0 ? dumps : own;
+      });
+      return [...saved.sources, ...added].map(choice => choice.sourceId);
+    }
     const nativeChoices = props.sourceChoices.filter(choice => !readDeploymentBackupManagedTargetLinkIdV1([choice]));
     return (nativeChoices.length === 0 && props.sourceChoices.length === 1 ? props.sourceChoices : nativeChoices)
       .map(choice => choice.sourceId);

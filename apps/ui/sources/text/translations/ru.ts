@@ -22215,6 +22215,8 @@ settingsSession: {
       databaseBackupsUnprotected: "Если эта машина будет потеряна, вместе с ней пропадёт и эта база данных. Резервная копия поможет её вернуть.",
       databaseBackupsProviderManaged: "Happier не создаёт резервные копии этой базы данных. Узнайте, какие возможности предлагает ваш поставщик.",
       databaseBackupsElsewhere: "Резервные копии этого окружения настроены для других данных и не могут включать эту базу данных.",
+      databaseNotInBackups: "Этой базы данных нет в резервных копиях",
+      databaseAddToBackups: "Добавить…",
       databaseDestinationDetail: "Куда сохраняются копии и сколько хранится",
       databaseHistoryTitle: "Недавние копии",
       databaseHistoryBackup: "Копия",

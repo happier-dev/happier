@@ -22262,6 +22262,8 @@ settingsSession: {
       databaseBackupsUnprotected: "Si se pierde esta máquina, se pierde esta base de datos. Una copia de seguridad es la forma de recuperarla.",
       databaseBackupsProviderManaged: "Happier no hace copias de seguridad de esta base de datos. Consulta qué opciones ofrece tu proveedor.",
       databaseBackupsElsewhere: "Las copias de seguridad de este entorno están configuradas para otros datos y no pueden incluir esta base de datos.",
+      databaseNotInBackups: "Esta base de datos no está en las copias de seguridad",
+      databaseAddToBackups: "Añadir…",
       databaseDestinationDetail: "Dónde van las copias y cuántas se guardan",
       databaseHistoryTitle: "Copias recientes",
       databaseHistoryBackup: "Copia",

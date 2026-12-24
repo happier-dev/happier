@@ -2069,16 +2069,17 @@ describe('Environment → Data → Add (P10)', () => {
     } finally { await screen.unmount(); account.dispose(); }
   });
 
-  it.each([{ outcome: 'applied', update: false, choices: false },
+  it.each([{ outcome: 'applied', update: false, choices: false }, { outcome: 'applied', update: false, choices: false, backups: true },
     { outcome: 'applied', update: false, choices: false, firstRun: true }, { outcome: 'template_service_conflict', update: false, choices: false },
     { outcome: 'deployment_conflict', update: false, choices: false },
     { outcome: 'partial', update: false, choices: false }, { outcome: 'applied', update: true, choices: false },
     { outcome: 'applied', update: false, choices: true }, { outcome: 'applied', update: false, choices: false, repository: true },
     { outcome: 'partial', update: false, choices: false, repository: true },
-    { outcome: 'partial', update: true, choices: false, repository: true }] as const)('applies the reviewed template through the confirmed Action front door ($outcome, update=$update, choices=$choices, repository=$repository, firstRun=$firstRun)', async testCase => {
+    { outcome: 'partial', update: true, choices: false, repository: true }] as const)('applies the reviewed template through the confirmed Action front door ($outcome, update=$update, choices=$choices, repository=$repository, firstRun=$firstRun, backups=$backups)', async testCase => {
     const { outcome, update, choices } = testCase;
     const repository = 'repository' in testCase && testCase.repository;
     const firstRun = 'firstRun' in testCase && testCase.firstRun;
+    const backups = 'backups' in testCase && testCase.backups;
     const itemId = firstRun ? 'first-run-monitor' : 'postgresql';
     const { showDeploymentAddSheet, showDeploymentTemplateUpdateSheet } = await import('./DeploymentDatabasePage');
     const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
@@ -2122,8 +2123,11 @@ describe('Environment → Data → Add (P10)', () => {
     // The Environment already sets the app's connection values; the template's own DB_USER is new to it.
     const existingBindings = choices ? ['DATABASE_URL', 'DIRECT_URL'].map(name => ({ purpose: 'variable' as const, name,
       phase: 'runtime' as const, source: { kind: 'value' as const, value: 'postgres://old' } })) : base.content.bindings;
+    const backup = { configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'open' }, occurrenceId: 'nightly',
+      config: {}, credentialBindings: [], ownership: { environmentId: base.environment.id, prefix: '' }, retention: { kind: 'keepEverything' as const },
+      sources: [{ kind: 'volume' as const, sourceId: 'files', service: 'app', volume: 'files', consistency: 'stopDuringCopy' as const }] };
     const detail = { ...base, runtimeTargetLink: createDeploymentTargetLinkHeaderV1(), memberVersions: {}, secretRevisions: [],
-      content: { ...base.content, bindings: existingBindings, definition: repository ? { kind: 'repository' as const, ref: 'main', compose: { path: 'deploy/compose.yaml', profiles: [], services: ['app'] } } : { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`,
+      content: { ...base.content, bindings: existingBindings, ...(backups ? { backup } : {}), definition: repository ? { kind: 'repository' as const, ref: 'main', compose: { path: 'deploy/compose.yaml', profiles: [], services: ['app'] } } : { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`,
         document: 'services:\n  app:\n    image: app:1\n', profiles: [], services: ['app'], primaryService: 'app' } } };
     const link = detail.runtimeTargetLink;
     if (link.targetKind !== 'ownServer') throw new Error('Expected own server');
@@ -2149,6 +2153,16 @@ describe('Environment → Data → Add (P10)', () => {
     }
     homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: {
       ok: true, environment: { ...detail.environment, controllerMachineId: member.machineId }, targetLinks: [] } });
+    if (backups) {
+      // What the Machine saved with the Add: the new database is one of the backups' sources.
+      await account.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name }, body: JSON.stringify({ ...detail.content,
+          backup: { ...backup, configRevision: 2, sources: [...backup.sources, { kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }] } }) });
+      const { runtimeTargetLinkId: _runtime, ...saved } = detail.environment;
+      homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: {
+        ok: true, environment: { ...saved, serverId: serverIdentityId, controllerMachineId: member.machineId }, targetLinks: [] } });
+      homes.answer(serverId, 'POST /v3/automations/query', { body: { automations: [], nextCursor: null } });
+    }
     const applied: unknown[] = [];
     const previews: ReturnType<typeof DeploymentTemplateInstantiateInputV1Schema.parse>[] = [];
     const receivedApplyResults: Array<Readonly<{ ok: boolean; errorCode?: string }>> = [];
@@ -2337,7 +2351,10 @@ describe('Environment → Data → Add (P10)', () => {
         expect(screen.getTextContent()).toContain(outcome === 'partial' ? 'add-database' : 'github.com/acme/app/pull/42');
       }
       expect(review.request).not.toHaveBeenCalled();
-      expect(homes.artifacts(serverId).list()).toEqual([]);
+      // The person's nightly backup carries the setup it was approved for: it takes over the one with the new database.
+      const scheduleReads = () => homes.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').length;
+      if (backups) await waitForHomeGovernance(() => expect(scheduleReads()).toBeGreaterThan(0));
+      else expect(homes.artifacts(serverId).list()).toEqual([]);
       if (outcome === 'applied') expect(screen.findByTestId('project-deployments.add.refused')).toBeNull();
       else if (outcome === 'partial') {
         expect(screen.findByTestId('project-deployments.add.progress')).not.toBeNull();
@@ -2777,6 +2794,22 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(view.screen.findAllByProps({ testID: `${page}.lastGood` })).toHaveLength(0);
       await view.screen.pressByTestIdAsync(`${page}.backups.setUp`);
       expect(view.navigate).toHaveBeenCalledWith({ tab: 'settings', section: 'backups' });
+    } finally { await view.dispose(); }
+  });
+
+  it('says a database outside the saved backups is not in them, and shows no copies or operations of the others', async () => {
+    const view = await renderDatabase({ database: 'mysql' });
+    try {
+      expect(await view.settle(`${page}.backups.missing`)).not.toBeNull();
+      const { t } = await import('@/text');
+      const text = view.screen.getTextContent();
+      expect(text).toContain(t('projects.deployments.databaseNotInBackups'));
+      expect(text).not.toContain(t('projects.deployments.databaseBackupsDescription'));
+      expect(view.screen.findByTestId(`${page}.backups.missing.add`)).not.toBeNull();
+      expect(view.screen.findByTestId(`${page}.run`)).toBeNull();
+      expect(view.screen.findByTestId(`${page}.restore`)).toBeNull();
+      expect(view.screen.findByTestId(`${page}.backups.elsewhere`)).toBeNull();
+      expect(view.effects.filter(effect => effect.actionId.startsWith('deployments.backups.'))).toEqual([]);
     } finally { await view.dispose(); }
   });
 

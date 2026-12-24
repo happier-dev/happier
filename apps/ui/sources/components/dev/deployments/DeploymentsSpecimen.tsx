@@ -1070,7 +1070,7 @@ export function DeploymentsSpecimen(
     showDeploymentRestoreSheet({
       serverId: 'home', name: 'Staging', machine: 'Store staging',
       loadChoices: async () => deploymentBackupCaptureChoices({
-        inventory: fixture.inventory(), target, deploymentId: 'store-staging', sourceId: null,
+        inventory: fixture.inventory(), target, deploymentId: 'store-staging', sourceIds: 'all',
         service: fixture.service, database: fixture.database,
       }),
       restore: async (input) => input.mode === 'prepare' ? fixture.prepared()

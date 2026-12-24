@@ -1199,7 +1199,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const loadRestoreChoices = previewActions && restoreTarget && activeId && backupConfigRevision !== null
       ? async (): Promise<readonly DeploymentRestoreChoice[]> => deploymentBackupCaptureChoices({
         inventory: await previewActions.backupInventory({ ...restoreTarget, deploymentId: activeId, configRevision: backupConfigRevision }),
-        target: restoreTarget, deploymentId: activeId, sourceId: null, service: retainedBackup?.service ?? '',
+        target: restoreTarget, deploymentId: activeId, sourceIds: 'all', service: retainedBackup?.service ?? '',
         database: retainedBackup?.database ?? '', backupSources, retainedChoice,
       }) : null;
     const openRestore: DeploymentRestoreOpen | null = restoreAction && (retainedBackup && restoreOperands || uploadTarget || loadRestoreChoices) ? async (lastBackup) => {

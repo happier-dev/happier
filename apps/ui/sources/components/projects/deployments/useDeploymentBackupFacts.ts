@@ -3,6 +3,7 @@ import type { DeploymentBackupHistoryResult } from '@happier-dev/protocol/deploy
 import type { DeploymentBackupInventoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { createDeploymentActions } from './deploymentActions';
 
+type BackupHistoryEntry = DeploymentBackupHistoryResult['history']['entries'][number];
 type MissedSchedule = Readonly<{ triggerId: string; dueAt: number; lastRunAt: number | null }>;
 export type DeploymentBackupRestorePointCount =
   | Readonly<{ status: 'ready'; count: number }>
@@ -11,7 +12,9 @@ export type DeploymentBackupRestorePointCount =
 export type DeploymentBackupFacts =
   | Readonly<{ status: 'loading' }>
   | Readonly<{ status: 'ready'; history: DeploymentBackupHistoryResult | null; missed: readonly MissedSchedule[];
-      restorePoints: DeploymentBackupRestorePointCount | null }>
+      restorePoints: DeploymentBackupRestorePointCount | null;
+      /** The history of the sources asked for: a run made before they joined the backups holds nothing of them. */
+      entries: readonly BackupHistoryEntry[] }>
   | Readonly<{ status: 'unavailable' }>;
 const LOADING_FACTS: DeploymentBackupFacts = Object.freeze({ status: 'loading' });
 const NO_MISSED: readonly MissedSchedule[] = Object.freeze([]);
@@ -54,12 +57,15 @@ export function useDeploymentBackupFacts(
         ? inventory.value
         : null;
       let restorePoints: DeploymentBackupRestorePointCount | null = null;
+      let entries: readonly BackupHistoryEntry[] = history.status === 'fulfilled' ? history.value.history.entries : [];
       if (restorePointSourceIds !== null) {
         const sources = new Set(restorePointSourceIds);
-        restorePoints = retainedInventory !== null
-          ? { status: 'ready', count: retainedInventory.snapshots.reduce((count, row) =>
-            count + (row.source && sources.has(row.source.sourceId) ? 1 : 0), 0) }
-          : { status: 'unavailable' };
+        const kept = new Set(retainedInventory?.snapshots.flatMap(row =>
+          row.source && sources.has(row.source.sourceId) ? [row.snapshot.snapshotId] : []));
+        restorePoints = retainedInventory !== null ? { status: 'ready', count: kept.size } : { status: 'unavailable' };
+        // Runs of the saved setup copy these sources; an earlier one is known to by a copy that is still kept.
+        entries = entries.filter(entry => entry.action !== 'backup' || entry.configRevision === input.configRevision
+          || entry.snapshotIds.some(snapshotId => kept.has(snapshotId)));
       }
       setSettled({
         key,
@@ -70,6 +76,7 @@ export function useDeploymentBackupFacts(
           history: history.status === 'fulfilled' ? history.value : null,
           missed: missed.status === 'fulfilled' ? missed.value ?? NO_MISSED : NO_MISSED,
           restorePoints,
+          entries,
         },
         inventory: retainedInventory,
       });
@@ -92,11 +99,11 @@ export function useDeploymentBackupFacts(
 export function deploymentBackupAttention(facts: DeploymentBackupFacts | null) {
   const ready = facts?.status === 'ready' ? facts : null;
   const missed = ready?.missed[0] ?? null;
-  const latestBackup = ready?.history?.history.entries.find(entry => entry.action === 'backup') ?? null;
+  const latestBackup = ready?.entries.find(entry => entry.action === 'backup') ?? null;
   return {
     missed,
     failed: latestBackup?.state === 'failed' ? latestBackup : null,
     lastGood: ready?.history?.lastSuccessfulBackup ?? null,
-    entries: ready?.history?.history.entries ?? [],
+    entries: ready?.entries ?? [],
   };
 }

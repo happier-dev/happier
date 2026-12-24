@@ -2807,7 +2807,8 @@ describe('Environment → Settings: checks, backups, previews', () => {
       definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` },
       services: ['database'], data: [{ engine: 'postgres' as const, version: '17', service: 'database', port: 5432 }],
     };
-    const withPage = createDeploymentEnvironmentDetailV1({ content: { ...base.content, backup, template } });
+    const withPage = createDeploymentEnvironmentDetailV1({ content: { ...base.content, template,
+      backup: { ...backup, sources: [{ ...backup.sources[0]!, service: 'database' }] } } });
     const openDatabase = vi.fn();
     const view = await renderTab('settings', withPage, {}, { onOpenDatabase: openDatabase });
     try {
@@ -2820,6 +2821,19 @@ describe('Environment → Settings: checks, backups, previews', () => {
       await view.screen.pressByTestIdAsync(`${id}.database.database`);
       expect(openDatabase.mock.calls).toEqual([['database']]);
     } finally { await view.screen.unmount(); view.controller.retire(); }
+
+    // A database the backups don't copy is named with the way to add it, and the copies of the other data keep their operations here.
+    const outside = await renderTab('settings', createDeploymentEnvironmentDetailV1({ content: { ...base.content, backup, template } }), {},
+      { onOpenDatabase: openDatabase, environmentActions: { setController: vi.fn(), updateEnvironment: vi.fn() } });
+    try {
+      expect(await outside.settle(`${id}.missing`)).not.toBeNull();
+      const { t } = await import('@/text');
+      const row = outside.screen.findAllByProps({ testID: `${id}.missing` })[0];
+      expect(row?.props.title).toBe(t('projects.deployments.notBackedUp'));
+      expect(row?.props.subtitle).toContain('database');
+      expect(outside.screen.findByTestId(`${id}.database.database`)).toBeNull();
+      expect(outside.screen.findByTestId(`${id}.status`)).not.toBeNull();
+    } finally { await outside.screen.unmount(); outside.controller.retire(); }
 
     // Without a Database page (no template data) the operations have no other home and stay here.
     const withoutPage = createDeploymentEnvironmentDetailV1({ content: { ...base.content, backup } });

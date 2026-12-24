@@ -857,7 +857,11 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
     const { controller } = controllerFor(() => page([environment('env-shop', 'source-shop', 'Production')]), {
       listDataServicePage: async () => ({ ok: true, value: { nextCursor: null, items: [{ environment: shop, title: 'Production',
         content: { ...createDeploymentEnvironmentDetailV1().content, template: { ...createDeploymentEnvironmentDetailV1().content.template!,
-          data: [{ service: 'shop-db', engine: 'postgres' as const }, { service: 'cache', engine: 'redis' as const }] } },
+          data: [{ service: 'shop-db', engine: 'postgres' as const }, { service: 'cache', engine: 'redis' as const }] },
+          // The Environment's backups copy one of its two databases.
+          backup: { configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'open' }, occurrenceId: 'nightly',
+            config: {}, credentialBindings: [], ownership: { environmentId: 'env-shop', prefix: '' }, retention: { kind: 'keepEverything' },
+            sources: [{ kind: 'dump', sourceId: 'shop-db', service: 'shop-db', consistency: 'logical' }] } },
         databaseSizes: [
           { service: 'shop-db', size: { status: 'available', bytes: 1288490188, measurement: 'database_bytes', observedAtMs: 1 },
             growth: { status: 'unavailable', reason: 'no_previous_measurement' } },
@@ -872,6 +876,9 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
     const { t } = await import('@/text');
     expect(screen.getTextContent()).toContain(t('projects.deployments.services.title'));
     expect(screen.getTextContent()).toMatch(/1\.\d+ GB/);
+    const backups = (service: string) => screen.findByTestId(`services.databases.row.env-shop.${service}:column:backups`)!
+      .findAll(node => node.props.label === t('projects.deployments.notBackedUp')).length > 0;
+    expect([backups('shop-db'), backups('cache')]).toEqual([false, true]);
     // A size the owner could not read says why, never a made-up figure (under its Size head, without saying "Size" again).
     expect(screen.getTextContent()).toContain(t('projects.deployments.services.sizeCellUnsupported'));
     // The Apps list is not drawn under the Databases view.
