@@ -4,7 +4,7 @@ import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from '@happ
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRoleEngineModelRefV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { type RoleSourceReader } from '@/session/roles/roleSources';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -92,10 +92,12 @@ export function createCliAgentStartContext(
     const needsAppliedParent = executionRunChildSelectionNeedsAppliedParent({
       lifecycle: 'attached', childSelection: options?.executionRunChildSelection,
     });
+    // The child of a background Run inherits from that Run; its Session may use another Agent, model or account.
+    const attachedRunCaller = options?.purpose === 'attached_execution_run' && runCaller && 'hostSessionId' in runCaller ? runCaller : null;
     const prepareStartReads = async () => {
       const { readCliSessionEngineBaselineV1 } = await import('../resolveCliAgentStartContextV1');
       let appliedChildSelection: import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelection | undefined;
-      const readAppliedSelection = session.sessionId === params.sessionId
+      const readAppliedSelection = attachedRunCaller ? attachedRunCaller.readAppliedChildSelection : session.sessionId === params.sessionId
         ? params.getCurrentAppliedChildSelection ?? sessionRoleContext?.readAppliedChildSelection : session.readAppliedChildSelection;
       if (!scopeOnly && needsAppliedParent && readAppliedSelection) {
         // A Session that was only just opened still has to confirm its model; its owner decides when that is settled.
@@ -111,11 +113,12 @@ export function createCliAgentStartContext(
         && !appliedSelectionHasDirectCustody && session.backendTarget != null && options?.freshSessionTarget !== undefined
         && (options.freshSessionHasAuthoredModel === true
           || buildBackendTargetKeyV2(session.backendTarget) !== buildBackendTargetKeyV2(options.freshSessionTarget));
-      const hasRoleBaseline = !scopeOnly && (appliedChildSelection?.status === 'applied'
+      const hasRoleBaseline = !scopeOnly && !attachedRunCaller && (appliedChildSelection?.status === 'applied'
         || Boolean(workflowStepRoleDefaultEngine) || useCallerAgentForRoles);
       const attachedReviewRoleId = !scopeOnly && !hasRoleBaseline && !appliedSelectionHasDirectCustody
         ? options?.attachedReviewRoleId : undefined;
-      if (!scopeOnly && !hasRoleBaseline && !directParentCustody && needsAppliedParent && !attachedReviewRoleId) {
+      const inheritsFromRun = attachedRunCaller !== null && appliedChildSelection?.status === 'applied';
+      if (!scopeOnly && !hasRoleBaseline && !inheritsFromRun && !directParentCustody && needsAppliedParent && !attachedReviewRoleId) {
         return {
           refusalReason: 'engine_unavailable',
           failureCause: appliedChildSelection?.status === 'unavailable' ? appliedChildSelection.failureCause : undefined,
@@ -179,7 +182,8 @@ export function createCliAgentStartContext(
       recordActionStartDiagnostic: context.recordActionStartDiagnostic,
       sessionId: session.sessionId,
       machineId: session.machineId, directory: session.directory,
-      backendTarget: session.backendTarget ?? null,
+      backendTarget: attachedRunCaller && appliedChildSelection?.status === 'applied'
+        ? readBackendTargetRefV2(appliedChildSelection.backendTarget) : session.backendTarget ?? null,
       metadata: session.metadata, starterDepth: typeof starterDepth === 'number' ? starterDepth : undefined, runCaller,
       appliedChildSelection,
       ...(directParentCustody ? { directParentCustody: true } : {}),

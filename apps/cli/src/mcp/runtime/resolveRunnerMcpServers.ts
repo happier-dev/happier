@@ -169,9 +169,11 @@ function createRunScopedMcpSessionView(
       : {}),
     getPermissionMode: () => run.getPermissionMode ? run.getPermissionMode() : session.getPermissionMode?.(),
     getWorkDepth: () => run.workDepth,
-    getAgentStartRunCaller: () => run.isCurrent() && !run.signal.aborted && run.readCurrentRunOccurrence(run.runId)
-      ? { hostSessionId: session.sessionId, callingRunId: run.runId, callingRunDepth: run.workDepth }
-      : null,
+    getAgentStartRunCaller: () => {
+      const occurrence = run.isCurrent() && !run.signal.aborted ? run.readCurrentRunOccurrence(run.runId) : null;
+      return occurrence ? { hostSessionId: session.sessionId, callingRunId: run.runId, callingRunDepth: run.workDepth,
+        ...(occurrence.readAppliedChildSelection ? { readAppliedChildSelection: occurrence.readAppliedChildSelection } : {}) } : null;
+    },
     getActiveTurnPermissionWitness: () => {
       const witness = readWitness();
       return witness

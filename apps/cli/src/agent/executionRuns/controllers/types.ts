@@ -18,6 +18,8 @@ export type ExecutionRunControllerOccurrenceV1 = Readonly<{
   runtimeLifetimeSignal: AbortSignal;
   isCurrent: () => boolean;
   readActiveTurnAdmissionWitness: () => AgentInvocationTurnAdmissionWitness | null;
+  /** What a Run started by this Run's Agent inherits. */
+  readAppliedChildSelection?: () => import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelection;
 }>;
 
 export type PendingVoiceAgentTranscriptTurn = {

@@ -1,9 +1,11 @@
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, SecretReferenceOverlayV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import type { ExecutionRunManagerStartParams, ExecutionRunState } from './executionRunTypes';
+import type { ExecutionRunAppliedParentSelection } from './runtime/openInputs';
 
 /**
  * ONE backend rehydration owner for execution-run resume (LC-F2).
@@ -94,6 +96,25 @@ export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
       ...(run.profileSourceCustody ? { profileSourceCustody: run.profileSourceCustody } : {}),
       ...(typeof run.intentInput !== 'undefined' ? { intentInput: run.intentInput } : {}),
     },
+  };
+}
+
+/** What a child of this Run takes when its start leaves the model or accounts out: the Run's own, never its Session's. */
+export function readExecutionRunAppliedChildSelection(run: ExecutionRunState | null | undefined): ExecutionRunAppliedParentSelection {
+  if (!run) return { status: 'unavailable' };
+  if (run.launch?.teamCredentialModel?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
+  const { runnerAgentTarget, modelId, modelSelection, teamCredentialModel, connectedServices, sessionConfigOptionOverrides }
+    = resolveExecutionRunResumeBackendOptions({ run });
+  const effortOptionId = run.effortOptionId ?? PROVIDER_REASONING_EFFORT_OPTION_ID;
+  const effort = sessionConfigOptionOverrides?.overrides[effortOptionId]?.value;
+  return {
+    status: 'applied',
+    backendTarget: runnerAgentTarget ?? run.backendTarget,
+    modelId: teamCredentialModel?.modelId ?? modelSelection?.modelId ?? modelId ?? null,
+    ...(modelSelection ? { modelSelection } : {}),
+    ...(teamCredentialModel ? { teamCredentialModel } : {}),
+    connectedServices: connectedServices ?? null,
+    ...(typeof effort === 'string' && effort ? { reasoningEffort: { optionId: effortOptionId, value: effort } } : {}),
   };
 }
 

@@ -48,6 +48,7 @@ export type ExecutionRunOccurrenceWitnessRegistry = Readonly<{
          */
         isRuntimeLive?: () => boolean;
         readActiveTurnAdmissionWitness: () => AgentInvocationTurnAdmissionWitness | null;
+        readAppliedChildSelection?: ExecutionRunOccurrenceWitnessV1['readAppliedChildSelection'];
     }>) => ExecutionRunOccurrenceRegistration;
 }>;
 
@@ -134,6 +135,7 @@ export function createExecutionRunOccurrenceWitnessRegistry(
                 readActiveTurnAdmissionWitness: () => (
                     isCurrent() ? params.readActiveTurnAdmissionWitness() : null
                 ),
+                ...(params.readAppliedChildSelection ? { readAppliedChildSelection: params.readAppliedChildSelection } : {}),
             });
             params.controller.executionRunOccurrence = occurrence;
             return Object.freeze({

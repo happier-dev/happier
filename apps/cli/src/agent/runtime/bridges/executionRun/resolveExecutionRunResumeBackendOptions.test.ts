@@ -7,8 +7,9 @@ import {
 } from '@happier-dev/protocol';
 
 import type { ExecutionRunState } from './executionRunTypes';
-import { resolveExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
+import { readExecutionRunAppliedChildSelection, resolveExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
 import { projectRetainedExecutionRunState, RetainedExecutionRunRecordSchema } from './retainedState';
+import { resolveExecutionRunChildSelection } from './runtime/openInputs';
 
 const CONNECTED_SELECTION: ConnectedServiceBindingsV2 = {
   v: 2,
@@ -49,6 +50,29 @@ function baseRun(launch: ExecutionRunState['launch']): ExecutionRunState {
     ...(launch ? { launch } : {}),
   };
 }
+
+describe('readExecutionRunAppliedChildSelection', () => {
+  const target = { kind: 'builtInAgent' as const, agentId: 'codex' };
+  const startChild = (run: ExecutionRunState, input: object = {}) => resolveExecutionRunChildSelection({
+    backendTarget: target, lifecycle: 'attached', parent: readExecutionRunAppliedChildSelection(run), ...input });
+
+  const accounts: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+    'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'team' } } };
+
+  it('gives a child the model, account and effort its Run was started with', () => {
+    const run = { ...baseRun({ modelId: 'gpt-5.5', modelSelection: MODEL_SELECTION, connectedServicesSelection: accounts,
+      sessionConfigOptionOverrides: { ...OVERRIDES, overrides: { thinking: { updatedAt: 1, value: 'high' } } } }), effortOptionId: 'thinking' };
+    expect(startChild(run)).toMatchObject({ modelSelection: MODEL_SELECTION, connectedServices: accounts,
+      reasoningEffort: { optionId: 'thinking', value: 'high' }, modelSelectionSource: 'inherited' });
+    expect(startChild(run, { modelId: 'other-model' })).toMatchObject({ modelId: 'other-model', connectedServices: accounts });
+  });
+
+  it('does not hand on a Team credential the Run holds directly', () => {
+    const run = baseRun({ teamCredentialModel: { kind: 'team_resource', resourceId: 'resource', purpose: { pluginId: 'acme', localId: 'model' },
+      deliveryMode: 'direct', agentTargetKey: MODEL_SELECTION.agentTargetKey, modelId: 'gpt-5.5' } } as ExecutionRunState['launch']);
+    expect(() => startChild(run)).toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
+  });
+});
 
 describe('resolveExecutionRunResumeBackendOptions', () => {
   it.each([{

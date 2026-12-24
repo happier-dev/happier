@@ -16,6 +16,8 @@ import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessio
 import { SESSION_MCP_BEARER_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { connectSessionMcpClient, readSessionMcpContextFromEnvironment } from '@/mcp/runtime/sessionMcpLocalClient';
+import { createRoleSourceReader } from '@/session/roles/roleSources';
+import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -54,7 +56,7 @@ it.each([
   { sender: 'a guest', accountId: 'guest', refused: true },
   { sender: 'the owner', accountId: 'alice', refused: false },
 ])('a Run keeps the person who asked for it: $sender', async ({ accountId, refused }) => {
-  await withAdmittedSessionRun({ tools: { async executeAccountAction(operation) {
+  await withAdmittedSessionRun({ resume: true, accountSettings: { workDepthLimit: 2 }, tools: { async executeAccountAction(operation) {
     const { witness } = operation;
     return await createActionExecutor({}).execute(operation.actionId, operation.input, { surface: 'mcp', defaultSessionId: 'admitted-session',
       runtimeAccountId: 'alice', serverId: 'home', ...(witness.agentStartCaller ? { actionCaller: witness.agentStartCaller } : {}),
@@ -75,7 +77,15 @@ it.each([
       causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
       actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: 'message-1', persona, messageRole: 'user', origin: null,
         inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: refused ? 'sharedEditor' : 'owner' } }) });
+    // The Session runs on its Agent's default and the first Run on a model of its own, so a child that takes the Session's shows.
+    const readAppliedChildSelection = async () => ({ status: 'applied' as const, backendTarget: { kind: 'agent' as const, identity: fixture.agentIdentity },
+      modelId: null, connectedServices: null });
+    const readRoleSources = createRoleSourceReader({});
+    const roles = createSessionRoleContext({ readMetadata: () => session.getMetadataSnapshot(), readRoleSources, readAppliedChildSelection,
+      readOrganization: async () => ({ manager: null, origin: null }), readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }) });
     const parentTools = createHappierMcpServer(applyRunnerMcpSessionContext(session, {
+      getSessionRoleContext: () => roles, readRoleSources,
+      getBackendTarget: () => ({ kind: 'agent', identity: fixture.agentIdentity }),
       getPermissionMode: () => 'yolo',
       getActiveTurnAdmissionWitness: () => parentTurn.readActiveTurnAdmissionWitness?.() ?? null,
       getActiveTurnPermissionWitness: () => parentTurn.readActiveTurnAdmissionWitness?.() ?? null,
@@ -85,12 +95,11 @@ it.each([
     await parentTools.mcp.connect(serverTransport);
     await parent.connect(clientTransport);
 
-    // What the Agent of each Run does with the tools it was given. The first Run starts another one.
-    const runs: { depth: number; replies: Awaited<ReturnType<typeof call>>[]; child?: Awaited<ReturnType<typeof call>> }[] = [];
+    // What the Agent of each Run does with the tools it was given. The first Run starts two more; theirs would pass the depth limit.
+    const runs: { depth: number; model: string | null | undefined; replies: Awaited<ReturnType<typeof call>>[]; children: Awaited<ReturnType<typeof call>>[] }[] = [];
     const failures: unknown[] = [];
     const start = { intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, instructions: 'Tidy the Account.',
-      permissionMode: 'yolo', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-      childSelection: 'agentDefault' };
+      permissionMode: 'yolo', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
     fixture.nativeOpen.mockImplementation(async opened => {
       let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
       let sequence = 0;
@@ -109,14 +118,16 @@ it.each([
             const tools = await connectSessionMcpClient({ ...await readSessionMcpContextFromEnvironment(bridge.env ?? {}),
               bearerToken: bridge.env?.[SESSION_MCP_BEARER_ENV] });
             try {
-              const run: (typeof runs)[number] = { depth: runs.length, replies: [] };
-              if (run.depth > 1) return;
+              const run: (typeof runs)[number] = { depth: runs.length, model: opened.configuration?.model.value, replies: [], children: [] };
+              if (run.depth > 2) return;
               runs.push(run);
               for (const [actionId, input] of accountChanges) run.replies.push(await call(tools.client, actionId, input));
-              if (run.depth === 0) run.child = await call(tools.client, 'execution.run.start', start);
+              for (const choice of run.depth === 0 ? [{}, { modelId: 'chosen-model' }] : [{}]) {
+                run.children.push(await call(tools.client, 'execution.run.start', { ...start, ...choice }));
+              }
             } finally { await tools.close(); }
           })().catch(error => { failures.push(error); }).finally(() => {
-            emit({ kind: 'message-delta', turnId, channel: 'assistant', text: 'Done.' });
+            emit({ kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify({ summary: 'Done.', deliverables: [] }) });
             emit({ kind: 'turn-complete', turnId });
           });
           return { status: 'admitted' };
@@ -127,21 +138,22 @@ it.each([
       } satisfies AgentSessionRuntime;
     });
     try {
-      const started = await call(parent, 'execution.run.start', start);
+      const started = await call(parent, 'execution.run.start', { ...start, modelId: 'run-model' });
       expect(started, JSON.stringify([started.text, fixture.readHomeBoundary(), fixture.daemonObservations])).toMatchObject({ isError: false });
-      await vi.waitFor(() => { expect([failures.length, runs[1]?.replies.length]).toEqual([0, accountChanges.length]); }, { timeout: 60_000 });
-      expect(failures).toEqual([]);
-      expect(runs[0]?.child, JSON.stringify(runs[0]?.child)).toMatchObject({ isError: false });
-      expect(runs).toHaveLength(2);
+      await vi.waitFor(() => { expect([failures, runs.map(run => run.children.map(child => child.isError ? child.text : 'started'))])
+        .toEqual([[], [['started', 'started'], [expect.stringContaining('work_depth_exceeded')], [expect.stringContaining('work_depth_exceeded')]]]); }, { timeout: 60_000 });
+      expect(runs.map(run => run.model).sort()).toEqual(['chosen-model', 'run-model', 'run-model']);
       const refusal = expect.objectContaining({ isError: true, text: expect.stringContaining('Ask the Session owner to send this request') });
       for (const run of runs) {
         expect.soft(run.replies, `depth ${run.depth}`).toEqual(accountChanges.map(() => refused ? refusal : expect.not.objectContaining({
           text: expect.stringContaining('Ask the Session owner to send this request') })));
       }
       // Reopening a Run after a restart reads its stored start.
-      const { runId } = JSON.parse(started.text) as { runId: string };
-      expect.soft((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ launch: {
-        actionRequestAttributionV1: { requester: { accountId } } } });
+      for (const reply of [started, ...runs[0]!.children]) {
+        const { runId } = JSON.parse(reply.text) as { runId: string };
+        expect.soft((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ launch: {
+          actionRequestAttributionV1: { requester: { accountId } } } });
+      }
     } finally {
       await parent.close();
       await parentTools.mcp.close();

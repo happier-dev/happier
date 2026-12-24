@@ -4741,6 +4741,15 @@ and override reads retain `role_source_incomplete` and
 `role_overrides_unavailable`. The diagnostic carries reason codes and phase only,
 and the start-failure projection retains it through RPC normalization.
 
+A Run that the Agent of a background Run starts in the same Session inherits
+from that calling Run: its Agent, model, accounts and effort as the Run's launch
+record names them, never the Session's. The Run host and the start context read
+the same projection. The caller's requester and work depth stay in force, and a
+child cannot inherit a Team credential the Run holds directly. A side question
+still reads the Session, whose conversation it continues. Starts that name a
+Role or Crew, and new Sessions that would inherit a model, keep refusing with
+`engine_unavailable` when a background Run's Agent asks.
+
 A fresh Session Start with no selected Role can proceed while the caller's
 applied engine is unconfirmed when the input selects a different Agent or
 supplies its own model for the same Agent. The CLI uses the

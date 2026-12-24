@@ -16,7 +16,9 @@ import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/ex
 
 /** Host-produced identity; never accepted from an Action's input payload. */
 export type AgentStartRunCallerBinding =
-  | Readonly<{ hostSessionId: string; callingRunId: string; callingRunDepth: number }>
+  | Readonly<{ hostSessionId: string; callingRunId: string; callingRunDepth: number;
+      /** What this Run itself runs on; its children inherit that instead of the Session's selection. */
+      readAppliedChildSelection?: () => ExecutionRunAppliedParentSelection }>
   | Readonly<{ runId: string; runDepth: number; runOriginSessionId?: string }>;
 
 /** The same effective engine observation feeds birth and later report copies. */
@@ -75,8 +77,9 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
     || !Number.isSafeInteger(input.turnDepth) || input.turnDepth < 0) return refuse('caller_depth_unavailable');
   if ((backgroundRun && (backgroundRun.hostSessionId !== input.sessionId || !backgroundRun.callingRunId.trim()))
     || (workflowRun && !workflowRun.runId.trim())) return refuse('caller_run_unavailable');
-  // Detached steps have no Session configuration to inherit.
-  const metadata = workflowRun ? {} : input.metadata ?? {};
+  const sessionRoles = readSessionRolesV1(workflowRun ? {} : input.metadata ?? {}) ?? undefined;
+  // Detached steps and a Run's own children have no Session configuration to inherit.
+  const metadata = runCaller ? {} : input.metadata ?? {};
   const applied = !workflowRun && input.appliedChildSelection?.status === 'applied' ? input.appliedChildSelection : undefined;
   const { modelSelection: model, defaultEngine: engineBaseline } = readCliSessionEngineBaselineV1({ backendTarget: input.backendTarget,
     appliedChildSelection: applied });
@@ -96,7 +99,6 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
     const selection = readAcpConfigOptionIntentFromMetadata(metadata, key);
     return selection ? [[key, { value: selection.value, updatedAtMs: selection.updatedAt }]] : [];
   }));
-  const sessionRoles = readSessionRolesV1(metadata) ?? undefined;
   const roles: Record<string, ResolvedRolesSnapshotV1[string]> = { ...input.roles };
   if (!input.roles) {
     if (input.roleSourceInventory?.status !== 'ready') return refuse('role_source_incomplete');
