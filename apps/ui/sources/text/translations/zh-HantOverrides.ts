@@ -15837,8 +15837,6 @@ settingsSession: {
             activeBasis_busy: "有忙碌時間的日子",
             activeBasis_steering: "有引導的日子",
             activeBasis_peakParallel: "有代理程式工作的日子",
-        }, plans: {
-            planEnded: ({ time }: { time: string | number }) => `已於 ${time} 結束`,
         }, work: {
             funnelMerged: "連結到已合併的 PR",
             noPrsReason: "Work 會將目前簽出的 HEAD 所對應的拉取請求與工作階段的檢查點進行比對。",
@@ -15989,6 +15987,7 @@ settingsSession: {
             disabledCount: ({ count }: { count: string | number }) => `${count} 項檢查已關閉`,
             summary_unused_mcp_binding_observed: "已包含的 MCP 連線未被使用",
         }, plans: {
+            planEnded: ({ time }: { time: string | number }) => `已於 ${time} 結束`,
             alertPaceTitle: "額度可能在重設前用完",
             alertPaceSubtitle: "如果按目前用量推算額度會在重設前用完，請通知我。",
             alertsDescription: "所有提醒預設關閉，選擇後才會啟用。訂閱即將結束提醒需要供應商回報自動續訂已關閉。",
