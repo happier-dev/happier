@@ -29,7 +29,7 @@ import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExi
 import { logger } from '@/ui/logger';
 import { endSessionCommand } from './runnerTerminationHandlers';
 
-import { onHostedSessionHandover, readHostedSessionScope } from './hostedSessionScope';
+import { bindHostedSessionActiveRuns, bindHostedSessionLiveWork, onHostedSessionHandover, readHostedSessionScope } from './hostedSessionScope';
 import { bindHostedSessionStop, registerRunnerTerminationHandlers } from './runnerTerminationHandlers';
 import { startSessionHost, type SessionHost } from './sessionHost';
 import { createSessionHostAccountCurrentness } from './sessionHostAccountCurrentness';
@@ -880,6 +880,124 @@ describe('session host', () => {
     }
   });
 
+  type LiveWork = Awaited<ReturnType<Parameters<typeof bindHostedSessionLiveWork>[0]>>;
+  const settledWork: LiveWork = { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: 1 };
+  const answering: LiveWork = { session: 'active', input: 'settled', agents: 'settled', attention: 'settled' };
+
+  /** A Session whose Agent runs in this process tree without a holder: its work ends with the host. */
+  function sessionWithWork(turn: Deferred, initial: LiveWork) {
+    const state = { work: initial, scope: undefined as ReturnType<typeof readHostedSessionScope>, readScopes: [] as unknown[] };
+    let changed: () => void = () => {};
+    let runs: (count: number) => void = () => {};
+    return {
+      state,
+      command: async () => {
+        state.scope = readHostedSessionScope();
+        runs = bindHostedSessionActiveRuns();
+        const bound = bindHostedSessionLiveWork(async () => {
+          state.readScopes.push(readHostedSessionScope());
+          return state.work;
+        });
+        changed = bound.changed;
+        await sessionInTurn(turn)();
+        bound.unbind();
+      },
+      become(work: LiveWork) { state.work = work; changed(); },
+      runActive(count: number) { runs(count); },
+    };
+  }
+  /** A host stops admitting at the moment it hands over; its exit follows only after its saves. */
+  const expectHostGoesOn = () => {
+    expect(() => host!.hold()()).not.toThrow();
+    expect(hostExit).not.toHaveBeenCalled();
+  };
+  const settleTicks = async () => { for (let tick = 0; tick < 20; tick += 1) await new Promise(resolve => setImmediate(resolve)); };
+
+  it('lets a running answer finish before a planned hand-over, and hands every Session over once all are settled', { timeout: 30_000 }, async () => {
+    const turns = { busy: deferred(), idle: deferred() };
+    const busy = sessionWithWork(turns.busy, answering);
+    const idle = sessionWithWork(turns.idle, settledWork);
+    await startHost(argv => (argv[0] === 'busy' ? busy : idle).command());
+    void add('busy'); void add('idle');
+    await settleTicks();
+
+    expect(host!.handOver()).toBe(true);
+    // A daemon that restarts again while the host waits asks again.
+    expect(host!.handOver()).toBe(true);
+    await settleTicks();
+    expectHostGoesOn();
+
+    busy.become({ ...answering, session: 'settled', settledAt: 2, attention: 'active' });
+    await settleTicks();
+    expectHostGoesOn();
+
+    busy.become(settledWork);
+    await vi.waitFor(() => expect(hostExit).toHaveBeenCalledExactlyOnceWith(75));
+    // One Session's change makes the host read them all; each answers in its own scope.
+    expect(new Set(busy.state.readScopes)).toEqual(new Set([busy.state.scope]));
+    expect(new Set(idle.state.readScopes)).toEqual(new Set([idle.state.scope]));
+    turns.busy.resolve(); turns.idle.resolve();
+  });
+
+  it('keeps serving Stop while a planned hand-over waits, and hands over once the busy Session ended', { timeout: 30_000 }, async () => {
+    const turns = { busy: deferred(), idle: deferred() };
+    const busy = sessionWithWork(turns.busy, answering);
+    const idle = sessionWithWork(turns.idle, settledWork);
+    await startHost(argv => (argv[0] === 'busy' ? busy : idle).command());
+    const ended = add('busy'); void add('idle');
+    await settleTicks();
+    host!.handOver();
+    await settleTicks();
+    expectHostGoesOn();
+
+    await expect(endLocalSessionHostSession({ hostPid: process.pid, trackingKey: 'busy' }))
+      .resolves.toEqual({ status: 'termination_requested' });
+    expect(await settledWithin(ended, 10_000)).toMatchObject({ exitCode: 0 });
+    await vi.waitFor(() => expect(hostExit).toHaveBeenCalledExactlyOnceWith(75));
+    turns.idle.resolve();
+  });
+
+  it('keeps a background Run of an otherwise settled Session through a planned hand-over', { timeout: 30_000 }, async () => {
+    const turn = deferred();
+    const session = sessionWithWork(turn, settledWork);
+    await startHost(() => session.command());
+    void add('session');
+    await settleTicks();
+    session.runActive(1);
+
+    host!.handOver();
+    await settleTicks();
+    expectHostGoesOn();
+    session.runActive(0);
+    await vi.waitFor(() => expect(hostExit).toHaveBeenCalledExactlyOnceWith(75));
+    turn.resolve();
+  });
+
+  it('does not hand over on facts that changed while it was reading them', { timeout: 30_000 }, async () => {
+    const turns = { first: deferred(), second: deferred() };
+    const first = sessionWithWork(turns.first, settledWork);
+    const secondRead = deferred();
+    const secondReading = deferred();
+    await startHost(async argv => {
+      if (argv[0] === 'first') return await first.command();
+      bindHostedSessionLiveWork(async () => { secondReading.resolve(); await secondRead.promise; return settledWork; });
+      await turns.second.promise;
+    });
+    void add('first'); void add('second');
+    await settleTicks();
+
+    host!.handOver();
+    await secondReading.promise;
+    // A message arrives in the Session that already answered "settled".
+    first.become(answering);
+    secondRead.resolve();
+    await settleTicks();
+    expectHostGoesOn();
+    first.become(settledWork);
+    await vi.waitFor(() => expect(hostExit).toHaveBeenCalledExactlyOnceWith(75));
+    turns.first.resolve(); turns.second.resolve();
+  });
+
   it('saves each Session\'s pending transcript before a planned hand-over exits, without ending the Session', { timeout: 30_000 }, async () => {
     // Update: the newer host replays only what this host never acknowledged, and every chunk this host
     // took is already acknowledged. Its Sessions' pending transcript checkpoints must be saved first.
@@ -888,6 +1006,7 @@ describe('session host', () => {
     const order: string[] = [];
     const session = (key: 'a' | 'b') => async () => {
       onHostedSessionHandover(async () => { await new Promise(resolve => setImmediate(resolve)); saved.push(key); order.push(`save ${key}`); });
+      bindHostedSessionLiveWork(async () => settledWork);
       await turns[key].promise;
     };
     await startHost((argv) => session(argv[0] as 'a' | 'b')());

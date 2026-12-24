@@ -68,6 +68,10 @@ export type HostedSessionScope = {
   handoverSaves?: Set<() => Promise<void>>;
   /** This Session's current live work: the same non-content facts its runner pushes to the daemon. */
   readLiveWork?: () => Promise<SessionInputLiveWork>;
+  /** Background Runs working in this Session, which its live work does not include. */
+  activeRunCount?: number;
+  /** Set by the session host: this Session's live work or its Runs changed. */
+  readonly onWorkChanged?: () => void;
   /**
    * Secret values this Session's launches materialized, with their registration counts. Owned by
    * `transcriptSecretRedaction.ts`; another hosted Session's content is never masked with them.
@@ -98,7 +102,7 @@ export function runInHostedSessionScope<T>(
 export function runAddedHostedSession<T>(
   input: Readonly<{ environment: NodeJS.ProcessEnv; workingDirectory: string; end: (exitCode: number) => void;
     httpTransport?: HostedSessionHttpTransport; runnerBootstrap?: HostedSessionScope['runnerBootstrap'];
-    accountChangesCheckpoint?: SessionAccountChangesCheckpoint }>,
+    accountChangesCheckpoint?: SessionAccountChangesCheckpoint; onWorkChanged?: () => void }>,
   run: () => T,
 ): T {
   return hostedSessionScope.run({ ...input, runtimeConfiguration: new SessionRuntimeConfiguration(input.environment), termination: null }, run);
@@ -119,13 +123,31 @@ export function bindHostedSessionId(sessionId: string): void {
   if (scope) scope.sessionId = sessionId;
 }
 
-/** Let the session host answer its daemon's one live-work read for this Session (after a daemon restart). */
-export function bindHostedSessionLiveWork(read: () => Promise<SessionInputLiveWork>): () => void {
+/**
+ * Let the session host read this Session's live work: for its daemon's one read after a restart, and
+ * before a planned hand-over, which waits for `changed`. The read always runs in this Session's scope.
+ */
+export function bindHostedSessionLiveWork(read: () => Promise<SessionInputLiveWork>): Readonly<{ changed(): void; unbind(): void }> {
+  const scope = hostedSessionScope.getStore();
+  if (!scope) return { changed: () => {}, unbind: () => {} };
+  const readInScope = bindToHostedSessionScope(read);
+  scope.readLiveWork = readInScope;
+  scope.onWorkChanged?.();
+  return {
+    changed: () => scope.onWorkChanged?.(),
+    unbind: () => {
+      if (scope.readLiveWork === readInScope) delete scope.readLiveWork;
+    },
+  };
+}
+
+/** Reports how many background Runs work in the current Session; a planned hand-over waits for them. */
+export function bindHostedSessionActiveRuns(): (activeCount: number) => void {
   const scope = hostedSessionScope.getStore();
   if (!scope) return () => {};
-  scope.readLiveWork = read;
-  return () => {
-    if (scope.readLiveWork === read) delete scope.readLiveWork;
+  return activeCount => {
+    scope.activeRunCount = activeCount;
+    scope.onWorkChanged?.();
   };
 }
 

@@ -39,6 +39,12 @@ const census = vi.hoisted(() => ({
  * break every host connection the way a dying host process does.
  */
 const hostSockets = vi.hoisted(() => new Set<import('node:net').Socket>());
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  // An ordinary computer's daemon runs outside the test host's jobs slice.
+  return { ...actual, readFile: (...args: Parameters<typeof actual.readFile>) => args[0] === '/proc/self/cgroup'
+    ? Promise.resolve('0::/\n') : actual.readFile(...args) };
+});
 vi.mock('node:net', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:net')>();
   return { ...actual, createServer: ((...args: unknown[]) => {
@@ -1714,7 +1720,10 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       const ownerTag = formatProcessOwnerTag({ happierHomeDir: testHome, owner: { kind: 'happier' }, platform });
       const scope = createHappierLinuxScopeName(ownerTag);
       const principal = { kind: 'uid', value: '1000' } as const;
-      const now = 104_558;
+      // Idle time starts when this daemon accepted the Session's runner.
+      const acceptedAt = record.sessionAcceptedAtMs;
+      if (acceptedAt === undefined) throw new Error('Expected an accepted Session');
+      const now = acceptedAt + 1;
       // Only native observation is simulated. Spawn, marker publication, process custody and Guard read the real Session.
       const runtimeOwnership = createProcessOwnershipRuntime({ platform, selfPid: daemonPid, daemonScopeKey,
         listRoots: snapshot => listHappierProcessRoots({ snapshot, platform, selfPid: daemonPid, daemonScopeKey,
@@ -1744,7 +1753,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
         now, keepRunningAnchors: new Map() });
       const pressurePlan = planGuard({ ...facts, policy: MachineGuardPolicyV1Schema.parse({}).memoryGuard, now });
       expect({ idleStopAt: idlePlan.items.map(item => item.stopAt), exclusion: pressurePlan.ladder.excluded[0]?.reason })
-        .toEqual({ idleStopAt: [60_001], exclusion: 'footprint_unknown' });
+        .toEqual({ idleStopAt: [acceptedAt + 60_000], exclusion: 'footprint_unknown' });
     } finally {
       harness.releaseAll();
       await hosted?.hostedSession?.observed;
@@ -2149,6 +2158,54 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     const c = await updated.spawnSession('session-c');
     expect(c.result).toMatchObject({ type: 'success', sessionId: 'session-c' });
     expect(census.hostLaunches - launchesBeforeUpdate).toBe(1);
+    first.releaseAll();
+    updated.releaseAll();
+  });
+
+  it('lets a stale host finish a running answer after a CLI update before it hands over', { timeout: 120_000 }, async () => {
+    // The Agent has no holder that a newer host could adopt: ending the host would cut its answer.
+    let answering = true;
+    let reads = 0;
+    let workChanged: () => void = () => {};
+    const answered = Promise.withResolvers<void>();
+    const first = await createHarness(undefined, undefined, async () => {
+      const work = bindHostedSessionLiveWork(async () => {
+        reads += 1;
+        return { session: answering ? 'active' : 'settled', input: 'settled',
+          agents: 'settled', attention: 'settled', ...(answering ? {} : { settledAt: 1 }) };
+      });
+      workChanged = work.changed;
+      await answered.promise;
+    });
+    const a = await first.spawnSession('session-a');
+    const oldHost = first.hosts.at(-1)!;
+    const launchesBeforeUpdate = census.hostLaunches;
+
+    for (const socket of hostSockets) socket.destroy();
+    const updated = await createHarness();
+    const reattached = { trackingKey: a.record.trackingKey, pid: a.record.pid, happySessionId: a.record.happySessionId,
+      startedBy: 'daemon' as const, processStartTimeMs: 1_000, processCommand: HOST_COMMAND,
+      reattachedFromDiskMarker: true, spawnOptions: { directory: testHome } } as TrackedSession;
+    updated.tracked.set(reattached.trackingKey, reattached);
+    expect(updated.adoptReattached([reattached], () => false)).toBe(1);
+
+    // Asked to hand over, the host reads its Sessions' work (this daemon asks for no live work itself).
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(0), { timeout: 20_000 });
+    const admission = holdLocalSessionHost({ hostPid: process.pid });
+    expect(await admission.held).toBe(true);
+    admission.release();
+    expect(oldHost.exit).not.toHaveBeenCalled();
+    expect(updated.exits).toEqual([]);
+
+    answering = false;
+    workChanged();
+    await vi.waitFor(() => expect(oldHost.exit).toHaveBeenCalledWith(SESSION_HOST_HANDOVER_EXIT_CODE), { timeout: 20_000 });
+    // This process stands in for every host, and it can serve only one at a time.
+    reattached.hostedSession!.reportHostMissing();
+    const b = await updated.spawnSession('session-b');
+    expect(b.result).toMatchObject({ type: 'success', sessionId: 'session-b' });
+    expect(census.hostLaunches - launchesBeforeUpdate).toBe(1);
+    answered.resolve();
     first.releaseAll();
     updated.releaseAll();
   });

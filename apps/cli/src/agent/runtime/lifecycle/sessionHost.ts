@@ -1,4 +1,5 @@
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { AsyncResource } from 'node:async_hooks';
 import type { EventEmitter } from 'node:events';
 
 import { logger } from '@/ui/logger';
@@ -12,6 +13,7 @@ import {
   type SessionHostLaunchRecordV1,
   type LocalSessionHostEndResult,
 } from '@/session/transport/rpc/localSessionRpcChannel';
+import { projectSessionLiveWorkItems, readSessionLiveWorkEligibility } from '@/agent/runtime/session/input/sessionLiveWorkEligibility';
 import { shareAccountUpdatesInThisProcess } from '@/api/session/accountUpdatesSocketSharing';
 import { createHostedSessionHttpTransport } from '@/utils/proxy/agents';
 
@@ -83,6 +85,9 @@ export async function startSessionHost(params: Readonly<{
   // Every hosted Session of one Account shares one Account update connection.
   shareAccountUpdatesInThisProcess();
   let closing = false;
+  let handoverRequested = false;
+  let checkingHandover = false;
+  let workChanges = 0;
   let holds = 0;
   let pendingAdmissions = 0;
   let runnerPreload: 'pending' | 'settled' | undefined;
@@ -161,6 +166,7 @@ export async function startSessionHost(params: Readonly<{
     };
     const httpTransport = createHostedSessionHttpTransport();
     sessions.set(request.trackingKey, session);
+    onWorkChanged();
     let ended = false;
     const end = (exitCode: number): void => {
       if (ended) return;
@@ -176,6 +182,7 @@ export async function startSessionHost(params: Readonly<{
         resolveEnded({ exitCode: settledExitCode, ...(failureCause ? { failureCause } : {}) });
         finishAccountRetirement();
         reclaimIdleMemory();
+        onWorkChanged();
       };
       // The daemon can launch a replacement as soon as it receives this exit. A shared host
       // stays alive, so its PID would still make an unreleased runner lock appear active.
@@ -192,7 +199,7 @@ export async function startSessionHost(params: Readonly<{
     const launch = request.launch ?? {};
     // Admission can throw while parsing policy, before the async command starts.
     void (async () => {
-      await runAddedHostedSession({ environment: { ...request.env }, workingDirectory: request.cwd, end, httpTransport,
+      await runAddedHostedSession({ environment: { ...request.env }, workingDirectory: request.cwd, end, httpTransport, onWorkChanged,
         ...(launch.runnerBootstrap ? { runnerBootstrap: launch.runnerBootstrap } : {}),
         ...(request.accountChangesCheckpoint ? { accountChangesCheckpoint: request.accountChangesCheckpoint } : {}) }, async () => {
         const scope = readHostedSessionScope();
@@ -263,8 +270,7 @@ export async function startSessionHost(params: Readonly<{
   // Update: the same path as a crash, without the loss. No Session is ended (ending one would end its
   // Agent); the host stops admitting, writes its holder acknowledgements and exits, and the newer
   // host adopts every holder, which replays only the output this host never delivered.
-  const handOver = (): boolean => {
-    if (closing) return false;
+  const exitForHandover = (): void => {
     closing = true;
     disconnectIdleReclaim();
     void (async () => {
@@ -280,6 +286,39 @@ export async function startSessionHost(params: Readonly<{
     })().catch((error: unknown) => {
       logger.warn('[session-host] Handover flush failed', { error: error instanceof Error ? error.message : String(error) });
     }).finally(() => exit(SESSION_HOST_HANDOVER_EXIT_CODE));
+  };
+  // Not every Agent has a holder, and no Run or open request does: a Session still at work goes on here.
+  const isSettled = async ({ scope }: HostedCommand): Promise<boolean> => {
+    if (!scope?.readLiveWork || scope.activeRunCount) return false;
+    // A read that fails proves nothing settled.
+    const work = await scope.readLiveWork().catch(() => null);
+    return work !== null && readSessionLiveWorkEligibility(projectSessionLiveWorkItems(work)).eligible;
+  };
+  const handOverWhenSettled = async (): Promise<void> => {
+    if (checkingHandover) return;
+    checkingHandover = true;
+    try {
+      while (!closing) {
+        const changesBeforeRead = workChanges;
+        const settled = await Promise.all([...sessions.values()].map(isSettled));
+        // Work that arrived during these reads makes them stale: read again before ending anything.
+        if (closing || changesBeforeRead !== workChanges) continue;
+        if (settled.every(Boolean)) exitForHandover();
+        return;
+      }
+    } finally {
+      checkingHandover = false;
+    }
+  };
+  // Bound to the host: a Session reports its change from its own scope, and the hand-over serves them all.
+  const onWorkChanged = AsyncResource.bind((): void => {
+    workChanges += 1;
+    if (handoverRequested) void handOverWhenSettled();
+  });
+  const handOver = (): boolean => {
+    if (closing) return false;
+    handoverRequested = true;
+    void handOverWhenSettled();
     return true;
   };
 

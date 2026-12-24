@@ -285,7 +285,7 @@ import {
   type ProviderBindingLaunchHandoffV1,
 } from '@/plugins/runtime/providerBindings/handoff';
 import { logger } from '@/ui/logger';
-import { bindHostedSessionId, bindHostedSessionLiveWork, bindHostedSessionProjectFilesSource, bindHostedSessionWorkingDirectory, readHostedSessionScope, runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { bindHostedSessionActiveRuns, bindHostedSessionId, bindHostedSessionLiveWork, bindHostedSessionProjectFilesSource, bindHostedSessionWorkingDirectory, readHostedSessionScope, runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { bindPlacedSessionWorkspaceSource } from '@/workspaces/source/placedSessionWorkspaceSource';
 import { bindHostedSessionStop } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import {
@@ -1365,6 +1365,18 @@ async function runHostedSessionRuntime(
       })
       .catch(() => undefined);
   };
+  const reportHostedActiveRuns = bindHostedSessionActiveRuns();
+  const observeExecutionRunActivity = (activeCount: number): void => {
+    reportHostedActiveRuns(activeCount);
+    const binding = executionRunsActivityBinding;
+    if (!binding) return;
+    observeRuntimeActivityPublication(
+      binding.observeSnapshot(activeCount > 0
+        ? { state: 'active', activeCount }
+        : { state: 'idle', activeCount: 0 }),
+      'execution-run',
+    );
+  };
 
   const reportRuntimeActivityPublicationError = (_error: unknown, snapshot: HostRuntimeActivitySnapshot): void => {
     logger.warn(`${config.uiLogPrefix} Runtime Activity publication failed (non-fatal)`, {
@@ -1481,16 +1493,7 @@ async function runHostedSessionRuntime(
     if (retainsRuntimeActivityProjection) {
       if (previousSession !== newSession) {
         executionRunsActivityBinding = runtimeActivityProjection!.bindExecutionRuns();
-        unsubscribeExecutionRunActivity = newSession.subscribeExecutionRunActivitySnapshots((activeCount) => {
-          const binding = executionRunsActivityBinding;
-          if (!binding) return;
-          observeRuntimeActivityPublication(
-            binding.observeSnapshot(activeCount > 0
-              ? { state: 'active', activeCount }
-              : { state: 'idle', activeCount: 0 }),
-            'execution-run',
-          );
-        });
+        unsubscribeExecutionRunActivity = newSession.subscribeExecutionRunActivitySnapshots(observeExecutionRunActivity);
         await runtimeActivityProjection!.reofferCurrentSnapshot();
       }
     } else {
@@ -1502,16 +1505,7 @@ async function runHostedSessionRuntime(
         onPublicationError: reportRuntimeActivityPublicationError,
       });
       executionRunsActivityBinding = runtimeActivityProjection.bindExecutionRuns();
-      unsubscribeExecutionRunActivity = newSession.subscribeExecutionRunActivitySnapshots((activeCount) => {
-        const binding = executionRunsActivityBinding;
-        if (!binding) return;
-        observeRuntimeActivityPublication(
-          binding.observeSnapshot(activeCount > 0
-            ? { state: 'active', activeCount }
-            : { state: 'idle', activeCount: 0 }),
-          'execution-run',
-        );
-      });
+      unsubscribeExecutionRunActivity = newSession.subscribeExecutionRunActivitySnapshots(observeExecutionRunActivity);
       if (runtimeForInFlightSteer) {
         bindAgentRuntimeActivityProducer(
           retainedRuntimeActivitySourceSessionId,
@@ -2031,16 +2025,7 @@ async function runHostedSessionRuntime(
     onPublicationError: reportRuntimeActivityPublicationError,
   });
   executionRunsActivityBinding = runtimeActivityProjection.bindExecutionRuns();
-  unsubscribeExecutionRunActivity = session.subscribeExecutionRunActivitySnapshots((activeCount) => {
-    const binding = executionRunsActivityBinding;
-    if (!binding) return;
-    observeRuntimeActivityPublication(
-      binding.observeSnapshot(activeCount > 0
-        ? { state: 'active', activeCount }
-        : { state: 'idle', activeCount: 0 }),
-      'execution-run',
-    );
-  });
+  unsubscribeExecutionRunActivity = session.subscribeExecutionRunActivitySnapshots(observeExecutionRunActivity);
   const currentLifecycleSession = createCurrentSessionClient(() => session, currentControlRpcRegistrar.registrar);
   // A protected launch never holds its requester's Account snapshot; its daemon answers these reads.
   const readProtectedAdmittedFacts = () => protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
@@ -2881,7 +2866,8 @@ async function runHostedSessionRuntime(
     onUnavailable: () => { logger.debug('[HOST RUNTIME] Session live work could not reach daemon'); },
   });
   // A restarted daemon holds no earlier push; its host answers one read with the same facts.
-  const unbindLiveWork = bindHostedSessionLiveWork(() => inputConsumer.readLiveWork());
+  const hostedLiveWork = bindHostedSessionLiveWork(() => inputConsumer.readLiveWork());
+  const unsubscribeHostedLiveWork = inputConsumer.subscribeLiveWork(hostedLiveWork.changed);
   let unsubscribeSessionClientObservers: (() => void) | undefined;
   bindSessionClientObservers = client => {
     unsubscribeSessionClientObservers?.();
@@ -2891,6 +2877,8 @@ async function runHostedSessionRuntime(
     const publish = () => {
       const ready = client.readRpcHandlerAvailability?.(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION);
       if (ready === undefined) return;
+      // A host waiting to hand over could not read Pending without this connection.
+      hostedLiveWork.changed();
       void notifyDaemonSessionActivityChanged(client.sessionId, undefined, undefined, ready).catch(() => {
         logger.debug('[HOST RUNTIME] Provider input availability could not reach daemon');
       });
@@ -2904,7 +2892,8 @@ async function runHostedSessionRuntime(
     if (client.readRpcHandlerAvailability?.(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION) === false) publish();
   };
   const unsubscribeSessionLiveWork = () => {
-    unbindLiveWork();
+    unsubscribeHostedLiveWork();
+    hostedLiveWork.unbind();
     unsubscribeLiveWork();
     unsubscribeSessionClientObservers?.();
     bindSessionClientObservers = null;

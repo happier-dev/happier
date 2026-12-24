@@ -6065,6 +6065,38 @@ describe('runHostSessionRuntime', () => {
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
   });
 
+  it('tells its session host about working background Runs and live work until the Session ends', async () => {
+    const { readHostedSessionScope, runAddedHostedSession } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+    const harness = createHarness('hosted-work-reports');
+    harness.session.hasPendingProviderInput.mockReturnValue(false);
+    let observeRuns: (count: number) => void = () => {};
+    harness.session.subscribeExecutionRunActivitySnapshots = (observe: (count: number) => void) => {
+      observeRuns = observe;
+      observe(0);
+      return () => undefined;
+    };
+    const onWorkChanged = vi.fn();
+    let scope: ReturnType<typeof readHostedSessionScope>;
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      expect(scope?.activeRunCount).toBe(0);
+      await expect(scope!.readLiveWork!()).resolves.toMatchObject({ input: 'settled' });
+      onWorkChanged.mockClear();
+      observeRuns(1);
+      expect(scope?.activeRunCount).toBe(1);
+      expect(onWorkChanged).toHaveBeenCalled();
+      onWorkChanged.mockClear();
+      params.messageQueue.push({ text: 'next message', localId: 'next' }, { permissionMode: 'default' });
+      expect(onWorkChanged).toHaveBeenCalled();
+      await expect(scope!.readLiveWork!()).resolves.toMatchObject({ input: 'active' });
+      params.messageQueue.reset();
+    };
+    await runAddedHostedSession({ environment: { ...process.env }, workingDirectory: tmpdir(), end: () => undefined, onWorkChanged }, async () => {
+      scope = readHostedSessionScope();
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    });
+    expect(scope!.readLiveWork).toBeUndefined();
+  });
+
   it.each(['idle', 'missing'] as const)('admits idle compaction through the real host input and child owners only with a proven native producer (%s)', async producer => {
     const harness = createHarness(`idle-compaction-${producer}`);
     harness.config.runtimeActivityApplicability = 'supported';

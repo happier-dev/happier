@@ -9486,10 +9486,17 @@ Host update uses the crash path, without its loss. When a reattached live host r
 an older runtime than the daemon (`isCurrentRuntime`, the runner staleness owner
 `resolveProcessCommandVersionState`), the daemon first re-observes each of its
 Sessions and applies recorded Stops and Archives, then asks it to hand over
-(`/v1/session-host/handover`). The old host stops
+(`/v1/session-host/handover`). The old host goes on until the live work of all its
+Sessions is settled and none of their Runs is working. Until then messages, Stop
+and approvals keep working there, and new Sessions start in a current host. Each
+Session reports its changes through `bindHostedSessionLiveWork` and
+`bindHostedSessionActiveRuns`; the host reads again on each report and when a
+Session ends, without a deadline. A host whose Sessions are never all settled at
+the same moment, or that holds a Session whose live work stays unknown, therefore
+keeps the older version until that Session ends. Once all are settled, the host stops
 admitting, removes its descriptor, pauses the attached holders and flushes the
 Session transcript writers before closing the channels
-(`handOverSessionHolderClients`). The host exits with
+(`handOverSessionHolderClients`). It exits with
 `SESSION_HOST_HANDOVER_EXIT_CODE` (75) and leaves the Agents running. The daemon
 spares and resumes the Sessions in a current host using the same adoption path
 as a crash. Primary ACP holders retain stdout until the transcript accepts its

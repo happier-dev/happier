@@ -990,8 +990,8 @@ export type LocalSessionHostAdmission = Readonly<{
   /** This running Session's current live work (unparsed), or null when it has none to report. */
   readSessionLiveWork?(trackingKey: string): Promise<unknown> | null;
   /**
-   * Stop admitting, leave every Session's Agent in its holder and exit with
-   * `SESSION_HOST_HANDOVER_EXIT_CODE`; false when the host is already ending.
+   * Once no Session or Run is at work: stop admitting, leave every Session's Agent in its holder and
+   * exit with `SESSION_HOST_HANDOVER_EXIT_CODE`. False when the host is already ending.
    */
   handOver(): boolean;
   /** Only the host sees every admitted Session and in-flight hold. */
@@ -1512,9 +1512,9 @@ export async function readLocalSessionHostLiveWork(input: Readonly<{ hostPid: nu
 }
 
 /**
- * Ask the session host `hostPid` (an older runtime) to hand its Sessions over: it exits and each of
- * its Sessions ends unexpectedly, so the daemon respawns them into its current host, where they
- * adopt their held Agents. False when that host is unreachable or already ending.
+ * Ask the session host `hostPid` (an older runtime) to hand its Sessions over: once none is at work it
+ * exits and each of its Sessions ends unexpectedly, so the daemon respawns them into its current host,
+ * where they adopt their held Agents. False when that host is unreachable or already ending.
  */
 export async function handOverLocalSessionHost(input: Readonly<{ hostPid: number }>): Promise<boolean> {
   return (await callLocalSessionHost(input.hostPid, HOST_HANDOVER_PATH, {}))?.handingOver === true;

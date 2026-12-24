@@ -6,12 +6,12 @@ it('releases live-work readers from a scope still held by asynchronous resources
   const state = { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: 1 } as const;
   await runInHostedSessionScope({ environment: {} }, async () => {
     const previous = bindHostedSessionLiveWork(async () => state);
-    const dispose = bindHostedSessionLiveWork(async () => state);
+    const current = bindHostedSessionLiveWork(async () => state);
     try {
-      previous();
+      previous.unbind();
       await expect(readHostedSessionScope()?.readLiveWork?.()).resolves.toEqual(state);
     } finally {
-      dispose();
+      current.unbind();
     }
     expect(readHostedSessionScope()?.readLiveWork).toBeUndefined();
   });
