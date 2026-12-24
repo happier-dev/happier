@@ -137,6 +137,7 @@ For full guides, see [Permissions](/sessions/permissions), [Agent and model sele
 
 ## Resume and runtime limits
 
+- In 0.3 development, on OpenCode 1 a slash command such as `/review` runs without Happier's own instructions for that one turn. OpenCode has no place for them there. The next ordinary message has them again.
 - Resume availability is session-specific: the session must have valid OpenCode resume metadata, and your current runtime and settings must allow resume.
 - Attach availability is also session-specific: the session must have the metadata Happier needs to reopen that OpenCode session locally.
 - In 0.3 development source, cold resume reconciles saved message identities before importing missing settled native turns, including histories created by 0.2. If older history lacks matching identities, Happier reports the gap instead of duplicating uncertain messages, while new native turns continue to sync. Failed or malformed history reads remain unresolved until a later connection or idle update succeeds.

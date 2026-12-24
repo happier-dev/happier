@@ -13,7 +13,7 @@ afterEach(() => {
 
 describe('Direct storage for a new Session', () => {
     it.each([
-        ['claude', true], ['codex', true], ['kiro', false], ['acme.agent', false],
+        ['claude', true], ['codex', true], ['opencode', true], ['kiro', false], ['acme.agent', false],
     ])('is offered for %s: %s, whatever the Agent declares', (agentId, offered) => {
         publishProjectedAgentUiBehaviorDescriptors({
             machineId: 'machine-a',

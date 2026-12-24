@@ -10,11 +10,13 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
   nativeReply?: { modelId: string; text: string };
   rateLimitedModelId?: string;
   rateLimitedPrompt?: string;
+  /** Answers every message with its own words, streams them, and keeps the conversations in a file across restarts. */
+  echo?: boolean;
 }): Promise<void> {
   const script = join(directory, 'fake-opencode-native.mjs');
   await writeFile(script, String.raw`
 import { randomUUID } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 
 if (process.argv.includes('--version')) {
@@ -25,7 +27,18 @@ const portAt = process.argv.indexOf('--port');
 if (!process.argv.includes('serve') || portAt < 0) process.exit(1);
 const port = Number(process.argv[portAt + 1]);
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
-const sessions = new Map();
+const echo = ${options?.echo === true};
+const store = new URL('./native-opencode-store.json', import.meta.url);
+const sessions = new Map(echo && existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')) : []);
+const save = () => {
+  if (!echo) return;
+  const next = new URL('./native-opencode-store.' + process.pid + '.json', import.meta.url);
+  writeFileSync(next, JSON.stringify([...sessions]));
+  renameSync(next, store);
+};
+const publish = (type, properties) => {
+  for (const subscriber of subscribers) subscriber.write('data: ' + JSON.stringify({ type, properties }) + '\n\n');
+};
 const subscribers = new Set();
 const rateLimitedModelId = ${JSON.stringify(options?.rateLimitedModelId ?? null)};
 const rateLimitedPrompt = ${JSON.stringify(options?.rateLimitedPrompt ?? null)};
@@ -38,6 +51,7 @@ const nativeModelId = declaredModel?.slice(nativeModelSeparator + 1);
 const providerCredentialKeys = ${JSON.stringify(OPENCODE_PROVIDER_OWNED_ENV_KEYS.filter(key => key !== OPENCODE_CONFIG_CONTENT_ENV_KEY))};
 const expandEnvironment = value => value?.replace(/\{env:([^}]+)\}/g, (_match, key) => process.env[key] ?? '');
 const vendorReply = async (input, requestedModel) => {
+  if (echo) return { providerId: 'fixture', model: 'echo', text: 'Answer to ' + input };
   const slash = config.model?.indexOf('/') ?? -1;
   const providerId = requestedModel?.providerID ?? config.model?.slice(0, slash);
   const model = requestedModel?.modelID ?? config.model?.slice(slash + 1);
@@ -87,6 +101,7 @@ createServer(async (request, response) => {
     const session = { id: 'ses_' + randomUUID(), projectID: 'fixture', directory: process.cwd(),
       title: 'Synthetic OpenCode Session', version: '1.2.27', time: { created: now, updated: now } };
     sessions.set(session.id, { session, messages: [] });
+    save();
     if (auditNativeSessions) {
       const separator = config.model?.indexOf('/') ?? -1;
       const provider = separator < 0 ? undefined : config.provider?.[config.model.slice(0, separator)];
@@ -139,11 +154,18 @@ createServer(async (request, response) => {
       ...(rateLimited ? { error } : { finish: 'stop' }) },
       parts: rateLimited ? [] : [{ id: 'prt_' + randomUUID(), sessionID: sessionId, messageID: messageId, type: 'text', text: answer.text }] };
     active.messages.push(assistant);
+    if (echo) {
+      appendFileSync(new URL('./native-opencode-prompts.log', import.meta.url), JSON.stringify({ sessionId, text }) + '\n');
+      save();
+      publish('message.updated', { info: active.messages.at(-2).info });
+      publish('message.updated', { info: { ...assistant.info, finish: undefined, time: { created: now } } });
+      publish('message.part.updated', { part: assistant.parts[0] });
+      publish('message.updated', { info: assistant.info });
+      publish('session.idle', { sessionID: sessionId });
+    }
     if (rateLimited) {
-      for (const subscriber of subscribers) {
-        subscriber.write('data: ' + JSON.stringify({ type: 'session.error', properties: { sessionID: sessionId, error } }) + '\n\n');
-        subscriber.write('data: ' + JSON.stringify({ type: 'session.idle', properties: { sessionID: sessionId } }) + '\n\n');
-      }
+      publish('session.error', { sessionID: sessionId, error });
+      publish('session.idle', { sessionID: sessionId });
       appendFileSync(new URL('./native-opencode-rate-limit.log', import.meta.url),
         JSON.stringify({ sessionId, userId, selectedModelId, input: text }) + '\n');
     }

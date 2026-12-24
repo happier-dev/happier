@@ -1679,7 +1679,8 @@ describe('useNewSessionScreenModel (installables)', () => {
 
     it.each([
         ['codex', 'direct', false],
-        ['opencode', 'persisted', true],
+        ['opencode', 'direct', false],
+        ['gemini', 'persisted', true],
     ] as const)('starts the Direct choice an older draft saved with %s as %s, and says so when it changes', async (agent, storage, says) => {
         featureEnabledState.sessionsDirect = true;
         settingsState.lastUsedAgent = agent;

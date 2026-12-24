@@ -80,7 +80,7 @@ export function projectSessionStartPresetV1(profile: AiLaunchProfile): SessionSt
 }
 
 /** The Agents that can keep a new Session's messages off the Home. One joins when it passes `sessionKeptOutsideHome.slow.e2e`. */
-const AGENTS_WITH_DIRECT_SESSIONS: ReadonlySet<string> = new Set(['claude', 'codex']);
+const AGENTS_WITH_DIRECT_SESSIONS: ReadonlySet<string> = new Set(['claude', 'codex', 'opencode']);
 
 /** Whether a new Session of this Agent can be Direct. Conversations opened from outside are not new Sessions. */
 export function canStartDirectSessionV1(agentId: string | null | undefined): boolean {

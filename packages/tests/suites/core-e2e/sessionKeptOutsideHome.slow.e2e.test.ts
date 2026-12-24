@@ -5,12 +5,34 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { fetchJson } from '../../src/testkit/http';
+import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { waitFor } from '../../src/testkit/timing';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
 const run = createRunDirs({ runLabel: 'session-kept-outside-home' });
+
+/** What each Agent brings: the stand-in it runs, the messages that reached it, and the link 0.2 kept to its conversation. */
+const agents = {
+  codex: async (dir: string) => {
+    const requestLogPath = join(dir, 'requests.jsonl');
+    const script = await writeFakeCodexAppServerScript({ dir, requestLogPath, persistThreadRollouts: true });
+    return {
+      env: { CODEX_HOME: join(dir, 'codex'), HAPPIER_CODEX_APP_SERVER_BIN: script, HAPPIER_CODEX_PATH: script, HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '60000' },
+      prompts: async () => (await readFakeCodexAppServerRequestLog(requestLogPath)).filter(entry => entry.method === 'turn/start').map(entry => JSON.stringify(entry.params)),
+      link: { idField: 'codexSessionId', source: { kind: 'codexHome', home: 'user' } },
+    };
+  },
+  opencode: async (dir: string) => {
+    await writeOpenCodeResponsesBoundary(dir, { echo: true });
+    return {
+      env: { HAPPIER_OPENCODE_BACKEND_MODE: 'server', HAPPIER_OPENCODE_PATH: join(dir, process.platform === 'win32' ? 'opencode.cmd' : 'opencode') },
+      prompts: async () => (await readFile(join(dir, 'native-opencode-prompts.log'), 'utf8').catch(() => '')).split('\n').filter(Boolean),
+      link: { idField: 'opencodeSessionId', source: { kind: 'opencodeServer' } },
+    };
+  },
+};
 
 /**
  * A Session started as Direct goes on like any other: messages are delivered, turns
@@ -21,8 +43,10 @@ describe('a Session whose conversation is kept outside the Home', () => {
   afterEach(async () => { await home?.stop(); home = undefined; });
 
   // The Home decides the kind of a new Account, so each kind has its own.
-  it.each(['plain', 'encrypted'] as const)('works on a Home with %s Accounts, and stores no message', async encryptionMode => {
-    const testDir = run.testDir(encryptionMode);
+  it.each([
+    ['codex', 'plain'], ['codex', 'encrypted'], ['opencode', 'plain'], ['opencode', 'encrypted'],
+  ] as const)('works with %s on a Home with %s Accounts, and stores no message', async (agentId, encryptionMode) => {
+    const testDir = run.testDir(`${agentId}-${encryptionMode}`);
     const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
       // An encrypted Account's computer gets the keys to start a Session only by being paired.
       ...(encryptionMode === 'plain' ? { daemonAuthentication: 'existing-terminal' as const } : {}), serverEnv: {
@@ -35,20 +59,17 @@ describe('a Session whose conversation is kept outside the Home', () => {
       try { return use(db); } finally { db.close(); }
     };
 
-    const say = (label: string, value: unknown) => console.log(`[kept-outside] ${encryptionMode} ${label}: ${JSON.stringify(value)}`);
-    const requestLogPath = join(testDir, `requests-${encryptionMode}.jsonl`);
-    await mkdir(join(testDir, encryptionMode), { recursive: true });
-    const script = await writeFakeCodexAppServerScript({ dir: join(testDir, encryptionMode), requestLogPath, persistThreadRollouts: true });
+    const say = (label: string, value: unknown) => console.log(`[kept-outside] ${agentId} ${encryptionMode} ${label}: ${JSON.stringify(value)}`);
+    await mkdir(join(testDir, 'agent'), { recursive: true });
+    const agent = await agents[agentId](join(testDir, 'agent'));
     const account = await fixture.createAccount(encryptionMode, encryptionMode === 'plain' ? { encryptionMode } : {});
-    const machine = await fixture.enrollDaemon(account, { env: {
-      CODEX_HOME: join(testDir, encryptionMode, 'codex'), HAPPIER_CODEX_APP_SERVER_BIN: script, HAPPIER_CODEX_PATH: script, HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '60000' } });
+    const machine = await fixture.enrollDaemon(account, { env: agent.env });
     const cli = (label: string, args: string[]) => runCliJson({ testDir, cliHomeDir: machine.homeDir, serverUrl: server.baseUrl,
       webappUrl: server.baseUrl, label: `${encryptionMode}-${label}`, env: { ...process.env, NODE_OPTIONS: sourceOptions },
       launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1], args, timeoutMs: 900_000 });
-    const delivered = async (text: string) => (await readFakeCodexAppServerRequestLog(requestLogPath))
-      .filter(entry => entry.method === 'turn/start' && JSON.stringify(entry.params).includes(text)).length;
+    const delivered = async (text: string) => (await agent.prompts()).filter(prompt => prompt.includes(text)).length;
 
-    const created = JSON.stringify(await fixture.createSessionFromArgv(machine, ['--agent', 'codex', '--transcript-storage', 'direct', '--message', `ASKED_FIRST_${encryptionMode}`], `create-${encryptionMode}`));
+    const created = JSON.stringify(await fixture.createSessionFromArgv(machine, ['--agent', agentId, '--transcript-storage', 'direct', '--message', `ASKED_FIRST_${encryptionMode}`], `create-${encryptionMode}`));
     const sessionId = created.match(/"session":\{"id":"([^"]+)"/)?.[1];
     if (!sessionId) throw new Error(`No Session was created: ${created.slice(0, 400)}`);
     const facts = () => read(db => ({
@@ -162,8 +183,8 @@ describe('a Session whose conversation is kept outside the Home', () => {
           } finally { db.close(); }
         };
         expect(owner.v.runtime.startedBy).toBe('daemon');
-        owner.v.nativeSession.externalSessionV1 = { v: 1, agentId: 'codex', machineId: machine.target.machineId,
-          remoteSessionId: owner.v.nativeSession.codexSessionId, source: { kind: 'codexHome', home: 'user' }, linkedAtMs: 1 };
+        owner.v.nativeSession.externalSessionV1 = { v: 1, agentId, machineId: machine.target.machineId,
+          remoteSessionId: owner.v.nativeSession[agent.link.idField], source: agent.link.source, linkedAtMs: 1 };
         // The same link without a runner's mark is a conversation begun outside: it needs takeover.
         const { startedBy: _startedBy, ...runtime } = owner.v.runtime;
         writeOwner({ ...owner, v: { ...owner.v, runtime } });
@@ -177,7 +198,7 @@ describe('a Session whose conversation is kept outside the Home', () => {
       say('done', facts());
     } catch (error) {
       say('failed with', { error: String(error).slice(0, 1_500), facts: facts(), entries: entries().map(({ content: _content, ...entry }) => entry) });
-      say('Codex calls', (await readFakeCodexAppServerRequestLog(requestLogPath)).map(entry => `${entry.method} ${JSON.stringify(entry.params ?? null).match(/ASKED_\w+/)?.[0] ?? ''}`));
+      say('messages at the Agent', (await agent.prompts()).map(prompt => prompt.match(/ASKED_\w+/)?.[0] ?? ''));
       for (const file of (await readdir(machine.homeDir, { recursive: true })).map(String).filter(file => /logs\/.*\.log$/.test(file))) {
         say(`log ${file}`, (await readFile(join(machine.homeDir, file), 'utf8').catch(() => '')).split('\n')
           .filter(line => /error|fail|exit|refus|reject|resum/i.test(line)).slice(-30).map(line => line.slice(0, 400)));
