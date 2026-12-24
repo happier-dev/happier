@@ -971,7 +971,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 expect(block).not.toHaveBeenCalled();
                 releaseClaims();
                 await vi.waitFor(() => expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(1));
-                expect(fixture.manager.getPublic('run-1')?.inputTurns?.current).toMatchObject({ inputIds: ['first-targeted'], state: 'active' });
+                await vi.waitFor(() => expect(fixture.manager.getPublic('run-1')?.inputTurns?.current).toMatchObject({ inputIds: ['first-targeted'], state: 'active' }));
                 rows.push({ role: 'user', content: { type: 'text', text: 'Fresh targeted input' }, localId: 'fresh-targeted',
                     authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction: 'send' });
                 await fixture.manager.reconcilePendingExecutionRunTarget('run-1');
@@ -981,7 +981,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 await vi.waitFor(() => expect(fixture.manager.getPublic('run-1')?.inputTurns?.last).toMatchObject({ inputIds: ['first-targeted'], state: 'completed' }));
                 pendingBinding!.wake?.();
                 await vi.waitFor(() => expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(2));
-                expect(fixture.manager.getPublic('run-1')?.inputTurns?.current).toMatchObject({ inputIds: ['fresh-targeted'], state: 'active' });
+                await vi.waitFor(() => expect(fixture.manager.getPublic('run-1')?.inputTurns?.current).toMatchObject({ inputIds: ['fresh-targeted'], state: 'active' }));
                 emitNotification('turn/completed', { threadId: 'fresh-thread', turn: { id: 'provider-turn-2', status: 'completed' } });
                 await backend.waitForTurnCompletion?.();
                 await vi.waitFor(() => expect(fixture.manager.getPublic('run-1')?.inputTurns?.last).toMatchObject({ inputIds: ['fresh-targeted'], state: 'completed' }));
