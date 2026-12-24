@@ -2449,10 +2449,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
 
     const nextConfiguration = mergeConfigurationSnapshot(previous, update);
-    // Only a declared agent mode overrides the permission mapping; any other id resolves as Build.
+    // Only a declared agent mode the permission mode allows overrides the permission mapping; any other id is Build.
+    const modeDescriptor = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(dependencies.agentId));
+    const previousAgentModeId = resolveSessionAgentModeId(modeDescriptor, previous?.mode.value, previous?.permissionIntent.value);
     const agentModeId = resolveSessionAgentModeId(
-      getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(dependencies.agentId)),
-      nextConfiguration.mode.value,
+      modeDescriptor, nextConfiguration.mode.value, nextConfiguration.permissionIntent.value,
     );
     if (permissionChanged && !applyOptions?.initial && !permissionMapping) {
       return {
@@ -2492,7 +2493,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           ignoreUnavailable: applyOptions?.initial === true || modeId === workflowDefaultMode,
         });
       } else if (agentModeId !== null) {
-        if (modeChanged) {
+        if (modeChanged || agentModeId !== previousAgentModeId) {
           await applyAcpRuntimeSessionMode(controlContext, agentModeId);
         }
       } else if (modeChanged || permissionChanged) {
@@ -2508,7 +2509,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
               'The ACP Session advertises no declared mode for this permission intent.'),
           };
         }
-        const nextMode = selection === null && !applyOptions?.initial ? mappedMode ?? openedModeId : mappedMode;
+        const leavesAgentMode = selection === undefined && previousAgentModeId !== null;
+        const nextMode = (selection === null || leavesAgentMode) && !applyOptions?.initial ? mappedMode ?? openedModeId : mappedMode;
         if (typeof nextMode === 'string' && nextMode.trim().length > 0) {
           await applyAcpRuntimeSessionMode(controlContext, nextMode);
         }

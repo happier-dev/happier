@@ -29,23 +29,23 @@ export type SessionModeOption = Readonly<{
     description?: string;
 }>;
 
-/** Agents whose native approval levels belong to the permission selector expose only agent modes in Mode. */
-function readAgentModeSplitDescriptor(agentId: string) {
-    const descriptor = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(agentId));
-    return descriptor?.agentModeIds ? descriptor : null;
+function readAgentModeDescriptor(agentId: string) {
+    return getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(agentId));
 }
 
-function filterAgentModeOptions(
+/** The advertised modes that count as a Mode under this permission mode. */
+export function filterAgentModeOptions(
     options: readonly SessionModeOption[],
-    descriptor: NonNullable<ReturnType<typeof readAgentModeSplitDescriptor>>,
+    agentId: string,
+    permissionMode: string | null | undefined,
 ): readonly SessionModeOption[] {
-    return options.filter((option) => resolveSessionAgentModeId(descriptor, option.id) !== null);
+    const descriptor = readAgentModeDescriptor(agentId);
+    return options.filter((option) => !option.id.trim() || resolveSessionAgentModeId(descriptor, option.id, permissionMode) !== null);
 }
 
-/** A selected mode id as Mode shows it: for a splitting agent, a stored approval level is Build (''). */
-export function resolveSessionModeSelectionId(agentId: string, modeId: string): string {
-    const split = readAgentModeSplitDescriptor(agentId);
-    return split ? resolveSessionAgentModeId(split, modeId) ?? '' : modeId;
+/** A selected mode id as Mode shows it: one that doesn't count under this permission mode is Build (''). */
+export function resolveSessionModeSelectionId(agentId: string, modeId: string, permissionMode: string | null | undefined): string {
+    return resolveSessionAgentModeId(readAgentModeDescriptor(agentId), modeId, permissionMode) ?? '';
 }
 
 // Build clears the mode override, so the permission mapping chooses the native approval mode.
@@ -54,10 +54,12 @@ function buildModeOption(): SessionModeOption {
 }
 
 // The empty id reuses clear intent without hiding the provider's native Default.
-export function getSessionModePickerOptions(options: readonly SessionModeOption[], agentId: string): readonly SessionModeOption[] {
-    const nativeOptions = Array.from(new Map(options.map((option) => [option.id, option])).values());
-    const split = readAgentModeSplitDescriptor(agentId);
-    if (split) return [buildModeOption(), ...filterAgentModeOptions(nativeOptions, split)];
+export function getSessionModePickerOptions(
+    options: readonly SessionModeOption[], agentId: string, permissionMode: string | null | undefined,
+): readonly SessionModeOption[] {
+    const nativeOptions = filterAgentModeOptions(
+        Array.from(new Map(options.map((option) => [option.id, option])).values()), agentId, permissionMode);
+    if (readAgentModeDescriptor(agentId)?.agentModeIds) return [buildModeOption(), ...nativeOptions];
     const hasNativeDefault = nativeOptions.some((option) => option.id === 'default');
     if (hasNativeDefault && !getAgentCore(normalizeBundledAgentRoutingId(agentId))?.permissions.permissionModeMapping) return nativeOptions;
     return [
@@ -176,6 +178,7 @@ function computeDynamicSessionModePickerControlInternal(params: {
     metadata: Metadata | null | undefined;
     state: NonNullable<ReturnType<typeof readSessionModesState>>;
     modeOverride: ReturnType<typeof readSessionModeOverride>;
+    permissionMode: string | null | undefined;
 }): SessionModePickerControl | null {
     const { state, modeOverride } = params;
     if (state.availableModes.length === 0) {
@@ -189,22 +192,23 @@ function computeDynamicSessionModePickerControlInternal(params: {
     }
 
     // A splitting agent projects its native approval levels onto Build (the empty id).
-    const split = readAgentModeSplitDescriptor(params.agentId);
-    const options = split ? filterAgentModeOptions(state.availableModes, split) : state.availableModes;
+    const split = readAgentModeDescriptor(params.agentId)?.agentModeIds !== undefined;
+    const options = filterAgentModeOptions(state.availableModes, params.agentId, params.permissionMode);
     // Build alone is no choice: an agent whose advertised modes are all approval levels has no Mode control.
     if (options.length === 0) return null;
     const namedOptions = split ? [buildModeOption(), ...options] : options;
     const currentModeId = split && state.currentModeId !== null
-        ? resolveSessionAgentModeId(split, state.currentModeId) ?? ''
+        ? resolveSessionModeSelectionId(params.agentId, state.currentModeId, params.permissionMode)
         : state.currentModeId;
 
     const legacy = computeLegacyRequestedModeIdFromPermissionMode(params.metadata, options);
     const requestedModeId = modeOverride ? modeOverride.modeId : legacy;
     const effectiveModeId = requestedModeId ?? currentModeId;
 
-    const currentMode = namedOptions.find((mode) => mode.id === currentModeId) ?? null;
+    // The running mode keeps its name even when it can't be chosen under this permission mode.
+    const currentMode = [...namedOptions, ...state.availableModes].find((mode) => mode.id === currentModeId) ?? null;
     const requestedMode = requestedModeId ? options.find((mode) => mode.id === requestedModeId) ?? null : null;
-    const effectiveMode = namedOptions.find((mode) => mode.id === effectiveModeId) ?? null;
+    const effectiveMode = effectiveModeId === currentModeId ? currentMode : namedOptions.find((mode) => mode.id === effectiveModeId) ?? null;
     const isPending = Boolean(requestedModeId && requestedModeId !== currentModeId);
 
     return {
@@ -224,18 +228,23 @@ function computeDynamicSessionModePickerControlInternal(params: {
 export function computeSessionModePickerControl(params: {
     agentId: string;
     metadata: Metadata | null | undefined;
+    /** The chosen permission mode; the Session's saved one when omitted. */
+    permissionMode?: string | null;
 }): SessionModePickerControl | null {
+    const permissionMode = params.permissionMode ?? params.metadata?.permissionMode;
     const agentId = normalizeBundledAgentRoutingId(params.agentId);
     const state = readSessionModesState(params.metadata);
     const currentState = state && normalizeBundledAgentRoutingId(state.agentId) === agentId ? state : null;
     // An override belongs to this Agent while it has the current catalog or the catalog has yet to arrive.
     const storedModeOverride = !state || currentState ? readSessionModeOverride(params.metadata) : null;
-    // A splitting agent reads a stored approval-level override (from an earlier build) as Build.
-    const split = readAgentModeSplitDescriptor(agentId);
-    const modeOverride = storedModeOverride && split
-        ? { ...storedModeOverride, modeId: resolveSessionAgentModeId(split, storedModeOverride.modeId) }
+    // A stored choice that doesn't count (an approval level, or a stricter permission mode since) is shown as Build.
+    const descriptor = readAgentModeDescriptor(agentId);
+    const split = descriptor?.agentModeIds !== undefined;
+    const modeOverride = storedModeOverride && storedModeOverride.modeId !== null
+        ? { ...storedModeOverride, modeId: resolveSessionAgentModeId(descriptor, storedModeOverride.modeId, permissionMode) }
         : storedModeOverride;
-    const control = currentState ? computeDynamicSessionModePickerControlInternal({ ...params, state: currentState, modeOverride }) : null;
+    const control = currentState
+        ? computeDynamicSessionModePickerControlInternal({ ...params, state: currentState, modeOverride, permissionMode }) : null;
     // A published workflow catalog can resolve to Build alone even when a saved Plan exists.
     if (control || (split && currentState && currentState.availableModes.length > 0) || !supportsSessionModeOverrides(agentId)) return control;
     return computeStaticSessionModePickerControl({ ...params, agentId, modeOverride })

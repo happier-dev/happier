@@ -252,6 +252,7 @@ export function useSessionAuthoringControls(
         });
     }, [modelOptions]);
 
+    const modePermissionMode = input.permissionMode ?? metadata?.permissionMode;
     const preflightAcpSessionModeOptions = React.useMemo(() => {
         const raw = input.acpSessionModeOptionsOverride;
         if (!Array.isArray(raw) || raw.length === 0) return null;
@@ -271,15 +272,15 @@ export function useSessionAuthoringControls(
         // When preflight options are provided (e.g. New Session), prefer the override surface so
         // selections can be reflected immediately without relying on session metadata updates.
         if (preflightAcpSessionModeOptions) return null;
-        return computeSessionModePickerControl({ agentId, metadata });
-    }, [agentId, canChangeSessionMode, metadata, preflightAcpSessionModeOptions]);
+        return computeSessionModePickerControl({ agentId, metadata, permissionMode: modePermissionMode });
+    }, [agentId, canChangeSessionMode, modePermissionMode, metadata, preflightAcpSessionModeOptions]);
 
     const preflightAcpSessionModeEffective = React.useMemo(() => {
         const selected = typeof input.acpSessionModeSelectedIdOverride === 'string'
-            ? resolveSessionModeSelectionId(agentId, input.acpSessionModeSelectedIdOverride.trim())
+            ? resolveSessionModeSelectionId(agentId, input.acpSessionModeSelectedIdOverride.trim(), modePermissionMode)
             : '';
         const pickerOptions = preflightAcpSessionModeOptions
-            ? getSessionModePickerOptions(preflightAcpSessionModeOptions, agentId)
+            ? getSessionModePickerOptions(preflightAcpSessionModeOptions, agentId, modePermissionMode)
             : [];
         const effectiveId = selected || (pickerOptions.some((option) => option.id === '') ? '' : 'default');
         const option = pickerOptions.find((candidate) => candidate.id === effectiveId) ?? null;
@@ -287,13 +288,13 @@ export function useSessionAuthoringControls(
             id: effectiveId,
             name: option?.name ?? (effectiveId === 'default' ? t('common.default') : effectiveId),
         };
-    }, [agentId, input.acpSessionModeSelectedIdOverride, preflightAcpSessionModeOptions]);
+    }, [agentId, input.acpSessionModeSelectedIdOverride, modePermissionMode, preflightAcpSessionModeOptions]);
 
     const sessionModeChipControl = React.useMemo<SessionAuthoringSessionModeChipControl | null>(() => {
         if (!canChangeSessionMode) return null;
         if (sessionModePickerControl) {
             const clearOption = sessionModePickerControl.isExplicitOverride ? undefined
-                : getSessionModePickerOptions(sessionModePickerControl.options, agentId).find((option) =>
+                : getSessionModePickerOptions(sessionModePickerControl.options, agentId, modePermissionMode).find((option) =>
                     resolveRequestedSessionModeIdForMetadata(sessionModePickerControl, option.id) === '');
             return {
                 options: sessionModePickerControl.options,
@@ -318,6 +319,7 @@ export function useSessionAuthoringControls(
     }, [
         agentId,
         canChangeSessionMode,
+        modePermissionMode,
         preflightAcpSessionModeEffective.id,
         preflightAcpSessionModeEffective.name,
         preflightAcpSessionModeOptions,
@@ -326,12 +328,12 @@ export function useSessionAuthoringControls(
 
     const sessionModePickerOptions = React.useMemo<ReadonlyArray<AgentInputChipPickerOption>>(() => {
         if (!sessionModeChipControl) return [];
-        return getSessionModePickerOptions(sessionModeChipControl.options, agentId).map((option) => ({
+        return getSessionModePickerOptions(sessionModeChipControl.options, agentId, modePermissionMode).map((option) => ({
             id: option.id,
             label: option.name,
             subtitle: option.description,
         }));
-    }, [agentId, sessionModeChipControl]);
+    }, [agentId, modePermissionMode, sessionModeChipControl]);
 
     const shouldRenderSessionModeChip = React.useMemo(() => {
         return shouldRenderChipForOptions({

@@ -22,6 +22,11 @@ set the optional `sessionModeDescriptor.agentModeIds` to the native IDs for
 Agent behavior. Approval mapping still uses the Agent's permission declaration.
 Omit the list to keep the native mode IDs as published.
 
+If a mode also approves actions, name the strictest permission mode it needs in
+`sessionModeDescriptor.modePermissionModes`, for example
+`{ auto: 'safe-yolo' }`. Happier offers and applies that mode only while the
+person's permission mode is at least as permissive.
+
 Set `sessionModeDescriptor.planModeId` to the exact native ID for Plan when
 the Agent advertises it. Happier uses this declaration to enforce the Plan
 ceiling on Session MCP Actions.

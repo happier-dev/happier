@@ -129,7 +129,7 @@ export function describeEffectivePermissionMode(_params: {
 
     const permissionMapping = core.permissions.permissionModeMapping;
     const nativePolicy = permissionMapping
-        ? computeSessionModePickerControl({ agentId, metadata: _params.metadata })
+        ? computeSessionModePickerControl({ agentId, metadata: _params.metadata, permissionMode: selected })
         : null;
     if (permissionMapping?.[selected]) effectiveMode = selected;
     const nativeModeLabel = nativePolicy?.currentModeId != null ? nativePolicy.currentModeName : null;
@@ -146,7 +146,8 @@ export function describeEffectivePermissionMode(_params: {
     const vendorMode = configOptionsState && areSameAgentRoutingIdentity(configOptionsState.agentId, agentId)
         ? configOptionsState.configOptions.find(option => option.category === VENDOR_PERMISSION_MODE_CONFIG_CATEGORY)
         : undefined;
-    if (vendorMode?.currentValue != null) {
+    // With a permission mapping the chosen permission mode sets it, so there is nothing to explain.
+    if (vendorMode?.currentValue != null && !permissionMapping) {
         const mode = vendorMode.options?.find(choice => choice.value === vendorMode.currentValue)?.name
             ?? String(vendorMode.currentValue);
         reasons.push({ code: 'vendor_permission_mode_read_only', params: { agent: t(core.displayNameKey), mode } });

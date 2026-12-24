@@ -110,6 +110,19 @@ describe('useSessionAuthoringControls session modes', () => {
         await hook.unmount();
     });
 
+    it('offers an approving mode of a new Session only while the chosen permission mode allows it', async () => {
+        const input = (permissionMode: 'yolo' | 'read-only') => modeInput({
+            agentId: 'fx', permissionMode, acpSessionModeSelectedIdOverride: 'full-access',
+            acpSessionModeOptionsOverride: [{ id: 'auto', name: 'Auto' }, { id: 'full-access', name: 'Full access' }],
+        });
+        const hook = await renderHook((permissionMode: 'yolo' | 'read-only') => useSessionAuthoringControls(input(permissionMode)),
+            { initialProps: 'yolo' });
+        expect(hook.getCurrent()).toMatchObject({ shouldRenderSessionModeChip: true, sessionModeChipControl: { selectedId: 'full-access' } });
+        await hook.rerender('read-only');
+        expect(hook.getCurrent()).toMatchObject({ shouldRenderSessionModeChip: false, sessionModeChipControl: { selectedId: '' } });
+        await hook.unmount();
+    });
+
     it.each([null, 'default'] as const)('selects live override intent independently of reported mode (%s)', async (modeId) => {
         const hook = await renderHook(() => useSessionAuthoringControls(modeInput({
             metadata: {

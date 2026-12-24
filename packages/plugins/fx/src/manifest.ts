@@ -26,7 +26,7 @@ export const FX_PLUGIN = definePlugin({
     declaration: {
       title: { key: 'agentInput.agent.fx', fallback: 'FX' },
       description: { key: 'profiles.aiBackend.fxSubtitleExperimental', fallback: 'FX coding agent (experimental)' },
-      runtime: { kind: 'custom', permissionModeMapping: FX_PERMISSION_MODE_MAPPING },
+      runtime: { kind: 'custom', permissionModeMapping: FX_PERMISSION_MODE_MAPPING, readOnlyPermissionModeConfigOptionId: 'mode' },
       providerRequirements: {
         acceptsProtocols: ['openai-chat'], required: { streaming: true, toolRoundTrips: true },
         credentialSupport: { supportsNoAuth: true, apiKeyTransports: [

@@ -9,9 +9,9 @@ import { CODEBUDDY_ACP_RUNTIME_DECLARATION } from './agent/acp/runtimeDeclaratio
 describe('CodeBuddy plugin', () => {
   it('surfaces Plan as the agent mode while approvals stay in the permission control', () => {
     const descriptor = AGENT_DEFINITION.sessionModeDescriptor;
-    expect(resolveSessionAgentModeId(descriptor, 'plan')).toBe('plan');
-    expect(resolveSessionAgentModeId(descriptor, 'acceptEdits')).toBeNull();
-    expect(resolveSessionAgentModeId(descriptor, 'bypassPermissions')).toBeNull();
+    expect(resolveSessionAgentModeId(descriptor, 'plan', 'default')).toBe('plan');
+    expect(resolveSessionAgentModeId(descriptor, 'acceptEdits', 'default')).toBeNull();
+    expect(resolveSessionAgentModeId(descriptor, 'bypassPermissions', 'default')).toBeNull();
   });
 
   it('declares the native transcript reader for content search', () => {

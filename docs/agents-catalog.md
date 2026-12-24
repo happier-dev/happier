@@ -314,7 +314,12 @@ A descriptor may supply `agentModeIds` to identify the native modes that carry
 Agent behavior. The shared resolver returns an empty Agent mode for other
 native IDs when the list is supplied. Antigravity declares `plan`; its approval
 levels continue through its permission mapping. A descriptor without the list
-keeps its native mode IDs.
+keeps its native mode IDs. `modePermissionModes` names, for a mode that also
+approves actions, the strictest permission mode in which it counts. The same
+resolver (`resolveSessionAgentModeId`) then returns no Agent mode under a
+stricter one, so the App doesn't offer it and the runner applies the permission
+mapping. An Agent that offers its approval mode again as an ACP option names it
+in `readOnlyPermissionModeConfigOptionId`.
 
 The optional `planModeId` identifies an exact native Session mode for the
 Happier Action ceiling. Session MCP uses that classification alongside the

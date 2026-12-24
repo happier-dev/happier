@@ -2,6 +2,7 @@ import type { AgentId, BundledAgentId, CanonicalAgentId } from './types.js';
 import { AGENT_IDS } from './generated/agentIds.js';
 import { mergeAuthoredWithGeneratedAgentFacts, readBundledAgentFact } from './definitions/generatedFacts.js';
 import type { AgentSessionModeDescriptor } from '@happier-dev/protocol/plugins/contributions/v2';
+import { resolvePermissionPrivilegeOrdinal } from './permissions/privilege.js';
 import { areSameAgentRoutingIdentity, normalizeBundledAgentRoutingId } from './agentRoutingIdentity.js';
 import { resolveAgentIdFromSessionMetadata } from './resolveAgentIdFromSessionMetadata.js';
 import { readAcpSessionModeIntentFromMetadata } from './session/state/bindings/sessionModeIntent.js';
@@ -75,13 +76,18 @@ export function getAgentSessionModesKind(agentId: AgentId): AgentSessionModesKin
  * Happier's agent mode for a native mode id. A descriptor that declares `agentModeIds` keeps only
  * those ids; any other id (an approval level the permission mapping owns, a persisted override from
  * an earlier build, or a clear) is Build, returned as null. Other agents keep raw native ids.
+ * A mode that also approves actions counts only while the permission mode is at least as permissive.
  */
 export function resolveSessionAgentModeId(
   descriptor: AgentSessionModeDescriptor | null | undefined,
   modeId: string | null | undefined,
+  permissionMode: string | null | undefined,
 ): string | null {
   const id = typeof modeId === 'string' ? modeId.trim() : '';
   if (!id) return null;
+  const requiredPermissionMode = descriptor?.modePermissionModes?.[id];
+  if (requiredPermissionMode && (resolvePermissionPrivilegeOrdinal(permissionMode ?? 'default') ?? 0)
+    < (resolvePermissionPrivilegeOrdinal(requiredPermissionMode) ?? 0)) return null;
   return !descriptor?.agentModeIds || descriptor.agentModeIds.includes(id) ? id : null;
 }
 

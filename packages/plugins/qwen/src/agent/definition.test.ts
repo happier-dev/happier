@@ -16,6 +16,8 @@ describe('Qwen agent definition', () => {
       source: 'acp',
       semantics: 'agent-modes',
       runtimeSwitch: 'acp-setSessionMode',
+      agentModeIds: ['plan', 'auto'],
+      modePermissionModes: { auto: 'safe-yolo' },
     });
     expect(AGENT_DEFINITION.sessionModesKind).toBe('acpAgentModes');
   });

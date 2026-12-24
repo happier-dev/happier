@@ -15,6 +15,11 @@ export const AgentSessionModeDescriptorSchema = lazyZodSchema(() => z.strictObje
    * (the mapped permission mode) plus these; without it, Mode lists every advertised mode.
    */
   agentModeIds: z.optional(z.readonly(z.array(z.string().check(z.trim(), z.minLength(1))).check(z.minLength(1)))),
+  /**
+   * Native modes that also approve actions, with the strictest permission mode in which each one counts.
+   * Under a stricter permission mode the Mode isn't offered, and a saved one gives way to the permission mapping.
+   */
+  modePermissionModes: z.optional(z.readonly(z.record(z.string().check(z.trim(), z.minLength(1)), z.enum(['safe-yolo', 'yolo'])))),
   /** Exact native Session mode ID whose Happier Actions use the Plan ceiling. */
   planModeId: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));

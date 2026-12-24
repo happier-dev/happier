@@ -123,6 +123,8 @@ An explicit permission choice in a draft, profile, or Account takes precedence o
 
 Version 3 can also specify `limits.allowedAgents` and `limits.permissionCeiling`. The target Machine applies both limits when an Agent process starts or resumes. The permission ceiling also applies when you change a running Session’s permission mode through Happier or select a mode for the next prompt. Use catalog Agent IDs in the allowlist. Omit a limit to leave that choice unrestricted by this policy. A locked permission default must fit the ceiling.
 
+The same ceiling holds for people you share the computer with. An Agent's Mode that approves actions by itself, such as Devin's Smart, counts only while the permission mode allows as much. This works for Agents that tell Happier which of their Modes do that. For any other Agent, such as a custom one, the ceiling covers only the actions the Agent asks Happier about.
+
 In 0.3 development builds, each new [Claude unified terminal](/sessions/claude-unified-terminal) process uses Claude Code’s native settings to disable Bypass Permissions and Auto when the Machine ceiling excludes them. Shift+Tab can still select Accept Edits. When that mode exceeds the Machine ceiling, Claude asks for approval before running edit tools or Bash, including read-only Bash commands. The first such prompt of the turn explains the ceiling. Retained terminal processes use the settings and hooks installed at launch.
 
 ## Personal Home creation

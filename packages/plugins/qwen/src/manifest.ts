@@ -40,6 +40,8 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         runtime: {
           kind: 'custom',
           permissionModeMapping: QWEN_ACP_RUNTIME_DEFINITION.permissionModeMapping,
+          // Qwen offers its approval mode a second time as an option.
+          readOnlyPermissionModeConfigOptionId: 'mode',
         },
         providerRequirements: {
           acceptsProtocols: ['openai-chat', 'openai-responses'],

@@ -31,8 +31,38 @@ describe('sessionModeControl', () => {
 
   it('leaves CodeBuddy native Default to its permission selector and keeps it a mode for an Agent without one', () => {
     const native = [{ id: 'default', name: 'Native default' }];
-    expect(getSessionModePickerOptions(native, 'codebuddy').map(option => option.id)).toEqual(['']);
-    expect(getSessionModePickerOptions(native, 'droid').map(option => option.id)).toEqual(['default']);
+    expect(getSessionModePickerOptions(native, 'codebuddy', 'default').map(option => option.id)).toEqual(['']);
+    expect(getSessionModePickerOptions(native, 'droid', 'default').map(option => option.id)).toEqual(['default']);
+  });
+
+  it('offers FX Full access only under YOLO, and shows an earlier choice as Build under a stricter permission mode', () => {
+    const metadata = createMetadata({
+      permissionMode: 'yolo',
+      sessionModesV2: { v: 2, agentId: 'fx', updatedAt: 1, currentModeId: 'auto', availableModes: [
+        { id: 'auto', name: 'Auto' }, { id: 'ask', name: 'Ask' }, { id: 'full-access', name: 'Full access' },
+      ] },
+      sessionModeOverrideV1: { v: 1, updatedAt: 2, modeId: 'full-access' },
+    });
+    const control = computeSessionModePickerControl({ agentId: 'fx', metadata });
+    expect(control).toMatchObject({ requestedModeId: 'full-access', isPending: true });
+    expect(serializeSessionModeActionOptions(control).map(option => option.value)).toEqual(['', 'full-access']);
+    // The composer's choice counts before the next message saves it.
+    expect(computeSessionModePickerControl({ agentId: 'fx', metadata, permissionMode: 'read-only' })).toBeNull();
+    metadata.permissionMode = 'read-only';
+    expect(computeSessionModePickerControl({ agentId: 'fx', metadata })).toBeNull();
+  });
+
+  it('keeps the other modes Devin announces and drops a saved one that approves more than the permission mode', () => {
+    const metadata = createMetadata({
+      permissionMode: 'default',
+      sessionModesV2: { v: 2, agentId: 'devin', updatedAt: 1, currentModeId: 'ask', availableModes: [
+        { id: 'ask', name: 'Ask' }, { id: 'smart', name: 'Smart' }, { id: 'bypass', name: 'Bypass' }, { id: 'announced-later', name: 'Later' },
+      ] },
+      sessionModeOverrideV1: { v: 1, updatedAt: 2, modeId: 'bypass' },
+    });
+    const control = computeSessionModePickerControl({ agentId: 'devin', metadata });
+    expect(control?.options.map(mode => mode.id)).toEqual(['ask', 'announced-later']);
+    expect(control).toMatchObject({ requestedModeId: null, effectiveModeId: 'ask', isPending: false });
   });
 
   it('hides a saved Kimi Plan once the advertised workflow only offers Build', () => {
@@ -125,7 +155,7 @@ describe('sessionModeControl', () => {
       effectiveModeId: 'plan',
       isExplicitOverride: true,
     });
-    expect(getSessionModePickerOptions(control?.options ?? [], 'opencode').map((option) => option.id))
+    expect(getSessionModePickerOptions(control?.options ?? [], 'opencode', 'default').map((option) => option.id))
       .toEqual(['default', 'plan']);
   });
   it('computeSessionModePickerControl returns ACP modes and effective selection', () => {

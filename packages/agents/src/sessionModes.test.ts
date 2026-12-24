@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { AGENT_IDS } from './types.js';
+import { AGENT_IDS, type AgentId } from './types.js';
 import { writeAcpSessionModeIntentToMetadata } from './session/state/bindings/intent.js';
 import { BUNDLED_AGENT_DEFINITIONS_BY_ID } from './generated/bundledAgentDefinitions.js';
 import * as legacyCustomAcpCompat from './compat/customAcp.js';
@@ -33,12 +33,26 @@ describe('sessionModes', () => {
   it('separates Antigravity agent modes from its native approval levels', () => {
     const descriptor = getAgentSessionModeDescriptor('antigravity');
     expect(descriptor).toMatchObject({ agentModeIds: ['plan'] });
-    expect(resolveSessionAgentModeId(descriptor, 'plan')).toBe('plan');
+    expect(resolveSessionAgentModeId(descriptor, 'plan', 'default')).toBe('plan');
     for (const approvalOrClear of ['default', 'accept-edits', 'auto', '', null]) {
-      expect(resolveSessionAgentModeId(descriptor, approvalOrClear)).toBeNull();
+      expect(resolveSessionAgentModeId(descriptor, approvalOrClear, 'default')).toBeNull();
     }
     // Agents without the declaration keep raw native mode ids.
-    expect(resolveSessionAgentModeId(getAgentSessionModeDescriptor('codebuddy'), 'acceptEdits')).toBe('acceptEdits');
+    expect(resolveSessionAgentModeId(getAgentSessionModeDescriptor('codebuddy'), 'acceptEdits', 'default')).toBe('acceptEdits');
+  });
+
+  it('lets a mode that approves actions count only while the permission mode is at least as permissive', () => {
+    const counts = (agentId: AgentId, modeId: string) => ['read-only', 'plan', null, 'default', 'safe-yolo', 'yolo', 'unknown']
+      .filter(permissionMode => resolveSessionAgentModeId(getAgentSessionModeDescriptor(agentId), modeId, permissionMode) === modeId);
+    expect(counts('qwen', 'auto')).toEqual(['safe-yolo', 'yolo']);
+    expect(counts('devin', 'smart')).toEqual(['safe-yolo', 'yolo']);
+    expect(counts('devin', 'bypass')).toEqual(['yolo']);
+    expect(counts('fx', 'full-access')).toEqual(['yolo']);
+    // Approval levels a permission mode selects are no Mode; Plan always is, and Devin's other ids stay as announced.
+    expect(['default', 'auto-edit', 'yolo'].flatMap(id => counts('qwen', id))).toEqual([]);
+    expect(['auto', 'ask', 'code'].flatMap(id => counts('fx', id))).toEqual([]);
+    expect(counts('qwen', 'plan')).toHaveLength(7);
+    expect(counts('devin', 'announced-later')).toHaveLength(7);
   });
 
   it('exposes structured session mode descriptors for representative agents', () => {

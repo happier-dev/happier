@@ -66,7 +66,7 @@ describe('describeEffectivePermissionMode', () => {
         expect(reasonCodes(res)).toContain('native_sandbox_on');
         expect(reasonCodes(res)).not.toContain('native_sandbox_off');
     });
-    it.each(['devin', 'fx'] as const)('describes %s native policy native approval policy while preserving host permission enforcement', (agentType) => {
+    it.each(['devin'] as const)('describes %s native policy native approval policy while preserving host permission enforcement', (agentType) => {
         const res = describeEffectivePermissionMode({
             agentType,
             selectedMode: 'read-only',

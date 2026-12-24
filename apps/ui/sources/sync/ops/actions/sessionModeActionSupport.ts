@@ -54,7 +54,8 @@ export function serializeSessionModeActionOptions(
 ): readonly ResolvedActionOption[] {
   if (!control) return [];
 
-  return getSessionModePickerOptions(control.options, control.agentId).map((option) => ({
+  // The control already holds only the modes the Session's permission mode allows.
+  return getSessionModePickerOptions(control.options, control.agentId, 'yolo').map((option) => ({
     value: option.id,
     label: option.name,
     ...(typeof option.description === 'string' && option.description.trim().length > 0
