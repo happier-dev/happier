@@ -2785,9 +2785,9 @@ async function enqueuePendingMessageV2Owned(params: {
         : null;
     let createdLocalProjection = false;
     if (isActiveScope() && !authoritativeServerProjection && !existingScopedOutboxProjection) {
-        // The row its composer showed at Send; the outbox takes the message over.
+        // The row its composer showed at Send; the outbox takes the message over. A new Session's kept first message stays.
         const shown = storage.getState().sessionPending[sessionId]?.messages.find((message) => message.id === localId);
-        if (shown?.source === 'local_outbound' && !shown.pendingOutboxScope) storage.getState().removePendingMessage(sessionId, localId);
+        if (shown?.source === 'local_outbound' && !shown.pendingOutboxScope && !shown.pendingLaunch) storage.getState().removePendingMessage(sessionId, localId);
         const occupiedProjectionIds = collectOccupiedPendingCollectionIds(sessionId);
         const projection: PendingMessage | null = existingOutboxRow
             ? buildPendingOutboxProjection(existingOutboxRow, outboxScope, occupiedProjectionIds)
