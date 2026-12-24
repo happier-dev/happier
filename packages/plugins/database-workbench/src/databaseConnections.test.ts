@@ -7,6 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { TLSSocket } from 'node:tls';
 import { promisify } from 'node:util';
 import { DATABASE_TARGETS_CONNECT_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
@@ -176,3 +177,40 @@ it.skipIf(!existsSync('/usr/bin/openssl'))('saves and reopens a provider-derived
         await server.close();
     }
 }, 120_000);
+
+it('connects a database on the chosen Machine without a checkout, named after itself', async () => {
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
+    const directory = await mkdtemp(join(tmpdir(), 'dbw-machine-connect-'));
+    const file = join(directory, 'shop.db');
+    const unexpected = async (): Promise<never> => { throw new Error('Connecting only reads the Saved Secret'); };
+    const secrets = { readSavedSecret: async () => `sqlite:${file}`, saveShared: unexpected, status: unexpected,
+        get: unexpected, set: unexpected, delete: unexpected };
+    const accountStorage = {
+        get kv(): never { throw new Error('Connections are stored in their Collection'); },
+        collection: (declared: typeof databaseConnections) => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, collection),
+    } as never;
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+        storage: { ...createMemoryDaemonStorageFixture().storage, account: accountStorage }, secrets } });
+    const invocation = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'laptop', installationId: 'installation' },
+        agentCaller: false, authority: 'present_user' as const };
+    try {
+        new DatabaseSync(file).close();
+        const scope = { kind: 'machine', serverId: 'home', accountId: 'alice' } as const;
+        const connect = (accountId: string) => kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1),
+            { scope: { ...scope, accountId }, savedSecretRef: 'shop-login' }, invocation);
+        const connected = DatabaseDescriptorV1Schema.parse(await connect('alice'));
+        expect(connected).toMatchObject({ label: 'sqlite', engine: 'sqlite',
+            placement: { serverId: 'home', accountId: 'alice', machineId: 'laptop', installationId: 'installation' } });
+        // Reopening reads the stored connection, on that Machine only.
+        const reopen = (machineId: string) => resolveConnection(connected.target, 'read', { ...invocation, chosenMachine: { machineId, installationId: 'installation' },
+            accountStorage, secrets, signal: new AbortController().signal });
+        const reopened = await reopen('laptop');
+        await reopened.connection.close();
+        expect(reopened.descriptor.placement.machineId).toBe('laptop');
+        await expect(reopen('desktop')).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        await expect(connect('bob')).rejects.toMatchObject({ code: 'database_target_unavailable' });
+    } finally {
+        await kit.dispose();
+        await rm(directory, { recursive: true, force: true });
+    }
+});

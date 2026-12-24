@@ -18,7 +18,8 @@ export const DatabaseTargetsConnectInputV1Schema = defineProtocolObject({
     scope: DatabaseTargetsConnectScopeV1Schema,
     target: DatabaseManagedDeploymentTargetV1Schema.optional(),
     savedSecretRef: defineProtocolString({ minLength: 1 }),
-    label: defineProtocolString(),
+    /** Omitted, the connection carries its database's own name. */
+    label: defineProtocolString({ minLength: 1 }).optional(),
 }, { policy: 'closed' });
 export type DatabaseTargetsConnectInputV1 = ProtocolSchemaOutput<typeof DatabaseTargetsConnectInputV1Schema>;
 

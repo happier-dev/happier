@@ -2,6 +2,7 @@ import * as React from 'react';
 import {
   DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_TARGETS_CONNECT_ACTION_ID_V1,
   DATABASE_TARGETS_FORGET_ACTION_ID_V1, DatabaseTargetsForgetResultV1Schema, DatabaseTeamLoginRetirementV1Schema,
+  type DatabaseTargetsConnectInputV1,
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, PersonalSavedSecretListResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
@@ -34,6 +35,8 @@ const DatabaseConnectionUnshareResultSchema = defineProtocolObject({
   teamLogin: DatabaseTeamLoginRetirementV1Schema.optional(),
 }, { policy: 'closed' });
 type WorktreeScope = Extract<WorkbenchLaunchInput['scope'], { kind: 'worktree' }>;
+/** Without a checkout, the page's Machine reaches the database. */
+type MachineScope = Extract<DatabaseTargetsConnectInputV1['scope'], { kind: 'machine' }>;
 
 export function DatabaseConnection({ scope, onConnected, onFileOpened, onCancel }: Readonly<{
   scope: WorktreeScope;
@@ -73,8 +76,8 @@ function ConnectActions(props: Readonly<{ children: React.ReactNode; onCancel():
   </Form.Actions>;
 }
 
-function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly<{
-  scope: WorktreeScope;
+export function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly<{
+  scope: WorktreeScope | MachineScope;
   onConnected(descriptor: DatabaseDescriptorV1): void;
   onCancel(): void;
 }>) {
@@ -91,18 +94,19 @@ function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly<{
       connectionStringLabel={t('plugins.database.connect.connectionString', 'Connection string')}
       onSelect={({ ref: next }) => { setExecution({ status: 'idle' }); setRef(next); }} />
     {ref ? <Form.Field label={connectionName}>
-      <TextField label={connectionName} value={name} onChange={setName} />
+      <TextField label={connectionName} value={name} onChange={setName}
+        placeholder={t('plugins.database.connect.namePlaceholder', 'The database’s own name')} />
     </Form.Field> : null}
     <Action.Failure execution={execution} />
     {awaitingApproval ? <Text tone="secondary" value={t('plugins.database.connect.pending', 'Waiting for approval.')} /> : null}
     <ConnectActions onCancel={onCancel} footnote={t('plugins.database.connect.footnote', 'The address stays in your Saved Secrets.')}>
     <Action.Control action={connectAction}
       variant="primary"
-      title={failed ? t('plugins.database.retry', 'Try again') : t('plugins.database.connect.test', 'Connect privately')}
+      title={failed ? t('plugins.database.retry', 'Try again') : t('plugins.database.connect.test', 'Connect')}
       disabled={!ref || awaitingApproval}
       controller={{
         prepare: () => ref ? { input: projectNativeJsonValueForTransport({
-          scope, savedSecretRef: ref, label: name.trim() || t('plugins.database.connect.defaultName', 'Database'),
+          scope, savedSecretRef: ref, ...(name.trim() ? { label: name.trim() } : {}),
         }) } : null,
         onSettled: value => {
           const result = projectPluginActionControlExecutionV1(value, t);

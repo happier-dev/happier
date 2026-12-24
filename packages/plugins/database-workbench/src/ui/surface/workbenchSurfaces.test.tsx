@@ -703,56 +703,46 @@ async function settle(rounds = 10) {
 }
 
 describe('Database workbench surfaces', () => {
-  it.each([
-    { title: 'shows the typed failure of a refused catalogue migration', refuses: true },
-    { title: 'refreshes the catalogue after a successful migration', refuses: false },
-  ])('settles the catalogue migration correctly: $title', async ({ refuses }) => {
-    const code = 'plugin_action_current_intent_unavailable';
-    const reason = 'The migration could not open its confirmation';
-    const presented = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async ({ failure }) => ({
-      reason: failure.errorCode === code ? reason : 'Unexpected failure',
-      nextStep: null,
-      technicalDetails: [],
-    }));
+  it('connects a database from the Databases page without a checkout and opens it', async () => {
     const connection = {
-      ...descriptor, label: 'Migrated connection',
-      target: { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'migrated' },
+      ...descriptor, label: 'invoices',
+      target: { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'connected' },
     };
-    let migrated = false;
-    const control = createPluginUiActionControlTestHost(async () => {
-      if (refuses) return { ok: false, errorCode: code, error: code, effectAttempted: false };
-      migrated = true;
-      return { ok: true, result: { migrated: 1 } };
+    const connects: unknown[] = [];
+    const control = createPluginUiActionControlTestHost(async request => {
+      connects.push(request);
+      return { ok: true, result: projectNativeJsonValueForTransport(connection) };
     });
+    const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => undefined);
     const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'catalogue-migration', mountNonce: 'catalogue-migration' },
+      identity: { instanceId: 'catalogue-connect', mountNonce: 'catalogue-connect' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
-      surface: renderPage,
-      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+        renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+        renderSavedSecretChoiceList: input => <Button title="Shop login" onPress={() => input.onSelect?.({ ref: 'secret-shop', resourceRevision: 1 })} />,
+      }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      surfaceContext: { ...createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
-      }, container: 'appPage' }, target: { kind: 'app' } }),
+      }, container: 'appPage' }, target: { kind: 'app' } }), accountScope: { serverId: 'server', accountId: scope.accountId } },
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
         executeAction: async request => request.action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)
-          ? projectNativeJsonValueForTransport({ targets: migrated ? [connection] : [], completeness: { complete: true } })
+          ? projectNativeJsonValueForTransport({ targets: [], completeness: { complete: true } })
           : { teams: [], queries: [] },
-        actionControl: control.handler,
-        presentActionFailure: presented,
+        actionControl: control.handler, openSurface,
       },
     });
     try {
       await settle(20);
       expect(await fixture.getByText('No saved connections')).toBeTruthy();
-      await act(async () => control.press('Migrate saved connections from this Machine'));
+      await fixture.press(await fixture.getByRole('button', { name: 'Connect a database' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Shop login' }));
+      await act(async () => control.press('Connect'));
       await settle();
-      if (refuses) {
-        expect(presented).toHaveBeenCalledWith(expect.objectContaining({
-          failure: expect.objectContaining({ errorCode: code, effectAttempted: false }),
-        }));
-        expect(await fixture.getByText(reason)).toBeTruthy();
-      } else {
-        expect(await fixture.getByText(connection.label)).toBeTruthy();
-      }
+      expect(connects).toEqual([expect.objectContaining({
+        input: { scope: { kind: 'machine', serverId: 'server', accountId: scope.accountId }, savedSecretRef: 'secret-shop' } })]);
+      expect(openSurface).toHaveBeenCalledOnce();
+      expect(await fixture.queryByRole('button', { name: 'Cancel' })).toBeUndefined();
     } finally { await fixture.dispose(); }
   });
 
@@ -5665,7 +5655,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('Connection name')).toBeTruthy();
       const name = document.querySelector<HTMLInputElement>('input[aria-label="Connection name"]')!;
       expect(name).toBeTruthy();
-      expect(control.presentation('Connect privately')).toMatchObject({ disabled: false, variant: 'primary' });
+      expect(control.presentation('Connect')).toMatchObject({ disabled: false, variant: 'primary' });
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'Database with a Saved Secret');
         name.dispatchEvent(new Event('input', { bubbles: true }));
@@ -5675,7 +5665,7 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('radio', { name: 'Saved database URL' }));
       expect((await fixture.getByRole('radio', { name: 'Saved database URL' })).state?.checked).toBe(true);
       expect(name.value).toBe('Database with a Saved Secret');
-      await act(async () => control.press('Connect privately'));
+      await act(async () => control.press('Connect'));
       const failure = await write.mock.results[0]?.value;
       expect(failure).toMatchObject({ ok: false, errorCode: 'database_target_unavailable' });
       if (!failure || failure.ok) throw new Error('Expected the Connect Action to refuse the missing Machine');

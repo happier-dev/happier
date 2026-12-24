@@ -104,7 +104,7 @@ describe('which of our own plugin Actions say so', () => {
     expect(changes(channels, 'session-pull-request-watch-v1', { kind: 'retryFix' })).toBe(false);
   });
 
-  it.each(['targets/connect', 'targets/forget', 'access/set', 'read-access/attach', 'connections/migrate', 'connections/save-for-team',
+  it.each(['targets/connect', 'targets/forget', 'access/set', 'read-access/attach', 'connections/save-for-team',
     'connections/share-read-only', 'connections/unshare', 'queries/share'])('Database %s', id => { expect(changes(database, id)).toBe(true); });
 
   it.each(['sources/administer-v1', 'views/administer-v1', 'actions/administer-v1'])('Triage %s', id => { expect(changes(triage, id)).toBe(true); });

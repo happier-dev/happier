@@ -60,10 +60,12 @@ const databaseActionDeclarations = {
         description: 'List the database destinations visible from the selected worktree or Deployment Environment.' },
     [database.DATABASE_TARGETS_CONNECT_ACTION_ID_V1]: {
         ...write, dangerLevel: 'writesLocal', changesAccount: true, databaseAccess: 'read', title: 'Connect database', placementBindings: ['primary'],
+        confirmationWhen: { presentUserUi: false },
         confirmation: { title: 'Connect this database?', inputFields: [{ path: 'label', title: 'Connection name' }] },
     },
     [database.DATABASE_TARGETS_FORGET_ACTION_ID_V1]: {
         ...targetWrite, dangerLevel: 'writesLocal', changesAccount: true, title: 'Forget database', placementBindings: ['contextMenu'],
+        confirmationWhen: { presentUserUi: false },
         confirmation: { title: 'Forget this database?' },
     },
     [database.DATABASE_DESCRIBE_ACTION_ID_V1]: { ...targetRead, ...oneTimeConnectionInput, title: 'Describe database' },

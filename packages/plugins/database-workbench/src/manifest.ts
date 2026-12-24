@@ -2,9 +2,8 @@ import { definePlugin, PluginError, type PluginInvocationContext } from '@happie
 import { resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { createDatabaseActions } from './actions.js';
-import { migrateManualDatabaseTargetsAction } from './manualTargets.js';
 import {
-    DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1,
+    DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1,
     DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1,
     DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
 } from './actionIdsDatabaseConnections.js';
@@ -137,7 +136,7 @@ function isDeploymentTarget(target: DatabaseTargetV1) {
 export const plugin = definePlugin({
     id: 'happier.database',
     version: '0.0.0',
-    displayName: 'Database',
+    displayName: { key: 'plugins.database.connect.defaultName', fallback: 'Database' },
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     activation: { events: [] },
     hostAccess: databaseAccountStorageAccess,
@@ -282,7 +281,6 @@ export const plugin = definePlugin({
             return removeOwnedDatabaseConnection(input.target, context);
         },
     }), ...openWorkbenchActions, [DATABASE_FINDING_SETUP_LOCAL_ID]: databaseFindingEventSetupAction,
-        [DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1]: migrateManualDatabaseTargetsAction,
         [DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1]: readConnectionSavedSecretAction,
         [DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1]: saveDatabaseConnectionForTeamAction,
         [DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1]: shareDatabaseConnectionReadOnlyAction,

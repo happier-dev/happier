@@ -143,10 +143,11 @@ export const DatabaseDescriptorV1Schema = z.strictObject({
 export type DatabaseDescriptorV1 = z.infer<typeof DatabaseDescriptorV1Schema>;
 export const DatabaseWorktreeScopeV1Schema = z.omit(DatabaseWorktreeTargetV1Schema, { source: true });
 
-/** Connect selects a concrete worktree or Environment; Project listing spans worktrees. */
+/** Connect selects a concrete worktree or Environment, or the executing Machine alone; Project listing spans worktrees. */
 const databaseTargetsConnectScopes = [
         DatabaseWorktreeScopeV1Schema,
         z.strictObject({ kind: z.literal('environment'), environment: DeploymentEnvironmentRefV1Schema }),
+        z.strictObject({ kind: z.literal('machine'), serverId: name, accountId: name }),
 ] as const;
 export const DatabaseTargetsConnectScopeV1Schema = z.discriminatedUnion('kind', databaseTargetsConnectScopes);
 export const DatabaseTargetsListInputV1Schema = z.strictObject({

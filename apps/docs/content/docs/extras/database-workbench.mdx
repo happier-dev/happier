@@ -19,8 +19,10 @@ operations. Check the operations shown for your selected database and login.
   and database, or [add a connection](/organize/projects-and-worktrees#databases-and-telemetry).
   If discovery is empty, expand **Where Happier looked** to see which dotenv
   files were read, which were missing, or why Happier skipped the file checks.
-- Open **Database** in the app rail for saved connections and linked Neon,
-  Supabase, and Railway databases you can open. Databases discovered from
+- Open **Database** in the app rail and choose **Connect a database** to connect
+  a server without a Project. The Machine chosen on that page connects to it.
+  Saved connections and linked Neon, Supabase, and Railway databases you can
+  open are listed there. Databases discovered from
   checkout services stay in **Dev servers**.
 - In a deployed Environment, open **Data** and choose the database. If
   Workbench asks for a read login, an Environment manager can set it up where
@@ -40,8 +42,9 @@ results show their Project and Environment and open that exact database.
 
 ## Private connections and saved query revisions
 
-Choose **Connect privately** and select or create a Saved Secret. The connection
-is private to your Account, and its credential stays in Saved Secrets until you
+Choose **Connect a database**, select or create a Saved Secret with the database's
+address, and choose **Connect**. Without a connection name, the database's own
+name is used. The connection is private to your Account, and its credential stays in Saved Secrets until you
 remove it. **Remove connection** keeps the Saved Secret by default. You can also
 choose to delete a private Saved Secret through its own confirmation.
 

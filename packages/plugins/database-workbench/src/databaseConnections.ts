@@ -48,6 +48,8 @@ export const DatabaseConnectionV1Schema = defineProtocolObject({
     agentAccess: DatabaseAgentAccessV1Schema,
     // Keep the original Machine and worktree locator when moving existing associations.
     originScope: DatabaseTargetsConnectScopeV1Schema.optional(),
+    /** A connection made without a checkout names the Machine that reaches the database. */
+    originMachine: defineProtocolObject({ machineId: text, installationId: text }, closed).optional(),
 }, closed);
 export type DatabaseConnectionRefV1 = ReturnType<typeof DatabaseConnectionRefV1Schema.parse>;
 export type DatabaseConnectionV1 = ReturnType<typeof DatabaseConnectionV1Schema.parse>;
@@ -83,8 +85,18 @@ export function listDatabaseConnectionPage(
 
 type ConnectionOrigin = NonNullable<DatabaseConnectionV1['originScope']>;
 
-export function databaseConnectionId(scope: ConnectionOrigin, savedSecretRef: string, target?: DatabaseManagedDeploymentTargetV1): string {
-    return createHash('sha256').update(createCanonicalJsonSigningInput({ scope, savedSecretRef, ...(target ? { target } : {}) })).digest('hex');
+type OriginMachine = NonNullable<DatabaseConnectionV1['originMachine']>;
+
+/** Where a connection runs: its checkout's Machine, or the Machine it was made on. */
+function originPlacement(scope: ConnectionOrigin | undefined, originMachine: OriginMachine | undefined): Omit<DatabaseDescriptorV1['placement'], 'accountId'> | undefined {
+    if (scope?.kind === 'machine') return originMachine && { serverId: scope.serverId, ...originMachine };
+    if (scope?.kind !== 'worktree') return undefined;
+    const machine = scope.workspace.kind === 'managed' ? scope.workspace.controller : scope.workspace;
+    return { serverId: scope.workspace.serverId, machineId: machine.machineId, installationId: scope.installationId };
+}
+
+export function databaseConnectionId(scope: ConnectionOrigin, savedSecretRef: string, target?: DatabaseManagedDeploymentTargetV1, originMachine?: OriginMachine): string {
+    return createHash('sha256').update(createCanonicalJsonSigningInput({ scope, savedSecretRef, ...(target ? { target } : {}), ...(originMachine ? { originMachine } : {}) })).digest('hex');
 }
 
 export function requireDatabaseConnectionCollection(context: PluginInvocationContext): ConnectionCollection {
@@ -92,27 +104,28 @@ export function requireDatabaseConnectionCollection(context: PluginInvocationCon
 }
 
 export async function connectDatabasePrivately(input: Readonly<{
-    scope: ConnectionOrigin; savedSecretRef: string; label: string; agentAccess?: DatabaseAgentAccessV1; target?: DatabaseManagedDeploymentTargetV1;
+    scope: ConnectionOrigin; savedSecretRef: string; label?: string; agentAccess?: DatabaseAgentAccessV1; target?: DatabaseManagedDeploymentTargetV1;
 }>, context: PluginInvocationContext): Promise<DatabaseConnectionV1> {
-    const { scope, savedSecretRef, label, target } = input;
+    const { scope, savedSecretRef, target } = input;
     const ownerAccountId = context.requesterAccount?.accountId;
     const host = context.chosenMachine;
-    if (scope.kind !== 'worktree' || !ownerAccountId || scope.accountId !== ownerAccountId) {
+    if (scope.kind === 'environment' || !ownerAccountId || scope.accountId !== ownerAccountId) {
         throw new PluginError({
             code: 'database_target_unavailable',
-            message: 'Happier couldn’t verify the Account for this checkout. Reopen it from its Account and try again.',
+            message: 'Happier couldn’t verify the Account for this connection. Reopen the page from its Account and try again.',
         });
     }
-    const machine = scope.workspace.kind === 'managed' ? scope.workspace.controller : scope.workspace;
-    if (!host || scope.installationId !== host.installationId || machine.machineId !== host.machineId) {
+    const originMachine = scope.kind === 'machine' && host ? { machineId: host.machineId, installationId: host.installationId } : undefined;
+    const placement = originPlacement(scope, originMachine);
+    if (!host || placement?.installationId !== host.installationId || placement.machineId !== host.machineId) {
         throw new PluginError({
             code: 'database_target_unavailable',
-            message: 'Happier couldn’t verify the Machine for this checkout. Choose the checkout’s Machine, or reconnect it, then try again.',
+            message: 'Happier couldn’t verify the Machine for this connection. Choose its Machine, or reconnect it, then try again.',
         });
     }
     const collection = requireDatabaseConnectionCollection(context);
     const { signal, services } = context;
-    const connectionId = databaseConnectionId(scope, savedSecretRef, target);
+    const connectionId = databaseConnectionId(scope, savedSecretRef, target, originMachine);
     const storedRead = collection.get(connectionId, { signal });
     const secretRead = services.secrets.readSavedSecret(savedSecretRef, { signal });
     // Preserve the collection refusal when both reads fail.
@@ -122,12 +135,12 @@ export async function connectDatabasePrivately(input: Readonly<{
     const providerEndpoint = target ? await services.deploymentDatabases?.captureConnectionEndpoint?.(target) : undefined;
     if (target && !providerEndpoint) throw new PluginError({ code: 'deployment_target_role_unavailable' });
     const agentAccess = input.agentAccess ?? stored?.value.agentAccess ?? 'read';
-    const fields = { connectionId, ownerAccountId, label, savedSecretRef, agentAccess,
-        projectKey: scope.projectKey, originScope: scope, placement: 'machine' } as const;
+    const fields = { connectionId, ownerAccountId, savedSecretRef, agentAccess,
+        ...(scope.kind === 'worktree' ? { projectKey: scope.projectKey } : { originMachine }), originScope: scope, placement: 'machine' } as const;
     const connection = await openDatabaseConnection({ connectionString, access: 'read', signal,
         databaseEngines: services.databaseEngines, providerEndpoint, verify: true });
     try {
-        const record = { ...fields, engine: connection.engine, ...(providerEndpoint ? { providerEndpoint } : {}) };
+        const record = { ...fields, label: input.label?.trim() || connection.databaseName || connection.engine, engine: connection.engine, ...(providerEndpoint ? { providerEndpoint } : {}) };
         await collection.put(record, { expectedRevision: stored?.revision ?? 'absent', signal });
         return record;
     } finally {
@@ -372,15 +385,14 @@ export function projectConnectionDescriptor(record: DatabaseConnectionV1, contex
 
 function readConnectionDescriptor(record: DatabaseConnectionV1, context: ConnectionResolution, mayWrite: boolean): DatabaseDescriptorV1 | undefined {
     const requester = resolveDatabaseRequesterKindV1(context);
-    const scope = record.originScope;
-    if (!requester || scope?.kind !== 'worktree') return undefined;
-    const machine = scope.workspace.kind === 'managed' ? scope.workspace.controller : scope.workspace;
+    const placement = originPlacement(record.originScope, record.originMachine);
+    if (!requester || !placement) return undefined;
     return {
         target: { kind: 'connection', ownerAccountId: record.ownerAccountId, connectionId: record.connectionId },
         label: record.label, engine: record.engine, origin: { label: 'Saved connection' },
         ...(record.providerEndpoint?.trust === 'encrypted_unverified' ? { endpointTrust: record.providerEndpoint.trust } : {}),
         capabilities: [...databaseEngineCapabilities(record.engine, context.databaseEngines)],
-        placement: { accountId: record.ownerAccountId, serverId: scope.workspace.serverId, machineId: machine.machineId, installationId: scope.installationId },
+        placement: { accountId: record.ownerAccountId, ...placement },
         access: summarizeDatabaseAccessV1(connectionAccess(record, requester, mayWrite)),
     };
 }

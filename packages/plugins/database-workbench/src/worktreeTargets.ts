@@ -1,6 +1,6 @@
 import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createCanonicalJsonSigningInput, isPluginError, PluginError, type DatabaseEnginesServiceV1, type PluginServices,
+import { createCanonicalJsonSigningInput, isPluginError, PluginError, type DatabaseEnginesServiceV1, type PluginInvocationContext, type PluginServices,
     type PluginServiceLaunchEnvironmentInputV1, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { DatabaseAgentAccessV1Schema, type DatabaseAgentAccessV1 } from '@happier-dev/plugin-sdk/database';
@@ -15,14 +15,13 @@ import type {
     DatabaseWorktreeTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import { findDatabaseConnectionDescriptor, openDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
-import type { DatabaseManualIdentity } from './manualTargets.js';
 
 type WorktreeListScope = Extract<DatabaseTargetsListInputV1['scope'], { kind: 'worktree' | 'project' }>;
 type WorktreeScope = Extract<WorktreeListScope, { kind: 'worktree' }>;
 type Entry = Readonly<{ scope: WorktreeScope; serviceId: string; serviceName?: string; variables: readonly string[];
     readEnvironment: PluginServiceLaunchEnvironmentInputV1['readEnvironment'] }>;
 type LevelStore = Pick<StorageService['daemon'], 'get' | 'set'>;
-type Request = Readonly<{ identity: Partial<DatabaseManualIdentity>; requester: DatabaseRequesterKindV1 | undefined;
+type Request = Readonly<{ identity: Pick<PluginInvocationContext, 'requesterAccount' | 'chosenMachine'>; requester: DatabaseRequesterKindV1 | undefined;
     storage: LevelStore | undefined; databaseEngines?: DatabaseEnginesServiceV1;
     worktreeEnvironment?: PluginServices['worktreeEnvironment']; signal?: AbortSignal }>;
 type ListRequest = Request & Readonly<{ input: Pick<DatabaseTargetsListInputV1, 'include'> & { scope: WorktreeListScope };

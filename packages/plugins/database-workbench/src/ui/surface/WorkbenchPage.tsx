@@ -1,11 +1,9 @@
 import * as React from 'react';
 import { DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseWorkbenchChartEditLaunchV1Schema } from '@happier-dev/database-protocol/v1';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseDescriptorV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
-  Action,
   Button,
   EmptyState,
   ErrorState,
@@ -27,9 +25,6 @@ import {
 } from '@happier-dev/plugin-ui';
 import { AutomationsSection, useHappierCollectionLayout } from '@happier-dev/plugin-ui/components';
 import {
-  isPluginActionConfirmationDeclined,
-  projectPluginActionControlExecutionV1,
-  type PluginActionExecution,
   useHostDatabaseWorkbench,
   usePluginSurfaceActivity,
 } from '@happier-dev/plugin-ui/hostApi';
@@ -54,8 +49,7 @@ import { OverviewFacts } from './OverviewFacts.js';
 import { OverviewAccess, OverviewSource } from './OverviewSections.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { MachineOfflineState, workbenchTargetName, worktreeMachine } from './MachineOfflineState.js';
-import { DatabaseForget, SaveDatabaseForTeam } from './DatabaseConnection.js';
-import { DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1 } from '../../actionIdsDatabaseConnections.js';
+import { DatabaseForget, SaveDatabaseForTeam, SavedSecretConnection } from './DatabaseConnection.js';
 import { useWorkbenchReadRecovery, workbenchReadRefusal } from './readRecovery.js';
 import { TableDirectory } from './TableDirectory.js';
 import { type RailIntent, UnreachedWorkbenchRail, WorkbenchRail } from './WorkbenchRail.js';
@@ -182,13 +176,13 @@ function WorkbenchPage(context: RenderContext) {
   const file = useHostDatabaseWorkbench()?.openableSqliteTarget;
   if (file) return <LinkedWorkbenchPage context={context} target={file} place={place} root filePreview />;
   const launch = target ? undefined : readWorkbenchLaunchInput(context);
-  if (!target && !launch && context.surface.target.kind === 'app') return <DatabaseCatalogue hostApi={context.hostApi} />;
+  if (!target && !launch && context.surface.target.kind === 'app') return <DatabaseCatalogue hostApi={context.hostApi} accountScope={context.surface.accountScope} />;
   return target
     ? <LinkedWorkbenchPage context={context} target={target} display={display} place={place} root={root} savedQuery={savedQuery} />
     : <MountedWorkbenchPage context={context} launch={launch ?? null} place={place} root={root} />;
 }
 
-function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
+function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostApi'> & Pick<RenderContext['surface'], 'accountScope'>) {
   const t = usePluginTranslation();
   const { active } = usePluginSurfaceActivity();
   const client = React.useMemo(() => createHostTargetCatalogueClient(hostApi), [hostApi]);
@@ -206,7 +200,9 @@ function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
   const { data: page, error: readError } = useResource(resource);
   const nextCursor = page?.nextCursor;
   const [openError, setOpenError] = React.useState<unknown>();
-  const [migrationExecution, setMigrationExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
+  const [connecting, setConnecting] = React.useState(false);
+  const canConnect = accountScope !== undefined && teamId === undefined;
+  const connectTitle = t('plugins.database.connect.open', 'Connect a database');
   const error = openError ?? readError;
   React.useEffect(() => () => resource.cancel(), [resource]);
   const retry = () => {
@@ -228,24 +224,24 @@ function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
     <PageHeader title={t('plugins.database.catalogue.title', 'Databases')}
       description={t('plugins.database.catalogue.description', 'Saved connections and the queries saved against them.')}
       actions={filter} />
+    {connecting && accountScope && canConnect ? <ItemGroup title={connectTitle}
+      description={t('plugins.database.connect.machineDescription',
+        'Choose or add the database’s address. The Machine chosen on this page connects to it.')}>
+      <SavedSecretConnection scope={{ kind: 'machine', serverId: accountScope.serverId, accountId: accountScope.accountId }}
+        onCancel={() => setConnecting(false)} onConnected={descriptor => {
+          setConnecting(false);
+          retry();
+          void openWorkbenchDescriptorPage(hostApi, descriptor).catch(setOpenError);
+        }} />
+    </ItemGroup> : null}
     <ItemGroup title={t('plugins.database.catalogue.connections', 'Connections')}
-      action={teamId ? undefined : <Action.Control action={DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1} variant="plain"
-        title={t('plugins.database.catalogue.migrate', 'Migrate saved connections from this Machine')}
-        reviewedInput={{}} controller={{
-          prepare: () => ({ input: {} }),
-          onSettled: value => {
-            const result = projectPluginActionControlExecutionV1(value, t);
-            if (isPluginActionConfirmationDeclined(result)) return;
-            setMigrationExecution(result);
-            if (result.status === 'success' && !isPluginActionApprovalRequestCreated(result.result)) retry();
-          },
-        }} />}>
-      {!teamId ? <Action.Failure execution={migrationExecution} /> : null}
+      action={canConnect && !connecting ? <Button testID="database.catalogue.connect" variant="plain"
+        icon={<Icon name="add" tone="secondary" />} title={connectTitle} onPress={() => setConnecting(true)} /> : undefined}>
       {error ? <CatalogueReadFailure error={error} refresh={retry} /> : null}
       {!error && !page ? <LoadingState layout="line" rows={1} /> : null}
       {page?.targets.length === 0 ? <EmptyState layout="line"
         title={t('plugins.database.catalogue.empty', 'No saved connections')}
-        description={teamId ? undefined : t('plugins.database.catalogue.emptyDetail', 'Connect a database from Dev servers to add it here.')} /> : null}
+        description={teamId ? undefined : t('plugins.database.catalogue.emptyDetail', 'Connect one to browse its tables, run SQL and see how it performs.')} /> : null}
       {page?.targets.map(descriptor => <Item key={workbenchTargetKey(descriptor.target)} title={descriptor.label}
         icon={<Icon name="database" tone="secondary" />} subtitle={databaseFacts(descriptor)} showChevron
         onPress={() => { void openWorkbenchDescriptorPage(hostApi, descriptor).catch(setOpenError); }} />)}
