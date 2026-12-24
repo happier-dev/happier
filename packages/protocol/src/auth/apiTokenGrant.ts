@@ -55,7 +55,8 @@ export function projectApiTokenSessionSpawnAdmissionV1(input: unknown,
     throw new Error('Session preset acquisition does not match its placement and execution target');
   }
   return ApiTokenSessionSpawnAdmissionV1Schema.parse({
-    executionTarget: canonical.executionTarget, directory: canonical.directory,
+    executionTarget: canonical.executionTarget,
+    ...(canonical.directory !== undefined ? { directory: canonical.directory } : {}),
     ...(acquisition ? { managedPresetAcquisition: acquisition } : {}),
     ...(canonical.agentTarget !== undefined ? { agentTarget: canonical.agentTarget } : {}),
     ...(canonical.organizationPlacement !== undefined ? { organizationPlacement: canonical.organizationPlacement } : {}),

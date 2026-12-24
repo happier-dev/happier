@@ -238,6 +238,9 @@ describe('API token grant admission', () => {
         spawnInput: { ...spawn, connectedServices } }));
     expect(facts).not.toHaveProperty('initialInput');
     expect(facts).not.toHaveProperty('agentSessionStartupInstructionsV1');
+    const { directory: _directory, ...withoutFolder } = authored;
+    expect(evaluate({ grant: creationGrant, actionId: 'session.spawn_new', target: machine,
+      spawnInput: projectApiTokenSessionSpawnAdmissionV1(withoutFolder) })).toEqual({ ok: false, reason: 'create_not_granted' });
   });
   it('admits projected API creation against the verified pre-open Machine target without weakening execution checks', () => {
     const publicSpawn = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse(spawn));

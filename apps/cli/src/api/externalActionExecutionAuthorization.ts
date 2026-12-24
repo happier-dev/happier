@@ -2204,7 +2204,7 @@ async function prepareOriginalAccountAction(
       } catch (error) { return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable'); }
     }
     if (encryptedRestrictedSpawn && sessionSpawnInstallation) {
-      if (!sessionInput?.success || !sessionSpawnAdmission) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
+      if (!sessionInput?.success || !sessionSpawnAdmission?.directory) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
       try {
         const account = await phase('account_write_currentness', readAccountStorage);
         if (account.mode !== 'e2ee' || readAccountE2eeCustody(input.credentials) !== 'active' || !await isCurrent()) {

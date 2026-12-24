@@ -15,6 +15,15 @@ describe('Session authoring admission', () => {
             directory: { kind: 'managed' } });
         expect(admission).not.toHaveProperty('agentTarget');
     });
+
+    it('preserves an omitted folder for the ordinary receiving creation owner', () => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'crew-row',
+            input: { crewRowId: 'check', initialInput: { text: 'Check the plan' }, manager: { sessionId: 'lead-session' } } });
+        const admission = readExternalActionSessionSpawnAdmission(envelope, {
+            serverId: 'home', target: { kind: 'machine', machineId: 'guest' },
+        });
+        expect(admission).toEqual({ executionTarget: { serverId: 'home', machineId: 'guest' } });
+    });
 });
 
 describe('paired terminal Action admission', () => {

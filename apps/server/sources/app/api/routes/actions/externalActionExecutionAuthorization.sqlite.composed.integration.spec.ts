@@ -18386,6 +18386,13 @@ describe("external Action execution authorization", () => {
                     accountId: fixture.account.id, sessionId: session.id,
                 } } })).toMatchObject({ standing: false });
             }
+            if (actionId === 'session.spawn_new') {
+                // An Agent may leave out the folder: the computer it runs on fills in the calling Session's own.
+                const withoutFolder = await issue(actionId, { crewRowId: 'check', initialInput: { text: 'Check the plan' }, manager: { sessionId: session.id } });
+                expect(withoutFolder.statusCode, withoutFolder.body).toBe(200);
+                expect(ExternalActionExecutionAuthorizationV1Schema.parse(withoutFolder.json()).binding.target)
+                    .toEqual({ kind: 'machine', machineId: fixture.machine.id });
+            }
             const decision = await issue('approval.request.decide', { artifactId: 'agent-cannot-decide',
                 decision: 'approve', serverIdentityId: homeId });
             expect(decision.statusCode, decision.body).toBe(403);

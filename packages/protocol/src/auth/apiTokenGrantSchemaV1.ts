@@ -30,6 +30,8 @@ export const ApiTokenSessionSpawnAdmissionV1Schema = lazyZodSchema(() => (<T ext
   executionTarget: true, agentTarget: true, directory: true, organizationPlacement: true,
   modelSelection: true, permissionMode: true, connectedServices: true,
 }), { agentTarget: z.optional(SessionSpawnNewInputV2BaseSchema.shape.agentTarget),
+  // An Agent's start may leave its folder to the receiving creation owner. A creation grant still requires it.
+  directory: z.optional(SessionSpawnNewInputV2BaseSchema.shape.directory),
   managedPresetAcquisition: z.optional(ApiTokenSessionPresetAcquisitionV1Schema),
   machineSetupRequested: z.optional(z.literal(true)) })));
 export type ApiTokenSessionSpawnAdmissionV1 = z.infer<typeof ApiTokenSessionSpawnAdmissionV1Schema>;
