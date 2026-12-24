@@ -6,6 +6,7 @@ import { CODEBUDDY_ACP_RUNTIME_DECLARATION } from './agent/acp/runtimeDeclaratio
 import { createCodeBuddyAgentRuntime } from './agent/runtime/factory.js';
 import { CODEBUDDY_KEY_ACCOUNTS, prepareCodeBuddyConnectedAccount } from './agent/runtime/connectedAccounts.js';
 import { CODEBUDDY_CONNECTED_ACCOUNT_LAUNCH } from './agent/runtime/continuity.js';
+import { CODEBUDDY_NATIVE_HOME } from './agent/externalSessions/source.js';
 import { CODEBUDDY_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1, CODEBUDDY_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding/adapter.js';
 
@@ -20,7 +21,7 @@ export const CODEBUDDY_PLUGIN = definePlugin({
     id: 'codebuddy-process', capability: 'process', reason: 'Run the declared CodeBuddy CLI executable.',
     scope: { envKeys: ['CODEBUDDY_API_KEY', 'CODEBUDDY_AUTH_TOKEN', 'CODEBUDDY_BASE_URL', 'CODEBUDDY_CUSTOM_HEADERS',
       'ACC_PRODUCT_CONFIG_V3', 'ACC_PRODUCT_CONFIG_PATH', 'CODEBUDDY_DISABLE_CUSTOM_MODELS_FILE',
-      'CODEBUDDY_RESPONSES_STORE_ENABLED', 'CODEBUDDY_CODE_MAX_OUTPUT_TOKENS', 'CODEBUDDY_DISABLE_PRODUCT_CACHE'], executables: [{ kind: 'systemTool', id: 'codebuddy-cli' }] },
+      'CODEBUDDY_RESPONSES_STORE_ENABLED', 'CODEBUDDY_CODE_MAX_OUTPUT_TOKENS', 'CODEBUDDY_DISABLE_PRODUCT_CACHE', CODEBUDDY_NATIVE_HOME.environmentKey], executables: [{ kind: 'systemTool', id: 'codebuddy-cli' }] },
   }], optional: [] },
   agents: { codebuddy: {
     declaration: {

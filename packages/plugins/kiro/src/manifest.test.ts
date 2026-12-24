@@ -27,7 +27,7 @@ describe('Kiro plugin manifest', () => {
         required: expect.arrayContaining([expect.objectContaining({
           id: 'kiro-process',
           capability: 'process',
-          scope: { executables: [{ kind: 'systemTool', id: 'kiro-cli' }] },
+          scope: expect.objectContaining({ executables: [{ kind: 'systemTool', id: 'kiro-cli' }] }),
         })]),
         optional: [],
       },

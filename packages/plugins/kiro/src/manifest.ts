@@ -28,7 +28,7 @@ export const KIRO_PLUGIN = definePlugin({
       id: 'kiro-process',
       capability: 'process',
       reason: 'Run the declared Kiro CLI executable.',
-      scope: { executables: [{ kind: 'systemTool', id: KIRO_ACP_COMMAND.toolId }] },
+      scope: { executables: [{ kind: 'systemTool', id: KIRO_ACP_COMMAND.toolId }], envKeys: ['KIRO_API_KEY', 'XDG_DATA_HOME', 'HOME', 'USERPROFILE'] },
     }, {
       id: 'kiro-native-history',
       capability: 'filesystem',
@@ -78,6 +78,7 @@ export const KIRO_PLUGIN = definePlugin({
           },
           auth: {
             support: 'login_terminal',
+            environmentVariables: ['KIRO_API_KEY'],
             nonInteractiveStatusProbe: true,
             loginLaunches: [
               { kind: 'primary', args: ['login'] },

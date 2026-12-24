@@ -22,7 +22,7 @@ export const AUGGIE_PLUGIN = definePlugin({
       id: 'auggie-process',
       capability: 'process',
       reason: 'Run the declared Auggie CLI executable.',
-      scope: { executables: [{ kind: 'systemTool', id: 'auggie-cli' }] },
+      scope: { executables: [{ kind: 'systemTool', id: 'auggie-cli' }], envKeys: ['AUGMENT_SESSION_AUTH', 'HOME', 'USERPROFILE'] },
     }],
     optional: [],
   },
@@ -50,6 +50,8 @@ export const AUGGIE_PLUGIN = definePlugin({
           },
           auth: {
             support: 'login_terminal',
+            environmentVariables: ['AUGMENT_SESSION_AUTH'],
+            missingCredentialState: 'unknown',
             loginLaunches: [{ kind: 'primary', args: ['login'] }],
           },
         },

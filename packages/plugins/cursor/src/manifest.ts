@@ -62,7 +62,7 @@ export const CURSOR_PLUGIN = definePlugin({
           { kind: 'systemTool', id: 'cursor-agent' },
           { kind: 'systemTool', id: 'cursor-agent-no-fallback' },
         ],
-        envKeys: ['CURSOR_API_KEY', 'CURSOR_AUTH_TOKEN', 'AGENT_CLI_CREDENTIAL_STORE'],
+        envKeys: ['CURSOR_API_KEY', 'CURSOR_AUTH_TOKEN', 'AGENT_CLI_CREDENTIAL_STORE', 'HOME', 'USERPROFILE'],
       },
     }, {
       id: 'cursor-account-network', capability: 'network',

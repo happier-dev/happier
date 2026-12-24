@@ -26,7 +26,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
       id: 'qwen-process',
       capability: 'process',
       reason: 'Run the declared Qwen CLI executable.',
-      scope: { executables: [{ kind: 'systemTool', id: QWEN_ACP_COMMAND.toolId }], envKeys: [...new Set([...QWEN_ACCOUNT_ENV_KEYS, ...QWEN_PROVIDER_OWNED_ENV_KEYS])] },
+      scope: { executables: [{ kind: 'systemTool', id: QWEN_ACP_COMMAND.toolId }], envKeys: [...new Set([...QWEN_ACCOUNT_ENV_KEYS, ...QWEN_PROVIDER_OWNED_ENV_KEYS, 'QWEN_HOME', 'HOME', 'USERPROFILE'])] },
     }],
     optional: [],
   },
