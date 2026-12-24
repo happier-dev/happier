@@ -1,8 +1,7 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { NotificationAttachment, NotificationSender } from '@happier-dev/plugin-sdk/notifications';
-import { decodeBase64, defineProtocolArray, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import type { NotificationAttachment, NotificationSendRequest, NotificationSendResult } from '@happier-dev/plugin-sdk/notifications';
+import { decodeBase64, defineProtocolArray, defineProtocolObject, defineProtocolString, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1 } from '../bounds.js';
 import { encodeConversationAttachmentBytesV1 } from './attachments.js';
@@ -25,10 +24,19 @@ const notificationDeliveryInput = defineProtocolObject({
     }, { policy: 'closed' })).optional(),
 }, { policy: 'closed' });
 
+/** The host facts and the one service that delivering a notification uses. */
+export type ConversationNotificationContextV1 = Readonly<{
+    signal: AbortSignal;
+    caller?: Readonly<{ kind: string; pluginId?: string; contribution?: Readonly<{ qualifiedId: string }> }>;
+    services: Readonly<{ actions: Readonly<{
+        execute(action: Readonly<{ pluginId: string; localId: string }>, input: ProtocolJsonValue, options?: Readonly<{ signal?: AbortSignal }>): Promise<unknown>;
+    }> }>;
+}>;
+
 /** The saved destination supplies addressing. Channels supplies the current connection and account reference. */
 export async function readConversationNotificationConnectionV1(
     connectionId: string,
-    context: PluginInvocationContext,
+    context: Pick<ConversationNotificationContextV1, 'signal' | 'services'>,
 ): Promise<ConversationProviderConnectionInputV1 | null> {
     const connections = ConversationProviderConnectionsSnapshotV1Schema.parse(await context.services.actions.execute(
         { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead },
@@ -45,12 +53,12 @@ export async function readConversationNotificationConnectionV1(
 }
 
 /** A notification invokes the same finite credential admission used by targeted transport Actions. */
-export function createConversationNotificationDeliveryV1(options: Readonly<{
+export function createConversationNotificationDeliveryV1<TContext extends ConversationNotificationContextV1>(options: Readonly<{
     pluginId: string;
     channelContributionId: string;
     credentialPurpose: string;
     hostAccess: readonly string[];
-    deliver(input: unknown, context: PluginInvocationContext, attachments?: readonly NotificationAttachment[]): Promise<ConversationDeliveryResultV1>;
+    deliver(input: unknown, context: TContext, attachments?: readonly NotificationAttachment[]): Promise<ConversationDeliveryResultV1>;
 }>) {
     const action = {
         title: 'Deliver a notification to the selected destination',
@@ -60,10 +68,10 @@ export function createConversationNotificationDeliveryV1(options: Readonly<{
         resultSchema: ConversationDeliveryResultV1Schema.jsonSchema,
         hostAccess: options.hostAccess,
         connectedAccountPurposeBindings: [{ path: 'delivery.credentialRef', purpose: options.credentialPurpose }],
-        async run(input: unknown, context: PluginInvocationContext) {
+        async run(input: unknown, context: TContext) {
             const caller = context.caller;
             if (caller?.kind !== 'plugin' || caller.pluginId !== options.pluginId
-                || caller.contribution.qualifiedId !== `${options.pluginId}/notificationChannels/${options.channelContributionId}`) {
+                || caller.contribution?.qualifiedId !== `${options.pluginId}/notificationChannels/${options.channelContributionId}`) {
                 throw new PluginError({ code: 'notification_sender_required', message: 'Delivery requires the registered notification sender.' });
             }
             const { delivery, attachments } = notificationDeliveryInput.parse(input);
@@ -73,7 +81,7 @@ export function createConversationNotificationDeliveryV1(options: Readonly<{
         },
     } as const;
 
-    const sender: NotificationSender = async (request, context) => {
+    const sender = async (request: NotificationSendRequest, context: TContext): Promise<NotificationSendResult> => {
         const selected = ConversationNotificationDestinationV1Schema.safeParse(request.destination);
         const identity = { deliveryId: request.deliveryId, channelId: request.channelId };
         if (!selected.success) return { ...identity, status: 'failed', code: 'notification_destination_unavailable' };

@@ -1,12 +1,11 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { expect, it } from 'vitest';
 
-import { createConversationNotificationDeliveryV1 } from './notificationDelivery.js';
+import { type ConversationNotificationContextV1, createConversationNotificationDeliveryV1 } from './notificationDelivery.js';
 
 it('reports a delivery that waits for an approval as not sent instead of failing to read the reply', async () => {
     const { sender } = createConversationNotificationDeliveryV1({
         pluginId: 'example.chat', channelContributionId: 'chat', credentialPurpose: 'bot', hostAccess: [],
-        deliver: async () => { throw new Error('An unapproved delivery must not run'); },
+        deliver: async (_input, _context: ConversationNotificationContextV1) => { throw new Error('An unapproved delivery must not run'); },
     });
     const context = { signal: new AbortController().signal, services: { actions: {
         execute: async (action: { pluginId: string }) => action.pluginId === 'example.chat'
@@ -15,7 +14,7 @@ it('reports a delivery that waits for an approval as not sent instead of failing
                 providerConfigVersion: 1, providerConfig: {}, authorityEpoch: 1, enabled: true, deletionState: 'none',
                 requiresFullSharedMessageContent: false,
                 credentialRef: { service: { pluginId: 'example.chat', localId: 'account' }, accountId: 'account-1' } } },
-    } } } as unknown as PluginInvocationContext; // Only the host's Action port is reached by this sender.
+    } } };
 
     expect(await sender({
         deliveryId: 'delivery-1', channelId: 'example.chat/chat', title: 'Board', body: '42',

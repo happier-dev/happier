@@ -600,11 +600,20 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'PluginActionDeclaration',
         'databaseActionLocalIdV1',
         'isDatabaseActionIdV1',
+        // Readers of two published Action outcomes: waiting for approval, and not started.
+        'isPluginActionApprovalRequestCreated',
+        'isPluginActionHandlerInvocationNotStartedAdvisory',
         'measureExternalActionResultResponseEnvelopeUtf8BytesV1',
     ]),
     // Coordination17:13: portable feature failures use this exact public
     // cross-copy error identity, never the root invocation/service context.
     [`${SDK_PACKAGE_NAME}/errors`]: new Set(['PluginError', 'isPluginError']),
+    // Request and result types only; sender registration and the service stay host-side.
+    [`${SDK_PACKAGE_NAME}/notifications`]: new Set([
+        'NotificationAttachment',
+        'NotificationSendRequest',
+        'NotificationSendResult',
+    ]),
     [`${SDK_PACKAGE_NAME}/connected-accounts`]: new Set([
         'QualifiedConnectedAccountRef',
         'QualifiedConnectedAccountRefSchema',
