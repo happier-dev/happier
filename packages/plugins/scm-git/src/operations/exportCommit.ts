@@ -30,15 +30,19 @@ export const fetchGitCommitRef: NonNullable<WorkspaceIntegrationHandlers['fetchC
 };
 
 export const resolveGitCommitRef: NonNullable<WorkspaceIntegrationHandlers['resolveCommitRef']> = async input => {
-    const { cloneUrl } = input;
-    if (!cloneUrl) return resolveLocalGitCommitRef(input);
-    const local = await resolveLocalGitCommitRef(input).catch(error => {
+    const { cloneUrl, published } = input;
+    if (!cloneUrl) {
+        if (published) throw refuse('git_selection_unavailable');
+        return resolveLocalGitCommitRef(input);
+    }
+    const cwd = input.context.detection.rootPath ?? input.context.cwd;
+    input.context.assertFilesystemPathAuthorized?.(cwd);
+    const local = published ? refuse(SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND) : await resolveLocalGitCommitRef(input).catch(error => {
         if (error instanceof Error && 'code' in error && error.code === SCM_OPERATION_ERROR_CODES.NOT_FOUND) return error;
         throw error;
     });
     // A commit id names the same commit everywhere; only a branch can have moved at the remote.
     if (typeof local === 'string' && input.ref.length >= 7 && local.startsWith(input.ref.toLowerCase())) return local;
-    const cwd = input.context.detection.rootPath ?? input.context.cwd;
     const pushed = await fetchGitSourceRef({ repoRoot: cwd, cloneUrl, signal: input.signal,
         ref: input.ref.startsWith('refs/') ? input.ref : `refs/heads/${input.ref}` })
         .then(fetched => fetched.commitSha, async error => {

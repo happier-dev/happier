@@ -497,11 +497,13 @@ export type WorkspaceIntegrationHandlers = Readonly<{
      * Resolve the selected ref to one committed object without moving or repairing the checkout. With `cloneUrl`, a
      * branch pushed there since the checkout last fetched wins, unless the checkout's own branch holds unpushed commits.
      * If that remote can't be read, a branch it is known to have is refused with the cause, never resolved locally.
+     * With `published`, only that remote's own head answers, whatever the checkout holds.
      */
     resolveCommitRef?: (input: Readonly<{
         context: BackendRuntimeContext;
         ref: string;
         cloneUrl?: string;
+        published?: true;
         signal?: AbortSignal;
     }>) => Promise<string>;
     /** Immutable commit objects only; never reads index/worktree bytes or changes the checkout. */

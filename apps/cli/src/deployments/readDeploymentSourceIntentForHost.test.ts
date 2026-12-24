@@ -177,7 +177,7 @@ it.each(['remote preview', 'newly pushed branch', 'unpushed branch', 'pull reque
     });
 });
 
-it.each(['published', 'older published commit', 'unpushed'] as const)('checks a %s Git-only deployment with Git when no hosting account is connected', async state => {
+it.each(['published', 'older published commit', 'published commit beside unpushed ones', 'unpushed'] as const)('checks a %s Git-only deployment with Git when no hosting account is connected', async state => {
     const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
         runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
     onTestFinished(() => runtime.dispose());
@@ -196,7 +196,9 @@ it.each(['published', 'older published commit', 'unpushed'] as const)('checks a 
         const older = await commit(remote, 'first');
         const pushed = await commit(remote, 'second');
         git(directory, ['clone', '--quiet', remote, checkout]);
-        const sha = state === 'unpushed' ? await commit(checkout, 'not pushed yet') : state === 'published' ? pushed : older;
+        const unpushed = state === 'unpushed' || state === 'published commit beside unpushed ones'
+            ? await commit(checkout, 'not pushed yet') : undefined;
+        const sha = state === 'unpushed' ? unpushed! : state === 'older published commit' ? older : pushed;
         const cloneUrl = 'https://github.com/example/app.git';
         git(checkout, ['remote', 'set-url', 'origin', cloneUrl]);
         // The Git transport is a real local fixture; no network or hosting credentials are used.

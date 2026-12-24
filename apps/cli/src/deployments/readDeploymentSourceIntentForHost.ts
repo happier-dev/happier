@@ -382,8 +382,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             if (!cloneUrl) throw error;
             const sourcePath = workspace!.rootPath;
             return runWithAdmittedDaemonScmRunner(signal, () => runRepositoryGit(async () => {
-                const head = await resolveWorkspaceCommitRef({ sourcePath, ref: branch, cloneUrl, signal });
-                // A branch with local commits resolves to them: only the remote's own head counts as pushed.
+                const head = await resolveWorkspaceCommitRef({ sourcePath, ref: branch, cloneUrl, published: true, signal });
                 await fetchWorkspaceCommitRef({ sourcePath, cloneUrl, ref: branch, expectedCommitSha: head, signal });
                 return head;
             })).catch(failure => {
