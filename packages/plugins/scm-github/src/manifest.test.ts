@@ -303,6 +303,8 @@ describe('GitHub SCM manifest', () => {
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentCreate, {}, false],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestRevert, {}, true],
     [GITHUB_TRIAGE_ACTION_IDS_V1.create, {}, false],
+    [GITHUB_HOSTING_OPERATION_ACTION_IDS_V1.createPullRequest, {}, false],
+    [GITHUB_HOSTING_OPERATION_ACTION_IDS_V1.createRepository, {}, false],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueDelete, {}, true],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueTransfer, {}, true],
   ] as const)('uses host-proved person confirmation for %s %j', async (id, input, confirms) => {

@@ -216,6 +216,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
           { path: 'transitionId', title: { key: 'plugins.triage.text.targetState', fallback: 'Target state' }, widget: 'text' },
         ] },
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [], dangerLevel: 'writesRemote', hostAccess: ['account-storage'],
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.triage.text.changeThisTasksStatusQuestion', fallback: 'Change this task’s status?' },
           body: { key: 'plugins.triage.text.thisAppliesTheSelectedStatusTransitionIn', fallback: 'This applies the selected status transition in its source.' },

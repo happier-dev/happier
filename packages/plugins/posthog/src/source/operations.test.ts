@@ -396,13 +396,14 @@ describe('PostHog Triage source operations', () => {
         }
     });
 
-    it('takes a person’s own press as the yes for a PostHog change that can be undone, and still asks everybody else', () => {
+    it('takes a person’s own press as the yes for a PostHog change that can be undone and for revealing variables, and still asks everybody else', () => {
         const asks = (id: string, surface: string, authority?: 'present_user') => {
             const action = PLUGIN_MANIFEST.contributes.actions?.find(value => value.id === id);
             if (!action) throw new Error(`Missing Action: ${id}`);
             return pluginActionRequiresPresentUserIntent(PluginActionContributionV2Schema.parse(action), surface, {}, authority);
         };
-        const direct = [POSTHOG_ACTION_IDS.resolve, POSTHOG_ACTION_IDS.unsuppress, POSTHOG_ACTION_IDS.assign];
+        const direct = [POSTHOG_ACTION_IDS.resolve, POSTHOG_ACTION_IDS.unsuppress, POSTHOG_ACTION_IDS.assign,
+            POSTHOG_ACTION_IDS.codeVariables];
         expect(direct.filter(id => asks(id, 'ui', 'present_user'))).toEqual([]);
         expect(direct.filter(id => !asks(id, 'agent') || !asks(id, 'ui'))).toEqual([]);
         // Events PostHog drops meanwhile are lost for good.

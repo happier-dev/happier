@@ -20,6 +20,7 @@ import {
   TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
   TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1,
 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1 } from './workItems/runtime.js';
 import { describe, expect, it } from 'vitest';
 import { INTERNAL_TASK_EDIT_FIELDS_V1 } from './internalTasks/source.js';
 
@@ -151,7 +152,7 @@ describe('Triage plugin manifest', () => {
     for (const id of [TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1, TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1,
       TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_LINK_ACTION_LOCAL_ID_V1,
       TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
-      TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1]) {
+      TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1]) {
       const action = PLUGIN_MANIFEST.contributes.actions.find(entry => entry.id === id);
       if (!action) throw new Error(`Missing reversible Action: ${id}`);
       const gate = (ask = false) => createPluginActionPresentUserGate({ resolve: () => ({ status: 'resolved', action,

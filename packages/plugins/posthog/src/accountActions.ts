@@ -197,8 +197,9 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     [POSTHOG_ACTION_IDS.codeVariables]: {
         execution: ACCOUNT_EXECUTION,
         title: { key: 'plugins.posthog.text.revealCapturedPosthogCodeVariables', fallback: 'Reveal captured PostHog code variables' },
-        description: 'Rereads one selected occurrence and returns its captured variables after confirmation.',
+        description: 'Rereads one selected occurrence and returns its captured variables.',
         dangerLevel: 'safe',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
             title: { key: 'plugins.posthog.ui.codeVariables.confirmTitle', fallback: 'Reveal sensitive captured variables?' },
             body: { key: 'plugins.posthog.ui.codeVariables.confirmDescription', fallback: 'Captured local variables can contain credentials, tokens, personal data, and request bodies.' },

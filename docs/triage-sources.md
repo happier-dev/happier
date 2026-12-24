@@ -1953,7 +1953,7 @@ remain coalescible. The closed V1 catalog-read Action inputs accept optional
 Retry over this fallback requires matching 0.3 development UI and Action code.
 
 Reversible saved-view, configured-Action, source-configuration, Session-link and
-Session/review-start UI presses use their Triage Action declaration's
+Session/review-start UI presses, and moving a Work Item, use their Triage Action declaration's
 `confirmationWhen: { presentUserUi: false }` default. A configured Ask still asks;
 agent and MCP callers retain confirmation by default. The write classification
 and confirmation message remain on each declaration.
@@ -2423,9 +2423,9 @@ scroll ownership. The closed declaration and matching development artifacts
 must be updated together as described in [SDK protocol evolution](compatibility.md#sdk-protocol-evolution).
 
 PostHog's sensitive captured-variable reveal declares confirmation on its existing
-Action, so the shared approval policy applies on UI, Agent, MCP and CLI surfaces.
-The Stack trace panel invokes that Action through the host rather than making a
-separate local consent decision. Explicit Ask-first settings and user waivers
+Action, so the shared approval policy applies to Agent, MCP and CLI callers.
+Pressing Reveal in the Stack trace panel is the present person's yes: the panel
+invokes that Action through the host, without a second question. Explicit Ask-first settings and user waivers
 retain their ordinary precedence. Revealed values stay in the active panel and
 are discarded when it is left; unfinished reads use its activity cancellation.
 
