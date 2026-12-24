@@ -938,10 +938,12 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         </View>
     ) : null;
 
-    const controls = itemActions.length > 0 || props.headerAccessory ? (
+    // A Companion item has the Companion's own menu, which leads to the Board for everything else.
+    const ownMenu = !section && itemActions.length > 0;
+    const controls = ownMenu || props.headerAccessory ? (
         // Edit inputs anchors here, at the ⋯.
         <View style={styles.controls} ref={inputs.anchorRef} collapsable={false}>
-            {itemActions.length > 0 ? (
+            {ownMenu ? (
                 <ItemRowActions
                     title={title}
                     actions={itemActions}

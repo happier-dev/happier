@@ -417,6 +417,16 @@ describe('SessionWidgetHost chrome', () => {
         expect(expanded.findHostByTestId('widget-state-title')).toBeTruthy();
     });
 
+    it('leaves the only item menu in the Companion to the Companion', async () => {
+        const board = await renderCard({ canEdit: false, onReadFull: vi.fn() });
+        expect(board.findHostByTestId('widget-actions')).toBeTruthy();
+        standardCleanup();
+        const companion = await renderCard({ canEdit: false, onReadFull: vi.fn(), host: 'companion', frame: 'section',
+            headerAccessory: React.createElement('View', { testID: 'companion-item-menu' }) });
+        expect(companion.findHostByTestId('widget-actions')).toBeNull();
+        expect(companion.findHostByTestId('companion-item-menu')).toBeTruthy();
+    });
+
     it('keeps the Board header clear of any Companion mark', async () => {
         const screen = await renderCard();
         expect(screen.findHostByTestId('widget-companion-mark')).toBeNull();
