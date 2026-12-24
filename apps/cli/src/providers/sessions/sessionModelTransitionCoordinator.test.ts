@@ -834,7 +834,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     } finally { await coordinator.dispose(); }
   });
 
-  it.each(['pc_work', null] as const)('asks for a restart when a message leaves a Connected Account for another source (%s)', async connection => {
+  it.each(['pc_work', null] as const)('leaves a Connected Account for another source only where that source can open (%s)', async connection => {
     const selection = native('meta/muse');
     const descriptor = runtimeBinding(ProviderConnectionIdSchema.parse('pc_fixture'), 'muse');
     const purpose = { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' };
@@ -858,9 +858,9 @@ describe('createSessionModelTransitionCoordinator', () => {
     try {
       const result = await harness.coordinator.submit(next, { source: 'prompt', restartRuntime: { required: false, run: reopen },
         runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch }); } });
-      // The daemon refuses to replace a Connected Account's gateway inside a running Session.
-      expect(reopen).not.toHaveBeenCalled();
-      expect(result).toMatchObject({ ok: false, status: 'restart_required', reason: 'provider_binding_changed' });
+      // The Agent's own sign-in is prepared by a full start; a saved connection prepares its own in place.
+      expect(reopen).toHaveBeenCalledTimes(connection ? 1 : 0);
+      if (!connection) expect(result).toMatchObject({ ok: false, status: 'restart_required', reason: 'provider_binding_changed' });
       expect(dispatch).not.toHaveBeenCalled();
     } finally { await harness.coordinator.dispose(); }
   });

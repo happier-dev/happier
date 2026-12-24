@@ -337,10 +337,11 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           }
           preparationStage = providerTransition ? 'invocation_projection' : 'managed_provider';
           if (providerTransition) {
+            // A Connected Account launch keeps no binding record; its gateway ends with the launch it belongs to.
             const incumbentDeployment = tracked.spawnOptions?.providerBindingMetadataV1?.runtimeBindingBasis?.deployment.kind;
             if (runSnapshot || managedProviderRetention || !capturedAgentRegistration
               || !isCapturedAgentRegistrationCurrent()
-              || (invocationContext.providerBindingActive && incumbentDeployment !== 'external')) {
+              || (invocationContext.providerBindingActive && incumbentDeployment === 'managedLocal')) {
               throw createProviderErrorV1('provider_switch_unsupported');
             }
             providerRequester = await resolveSessionAccountContext(sessionId, requesterAttribution, providerTransition.signal);

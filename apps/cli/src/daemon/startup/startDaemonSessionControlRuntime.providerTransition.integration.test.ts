@@ -66,6 +66,10 @@ async function createRequesterProviderFixture(options: Readonly<{ materializeInN
       const settings = ProviderSettingsV1Schema.parse({ ...base,
         accountGrants: records.map(({ connectionId, record }) => ({ v: 1, connectionId,
           connectionSecurityFingerprint: record.connectionSecurityFingerprint, confirmedAt: 1 })),
+        // The computer belongs to someone else, so the requester turned their Provider on for it too.
+        machineGrants: records.map(({ connectionId, record }) => ({ v: 1, machineId, connectionId,
+          endpointSetFingerprint: record.endpointSetFingerprint,
+          connectionSecurityFingerprint: record.connectionSecurityFingerprint, confirmedAt: 1 })),
         experimentalBindingConfirmations: records.flatMap(({ connectionId, record }) => [modelId, replacementModelId].flatMap((id, index) => {
           const compatibility = resolveProviderModelCompatibility({ record, providerSettings: base,
             agentTargetKey, model: { id, name: id }, support: adapter.support, adapterVersion: adapter.adapter.adapterVersion });
@@ -140,6 +144,23 @@ it('prepares an external Provider for an admitted native Session using its reque
     await expect(send({ ...prepare, requestId: 'foreign-connection', invocationId: 'foreign-connection',
       providerTransition: { ...selection, providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'example' },
     })).rejects.toMatchObject({ code: 'provider_connection_not_found' });
+  } finally {
+    await transport.cleanup();
+    await fixture.cleanup();
+  }
+});
+
+it('prepares an external Provider for a Session that runs on a Connected Account', { timeout: 60_000 }, async () => {
+  const { fixture, transport, send } = await createRequesterProviderFixture();
+  // A Connected Account launch hands its gateway to the Agent without a Provider connection's binding record.
+  const context = fixture.tracked.runnerAgentInvocationContext;
+  if (!context) throw new TypeError('Expected runner invocation context');
+  fixture.tracked.runnerAgentInvocationContext = { ...context, providerBindingActive: true };
+  const selection = { agentTargetKey: fixture.fixture.agentTargetKey, providerConnectionId: connectionId, modelId };
+  try {
+    await expect(send({ kind: 'plugin_services.prepare_v1', requestId: 'leave-account', invocationId: 'leave-account',
+      providerTransition: selection,
+    })).resolves.toMatchObject({ providerTransition: { handoff: { sessionBindingMetadata: { connectionId, model: { id: modelId } } } } });
   } finally {
     await transport.cleanup();
     await fixture.cleanup();
