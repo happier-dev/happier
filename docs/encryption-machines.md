@@ -2085,8 +2085,7 @@ For browser-prepared onboarding, the existing private Pending admission has an
 own Machine opens the Session DEK with its local content root. The descriptor
 contains no key material and is available only through the existing installed
 Pending admission. Home rejects the predecessor startup bootstrap for an existing
-SELF owner tuple. While the writer is held, the legacy Pending admission bypasses
-the protected owner-envelope lookup.
+SELF owner tuple.
 
 After the Account write policy switches, ordinary layout-1 birth and private metadata
 updates use the current Account root for the owner metadata and owner display
