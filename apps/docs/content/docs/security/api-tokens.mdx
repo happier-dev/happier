@@ -43,7 +43,8 @@ separately from your signed-in sessions.
    you allow for it.
    To run Actions on your own Machine on an encrypted Account, use the Happier SDK
    with a limited token or a full token that has Encryption access, or sign in
-   through Connect.
+   through Connect. On someone else's Machine, a token of an encrypted Account
+   can't start anything, because your content key never goes there.
    A token without Encryption access receives `client_required` from the daemon
    before any approval reaches your Inbox.
    Either way, the token's grant still controls what it can request from
