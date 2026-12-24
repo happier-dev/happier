@@ -82,6 +82,16 @@ describe('BulkSessionResults', () => {
     expect(screen.getTextContent()).toContain('nl3 stopped answering');
   });
 
+  it('says a refused send in words, never as its code', async () => {
+    const refused = (sessionId: string, errorCode: string): BulkSessionChangeRow => ({
+      target: { serverId: 'home', sessionId }, actionId: 'session.message.send', state: 'failed',
+      code: errorCode, reason: errorCode, result: { ok: false, errorCode, error: errorCode } });
+    const { screen } = await render([refused('a', 'target_unavailable'), refused('b', 'content_unavailable')]);
+    expect(screen.getTextContent()).toContain(t('session.participants.bulk.reasonUnavailable'));
+    expect(screen.getTextContent()).toContain(t('common.requestFailed'));
+    expect(screen.getTextContent()).not.toMatch(/(target|content)_unavailable/);
+  });
+
   it('keeps one failure to its own row and lists skipped sessions in their own group', async () => {
     const { screen } = await render([
       row('a', 'failed'),

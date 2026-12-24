@@ -7,6 +7,7 @@ import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdF
 import { isBundledAgentId } from '@/agents/registry/registryCore';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { resolveSessionAgentTransitionRejectedMessage } from '@/sync/domains/session/input/continueSessionWithArmedAgent';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 /** Why a target can't receive this compose, from the authoring-facts owner's typed reason. */
@@ -100,6 +101,12 @@ export function describeBulkRowReason(
   if (row.state === 'approval_pending')
     return t('session.participants.bulk.reasonApproval');
   if (row.state === 'failed') {
+    // A typed admission refusal says why in the session composer's own words (one code → copy owner).
+    const key = getSessionInputFailureLabelKey({ code: row.code });
+    if (key) return t(key);
+    // Any other refused Action reads through its copy owner; its error text can be the bare code.
+    if (row.result?.ok === false) return resolveActionExecutionFailureMessage(row.result, t('common.requestFailed'),
+      { targetUnavailableMessage: t('session.participants.bulk.reasonUnavailable') });
     if (row.reason) return row.reason;
     if (row.actionId === 'session.agent.transition') {
       const rejected = SessionAgentTransitionRejectedCodeV1Schema.safeParse(row.code);
@@ -111,9 +118,7 @@ export function describeBulkRowReason(
         });
       }
     }
-    // A typed admission refusal says why in the session composer's own words (one code → copy owner).
-    const key = getSessionInputFailureLabelKey({ code: row.code });
-    return key ? t(key) : t('common.requestFailed');
+    return t('common.requestFailed');
   }
   // A message that followed an agent switch keeps the switch in its reason line (lab: "Sent · Switched from …").
   if (row.switchedFrom && row.switchedTo) {
