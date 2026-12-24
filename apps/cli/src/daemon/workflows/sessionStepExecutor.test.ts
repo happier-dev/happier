@@ -957,6 +957,8 @@ describe('workflow Session step executor', () => {
       return { status: 'success', sessionId: readySessionId };
     });
     readiness.post.mockImplementation(async (url: string, body: { tags: string[] }) => {
+      // The Agent already took every earlier prompt here, so none waits in a Session's queue.
+      if (/\/pending\/[^/]+\/withdraw$/.test(url)) return { status: 200, data: { ok: true, outcome: 'already_delivered' } };
       if (!url.endsWith('/v2/sessions/lookup-by-tags')) throw new Error(`Unexpected readiness write: ${url}`);
       if (body.tags[0]?.startsWith('create:v1:')) {
         const sessions = [];
@@ -3286,6 +3288,67 @@ describe('workflow Session step executor', () => {
       recoveryPreviousWorkspace: base.workspace,
       invocation: { ...base.invocation, recovery: { conversation: 'same_conversation', input: { kind: 'original' } } } });
     expect(depths).toEqual([3, 3, 2, 3]);
+  });
+
+  it.each([
+    { name: 'a blocked prompt is replaced', state: 'blocked', sent: 1 },
+    { name: 'a prompt the Agent takes as Resume is pressed is followed', state: 'delivering', sent: 0 },
+    { name: 'a prompt whose turn starts as Resume is pressed is followed', state: 'started', sent: 0 },
+  ] as const)('runs the work of a resumed step once: $name', async ({ state, sent }) => {
+    // Home delivers a Session's queue in order; a blocked prompt holds up every later one.
+    const queue: { localId: string; deliveryState: 'blocked' | 'delivering' | null }[] = state === 'started' ? []
+      : [{ localId: 'earlier-input', deliveryState: state }];
+    const ran: string[] = [];
+    const followed: string[] = [];
+    readiness.post.mockImplementation(async (url: string) => {
+      if (!url.endsWith('/v2/sessions/step-session/pending/earlier-input/withdraw')) throw new Error(`Unexpected Home write: ${url}`);
+      if (state !== 'blocked') return { status: 200, data: { ok: true, outcome: 'delivery_unknown' } };
+      queue.shift();
+      return { status: 200, data: { ok: true, outcome: 'removed' } };
+    });
+    const read = readiness.get.getMockImplementation()!;
+    readiness.get.mockImplementation(async (url: string) => url.includes('/v2/sessions/step-session/pending')
+      ? { status: 200, data: { pending: queue.map(row => ({ ...row, status: 'queued', messageRole: 'user' })) } } : await read(url));
+    const enqueue = vi.fn(async () => {
+      queue.push({ localId: 'resumed-input', deliveryState: null });
+      return { status: 'accepted' as const, localId: 'resumed-input' };
+    });
+    const execute = createProductionWorkflowSessionStepExecutor({
+      credentials: { token: 'token', encryption: null }, machineId: 'machine-1', workDepth: 2,
+      machineAdmissionTransport: vi.fn(), createFreshConversation: async () => { throw new Error('must retain'); },
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+      resolveExistingSessionConversation: async ({ sessionId, machineId }) => ({ sessionId, machineId, directory: '/repo',
+        origin: { kind: 'run_step', runId: 'run-1' }, workDepth: 3 }),
+      sessionInput: {
+        enqueue,
+        observe: async ({ sessionId, localId, deadlineMs, onInputMaterialized }) => {
+          const waiting = queue.findIndex(row => row.localId === localId);
+          if (waiting > 0 || queue[waiting]?.deliveryState === 'blocked') return { ok: true, sessionId, localId, result: { kind: 'pending' } };
+          await onInputMaterialized?.(1);
+          if (deadlineMs !== undefined) return { ok: true, sessionId, localId, result: { kind: 'pending' } };
+          ran.push(localId);
+          return { ok: true, sessionId, localId, result: { kind: 'final_text', text: 'done' } };
+        },
+      },
+    });
+    await expect(execute({
+      runId: 'run-1',
+      step: { kind: 'step', id: 'work', document: { text: 'Implement', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+      invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] }, attempt: '1',
+        logicalInvocationRecordId: 'logical', recovery: { conversation: 'same_conversation', input: { kind: 'original' } } },
+      recoveryPreviousExecution: { kind: 'session', sessionId: 'step-session', localInputId: 'earlier-input' },
+      recoveryPreviousWorkspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
+      input: { text: 'Implement', references: [], attachments: [], values: [] },
+      execution: {}, executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
+      beforeInputAdmission: async () => {}, onInputAccepted: async execution => {
+        if (execution.kind === 'session') followed.push(execution.localInputId);
+      },
+    })).resolves.toEqual({ kind: 'completed', result: 'done' });
+    expect(enqueue).toHaveBeenCalledTimes(sent);
+    expect(ran).toEqual([sent ? 'resumed-input' : 'earlier-input']);
+    expect(new Set(followed)).toEqual(new Set(ran));
   });
 
   it('retains owned Discussion model birth depth when recovering the same conversation', async () => {

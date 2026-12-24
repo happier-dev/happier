@@ -17,6 +17,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { formatWorkflowStepSessionTitle } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
+import { readPendingQueueV2DeliveryStatusByLocalIdFromServer, withdrawPendingQueueV2Message } from '@/api/session/pendingQueueV2Transport';
 import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import type { CreateSpawnedSessionParams } from '@/session/services/createSpawnedSession';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
@@ -758,7 +759,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     cancel: cancelSessionInput,
     ...deps.sessionInput,
   };
-  return async (params) => {
+  const execute: WorkflowStepExecutor = async (params) => {
     const onAgentTurnStarted = params.onAgentTurnStarted;
     const observeSessionInput: typeof observeWorkflowSessionInputResult = onAgentTurnStarted
       ? input => sessionInput.observe({ ...input,
@@ -863,6 +864,22 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     // Observation ended because this attempt was aborted. Only an abort with
     // stop authority retires/cancels the exact accepted input; a bare claim
     // interruption leaves the Session turn running for reclaim/reattach.
+    /** Withdraws an earlier prompt that still waits in its Session. True when the Agent took it and has not finished it. */
+    const agentHasEarlierInput = async (earlier: Readonly<{ sessionId: string; localInputId: string }>) => {
+      const input = { token: deps.credentials.token, sessionId: earlier.sessionId, localId: earlier.localInputId,
+        ...(params.signal ? { signal: params.signal } : {}) };
+      const { outcome } = await withdrawPendingQueueV2Message({ ...input,
+        resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${input.token}` }) });
+      if (outcome === 'removed') return false;
+      const delivery = await readPendingQueueV2DeliveryStatusByLocalIdFromServer(input);
+      if (delivery && delivery.status !== 'discarded') return true;
+      let taken = false;
+      const observed = await sessionInput.observe({ credentials: deps.credentials, sessionId: input.sessionId, localId: input.localId,
+        deadlineMs: Date.now(), onInputMaterialized: async () => { taken = true; },
+        ...(params.signal ? { signal: params.signal } : {}) });
+      // Home still held it a moment ago, or its turn is still open.
+      return taken && (outcome === 'delivery_unknown' || (observed.ok && observed.result.kind === 'pending'));
+    };
     const settleAcceptedInputAfterAbort = async (sessionId: string, localId: string) => {
       if (classifyWorkflowAbort(params.signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
       return await cancelAcceptedInput(sessionId, localId);
@@ -1108,6 +1125,17 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     }
     await params.beforeInputAdmission(text);
     assertWorkflowAdmissionSignal(params.signal);
+    // The step's earlier attempt may still have its prompt in this Session. Left waiting, it holds up the
+    // new one; once the Agent took it, a new one would run the same work twice.
+    const earlier = params.recoveryPreviousExecution;
+    if (earlier?.kind === 'session' && earlier.sessionId === conversation.sessionId && await agentHasEarlierInput(earlier)) {
+      const resumedAtMs = Date.now();
+      await params.onInputAccepted(earlier, resumedAtMs);
+      return await execute({ ...params, invocation: { ...params.invocation, execution: earlier,
+        ...(params.invocation.observationDeadline || params.step.timeoutMs === undefined ? {}
+          : { observationDeadline: { kind: 'at', expiresAt: new Date(resumedAtMs + params.step.timeoutMs).toISOString() } }) } });
+    }
+    assertWorkflowAdmissionSignal(params.signal);
     const discussionDestination = params.input.discussionReplyTo ?? params.origin?.discussion;
     const starter = params.origin?.authenticatedStarterV1;
     const attribution = params.origin?.actionRequestAttributionV1 ?? (starter
@@ -1195,6 +1223,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       : { kind: 'needs_attention', code: observed.code };
     return settleObservedInput(conversation.sessionId, admission.localId, observed.result, observed.replyOutcome);
   };
+  return execute;
 }
 
 export type ProductionWorkflowConversationOwner = Readonly<{
