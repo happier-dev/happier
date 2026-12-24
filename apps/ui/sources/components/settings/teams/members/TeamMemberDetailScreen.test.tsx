@@ -43,6 +43,8 @@ const { recordTeamMembersCollectionVisit, resolveTeamMembersCollectionLanding } 
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { TeamMemberDetailScreen } = await import('./TeamMemberDetailScreen');
 
+const modalShow = vi.mocked((await import('@/modal')).Modal.show);
+
 const TEAM_GET_PATH = '/v1/teams/get';
 const MEMBER_GET_PATH = '/v1/teams/members/get';
 const MEMBER_GROUPS_PATH = '/v1/teams/members/groups/list';
@@ -941,6 +943,97 @@ describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
         } finally {
             Platform.OS = previousPlatform;
         }
+    });
+
+    describe('an owner’s own press that takes a seat', () => {
+        const DECIDE_PATH = '/v1/teams/seats/requests/decide';
+        const REACTIVATE_PATH = '/v1/teams/members/reactivate';
+        const cases = [
+            { press: 'team-member-role:admin', path: MEMBER_ROLE_SET_PATH, member: { role: 'guest', status: 'active' }, sends: { role: 'admin' } },
+            { press: 'team-member-role:owner', path: MEMBER_ROLE_SET_PATH, member: { role: 'guest', status: 'active' }, sends: { role: 'owner' } },
+            { press: 'team-member-reactivate', path: REACTIVATE_PATH, member: { role: 'member', status: 'suspended' }, sends: {} },
+        ] as const;
+        async function open(entry: (typeof cases)[number], viewer: Readonly<{ manageOwners: boolean }>, seats: object = {}) {
+            modalShow.mockClear();
+            const serverId = await addHome(teamSummaryFixture({
+                capabilities: teamCapabilitiesFixture({ manageMembers: true, manageOwners: viewer.manageOwners }),
+            }), { plansEnabled: true, paidPlansEnabled: true });
+            harness.answer(serverId, USAGE_PATH, { body: usage });
+            harness.answer(serverId, MEMBER_GET_PATH, { body: teamMembershipFixture({
+                ...entry.member, accountId: 'account-eva',
+                capabilities: { ...NO_MEMBER_CAPABILITIES, setRole: true, assignableRoles: ['owner', 'admin', 'member', 'guest'],
+                    reactivate: entry.member.status === 'suspended' },
+            }) });
+            harness.answer(serverId, SEATS_PATH, { body: {
+                freeSeats: 0, paidSeats: 2, activeMemberCount: 3, activeGuestCount: 1, nextSeatDueNowMinor: 1200,
+                monthlyPrice: { amountMinor: 2400, currency: 'usd' },
+                checkoutAvailable: true, autoApproveSeats: false, pendingRequests: [], ...seats,
+            } });
+            harness.answer(serverId, entry.path, { body: { outcome: 'seat_pending', requestId: 'seat-9' } });
+            harness.answer(serverId, DECIDE_PATH, { body: { requestId: 'seat-9', status: 'confirmed' } });
+            const screen = await renderDetail(serverId);
+            await waitForTestId(screen, entry.press);
+            if (viewer.manageOwners) await vi.waitFor(() => expect(harness.requestsFor(SEATS_PATH)).not.toHaveLength(0));
+            await vi.waitFor(() => expect(screen.findByTestId(entry.press)?.props.disabled).not.toBe(true));
+            return screen;
+        }
+
+        it.each(cases)('shows what the seat costs first and is then the only yes ($press)', async (entry) => {
+            const screen = await open(entry, { manageOwners: true });
+            await screen.pressByTestIdAsync(entry.press);
+            await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
+            expect(harness.requestsFor(entry.path)).toHaveLength(0);
+
+            const { component, props } = modalShow.mock.calls[0]![0];
+            const Sheet = component as React.ComponentType<Record<string, unknown>>;
+            const setChrome = vi.fn();
+            const sheet = await renderScreen(<Sheet {...props} onClose={vi.fn()} setChrome={setChrome} />);
+            expect(sheet.getTextContent()).toContain('teams.billing.aboutAmount(amount=$12)');
+            const footer = await renderScreen(setChrome.mock.calls.at(-1)![0].footer);
+            expect(footer.getTextContent()).toContain('$24');
+            await footer.pressByTestIdAsync('team-seat-review-confirm');
+
+            await vi.waitFor(() => expect(harness.requestsFor(DECIDE_PATH).map((request) => request.input)).toEqual([
+                { v: 1, teamId: 'team-1', requestId: 'seat-9', decision: 'approve' },
+            ]));
+            expect(harness.requestsFor(entry.path).map((request) => request.input)).toEqual([
+                { v: 1, teamId: 'team-1', membershipId: 'membership-1', ...entry.sends },
+            ]);
+        });
+
+        it.each(cases.filter((entry) => entry.press !== 'team-member-role:owner'))('leaves an admin’s press waiting for an owner ($press)', async (entry) => {
+            const screen = await open(entry, { manageOwners: false });
+            await screen.pressByTestIdAsync(entry.press);
+            await waitForTestId(screen, 'team-member-seat-pending');
+            expect(modalShow).not.toHaveBeenCalled();
+            expect(harness.requestsFor(DECIDE_PATH)).toHaveLength(0);
+        });
+
+        it.each([
+            { name: 'on a phone, where no price can be shown', platform: 'ios', seats: {} },
+            { name: 'in a Team without a paid plan, where nothing is charged', platform: 'web', seats: { paidSeats: 0 } },
+            { name: 'where new seats are added automatically', platform: 'web', seats: { autoApproveSeats: true } },
+        ] as const)('asks for no yes $name', async ({ platform, seats }) => {
+            const previousPlatform = Platform.OS;
+            Platform.OS = platform;
+            try {
+                const screen = await open(cases[0], { manageOwners: true }, seats);
+                await screen.pressByTestIdAsync(cases[0].press);
+                await vi.waitFor(() => expect(harness.requestsFor(MEMBER_ROLE_SET_PATH)).toHaveLength(1));
+                expect(modalShow).not.toHaveBeenCalled();
+                expect(harness.requestsFor(DECIDE_PATH)).toHaveLength(0);
+            } finally {
+                Platform.OS = previousPlatform;
+            }
+        });
+
+        it('still asks where automatic seats meet a plan set to end, because the seat renews it', async () => {
+            const screen = await open(cases[0], { manageOwners: true }, { autoApproveSeats: true, billingActions: {
+                portalAvailable: true, cancellationAvailable: false, cancellationPending: false, cancellationScheduled: true } });
+            await screen.pressByTestIdAsync(cases[0].press);
+            await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
+            expect(harness.requestsFor(MEMBER_ROLE_SET_PATH)).toHaveLength(0);
+        });
     });
 
     it('keeps the page as it was on a Home that sells no plans', async () => {

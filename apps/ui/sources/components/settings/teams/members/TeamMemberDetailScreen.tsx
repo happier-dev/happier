@@ -42,6 +42,7 @@ import {
     type HomeDomainFailure,
 } from '@/sync/ops/teams/teamActionClient';
 import { isTeamHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
 import { getTeamMembersSnapshot, teamMembersQueryKey } from '@/sync/store/teams/teamsSnapshots';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { getPreferredLanguage, t } from '@/text';
@@ -59,6 +60,9 @@ import { recordTeamMembersCollectionVisit } from '../collection/teamsCollection'
 import { teamDirectorySourcePath, teamGroupDetailPath, teamIdentityConnectionPath, teamMembersPath } from '../teamsRoutes';
 import { useDirectoryAdministration } from '../identity/useDirectoryAdministration';
 import { TeamMemberSeatSection, useTeamMemberSeatShown } from '../plan/TeamMemberSeatSection';
+import { shownTeamSeatPrice } from '../plan/teamPlanOverviewSummary';
+import { showTeamSeatReview, type TeamSeatReviewSubject } from '../plan/TeamSeatReviewSheet';
+import { useTeamPlanRead } from '../plan/useTeamPlanRead';
 import type { TeamMemberSectionRenderer } from './teamMemberSectionContext';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
@@ -349,6 +353,9 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
         enabled: context.team.capabilities.viewRoster,
     });
     const seatShown = useTeamMemberSeatShown(context);
+    // The seat's price is the billing owner's read. Where it can be shown, their own press is the yes to the charge.
+    const ownsSeats = seatShown && context.team.capabilities.manageOwners;
+    const seatsRead = useTeamPlanRead(context, readTeamSeats, ownsSeats);
 
     const reload = React.useCallback(() => {
         const currentGeneration = (generation.current += 1);
@@ -546,6 +553,26 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
     // Every control is gated by the host's readiness *and* the server's own
     // per-membership capability. Neither alone is sufficient.
     const canAct = context.canMutate && !busy && !context.approvalPending;
+    const readingSeatPrice = ownsSeats && seatsRead.loading && !seatsRead.value;
+    /** Shows the owner what the seat costs and takes their yes there; anywhere else the Home queues the seat. */
+    const reviewSeat = (subject: Readonly<{ kind: 'guest'; role: Exclude<TeamRoleV1, 'guest'> }> | Readonly<{ kind: 'suspended' }>): boolean => {
+        const seats = seatsRead.value;
+        if (!seats || seats.paidSeats === 0 || !shownTeamSeatPrice(seats)) return false;
+        // Automatic seats are the owner's standing yes; only an ending plan's renewal still needs one.
+        if (seats.autoApproveSeats && !seats.billingActions?.cancellationScheduled) return false;
+        showTeamSeatReview({
+            context,
+            subject: { ...subject, membershipId: membership.id, name: displayName, accountId: membership.accountId,
+                avatarUrl: membership.account.avatarUrl, joinedAt: membership.joinedAt } satisfies TeamSeatReviewSubject,
+            seats,
+            onDecided: () => {
+                seatsRead.reload();
+                reload();
+                context.refresh();
+            },
+        });
+        return true;
+    };
     const assignableRoles = membership.capabilities.assignableRoles;
     // Withheld rather than offered and refused; the section says why.
     const ownerWithheld = membership.capabilities.setRole
@@ -671,6 +698,8 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                         onChange={(role) => {
                             // Choosing the current role again takes back a role that waits for its seat.
                             if (role === membership.role && !seatRequested) return;
+                            if (membership.role === 'guest' && membership.status === 'active' && role !== 'guest'
+                                && reviewSeat({ kind: 'guest', role })) return;
                             void run('teams.members.role.set', (continuation) => setTeamMemberRole({
                                 ...continuation,
                                 scope: context.scope,
@@ -679,7 +708,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                                 role,
                             }));
                         }}
-                        disabled={!canAct}
+                        disabled={!canAct || (membership.role === 'guest' && readingSeatPrice)}
                         testIDPrefix="team-member-role"
                     />
                 ) : (
@@ -805,8 +834,9 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                             size="small"
                             display="secondary"
                             title={t('teams.members.reactivate')}
-                            disabled={!canAct}
+                            disabled={!canAct || (membership.role !== 'guest' && readingSeatPrice)}
                             onPress={async () => {
+                                if (membership.role !== 'guest' && reviewSeat({ kind: 'suspended' })) return;
                                 await run('teams.members.reactivate', (continuation) => reactivateTeamMember({
                                     ...continuation,
                                     scope: context.scope,

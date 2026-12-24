@@ -16,17 +16,19 @@ import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { decideTeamSeatRequest } from '@/sync/ops/teams/teamSeatOperations';
-import { setTeamMemberRole } from '@/sync/ops/teams/teamMemberOperations';
+import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
+import { reactivateTeamMember, setTeamMemberRole } from '@/sync/ops/teams/teamMemberOperations';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
+import { teamRoleDescription, teamRoleLabel } from '../teamLabels';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { readTeamSeatCost, TeamSeatReceipt } from './TeamSeatReceipt';
 
-type SeatedRole = Extract<TeamRoleV1, 'member' | 'admin'>;
+type SeatedRole = Exclude<TeamRoleV1, 'guest'>;
 
-/** Who the sheet is about: a queued request to approve, or a guest to give a seat to. */
+/** Who the sheet is about: a queued request to approve, a guest to give a seat to, or a suspended person to bring back. */
 export type TeamSeatReviewSubject =
   | Readonly<{
       kind: 'request';
@@ -40,6 +42,16 @@ export type TeamSeatReviewSubject =
     }>
   | Readonly<{
       kind: 'guest';
+      membershipId: string;
+      /** The role already chosen on the member's page. */
+      role?: SeatedRole;
+      name: string;
+      accountId: string;
+      avatarUrl: string | null;
+      joinedAt: number;
+    }>
+  | Readonly<{
+      kind: 'suspended';
       membershipId: string;
       name: string;
       accountId: string;
@@ -83,8 +95,9 @@ type Phase =
 
 /**
  * Give a seat (lab `ts2Give-A/R/P/D`): the flow sheet for an owner's yes. A queued request approves as asked; a guest
- * chooses Member or Admin, or stays a guest. The receipt says what one more seat costs from the next bill, the primary
- * names the charge, and the answer stays in the sheet: added, still being added by billing, or declined.
+ * chooses a seated role, or stays a guest; a suspended person comes back as they were. The receipt says what one more
+ * seat costs from the next bill, the primary names the charge, and the answer stays in the sheet: added, still being
+ * added by billing, or declined.
  */
 export function TeamSeatReviewSheet(
   props: TeamSeatReviewProps & CustomModalInjectedProps,
@@ -94,14 +107,17 @@ export function TeamSeatReviewSheet(
   const pluginTheme = usePluginUiTheme(theme);
   const phoneSheet = useIsBottomSheet();
   const locale = getPreferredLanguage();
-  const [role, setRole] = React.useState<SeatedRole | 'guest'>('member');
+  const [role, setRole] = React.useState<SeatedRole | 'guest'>(
+    (subject.kind === 'guest' ? subject.role : undefined) ?? 'member',
+  );
   const [phase, setPhase] = React.useState<Phase>({ kind: 'choose' });
   const [message, setMessage] = React.useState<string | null>(null);
   const cost = readTeamSeatCost(props.seats, locale);
   const { seats, monthlyIncrease, renewsAgain } = cost;
   const request = subject.kind === 'request';
   const recovering = request && subject.status === 'pending_confirmation';
-  const charges = request || role !== 'guest';
+  const suspended = subject.kind === 'suspended';
+  const charges = subject.kind !== 'guest' || role !== 'guest';
 
   const finish = React.useCallback(
     (status: 'confirmed' | 'pending_confirmation' | 'cancelled') => {
@@ -145,21 +161,27 @@ export function TeamSeatReviewSheet(
     setMessage(null);
     setPhase({ kind: 'busy' });
     if (subject.kind === 'request') return decide(subject.requestId, 'approve');
-    // Giving a seat is the guest's new role; a hosted Team queues it, and this owner's yes is the approval.
-    const changed = await setTeamMemberRole({
-      scope: context.scope,
-      address: context.address,
-      membershipId: subject.membershipId,
-      role: role as SeatedRole,
-    });
+    // Giving a seat is the guest's new role, or the suspended person's return; a hosted Team queues it, and this
+    // owner's yes is the approval.
+    const target = { scope: context.scope, address: context.address, membershipId: subject.membershipId };
+    let changed: Awaited<ReturnType<typeof setTeamMemberRole>>;
+    try {
+      changed = subject.kind === 'suspended'
+        ? await reactivateTeamMember(target)
+        : await setTeamMemberRole({ ...target, role });
+    } catch (cause) {
+      if (!isTeamActionApprovalPendingError(cause)) throw cause;
+      // The person asked to be asked first; the seat then waits for this owner on the Seats page.
+      context.requestApproval(cause.registration);
+      return onClose();
+    }
     if (changed.kind === 'seatPending')
       return decide(changed.requestId, 'approve');
     if (changed.kind === 'succeeded') return finish('confirmed');
     refused(changed.failure);
   }, [
     charges,
-    context.address,
-    context.scope,
+    context,
     decide,
     finish,
     onClose,
@@ -189,7 +211,9 @@ export function TeamSeatReviewSheet(
           ? t('teams.billing.declinedTitle')
           : request
             ? t('teams.billing.reviewTitle', { name: subject.name })
-            : t('teams.billing.giveTitle', { name: subject.name });
+            : suspended
+              ? t('teams.members.reactivateTitle', { name: subject.name })
+              : t('teams.billing.giveTitle', { name: subject.name });
   const subtitle = recovering
     ? phase.kind === 'declined' ? t('teams.billing.declinedLead')
       : phase.kind === 'done' ? undefined : t('teams.billing.requestAdding')
@@ -204,12 +228,17 @@ export function TeamSeatReviewSheet(
           ? t('teams.billing.declinedLead')
           : request
             ? t('teams.billing.reviewLead')
-            : t('teams.billing.giveLead');
+            : suspended
+              ? t('teams.billing.suspendedSeatSub')
+              : t('teams.billing.giveLead');
   const primaryTitle = recovering ? t('common.retry') : !charges
     ? t('common.done')
     : request
       ? t('teams.billing.approve', { price: monthlyIncrease ?? '' })
-      : t('teams.billing.give', { price: monthlyIncrease ?? '' });
+      : suspended
+        ? [t('teams.members.reactivate'), monthlyIncrease ? `+${t('teams.billing.perMonthShort', { price: monthlyIncrease })}` : null]
+          .filter(Boolean).join(' · ')
+        : t('teams.billing.give', { price: monthlyIncrease ?? '' });
 
   const note = React.useMemo(
     () => (
@@ -315,7 +344,9 @@ export function TeamSeatReviewSheet(
                   role: seatRequestRoleWords(subject.requestedRole),
                   date: when,
                 })
-              : t('teams.billing.guestSince', { date: when })}
+              : subject.kind === 'suspended'
+                ? t('teams.members.joined', { when })
+                : t('teams.billing.guestSince', { date: when })}
           </Text>
         </View>
       </View>
@@ -329,6 +360,14 @@ export function TeamSeatReviewSheet(
           onChange={setRole}
           disabled={phase.kind === 'busy'}
           options={[
+            ...(subject.role === 'owner' ? [{
+              id: 'owner' as const,
+              title: teamRoleLabel('owner'),
+              description: teamRoleDescription('owner'),
+              trailing: monthlyIncrease ? `+${monthlyIncrease}` : undefined,
+              trailingUnit: t('teams.billing.perMonthUnit'),
+              ...(role === 'owner' ? { detail: receipt } : {}),
+            }] : []),
             {
               id: 'member',
               title: t('teams.billing.roleMember'),
@@ -402,7 +441,7 @@ export function renderTeamSeatReviewButton(
   );
 }
 
-function showTeamSeatReview(params: TeamSeatReviewProps): void {
+export function showTeamSeatReview(params: TeamSeatReviewProps): void {
   Modal.show({
     component: TeamSeatReviewSheet,
     webPlacement: 'top',
