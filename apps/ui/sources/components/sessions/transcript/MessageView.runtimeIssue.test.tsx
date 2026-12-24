@@ -396,6 +396,21 @@ describe('MessageView runtime failure rows', () => {
         expect(screen.getTextContent()).toContain('local_http_head');
     });
 
+    it('keeps the Agent\'s own reason for not starting behind Details', async () => {
+        const { MessageView } = await import('./MessageView');
+        const reason = 'Cannot enable privileged approval modes in an untrusted folder.';
+        const messages = projectPersistedRows([{ id: 'start-failure', data: { type: 'message', message: `Gemini turn failed: ${reason}` },
+            meta: { source: 'runtime', runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
+                code: 'acp_configuration_update_failed', source: 'agent_session_error', occurredAt: 1_000,
+                sanitizedPreview: 'Provider session failed',
+                failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', providerErrorCode: -32603 } } } }]);
+        const screen = await renderScreen(<MessageView message={messages[0]!} metadata={null} sessionId="s1" />);
+        expect(screen.getTextContent()).toContain('errors.agentStoppedWithError');
+        expect(screen.getTextContent()).not.toContain(reason);
+        await screen.pressByTestIdAsync('transcript-event-runtime-issue-details-toggle');
+        expect(screen.getTextContent()).toContain(reason);
+    });
+
     it('leaves a start failure to the composer notice while it states it, and keeps the row once the Session recovers', async () => {
         // CALM-1110: the same "couldn't start" cause read in a top banner and again as a transcript row.
         const { MessageView } = await import('./MessageView');

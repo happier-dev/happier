@@ -832,9 +832,13 @@ export function TranscriptFailureNotice(props: Readonly<{
     text: string;
     findSourceRanges?: readonly FindTextRange[];
     issue: SessionRuntimeIssueV1 | null;
+    /** The row's stored words when `text` stands in for them. */
+    agentText?: string | null;
     recovery?: React.ReactNode;
 }>) {
-    const technicalLines = props.issue ? presentSessionRuntimeIssue(props.issue).technicalLines : [];
+    // The issue itself carries only a general line; an Agent's own reason for not starting is in the row.
+    const agentText = props.agentText?.endsWith(props.issue?.sanitizedPreview ?? '') ? null : props.agentText;
+    const technicalLines = props.issue ? presentSessionRuntimeIssue(props.issue, { failureText: agentText }).technicalLines : [];
     const action = props.issue?.usageLimit?.action;
     const openUrlAction = action
         ? readSessionEventOpenUrlActionV1({ [SESSION_EVENT_ACTION_SIDECAR_KEY]: action })
