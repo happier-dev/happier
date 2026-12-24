@@ -154,6 +154,14 @@ function invalidEdit(message: string): never {
     throw new PluginError({ code: 'design_invalid_edit', message });
 }
 
+/** A caller that guessed a frame reads which ones there are, so the next edit can name one of them. */
+export function readDesignFrame(work: DesignWorkV1, frameId: string): DesignFrameV1 {
+    const frame = Object.hasOwn(work.frames, frameId) ? work.frames[frameId] : undefined;
+    if (frame) return frame;
+    const frames = Object.keys(work.frames).map(id => `${id} (${work.nodes[id]?.title ?? id})`);
+    return invalidEdit(frames.length ? `This design has no frame "${frameId}". Its frames: ${frames.join(', ')}.` : 'This design has no frames yet.');
+}
+
 type TreeLocationIndex = {
     roots: readonly string[];
     byId: Map<string, { parentId: string | null; index: number }>;
@@ -863,8 +871,7 @@ export function editLayers(frame: DesignFrameV1, operations: readonly DesignLaye
 }
 
 export function editDesignWorkLayers(work: DesignWorkV1, frameId: string, operations: readonly DesignLayerEditV1[], revision: number, options?: DesignLayerEditOptions) {
-    const frame = work.frames[frameId];
-    if (!frame) invalidEdit('The selected frame is missing.');
+    const frame = readDesignFrame(work, frameId);
     const { frame: replacement, inverse, changedModes, parametersChanged, nextParameters, parameterRenames } = applyDesignLayerEdits(frame, operations, revision, options,
         operations.some(designLayerEditUsesMode) ? new Map(work.themeModes.map(mode => [mode.id, mode])) : undefined, work.assets, work.parameters);
     const affected = changedModes.size
@@ -894,8 +901,7 @@ export function editDesignWorkLayers(work: DesignWorkV1, frameId: string, operat
 
 /** Admit the asset edit on the opened Work before the replacement bytes are available. */
 export function prepareDesignWorkAssetReplacement(work: DesignWorkV1, frameId: string, nodeId: string, revision: number) {
-    const frame = work.frames[frameId];
-    if (!frame) invalidEdit('The selected frame is missing.');
+    const frame = readDesignFrame(work, frameId);
     const edit = { op: 'set_asset', nodeId } as const;
     assertDesignLayerUnlocked(frame.layerTree, nodeId, designLayerEditChangesContent(edit));
     return (assetId: string, assets: DesignWorkV1['assets'], attributes?: Readonly<Record<string, string>>) =>

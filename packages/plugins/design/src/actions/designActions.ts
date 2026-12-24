@@ -35,8 +35,8 @@ import { copyDesignFrames } from '../artifacts/designFrameCopy.js';
 import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import { deepestIssue,
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignPageNodeV1Schema, DesignViewportV1Schema,
-    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, designLayerEditUsesMode, editDesignWorkLayers, restoreDesignWork,
-    setDesignWorkModeTokens, setDesignWorkViewports, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1,
+    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, designLayerEditUsesMode, editDesignWorkLayers, readDesignFrame, restoreDesignWork,
+    setDesignWorkModeTokens, setDesignWorkViewports, type DesignLayerEditV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import {
     DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema,
@@ -216,12 +216,6 @@ export async function openDesignExportSource(context: PluginAccountActionContext
         return { kind: 'system' as const, artifact, system: decodeDesignSystemContent(artifact.body, bytes) };
     }
     return { kind: 'work' as const, tokenModes: decodeDesignWorkContent(artifact, bytes, { includeAssets: false }).work.themeModes };
-}
-
-function frameOf(work: DesignWorkV1, id: string): DesignFrameV1 {
-    const frame = Object.hasOwn(work.frames, id) ? work.frames[id] : undefined;
-    if (!frame) fail('design_invalid_edit', 'The selected frame is missing.');
-    return frame;
 }
 
 function readSourceBasis(basis: OpenWork): Record<string, JsonValue> {
@@ -450,7 +444,7 @@ export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof des
     context: PluginAccountActionContext) {
     const basis = await openSelectedWork(context, input.ref, input.revision, { repoAssetDemand: 'scene' });
     const { work, media } = basis;
-    const frame = frameOf(work, input.frameId);
+    const frame = readDesignFrame(work, input.frameId);
     const projection = frame.viewportId === undefined ? await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis) : undefined;
     const scene = resolveDesignRenderScene(work, { ...input, frameRevision: frame.frameRevision }, projection,
         'repoSaveBasis' in basis ? basis.repoTokenModes : undefined);
@@ -853,13 +847,13 @@ export const designActions = {
     }, { invokingUi: true }),
     [ids.layers]: action(ids.layers, { key: 'plugins.design.actions.layers.read', fallback: 'Read frame layers' }, z.strictObject(frameAddress), false, async (input, context) => {
         const basis = await openWork(context, input.ref, { includeAssets: false });
-        return { ...readSourceBasis(basis), frame: frameOf(basis.work, input.frameId) };
+        return { ...readSourceBasis(basis), frame: readDesignFrame(basis.work, input.frameId) };
     }, { invokingUi: true, returnsContent: 'files' }),
     [ids.find]: action(ids.find, { key: 'plugins.design.actions.layers.find', fallback: 'Find frame layers' }, z.strictObject({
         ...frameAddress, selector: z.string().min(1),
     }), false, async (input, context) => {
         const basis = await openWork(context, input.ref, { includeAssets: false });
-        const frame = frameOf(basis.work, input.frameId);
+        const frame = readDesignFrame(basis.work, input.frameId);
         let layerIds: string[];
         try { layerIds = findDesignLayers(frame.layerTree, input.selector); }
         catch { fail('design_invalid_edit', 'The layer selector is invalid or unsupported.'); }
@@ -896,7 +890,7 @@ export const designActions = {
                 return hint ? [hint] : [];
             });
             return { ...saved, mutationId: input.mutationId, verdict: 'committed',
-                frames: inverses.reverse().map(step => ({ ...step, frameRevision: frameOf(work, step.frameId).frameRevision })), designChecks };
+                frames: inverses.reverse().map(step => ({ ...step, frameRevision: readDesignFrame(work, step.frameId).frameRevision })), designChecks };
         }
         return { ...await mutateFrame(context, input, input.operations, input.allowLocked, 'image' in input ? input.image : undefined,
             'source' in input ? { source: input.source, pickedImage: input.pickedImage } : undefined),
@@ -909,7 +903,7 @@ export const designActions = {
         ...frameAddress, layerIds: z.array(designId),
     }), false, async (input, context) => {
         const basis = await openWork(context, input.ref, { includeAssets: false });
-        const frame = frameOf(basis.work, input.frameId);
+        const frame = readDesignFrame(basis.work, input.frameId);
         return { ...readSourceBasis(basis), frameRevision: frame.frameRevision,
             layers: input.layerIds.flatMap(id => frame.layerTree.nodes[id] ? [{ id, layer: frame.layerTree.nodes[id]! }] : []) };
     }, { invokingUi: true, returnsContent: 'files' }),

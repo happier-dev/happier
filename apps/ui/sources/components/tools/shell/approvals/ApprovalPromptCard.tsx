@@ -264,7 +264,10 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const decisionRecorded = recordedQuestion === question;
     const failure = React.useMemo(() => {
         const execution = readApprovalExecutionFailure(props.approval);
-        return execution ? presentActionFailureOutcome(execution, undefined, t('approvals.failureNoReason')) : null;
+        if (!execution) return null;
+        // A plugin Action's own sentence is the reason, as on the approval's page; a bare code is not one.
+        const said = isTargetActionApproval(props.approval) && execution.error !== execution.errorCode ? execution.error : null;
+        return presentActionFailureOutcome(execution, undefined, said || t('approvals.failureNoReason'));
     }, [props.approval]);
     const checksCarryRefusal = readApprovalAutomaticChecksCarryRefusal(automaticChecks);
     const checks = useApprovalAutomaticChecksControls({ checks: automaticChecks, decide, unavailable: decisionDisabled,

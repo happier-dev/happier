@@ -54,6 +54,11 @@ describe('set_asset layer edit', () => {
         expect(() => editDesignWorkLayers(workWithImages(), 'card', [operation], 2))
             .toThrow(expect.objectContaining({ code: 'design_invalid_edit' }));
     });
+
+    it('names the frames there are when an edit asks for another', () => {
+        const operation = DesignLayerEditV1Schema.parse({ op: 'set_asset', nodeId: 'hero', assetId: 'replacement' });
+        expect(() => editDesignWorkLayers(workWithImages(), 'Frame 1', [operation], 2)).toThrow(/no frame "Frame 1".*card/u);
+    });
 });
 
 
