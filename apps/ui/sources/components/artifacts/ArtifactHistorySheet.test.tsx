@@ -3,6 +3,7 @@ import * as ReactNative from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { HappierArtifactRevisionList } from '@happier-dev/plugin-ui/presentation';
 import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
@@ -35,15 +36,19 @@ import { showArtifactHistorySheet } from './ArtifactHistorySheet';
 import { ArtifactEditProposal } from './ArtifactEditProposal';
 import { createArtifactActionsClient } from './artifactActionsClient';
 import { setActiveServer, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { ArtifactRevisionListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { DocEditProposalV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
-import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactReadBatchHttpResponse, createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 
 const initialState = getStorage().getState();
 const artifact: DecryptedArtifact = { id: 'document', title: 'Notes', isDecrypted: true,
     header: { title: 'Notes' }, rawHeader: { title: 'Notes' }, headerVersion: 3, bodyVersion: 3, seq: 3,
     body: 'Current notes', createdAt: 1, updatedAt: 3, ownerAccountId: 'owner', access: 'owner', storageMode: 'plain' };
-const storedHead = { ...artifact, header: encodePlainArtifactStoredContent({ title: 'Notes' }),
+/** The Home's stored row: only what it keeps, never the App's opened document. */
+const storedHead = { id: 'document', headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3, ownerAccountId: 'owner', access: 'owner',
+    publicAudience: 'none', header: encodePlainArtifactStoredContent({ title: 'Notes' }),
     body: encodePlainArtifactStoredContent({ body: 'Current notes' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, encryptionMode: 'plain' };
 const revisions = { retentionCount: 10, revisions: [3, 2, 1].map(bodyVersion => ({ bodyVersion,
     body: encodePlainArtifactStoredContent({ body: `Notes ${bodyVersion}` }), createdAt: bodyVersion, sizeBytes: 20 })) };
@@ -61,10 +66,34 @@ afterEach(async () => {
     navigation.push.mockClear();
 });
 
+type HomesRoute = Parameters<typeof serveActionHomes>[0]['route'];
+/** The Home answers its batched head read and its one-revision read from the same rows as its single reads. */
+function withArtifactReads(route: HomesRoute): HomesRoute {
+    return async request => {
+        const revision = /^(.*\/revisions)\/(\d+)$/.exec(request.path);
+        if (revision && request.method === 'GET') {
+            const listed = await route({ ...request, path: revision[1]! });
+            if (!listed?.ok) return listed;
+            const row = ArtifactRevisionListResponseV1Schema.parse(await listed.json()).revisions
+                .find(candidate => candidate.bodyVersion === Number(revision[2]));
+            return row ? Response.json(row) : Response.json({ error: 'Artifact not found' }, { status: 404 });
+        }
+        if (request.path !== '/v1/artifacts/read') return await route(request);
+        const heads = new Map<string, unknown>();
+        for (const artifactId of ArtifactReadBatchHttpInputV1Schema.parse(request.body).artifactIds) {
+            const head = await route({ ...request, method: 'GET', path: `/v1/artifacts/${artifactId}`, body: undefined });
+            if (head?.ok) heads.set(artifactId, await head.json());
+        }
+        return createArtifactReadBatchHttpResponse(request.body, artifactId => heads.has(artifactId)
+            ? { artifactId, ok: true, artifact: heads.get(artifactId), recipientCensus: null }
+            : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false });
+    };
+}
+
 async function setup(route: Parameters<typeof serveActionHomes>[0]['route'], settings?: Readonly<Record<string, unknown>>, initialWidth = 900,
     compareFromBodyVersion?: number, acceptedVersions?: ReadonlySet<number>) {
     const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://history.test', accountId: 'owner', currentAccount: true, settings }],
-        route: request => route(request) ?? (request.path === '/v1/artifacts/document' ? Response.json(storedHead) : undefined) });
+        route: withArtifactReads(request => route(request) ?? (request.path === '/v1/artifacts/document' ? Response.json(storedHead) : undefined)) });
     disposeHome = served.dispose;
     await served.restoreActiveConnection();
     getStorage().getState().addArtifact(artifact);
@@ -91,14 +120,16 @@ describe('Artifact History continuity', () => {
         const body = (id: string, text: string) => encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1,
             index: [{ id, text, createdAtMs: 1, sourceSessionRef: null }], topics: [] }) });
         const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://memory-history.test', accountId: 'owner', currentAccount: true }],
-            route: request => request.path.endsWith('/revisions') ? Response.json({ retentionCount: 10, revisions: [
+            route: withArtifactReads(request => request.path.endsWith('/revisions') ? Response.json({ retentionCount: 10, revisions: [
                 { bodyVersion: 3, body: body('newer', 'A later fact'), createdAt: 3, sizeBytes: 100 },
                 { bodyVersion: 2, body: body('after', 'Only retest changed packages'), createdAt: 2, sizeBytes: 100 },
                 { bodyVersion: 1, body: body('before', 'Retest everything'), createdAt: 1, sizeBytes: 100 },
-            ] }) : request.path === '/v1/artifacts/document' ? Response.json(storedHead) : undefined });
+            ] }) : request.path === '/v1/artifacts/document' ? Response.json(storedHead) : undefined) });
         disposeHome = served.dispose;
         await served.restoreActiveConnection();
         const serverId = served.homes.owner!.id;
+        // The Account's inventory already holds this document at its newer version.
+        getStorage().getState().addArtifact(artifact);
         const tool = { ...createToolCallMessageFixture().tool, name: 'mcp__happier__action_execute', state: 'completed' as const,
             input: { actionId: 'memory.remember', input: {} }, result: { ok: true, result: {
                 ok: true, artifactId: artifact.id, factId: 'after', revision: { headerVersion: 2, bodyVersion: 2 }, receipt: {
@@ -218,7 +249,7 @@ describe('Artifact History continuity', () => {
                     actions: { 'artifact.revisions.restore': { approvalRequiredSurfaces: ['ui'] } } }) } : undefined },
             { key: 'c', serverUrl: 'https://history-ambient-c.test', accountId: 'reader-c', currentAccount: true },
             { key: 'a', serverUrl: 'https://history-ambient-a.test', accountId: 'reader-a', currentAccount: true },
-        ], route: request => {
+        ], route: withArtifactReads(request => {
             if (request.path === '/v1/artifacts/document') return Response.json({ ...storedHead,
                 ownerAccountId: `reader-${request.home}`, header: encodePlainArtifactStoredContent({ title: `${request.home.toUpperCase()} notes`, kind: 'markdown' }),
                 body: encodePlainArtifactStoredContent({ body: request.home === 'b' ? restored ? 'B original prose' : 'B current prose' : 'Foreign private prose' }),
@@ -227,7 +258,7 @@ describe('Artifact History continuity', () => {
                 body: encodePlainArtifactStoredContent({ body: request.home === 'b' ? 'B original prose' : 'Foreign earlier prose' }), createdAt: 1, sizeBytes: 20 }] });
             if (request.path.endsWith('/restore')) { restored = true; return Response.json({ success: true, headerVersion: 4, bodyVersion: 4 }); }
             if (request.home === 'b') return persisted.handle(request.path, { method: request.method, body: JSON.stringify(request.body) }) ?? undefined;
-        } });
+        }) });
         disposeHome = served.dispose;
         await served.restoreActiveConnection();
         getStorage().getState().addArtifact({ ...artifact, title: 'Foreign A title', body: 'Foreign A body' });
@@ -262,12 +293,13 @@ describe('Artifact History continuity', () => {
         expect(screen.findAllByType(ProseDiffViewer).find(node => node.props.testID === 'artifact-history:changes')?.props)
             .toMatchObject({ oldText: 'B original prose', newText: 'B current prose' });
         expect(served.requests.filter(request => request.path.endsWith('/revisions'))).toHaveLength(1);
+        const question = mode === 'ask-first' ? holdNativeConfirmation() : null;
         await screen.pressByTestIdAsync('artifact-history:restore');
-        if (mode === 'ask-first') {
-            await waitForHomeGovernance(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        if (question) {
+            await waitForHomeGovernance(() => expect(question.presented).toEqual(['review']));
             expect(served.requests.some(request => request.path.endsWith('/restore'))).toBe(false);
             expect(persisted.list()).toHaveLength(0);
-            await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+            await act(async () => question.settle(true));
         }
         await vi.waitFor(() => expect(screen.findByTestId('artifact-history')).toBeNull());
         expect(served.requests.find(request => request.path.endsWith('/restore'))).toMatchObject({ home: 'b', accountId: 'reader-b',
@@ -507,16 +539,21 @@ describe('Artifact History continuity', () => {
         }, { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
             actions: { 'artifact.revisions.restore': { approvalRequiredSurfaces: ['ui'] } } }) });
         await screen.pressByTestIdAsync('artifact-history:version:1');
+        const declined = holdNativeConfirmation();
         await screen.pressByTestIdAsync('artifact-history:restore');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('actions.confirmation-review.decision-reject')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(declined.presented).toEqual(['review']));
         expect(restored).toBe(false);
         expect(getStorage().getState().artifacts.document?.bodyVersion).toBe(3);
-        await screen.pressByTestIdAsync('actions.confirmation-review.decision-reject');
+        await act(async () => declined.settle(false));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact-history:restore')?.props.disabled).not.toBe(true));
         expect(restored).toBe(false);
         expect(screen.findByType(HappierArtifactRevisionList).props.selectedVersion).toBe(1);
+        // The person's own No is not a failure.
+        expect(screen.findByTestId('artifact-history:restore-failed')).toBeNull();
+        const approved = holdNativeConfirmation();
         await screen.pressByTestIdAsync('artifact-history:restore');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
-        await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+        await waitForHomeGovernance(() => expect(approved.presented).toEqual(['review']));
+        await act(async () => approved.settle(true));
         await waitForHomeGovernance(() => expect(getStorage().getState().artifacts.document).toMatchObject({ bodyVersion: 4, body: 'Notes 1' }));
         expect(served.requests.filter(request => request.path.endsWith('/restore'))).toHaveLength(1);
         expect(served.requests.some(request => request.path === '/v1/artifacts' && request.method === 'POST')).toBe(false);

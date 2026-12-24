@@ -292,7 +292,8 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
             return;
         }
         setRestoring(false);
-        setRestoreFailure(outcome.failure);
+        // The person's own No is their answer, not a failed restore.
+        if (outcome.failure.code !== 'approval_canceled') setRestoreFailure(outcome.failure);
     }, [artifact, client, props, router, scope]);
 
     if (!history?.data && history?.failure) {
