@@ -8324,6 +8324,7 @@ describe('startDaemonSessionControlRuntime', () => {
         fetchSessionTurnsProjectionMock.mockImplementation((async ({ sessionId }: { sessionId: string }) => createLatestTurnProjectionFixture(sessionId, 'stopped')) as never);
         const accountRead = vi.spyOn(axios, 'get').mockImplementation(async url =>
             answerLatestTurnInputsRead(url, 'pool-session', 'stopped') ?? answerLatestTurnInputsRead(url, 'other-session', 'stopped') ?? { status: 404, data: null });
+        answerPlainAccountCurrentness();
         const registry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7791), startedBy: 'daemon', happySessionId: 'pool-session', pid: 7791 };
         const other: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7792), startedBy: 'daemon', happySessionId: 'other-session', pid: 7792 };
