@@ -31,6 +31,14 @@ describe('metadataWriters', () => {
     }).work.memoryEnabled).toBe(false);
   });
 
+  it('keeps the model and its source chosen for a Session on another person\'s Machine, which cannot add them later', () => {
+    const selection = { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: 'pc_own', modelId: 'own-model' };
+    const owner = createSessionOwnerMetadataV1({ metadata: metadataWriters.buildScopedSessionBirthMetadata('machine-shared', {
+      directory: { kind: 'path', path: '/work/shared' }, modelSelection: { v: 1, updatedAt: 3, ref: selection },
+    }) });
+    expect(owner).toMatchObject({ ok: true, ownerMetadata: { runtime: { modelSelectionIntentV1: { v: 1, updatedAt: 3, selection } } } });
+  });
+
   it('names only the manager a Session starts under, never the one of the Session it was copied from', () => {
     const copied = { lastNotifiedManagerSessionId: 'manager-of-the-source' };
     const under = metadataWriters.applyInitialSessionCreationFactsToMetadata(copied, { manager: { sessionId: 'manager' } });

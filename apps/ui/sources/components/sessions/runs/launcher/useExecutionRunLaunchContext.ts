@@ -32,7 +32,8 @@ import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { resolveSessionRoutePresentation } from '@/providers/session/resolveSessionRoutePresentation';
+import { readProviderConnectionRouteSource, resolveSessionRoutePresentation } from '@/providers/session/resolveSessionRoutePresentation';
+import { useProviderSettings } from '@/providers/hooks/useProviderSettings';
 import { useExecutionRunSourceLabel } from '@/components/sessions/runs/useExecutionRunSourceLabel';
 import { readSessionOptionValues } from '@/sync/domains/models/modelOptions';
 import { projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
@@ -120,6 +121,8 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         connectedServices: inheritedConnectedServicesSelection,
     }), [inheritedModelSelection, inheritedTeamCredentialModel, inheritedConnectedServicesSelection]);
     const inheritedSourceLabel = useExecutionRunSourceLabel(inheritedDisplaySelection, serverId);
+    // A Session on another person's Machine never gets its runner's Provider facts; the person's own connection names it.
+    const providerConnections = useProviderSettings(accountBinding?.scope ?? null).connections;
     const inheritedRoutePresentation = React.useMemo(() => {
         const bindingsByServiceId = inheritedConnectedServicesSelection?.bindingsByServiceId ?? {};
         const auth = resolveConnectedServicesAuthLabel({ supportedServiceIds: Object.keys(bindingsByServiceId), bindingsByServiceId,
@@ -134,8 +137,9 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
                 teamId: inheritedTeamCredentialModel.teamId, resourceId: inheritedTeamCredentialModel.resourceId,
                 displayName: inheritedSourceLabel,
             }] } : {}),
+            sources: providerConnections.map(connection => readProviderConnectionRouteSource(connection)),
             ...(provider ? { appliedProviderSource: { connectionId: provider.connectionId, ...provider.displaySnapshot } } : {}) });
-    }, [session, inheritedRouteSelection, inheritedTeamCredentialModel, inheritedConnectedServicesSelection, inheritedSourceLabel]);
+    }, [session, inheritedRouteSelection, inheritedTeamCredentialModel, inheritedConnectedServicesSelection, inheritedSourceLabel, providerConnections]);
     const sessionMachineTarget = useSessionMachineTarget(sessionId, serverId);
     const workspaceMachine = useMachinePresenceSummary(serverId, sessionId ? null : workspace?.machineId);
     const workspaceMachineKnown = workspaceMachine.reachability !== 'unknown';

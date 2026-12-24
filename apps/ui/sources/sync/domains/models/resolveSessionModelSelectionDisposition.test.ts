@@ -77,6 +77,21 @@ describe('resolveSessionModelSelectionDisposition', () => {
         });
     });
 
+    it('takes the source from the choice when the runner on another person\'s Machine can only name the model', () => {
+        const selection = { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: 'pc_own', modelId: 'own-model' };
+        const read = (currentModelId: string) => resolveSessionModelSelectionDisposition({
+            metadata: MetadataSchema.parse({
+                path: '/tmp/project', host: 'localhost',
+                modelSelectionIntentV1: { v: 1, updatedAt: 11, selection },
+                sessionModelsV1: { v: 1, agentId: 'opencode', updatedAt: 12, currentModelId, availableModels: [] },
+            }),
+            agentId: 'opencode', agentTargetKey: selection.agentTargetKey, sessionActive: true, currentRunnerProcessIdentity: null,
+        });
+        expect(read('own-model')).toMatchObject({ reportedSelection: selection, selectionTransitionPending: false });
+        // Another model is no evidence for the chosen source.
+        expect(read('native-model')).toMatchObject({ reportedSelection: { providerConnectionId: null, modelId: 'native-model' }, selectionTransitionPending: true });
+    });
+
     it('settles the OpenCode launch selection when its private catalog is withheld', () => {
         const selection = {
             agentTargetKey: 'agent:happier.agent.opencode/opencode',

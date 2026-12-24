@@ -63,6 +63,13 @@ export function projectProviderRouteSignInPurposes(input: Readonly<{
         ? [input.route.sourceLabel] : [];
 }
 
+/** How one saved connection is named as a source; a connection's own name stands in for a Provider that isn't read here. */
+export function readProviderConnectionRouteSource(connection: ProviderConnectionV1, contributionName?: string): ProviderRouteSource {
+    return { connectionId: connection.id,
+        providerName: connection.source.kind === 'custom' ? connection.source.template.name : contributionName ?? connection.displayName,
+        connectionName: connection.displayName, connectionRole: connection.role, connectionDisplayNameMode: connection.displayNameMode };
+}
+
 /** Safe selected connection facts from the same admitted target descriptor that launch consumes. */
 export function readProviderConnectionDisclosureSource(input: Readonly<{
     connection: ProviderConnectionV1;
@@ -76,9 +83,7 @@ export function readProviderConnectionDisclosureSource(input: Readonly<{
     const parsed = ProviderContributionV1Schema.safeParse(projected?.definition);
     const definition = parsed.success ? parsed.data : null;
     const credential = connection.source.kind === 'custom' ? connection.source.template.credential : definition?.credential;
-    const source = { connectionId: connection.id,
-        providerName: connection.source.kind === 'custom' ? connection.source.template.name : definition?.name ?? connection.displayName,
-        connectionName: connection.displayName, connectionRole: connection.role, connectionDisplayNameMode: connection.displayNameMode };
+    const source = readProviderConnectionRouteSource(connection, definition?.name);
     if (connection.deployment.kind !== 'managedLocal') return { source,
         credentialSlotId: credential?.transports.some(transport => transport.uses.includes('runtime')) ? credential.slotId : null };
     const local = !connection.gatewayPlacement || connection.gatewayPlacement.kind === 'sessionMachine'

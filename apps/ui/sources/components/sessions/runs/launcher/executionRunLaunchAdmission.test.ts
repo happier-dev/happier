@@ -1,7 +1,7 @@
 import { reviewReviewersForEngineIdsV1, reviewReviewerIdsForStartV1, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AIBackendProfileSchema, SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { FeatureGatesSchema } from '@happier-dev/protocol/features/payload/featureGatesSchema';
@@ -647,6 +647,44 @@ describe('real execution Run launch admission', () => {
         storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults, sessions: { [session.id]: session } });
         const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, input.serverId));
         expect(hook.getCurrent().backendTarget).toEqual({ kind: 'agent', identity });
+    });
+
+    it("names the person's own Provider for a Session with its model on somebody else's Machine", async () => {
+        const { input, session: hostSession } = await launchFixture();
+        const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+        const chosen = { agentTargetKey, providerConnectionId: 'pc_own', modelId: 'own-model' };
+        const owner = createSessionOwnerMetadataV1({ metadata: {
+            ...buildScopedSessionBirthMetadata('machine-shared', {
+                directory: { kind: 'path', path: '/work/shared' }, modelSelection: { v: 1, updatedAt: 1, ref: chosen },
+            }),
+            // The person's App adds the models it had read before the start.
+            sessionModelsV1: { v: 1, agentId: 'opencode', updatedAt: 2, currentModelId: 'own-model', availableModels: [{ id: 'own-model', name: 'own-model' }] },
+        } });
+        if (!owner.ok) throw new Error('guest birth facts were refused');
+        const sharedMetadata = StoredSessionSharedMetadataV1Schema.parse({ v: 1, agentPresentation: { agentId: 'opencode' } });
+        const session = createSessionFixture({ ...hostSession, active: true, metadataLayoutVersion: 1,
+            metadata: MetadataSchema.parse(sharedMetadata),
+            ownerMetadataView: MetadataSchema.parse(projectAdmittedSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata })) });
+        const { applyProviderCatalogSnapshot, resetProviderCatalogSnapshotsForTests } = await import('@/sync/store/settings/providerCatalogSnapshot');
+        const { resetProviderCatalogEngineForTests } = await import('@/sync/engine/settings/providerCatalogEngine');
+        // Another test of this file may have read this Account's saved Providers.
+        const resetProviders = () => { resetProviderCatalogEngineForTests(); resetProviderCatalogSnapshotsForTests(); };
+        resetProviders();
+        onTestFinished(resetProviders);
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1, id: 'pc_own', role: 'named', displayName: 'My gateway',
+                source: { kind: 'contribution', contributionKey: 'acme.gateway/gateway' }, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+        });
+        installLaunchHomeHttpBoundary(async url => new URL(String(url)).pathname === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1
+            ? Response.json(ProviderConnectionsRowReadResponseV1Schema.parse({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } }))
+            : new Response(null, { status: 404 }));
+        applyProviderCatalogSnapshot(input.accountLifetime.scope, { status: 'ready', revision: 1, catalog }, true);
+        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults, sessions: { [session.id]: session } });
+        const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, input.serverId));
+        expect(hook.getCurrent().inheritedModelSelection).toEqual(chosen);
+        expect(hook.getCurrent().inheritedRoutePresentation?.applied).toMatchObject({
+            kind: 'provider', connectionId: 'pc_own', sourceLabel: 'My gateway', modelId: 'own-model', unavailable: false,
+        });
     });
 
     it('projects the owner-applied draft selection instead of visible pending intent', async () => {

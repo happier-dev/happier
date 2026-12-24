@@ -480,17 +480,19 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
 
 /**
  * The private facts of a Session its person starts on another person's Machine. That Machine can't open or extend
- * them, so they must already name where the Session runs, or the person's own devices can't reach it.
+ * them, so they must already name where the Session runs, or the person's own devices can't reach it, and the model
+ * with its source, or those devices take it for one of the Agent's own.
  */
 export function buildScopedSessionBirthMetadata(
     machineId: string,
     start: Parameters<typeof applyInitialSessionCreationFactsToMetadata>[1]
+        & Pick<CommittedLaunchMetadataOptionsV1, 'modelSelection' | 'teamCredentialBindings'>
         & Readonly<{ directory: Readonly<{ kind: 'path'; path: string } | { kind: 'managed' }> }>,
 ) {
     const { directory } = start;
-    return applyInitialSessionCreationFactsToMetadata({ machineId,
+    return applyInitialSessionCreationFactsToMetadata(applyBirthModelSelection({ machineId,
         ...(directory.kind === 'path' ? { path: directory.path } : { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } }),
-    }, start);
+    }, start), start);
 }
 
 export function applySessionConfigOptionOverridesToMetadata<TMetadata extends SessionMetadata>(
@@ -547,6 +549,24 @@ export function generateConnectedServiceMaterializationIdentityV1(params: Readon
     return { v: 1, id: `csm_${now}_${hex}`, createdAt: now, source: 'first_spawn' };
 }
 
+/** Commits the selected source with its binding, so no later reader has to guess a native one. */
+function applyBirthModelSelection(
+    metadata: SessionMetadata,
+    { modelSelection: model, teamCredentialBindings }: Pick<CommittedLaunchMetadataOptionsV1, 'modelSelection' | 'teamCredentialBindings'>,
+): SessionMetadata {
+    if (!model) return metadata;
+    const teamBinding = teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model');
+    return model.v === 2 ? { ...metadata, modelSelectionIntentV2: model }
+        : teamBinding?.resourceId && teamBinding.teamId && model.ref.providerConnectionId === null
+        ? { ...metadata, modelSelectionIntentV2: SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: model.updatedAt, ref: {
+                source: 'team_resource', resourceId: teamBinding.resourceId, teamId: teamBinding.teamId,
+                expectedResourceRevision: teamBinding.expectedResourceRevision, deliveryMode: teamBinding.deliveryMode,
+                agentTargetKey: model.ref.agentTargetKey, modelId: model.ref.modelId,
+                ...(teamBinding.nativeDelivery ? { nativeDelivery: teamBinding.nativeDelivery } : {}),
+            } }) }
+        : applyModelIntentSessionMetadata(metadata, { v: 1, updatedAt: model.updatedAt, selection: model.ref });
+}
+
 /** Birth intents an attaching runner preserves instead of taking from its process. */
 export function buildCommittedLaunchMetadata(input: Readonly<{
     options: CommittedLaunchMetadataOptionsV1;
@@ -598,21 +618,7 @@ export function buildCommittedLaunchMetadata(input: Readonly<{
     if (options.permissionMode) metadata = applyPermissionModeIntentSessionMetadata(metadata, {
         v: 1, permissionMode: options.permissionMode, updatedAt: options.permissionModeUpdatedAt ?? Date.now(),
     });
-    if (options.modelSelection) {
-        const model = options.modelSelection;
-        const teamBinding = options.teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model');
-        // Commit the selected source with its binding. The runner's later startup
-        // merge replays this accepted intent rather than choosing a native source.
-        metadata = model.v === 2 ? { ...metadata, modelSelectionIntentV2: model }
-            : teamBinding?.resourceId && teamBinding.teamId && model.ref.providerConnectionId === null
-            ? { ...metadata, modelSelectionIntentV2: SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: model.updatedAt, ref: {
-                    source: 'team_resource', resourceId: teamBinding.resourceId, teamId: teamBinding.teamId,
-                    expectedResourceRevision: teamBinding.expectedResourceRevision, deliveryMode: teamBinding.deliveryMode,
-                    agentTargetKey: model.ref.agentTargetKey, modelId: model.ref.modelId,
-                    ...(teamBinding.nativeDelivery ? { nativeDelivery: teamBinding.nativeDelivery } : {}),
-                } }) }
-            : applyModelIntentSessionMetadata(metadata, { v: 1, updatedAt: model.updatedAt, selection: model.ref });
-    }
+    metadata = applyBirthModelSelection(metadata, options);
     return applySessionConfigOptionOverridesToMetadata(
         applyInitialSessionCreationFactsToMetadata(metadata, {
             ...options, accountSettings: input.accountSettings,

@@ -113,11 +113,6 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
     const fallbackModelId = isSessionModelCatalogForAgent(sessionModels, params.agentId)
         ? normalizeModelId(sessionModels.currentModelId)
         : '';
-    const fallbackSelection: ProviderBoundModelRef | null = !fallbackModelId
-        ? null
-        : providerBindingState.kind === 'absent'
-            ? { agentTargetKey: params.agentTargetKey, providerConnectionId: null, modelId: fallbackModelId }
-            : boundProviderModel?.ref.modelId === fallbackModelId ? boundProviderModel.ref : null;
     const activeSelection = params.sessionActive ? exactSelection : null;
     // A replacement runner is not a new model choice. Compare intent with
     // coherent applied history even while the replacement's model publication
@@ -127,6 +122,16 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
         metadata: params.metadata, agentId: params.agentId, agentTargetKey: params.agentTargetKey,
         currentRunnerProcessIdentity: params.metadata?.sessionModelsV1?.activeSelectionV1?.runner ?? null,
     });
+    const proposedAt = (proposedSelectionV2 ?? proposedIntent)?.updatedAt;
+    const fallbackSelection: ProviderBoundModelRef | null = !fallbackModelId
+        ? null
+        : providerBindingState.kind === 'absent'
+            // A published id names no source, and a runner on another person's Machine can't add it. A choice of that
+            // model made before the list was published names it; a newer one is still a change.
+            ? !lastAppliedFact && proposedSelection?.modelId === fallbackModelId
+                && proposedAt !== undefined && proposedAt <= (sessionModels?.updatedAt ?? 0) ? proposedSelection
+                : { agentTargetKey: params.agentTargetKey, providerConnectionId: null, modelId: fallbackModelId }
+            : boundProviderModel?.ref.modelId === fallbackModelId ? boundProviderModel.ref : null;
     const appliedConnectedModel = lastAppliedFact && 'connectedAccountSelection' in lastAppliedFact
         ? lastAppliedFact.connectedAccountSelection : null;
     const reportedSelection = appliedConnectedModel ? null : exactSelection ?? fallbackSelection;
