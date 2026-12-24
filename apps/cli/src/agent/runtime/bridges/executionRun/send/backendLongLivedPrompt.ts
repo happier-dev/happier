@@ -78,6 +78,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     effectiveCallerPermissionMode?: string;
     workflowObservationSink?: ExecutionRunWorkflowObservationSink;
+    projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
   }>;
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
@@ -167,6 +168,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         profileCatalog: args.profileCatalog,
         readNativeOfferedModel: args.readNativeOfferedModel,
         nativeModelRegistry: args.nativeModelRegistry,
+        ...(args.params.projectLaunchContext ? { projectLaunchContext: args.params.projectLaunchContext } : {}),
         ...(args.params.causalPermissionAuthority
           ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
           : {}),

@@ -5,6 +5,7 @@ import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCata
 import type { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
 import type { ActionExecutorContext, AiLaunchProfile, AccountSettings, AgentStartContextV1, materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
@@ -93,17 +94,32 @@ export function createRestrictedWorkflowMaterializationHostV1(input: Readonly<{
   machineTransport: import('./cliActionDeps/types').MachineActionDirectTargetTransport;
 }>) {
   const { machineTransport } = input;
-  return createPortableWorkflowMaterializationHostV1({
-    serverId: input.serverId, serverIdentityId: input.serverIdentityId,
+  return createLocalFactsMaterializationHost({ serverId: input.serverId, serverIdentityId: input.serverIdentityId,
+    readWorkflowDefinition: async () => null,
+    callMachineAction: callThisMachine(machineTransport) });
+}
+
+/**
+ * Asks this computer in its own process. The transport adds the admission Home gave the requester. A call
+ * through Home would need the computer's content key, which another person's sign-in never opens.
+ */
+function callThisMachine(
+  machineTransport: import('./cliActionDeps/types').MachineActionDirectTargetTransport | undefined,
+): WorkflowMaterializationHostDepsV1['callMachineAction'] {
+  return async ({ machineId, method, request, signal }) => {
+    if (machineId !== machineTransport?.machineId) throw workflowMaterializationSourceUnavailable();
+    return readMachineActionRpcResult(await machineTransport.invoke(method, request, signal ? { signal } : undefined));
+  };
+}
+
+/** Host facts only: this computer can't open the requester's Settings, Roles or launch profiles. */
+function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterializationHostDepsV1,
+  'serverId' | 'serverIdentityId' | 'callMachineAction' | 'readHostActionContract' | 'readWorkflowDefinition'>) {
+  return createPortableWorkflowMaterializationHostV1({ ...input,
     isHomeEquivalent: id => id === input.serverId || id === input.serverIdentityId,
-    callMachineAction: ({ machineId, method, request, signal }) => {
-      if (machineId !== machineTransport.machineId) throw workflowMaterializationSourceUnavailable();
-      return machineTransport.invoke(method, request, signal ? { signal } : undefined);
-    },
     readAuthorizedSession: async () => null,
     readRoleSelection: async () => { throw workflowMaterializationSourceUnavailable(); },
     readLaunchProfile: async () => null,
-    readWorkflowDefinition: async () => null,
   });
 }
 
@@ -171,13 +187,19 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
   serverHttpBaseUrl?: string;
   readRoleSources?: RoleSourceReader;
   savedSecretOperationContext?: SavedSecretOperationContextV1;
+  /** Only a Run held for an encrypted guest reads through it. */
+  heldRunMachineTransport?: import('./cliActionDeps/types').MachineActionDirectTargetTransport;
 }>) {
   const artifactStore = createCredentialedAccountArtifactStore(params.credentials);
+  const heldRun = params.credentials.heldWorkflowRun;
+  const resolveHeldRun = heldRun && createLocalFactsMaterializationHost({ ...params,
+    callMachineAction: callThisMachine(params.heldRunMachineTransport) });
   return async (target: MachineTarget): Promise<Materialization & Readonly<{
     agentStartPolicySnapshot: WorkflowMaterializationLaunchFacts;
   }>> => {
     const resolve = async () => {
       target.signal?.throwIfAborted();
+      if (heldRun && resolveHeldRun) return { ...await resolveHeldRun(target), agentStartPolicySnapshot: heldRun.birth.launchFacts };
       const operation = params.savedSecretOperationContext;
       const [
         { readAccountIdFromToken },

@@ -1258,16 +1258,19 @@ export function registerExternalActionRoutes(
                     && principal.accountId !== admission.custodianAccountId
                     && (scopedPersonStart ? admission.requesterStart?.placement === 'scoped'
                         : readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass) === true);
+                // An encrypted requester's Workflow brings only its Run key, sealed to this installation.
+                const workflowRunKeyStart = fullRequesterStart && requesterMode?.mode === 'e2ee';
+                const sealsStartKey = scopedStartCodec || workflowRunKeyStart;
                 const restrictedSessionSpawnCodec = scopedStartCodec && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1;
-                if (scopedStartCodec && machine && !machine.installationXWingPublicKey) {
+                if (sealsStartKey && machine && !machine.installationXWingPublicKey) {
                     // Only an updated Happier registers the key this start is sealed to.
                     return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId,
                         undefined, undefined, undefined, undefined,
                         projectExternalActionMachineAdmissionRefusalCause({ kind: 'denied', code: 'daemon_upgrade_required' }));
                 }
                 // Ordinary Review starts use the existing requester dispatch without a Start recipient.
-                const startRecipient = actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 || restrictedReviewStartCodec;
-                const installationRecipient = machine && (startRecipient || fullRequesterStart)
+                const startRecipient = actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 || restrictedReviewStartCodec || workflowRunKeyStart;
+                const installationRecipient = machine && startRecipient
                     ? projectMachineInstallationRecipient(machine) : undefined;
                 const sessionSpawnInstallation = startRecipient && machine?.installationId && installationRecipient ? {
                         installationId: machine.installationId,
@@ -1275,19 +1278,19 @@ export function registerExternalActionRoutes(
                         accessClass: machine.accessClass,
                         ...installationRecipient,
                     } : undefined;
-                const custodianRecipient = scopedStartCodec
+                const custodianRecipient = sealsStartKey
                     ? (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [admission.custodianAccountId])))
                         .get(admission.custodianAccountId)
                     : undefined;
                 // The sender checks the same recipient the same way before it seals anything.
-                if (scopedStartCodec && (!scopedPersonStart || !sessionSpawnInstallation
+                if (sealsStartKey && (scopedStartCodec && !scopedPersonStart || !sessionSpawnInstallation
                     || !await verifyRestrictedSpawnSessionRecipientV1({
                         binding: { actionId: actionId.data, accountEncryptionMode: 'e2ee', accountId: principal.accountId,
                             custodianAccountId: admission.custodianAccountId, serverIdentityId: homeId,
                             machineId: receivingMachineId, installationId: sessionSpawnInstallation.installationId },
                         installation: { ...sessionSpawnInstallation, ...(custodianRecipient ? { custodianRecipient } : {}) } }))) {
                     // Signed, and still refused: the keys this Machine registered are not the ones its owner signed.
-                    if (scopedPersonStart && custodianRecipient && sessionSpawnInstallation?.installationBinding) {
+                    if (custodianRecipient && (scopedPersonStart || workflowRunKeyStart) && sessionSpawnInstallation?.installationBinding) {
                         return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId,
                             undefined, undefined, undefined, undefined,
                             projectExternalActionMachineAdmissionRefusalCause({ kind: 'denied', code: 'machine_key_changed' }));
@@ -1470,18 +1473,13 @@ export function registerExternalActionRoutes(
                     return reply.header('cache-control', 'no-store').send({ ...authorization,
                         [keyField]: Buffer.from(installationPublicKey).toString('base64url') });
                 }
-                if (scopedStartCodec && (authorization.binding.installationId !== sessionSpawnInstallation?.installationId
+                if (sealsStartKey && (authorization.binding.installationId !== sessionSpawnInstallation?.installationId
                     || authorization.binding.custodianAccountId !== admission.custodianAccountId)) {
                     return sendExternalActionHttpError(reply, 'requester_account_material_unavailable', body.data.envelope.requestId);
                 }
                 return reply.header("cache-control", "no-store").send({
                     ...authorization,
                     ...(managedFiniteWake ? { managedFiniteWake } : {}),
-                    ...(installationRecipient && authorization.binding.fullRequesterStart
-                        && machine?.installationId === authorization.binding.installationId
-                        && authorization.binding.custodianAccountId === admission.custodianAccountId ? {
-                        requesterInstallationPublication: installationRecipient,
-                    } : {}),
                     ...(sessionSpawnInstallation?.installationId === authorization.binding.installationId ? { sessionSpawnInstallation: { ...sessionSpawnInstallation,
                         ...(custodianRecipient ? { custodianRecipient: {
                             signedXWingRecipient: custodianRecipient.signedXWingRecipient,

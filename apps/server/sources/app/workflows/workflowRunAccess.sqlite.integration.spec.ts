@@ -1539,6 +1539,46 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         }
     });
 
+    it("admits a Run under the key its owner's device sealed for itself, and only for the owner", async () => {
+        const f = await fixture();
+        const owner = await createRotatedE2eeAccount({ existingAccountId: f.owner.id });
+        const viewer = await createRotatedE2eeAccount({ existingAccountId: f.viewer.id });
+        const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: "plain",
+            binding: { v: 1, purpose: "accepted_snapshot", accountId: f.owner.id, runId: f.runId },
+            envelope: parseWorkflowStoredContentEnvelopeV1(f.acceptedEnvelope) });
+        if (accepted.kind !== "available") throw new Error(accepted.kind);
+        const randomBytes = tweetnacl.randomBytes;
+        const selfSealed = async (account: typeof owner, dataKey: Uint8Array) => ({ recipientAccountId: account.accountId,
+            encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
+                contentRoot: account.rotatedRoot, dataKey, randomBytes })),
+            recipientContentPublicKeyFingerprint: (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [account.accountId])))
+                .get(account.accountId)?.recipient?.bindingFingerprint ?? '' });
+        const start = async () => {
+            const runId = crypto.randomUUID(), runDataKey = tweetnacl.randomBytes(32);
+            const census = await inTx(tx => readWorkflowRunRecipientCensusInTx(tx, { actorAccountId: owner.accountId, runId, sourceArtifactId: f.artifact.id }));
+            const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                mode: "e2ee", runDataKey, randomBytes, acceptedSnapshot: accepted.content,
+                binding: { v: 1, purpose: "accepted_snapshot", accountId: owner.accountId, runId } }));
+            return { runDataKey, input: { accountId: owner.accountId, runId, origin: { kind: "direct" as const }, machineId: f.machine.id,
+                accountCurrentness: census.ownerAccountCurrentness, sourceArtifactId: f.artifact.id, acceptedEnvelope,
+                recipientKeyEnvelopes: [await selfSealed(owner, runDataKey)] } };
+        };
+        const { input, runDataKey } = await start();
+        await expect(admitWorkflowRun(input)).resolves.toMatchObject({ kind: "created" });
+        await expect(admitWorkflowRun(input)).resolves.toMatchObject({ kind: "existing" });
+        const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await inTx(tx =>
+            readWorkflowRunRecipientCensusInTx(tx, { actorAccountId: owner.accountId, runId: input.runId })));
+        expect(census.callerDataEncryptionKey).toBe(input.recipientKeyEnvelopes[0].encryptedDataKey);
+        await expect(resolveWorkflowRunDataKeyV1({ census, encryption: { witness: { mode: 'e2ee' },
+            material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+                material: { type: 'legacy', secret: new Uint8Array(32), contentRoot: owner.rotatedRoot } }) } }))
+            .resolves.toMatchObject({ kind: 'available', encryption: { runCrypto: { mode: 'e2ee', runDataKey } } });
+        // Nobody else's row may claim that its Account sealed the key itself.
+        const forged = (await start()).input;
+        await expect(admitWorkflowRun({ ...forged, recipientKeyEnvelopes: [...forged.recipientKeyEnvelopes, await selfSealed(viewer, runDataKey)] }))
+            .rejects.toMatchObject({ code: 'invalid_input' });
+    });
+
     it("refuses E2EE replay admission and census when destination audience includes an Account absent from source Run recipients (SEC D14)", async () => {
         const f = await fixture();
         const owner = await createRotatedE2eeAccount({ existingAccountId: f.owner.id, seed: 61 });

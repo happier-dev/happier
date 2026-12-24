@@ -7,7 +7,7 @@ import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema,
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { resolveWorkflowRunDataKeyV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { admitHeldWorkflowRunEncryptionV1, resolveWorkflowRunDataKeyV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
@@ -255,7 +255,8 @@ export function createCredentialedWorkflowRunEncryptionResolver(params: Readonly
           serverBaseUrl: params.serverHttpBaseUrl, signal: currentnessSignal }),
       resolveAccountEncryptionMaterial: async () => createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials),
     });
-    return resolved.kind === 'available' ? resolved : null;
+    const admitted = admitHeldWorkflowRunEncryptionV1(resolved, params.credentials.heldWorkflowRun);
+    return admitted.kind === 'available' ? admitted : null;
   };
 }
 

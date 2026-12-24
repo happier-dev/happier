@@ -360,7 +360,7 @@ export async function resolveSessionTransportContext(
     }
     const accountMode = typeof accountEncryption === 'string' ? accountEncryption : accountEncryption.mode;
     const readHistoryView = params.usage === 'transcript-read';
-    const mode = resolveSessionStoredContentEncryptionMode(rawSession);
+    const mode = resolveSessionStoredContentEncryptionMode(rawSession, Boolean(params.credentials.heldWorkflowRun));
     if (mode === 'plain') {
         return {
             ok: true,

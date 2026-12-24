@@ -23,6 +23,7 @@ import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/work
 import type { SessionInitialTriggerAdmissionV1 } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import { replacePrivateBearerFile } from '../privateBearerFile';
+import { logger } from '@/utils/logger';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { readRequesterCredentialCustodyRecord } from '../sessionEncryption/requesterSessionCustody';
 import { attachOwnMachineAccountKeys } from '../sessionEncryption/ownMachineAccountKeys';
@@ -226,7 +227,12 @@ async function readBinding(input: ScopeBinding, automationId?: string) {
     if (stored.scope !== 'workflow_trigger' || stored.sessionId !== input.scopeId
       || automationId !== undefined && stored.automationId !== automationId) return null;
     return { path, stored, value: binding(input, stored.attribution) };
-  } catch { return null; }
+  } catch (error) {
+    const { code, name } = error as NodeJS.ErrnoException;
+    // Only the kind of failure: the text of a parse error can quote the file.
+    if (code !== 'ENOENT') logger.warn('[REQUESTER CUSTODY] Workflow requester custody was not readable', { scopeId: input.scopeId, reason: code ?? name });
+    return null;
+  }
 }
 
 async function markWorkflowRequesterCredentialsForRetirement(record: NonNullable<Awaited<ReturnType<typeof readBinding>>>): Promise<void> {

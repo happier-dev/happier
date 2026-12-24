@@ -29,8 +29,9 @@ export async function admitCliReportedAccountMode<Mode extends 'plain' | 'e2ee'>
   credential: AccountModeRequestCredential,
 ): Promise<Mode> {
   if (reported !== 'plain') return reported;
+  // The guest's device sealed this Run, which proves an encrypted Account although its keys never came here.
   const custody = 'encryption' in credential
-    ? readAccountE2eeCustody(credential)
+    ? credential.heldWorkflowRun ? 'active' : readAccountE2eeCustody(credential)
     : await readAccountE2eeCustodyForToken(credential.token);
   try {
     return admitReportedAccountMode({ reported, custody });

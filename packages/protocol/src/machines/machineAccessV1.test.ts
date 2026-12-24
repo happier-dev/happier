@@ -121,6 +121,15 @@ describe('requester custody admission', () => {
     await expect(decide('requester')).rejects.toMatchObject({ code: 'pq_account_foreign_machine', effectAttempted: false,
       failureCause: expect.objectContaining(reason ? { nativeErrorReason: reason } : { errorCode: 'pq_account_foreign_machine' }) });
   });
+  it('lets an encrypted Account send what is sealed for one start only where the Home starts it without the Account key', async () => {
+    const decide = (sessionStart: 'scoped' | undefined, accessClass: 'full' | 'restricted') => requireMachineRequesterCustodyAccessV1({
+      requesterAccountId: 'requester', accountEncryptionMode: 'e2ee', scopedStart: true, machine: { accessClass,
+        access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'custodian', displayName: 'Owner' },
+          role: 'use', resourceMode: 'e2ee', accessState: 'ready', ...(sessionStart ? { sessionStart } : {}) }) } });
+    await expect(decide('scoped', 'full')).resolves.toBe('deliver');
+    await expect(decide(undefined, 'full')).rejects.toMatchObject({ code: 'pq_account_foreign_machine' });
+    await expect(decide('scoped', 'restricted')).rejects.toMatchObject({ code: 'access_denied' });
+  });
   it('refuses ephemeral requester custody even with Full access and matching custodian', async () => {
     const access = AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'custodian', displayName: 'Owner' },
       role: 'use', resourceMode: 'plain', accessState: 'ready' });

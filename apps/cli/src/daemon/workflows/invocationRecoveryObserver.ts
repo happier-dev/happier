@@ -40,6 +40,7 @@ import { requestSessionStop } from '@/session/services/requestSessionStop';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
+import { readHeldWorkflowStepSessionMetadata } from './heldWorkflowStepSession';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
 import { classifyWorkflowSessionInputResult, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn } from './stepExecution';
 import { observeWorkflowDetachedRunRecovery } from './detachedRunRecovery';
@@ -84,6 +85,8 @@ type WorkflowSessionAuthorizationHeaders = NonNullable<Parameters<typeof resolve
 export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   credentials: StoredCredentials; sessionId: string; machineId?: string; signal?: AbortSignal;
   sessionCreationTag?: SessionCreationTagV1;
+  /** What `sessionCreationTag` was derived from. */
+  creationKey?: string;
   /** A signed API-token requester reads through its signed Home requests, never a bearer. */
   resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
@@ -101,7 +104,8 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
       observed: target.ok ? { kind: 'session', ids: [target.rawSession.id] } : { kind: 'unavailable', ids: [target.code] } });
     return null;
   }
-  const metadata = tryDecryptSessionOwnerMetadataView({
+  const heldRun = params.credentials.heldWorkflowRun !== undefined;
+  const metadata = heldRun ? await readHeldWorkflowStepSessionMetadata(params) : tryDecryptSessionOwnerMetadataView({
     credentials: params.credentials,
     accountEncryptionMode: target.accountEncryptionCurrentness.mode,
     rawSession: target.rawSession,
@@ -114,7 +118,9 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
         ? { kind: 'string', ids: [metadata.machineId] } : { kind: 'unavailable' } });
     return null;
   }
-  if (params.sessionCreationTag) {
+  // A held Run's step Session already answered for its step: its id comes from that step.
+  if (heldRun && params.sessionCreationTag && params.creationKey === undefined) return null;
+  if (!heldRun && params.sessionCreationTag) {
     const correspondence = SessionCreationCorrespondenceV1ReadSchema.safeParse(metadata.sessionCreationCorrespondenceV1);
     if (!correspondence.success || correspondence.data.sessionCreationTag !== params.sessionCreationTag
       || correspondence.data.recipe.execution.machineId !== metadata.machineId) return null;
@@ -696,7 +702,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
                 throw new Error('action_operation_correspondence_mismatch');
               }
               const authorized = await resolveWorkflowAuthorizedSession({ credentials: params.credentials,
-                sessionId: result.sessionId, machineId: params.machineId,
+                sessionId: result.sessionId, machineId: params.machineId, creationKey: execution.actionRequestId,
                 sessionCreationTag: deriveWorkflowSessionCreationTag(observedOperations[0]!.target.serverId,
                   input.run.id, execution.actionRequestId),
                 ...(input.signal ? { signal: input.signal } : {}) });

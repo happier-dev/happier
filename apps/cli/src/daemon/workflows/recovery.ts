@@ -6,13 +6,10 @@ import { classifyWorkflowReviewEntryV1, applyWorkflowInvocationFactV1, isTermina
 import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1, prepareWorkflowDestinationPublicationV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import type { WorkflowRunEncryptionV1, JsonValue, WorkflowAcceptedSnapshotV1, WorkflowInvocationLifecycleV1, WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunSummaryV1, WorkflowUsageV1, WorkflowMaterializedLeafV1 } from '@happier-dev/protocol';
 
 import { getRandomBytes } from '@/api/encryption';
-import {
-  type AvailableAutomationAccountEncryptionV1,
-} from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { WorkflowRunStorageOperation } from './workflowRunStorageClient';
 import { isWorkflowJsonObject } from './input';
 import { createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
@@ -1058,7 +1055,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   machineId: string;
   serverIdentityId?: string;
   storage: Storage;
-  resolveAccountEncryption: (signal?: AbortSignal) => Promise<AvailableAutomationAccountEncryptionV1>;
+  resolveAccountEncryption: (signal?: AbortSignal) => Promise<WorkflowRunAccountEncryptionV1>;
   reconcileInvocation: Parameters<typeof recoverInvocationCustody>[0]['reconcileInvocation'];
   paidWorkActionExecutor?: Parameters<typeof createWorkflowPaidWorkSettlement>[0]['actionExecutor'];
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
@@ -1071,7 +1068,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   const recoverCandidate = async (
     candidate: RecoveryCandidate,
     trigger: WorkflowRecoveryTrigger,
-    accountEncryption: AvailableAutomationAccountEncryptionV1,
+    accountEncryption: WorkflowRunAccountEncryptionV1,
     signal?: AbortSignal,
   ): Promise<WorkflowReviewSettlementFailure | undefined> => {
     const { run } = candidate;

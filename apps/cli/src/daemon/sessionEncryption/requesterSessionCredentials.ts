@@ -22,7 +22,7 @@ import type { ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/wor
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { configuration } from '@/configuration';
-import { encodeRequesterCustodyCredentials, bindRequesterSessionCredentialScope, decodeStoredCredentials, preserveStoredCredentialsHostContext, readAccountE2eeCustody, readStoredCredentialsForServerId, sameStoredCredentials, withoutHistoricalAccountKeys, type StoredCredentials } from '@/persistence';
+import { encodeRequesterCustodyCredentials, bindHeldWorkflowRun, bindRequesterSessionCredentialScope, decodeStoredCredentials, preserveStoredCredentialsHostContext, readAccountE2eeCustody, readStoredCredentialsForServerId, sameStoredCredentials, withoutHistoricalAccountKeys, type StoredCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { acquireRequesterAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, waitForObservation,
@@ -1173,6 +1173,7 @@ async function readBoundCustody(path: string, expected: Pick<RequesterCredential
   }
   if (value.v === 2 && !isDeepStrictEqual(value.workspace, expected.workspace)) return null;
   const credentials = decodeStoredCredentials(value.credentials);
+  if (credentials && value.v === 1 && value.workflowRunBirth) bindHeldWorkflowRun(credentials, { runId: value.sessionId, birth: value.workflowRunBirth });
   return credentials ? { credentials, homeServerIdentityId: value.homeServerIdentityId,
     executionIdentity: value.v === 1 ? value.executionIdentity : undefined,
     materializationKey: value.v === 1 ? value.materializationKey : undefined,
@@ -1475,9 +1476,11 @@ export async function createRequesterSessionCredentialCustody(input: RequesterSe
   sourceAdmission?: WorkspaceSyncSourceStandingAdmission;
   materializationKey?: string;
 }>): Promise<Readonly<{ path: string; created: boolean; cleanup(): Promise<void> }>> {
+  const heldRun = input.scope === 'workflow_trigger' && !input.automationId ? input.credentials.heldWorkflowRun : undefined;
   const contents = JSON.stringify(CustodySchema.parse({ v: 1, sessionId: input.sessionId,
     ...(input.materializationKey ? { materializationKey: input.materializationKey } : {}),
     ...(input.scope ? { scope: input.scope } : {}),
+    ...(heldRun?.runId === input.sessionId ? { workflowRunBirth: heldRun.birth } : {}),
     ...(input.endpointRole ? { endpointRole: input.endpointRole } : {}),
     ...(input.executionIdentity ? { executionIdentity: input.executionIdentity } : {}),
     ...(input.automationId ? { automationId: input.automationId } : {}),
@@ -1516,9 +1519,19 @@ async function writeRequesterCredentialCustody(input: RequesterCredentialCustody
     const parsed = JSON.parse(contents) as Record<string, unknown>;
     const merged = existing.materializationKey && parsed.materializationKey === undefined
       ? JSON.stringify({ ...parsed, materializationKey: existing.materializationKey }) : contents;
-    await replacePrivateBearerFile({ path, contents: merged });
+    await replacePrivateBearerFile({ path, contents: existing.credentials.heldWorkflowRun
+      ? keepWorkflowRunBirth(existing, merged) : merged });
   }
   return { path, created, cleanup: async () => { if (created) await removePrivateBearerFile(path); } };
+}
+
+/** The guest's device chose the Run key and named its Account's key once, in the sealed start. Neither changes later. */
+function keepWorkflowRunBirth(existing: Readonly<{ credentials: StoredCredentials }>, contents: string): string {
+  const birth = existing.credentials.heldWorkflowRun?.birth;
+  const next = CustodySchema.parse({ workflowRunBirth: birth, ...JSON.parse(contents) });
+  if (!isDeepStrictEqual(next.workflowRunBirth, { ...birth })
+    || !isDeepStrictEqual(decodeStoredCredentials(next.credentials)?.accountXWingPublicKey, existing.credentials.accountXWingPublicKey)) throw new Error('requester_session_custody_mismatch');
+  return JSON.stringify(next);
 }
 
 /** The guest Session's Agent home lives exactly as long as the Session: kept at exit for resume. */

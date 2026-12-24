@@ -2205,8 +2205,10 @@ function deferActionPort<T>(create: () => T): () => T {
             if (disposition.kind === 'requester') {
               await requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountContext.accountId,
                 accountEncryptionMode: async () => admittedMode ??= await accountContext.resolveAccountMode(context.signal),
+                scopedStart: actionId === 'workflow.run.start',
                 machine: { access: disposition.machineAccess, accessClass: disposition.machineAccess.effectiveAccessClass } });
-              disclosures.push({ ...disposition.disclosure,
+              // A Workflow acts there as this person, so their sign-in goes along where a Session start carries none.
+              disclosures.push({ ...disposition.disclosure, fullSignIn: true,
                 ...(disposition.accessClass ? { effectiveAccessClass: disposition.accessClass.effective } : {}) });
             }
           }

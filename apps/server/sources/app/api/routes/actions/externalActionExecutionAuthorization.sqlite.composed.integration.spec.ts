@@ -4053,7 +4053,7 @@ describe("external Action execution authorization", () => {
                 expect(owner.statusCode, 'custodian control').toBe(200);
                 expect(ExternalActionExecutionAuthorizationV1Schema.parse(owner.json()))
                     .not.toHaveProperty('binding.fullRequesterStart');
-                expect(owner.json()).not.toHaveProperty('requesterInstallationPublication');
+                expect(owner.json()).not.toHaveProperty('sessionSpawnInstallation');
                 const session = await post(guest.id, 'session.spawn_new', {
                     directory: { kind: 'path', path: '/workspace' },
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -4107,12 +4107,9 @@ describe("external Action execution authorization", () => {
                     expect(proof?.workflowRequesterConfirmation).toEqual(confirmation);
                     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json());
                     expect(proof).toMatchObject({ fullRequesterStart: true });
-                    expect(authorization).toMatchObject({
-                        binding: { fullRequesterStart: true },
-                        requesterInstallationPublication: {
-                            installationXWingPublicKey: encodeProtocolBase64(installationRecipient.publicKey, 'base64url'),
-                        },
-                    });
+                    expect(authorization).toMatchObject({ binding: { fullRequesterStart: true } });
+                    // A Plain Account has no Run key to seal, so its start names no key recipient.
+                    expect(authorization).not.toHaveProperty('sessionSpawnInstallation');
                     expect(authorization).not.toHaveProperty('binding.restrictedSessionSpawnCodec');
                     authorizationRequests.set(authorization.token, { target: authorization.binding.target,
                         requestId: authorization.binding.requestId, installationId: fixture.machine.installationId! });
@@ -4557,7 +4554,8 @@ describe("external Action execution authorization", () => {
                     machineId: requesterFixture.machine.id, sessionId }, completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status)
                     .toBe('registered');
             };
-            const mint = async (actionId: string, input: unknown, options: Readonly<{ accountId?: string; agent?: true }> = {}) => {
+            const mint = async (actionId: string, input: unknown, options: Readonly<{ accountId?: string; agent?: true;
+                workflowRequesterConfirmation?: unknown }> = {}) => {
                 const accountId = options.accountId ?? requester.accountId;
                 const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
                 const bearer = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
@@ -4574,6 +4572,7 @@ describe("external Action execution authorization", () => {
                 return { bearer, response: await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                     headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId, envelope,
                         ...(actionId === spawnAction && !options.agent ? { restrictedSpawnBeforeActionSelection: [] } : {}),
+                        ...(options.workflowRequesterConfirmation ? { workflowRequesterConfirmation: options.workflowRequesterConfirmation } : {}),
                         ...(options.agent ? { sessionActionOrigin: origin, sessionActionSource: source,
                             installationProof: signMachineInstallationProof({ privateKey: requesterFixture.keyPair.secretKey,
                                 payload: { version: 1, accountId, ...source, externalActionOrigin: { homeId, actionId, requestId,
@@ -4801,6 +4800,109 @@ describe("external Action execution authorization", () => {
                     ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${other}` } })).statusCode).toBe(404);
                 expect((await app.inject({ method: 'GET', url: `/v1/access-keys/${sessionId}/${machineId}`,
                     headers: { authorization: `Bearer ${other}` } })).statusCode).toBe(404);
+            } finally { await app.close(); }
+        });
+
+        it.each(['plain', 'classic E2EE'] as const)('names the installation of a %s custodian that an encrypted guest seals a Workflow’s Run key to', async custodianMode => {
+            const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+            const shared = await sharedFullMachine(custodianMode);
+            const { app, fixture, requester, installationId } = shared;
+            try {
+                const actionId = 'workflow.run.start';
+                const runId = crypto.randomUUID();
+                const input = getActionSpec(actionId).inputSchema.parse({ runId, source: { kind: 'inline', definition: {
+                    version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'action', id: 'list', actionId: 'session.list', input: {} }] } } });
+                const workflowRequesterConfirmation = { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+                    requesterDisclosure: { custodianAccountId: fixture.account.id, effectiveAccessClass: 'full' } };
+
+                const outdated = (await shared.mint(actionId, input, { workflowRequesterConfirmation })).response;
+                expect(outdated.json(), outdated.body).toMatchObject({ code: 'target_unavailable', failureCause: { errorCode: 'daemon_upgrade_required' } });
+                await shared.registerInstallationKey();
+                const unconfirmed = (await shared.mint(actionId, input)).response;
+                // Without the person's own confirmation no device sealed a Run key, so the encrypted Account stays refused.
+                expect(unconfirmed.json(), unconfirmed.body).toMatchObject({ code: 'pq_account_foreign_machine' });
+                const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const denied = (await shared.mint(actionId, input, { accountId: outsider.id, workflowRequesterConfirmation })).response;
+                expect(denied.json(), denied.body).toMatchObject({ code: 'target_unavailable' });
+
+                const started = (await shared.mint(actionId, input, { workflowRequesterConfirmation })).response;
+                expect(started.statusCode, started.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(started.json());
+                expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
+                    fullRequesterStart: true, accountEncryptionMode: 'e2ee' });
+                expect(authorization.binding).not.toHaveProperty('restrictedTarget');
+                expect(authorization.sessionSpawnInstallation).toEqual({ installationId, accessClass: 'full',
+                    installationPublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+                    installationXWingPublicKey: Buffer.from(shared.installation.publicKey).toString('base64url') });
+            } finally { await app.close(); }
+        });
+
+        it('starts a step Session of an encrypted guest’s Run on the computer that runs it, and of no other Run', async () => {
+            const { deriveRestrictedSpawnSessionCreationTagV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+            const { SESSION_LAUNCH_HEADER_V1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+            const { sealSessionDataKeyBundleV0 } = await import('@happier-dev/protocol');
+            const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+            const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+            const { sealWorkflowStepSessionBirthV1 } = await import('@happier-dev/protocol/workflows/workflowStepSessionV1');
+            const { readCurrentAccountResourceRecipientsInTx } = await import('@/app/encryption/accountContentKeyAdmission');
+            const shared = await sharedFullMachine('plain');
+            const { app, fixture, requester, classic, homeId, machineId, installationId } = shared;
+            try {
+                await shared.registerInstallationKey();
+                const signIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: 'terminal' } });
+                await db.machine.update({ where: { id: machineId }, data: { signInId: signIn.id } });
+                const installedBearer = await auth.createToken(fixture.account.id, undefined,
+                    { signIn: { existing: signIn.id }, kind: 'terminal', authority: 'account_automation' });
+                // The guest's sign-in that the sealed start left on the computer. It works as a program there, never as the person.
+                const guestBearer = await auth.createToken(requester.accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+                const otherMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: classic.id, metadata: '{}' } });
+                const runOf = async (accountId: string, claimedByMachineId: string) => (await db.automationRun.create({ data: { accountId,
+                    originKind: 'direct', causeKind: null, workflowAcceptedSnapshotEnvelope: 'sealed', state: 'running', workflowCustodyState: 'pending',
+                    claimedByMachineId, scheduledAt: new Date(), dueAt: new Date(), assignments: { create: { machineId: claimedByMachineId } } } })).id;
+                const runId = await runOf(requester.accountId, machineId);
+                const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [requester.accountId]))).get(requester.accountId)?.recipient;
+                if (!recipient) throw new Error('Expected the guest’s current public key');
+                const start = async (originRunId: string, ownerRecipientContentPublicKeyFingerprint = recipient.bindingFingerprint) => {
+                    const creationKey = crypto.randomUUID();
+                    const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation', input: { creationKey }, randomBytes,
+                        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, material: { type: 'dataKey', machineKey: randomBytes(32) },
+                        binding: { serverIdentityId: homeId, accountId: requester.accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+                            actionId: spawnAction, requestId: creationKey, target: { kind: 'machine', machineId } } });
+                    const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(spawnAction),
+                        headers: { authorization: `Bearer ${guestBearer}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' },
+                        payload: { v: 1, machineId, envelope, restrictedSpawnBeforeActionSelection: [] } });
+                    expect(minted.statusCode, minted.body).toBe(200);
+                    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                    expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
+                        restrictedTarget: true, restrictedSessionSpawnCodec: true });
+                    authorizationRequests.set(authorization.token, { target: authorization.binding.target, installationId, requestId: creationKey });
+                    const sealed = sealWorkflowStepSessionBirthV1({ runDataKey: randomBytes(32), sessionId: crypto.randomUUID(),
+                        ownerMetadata: { v: 1 }, recipient, kem: await loadXWingDraft11(), randomBytes });
+                    const body = { tag: deriveRestrictedSpawnSessionCreationTagV1(authorization.binding), metadataLayoutVersion: 1,
+                        preparedFinalSessionId: sealed.sessionId, ownerMetadata: sealed.ownerMetadata, dataEncryptionKey: sealed.dataEncryptionKey,
+                        sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, decodeBase64(sealed.sessionDataKey))) },
+                        encryptionMode: 'e2ee', originKind: 'run_step', originRunId, workDepth: 1, ownerRecipientContentPublicKeyFingerprint };
+                    const response = await app.inject({ method: 'POST', url: '/v1/sessions', payload: body,
+                        headers: { authorization: `Bearer ${installedBearer}`, [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ machineId, installationId }),
+                            ...machineHeaders({ authorizationToken: authorization.token, effectActionId: spawnAction, method: 'POST',
+                                path: '/v1/sessions', body, privateKey: fixture.keyPair.secretKey }) } });
+                    return { response, sessionId: sealed.sessionId };
+                };
+                // Somebody else's Run, and the guest's own Run on another computer, don't get a Session from here.
+                for (const foreign of [await runOf(classic.id, machineId), await runOf(requester.accountId, otherMachine.id), crypto.randomUUID()]) {
+                    expect((await start(foreign)).response.statusCode).toBe(403);
+                }
+                // After a new recovery key the guest could no longer open it, so nothing is started under the key they had.
+                const changed = (await start(runId, `content-public-key-sha256:${'0'.repeat(64)}`)).response;
+                expect(changed.statusCode, changed.body).toBe(409);
+                expect(changed.json()).toEqual({ error: 'recipient_changed' });
+                expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(0);
+
+                const { response, sessionId } = await start(runId);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(await db.session.findUniqueOrThrow({ where: { id: sessionId } })).toMatchObject({ accountId: requester.accountId,
+                    originKind: 'run_step', originRunId: runId, workDepth: 1, encryptionMode: 'e2ee' });
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ producedSessionId: sessionId });
             } finally { await app.close(); }
         });
 

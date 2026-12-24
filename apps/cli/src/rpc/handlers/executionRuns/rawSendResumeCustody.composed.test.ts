@@ -10,6 +10,7 @@ import type { ActionId } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit/runtime';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
@@ -168,6 +169,42 @@ describe('raw execution.run.send resume custody (guest on owner Machine, isolati
     expect(result).toMatchObject({ ok: false, errorCode: 'provider_authorization_changed', error: 'requester_not_current' });
     expect(credentialReads).toBe(0);
   });
+  it('continues a guest\'s Workflow step after a restart with the sign-in that Workflow holds, and only that person\'s', async () => {
+    const home = await createProjectSessionRuntimeFixture({ accountId: 'bob', serverId: 'home',
+      homeServerIdentityId: 'srv_resume_home', serverUrl: 'https://home.test',
+      machineAccess: { custodianAccountId: 'alice', role: 'manage' } });
+    const bootstrap = home.bootstrap;
+    for (const [runId, accountId] of [['bob-step', 'bob'], ['carol-step', 'carol']] as const) {
+      await retainExecutionRunState({ ...retained(runId, accountId, 'long_lived'), originWorkflowRunId: 'guest-workflow',
+        requesterWorkAttributionV1: { ...bootstrap.attribution, accountId } });
+    }
+    let borrowed: ReturnType<ExecutionRunHostBridge['captureWorkflowRequester']> = null;
+    const bridge = manager as unknown as { createExecutionRunRuntime(opts: Record<string, unknown>): unknown };
+    vi.mocked(bridge.createExecutionRunRuntime).mockImplementation(opts => {
+      launches.push({ runId: opts.runId as string, resolver: opts.resolveAccountSettingsSnapshot });
+      return createTestExecutionRunHostRuntime({ readResumeSupport: async () => true, provisionRuntime: async () => {
+        // The AI accounts of the resumed Agent are chosen for this person.
+        borrowed = manager.captureWorkflowRequester(String(opts.runId));
+        throw new Error('provider boundary observed');
+      } }).runtime;
+    });
+    const rpcContext = { signal: home.signal, requesterSessionBootstrap: bootstrap,
+      machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
+        installationId: home.installation.installationId, role: 'manage', encryptionMode: 'plain' } as const };
+    const send = (runId: string) => executor({ ingress: rpcContext, isCurrent: async () => home.isHomeCurrent(),
+      requester: { bootstrap, isCurrent: bootstrap.isCurrent }, resolveRuntime: async () => null })
+      .execute('execution.run.send', { sessionId: null, runId, message: 'Answer again', localInputId: `${runId}-again`, resume: true },
+        buildActionExecutorContextForRpc({ ...rpcContext, serverId: 'home', callerAuthority: 'account_automation' }));
+    expect(await send('bob-step')).toMatchObject({ ok: false, error: 'provider boundary observed' });
+    expect(launches.map(launch => launch.runId)).toEqual(['bob-step']);
+    expect(launches[0]?.resolver).not.toBe(baseResolver);
+    expect(borrowed).toMatchObject({ workflowRunId: 'guest-workflow', bootstrap });
+    // Somebody else's step stays out of reach, and the computer owner's sign-in is never the way out.
+    expect(await send('carol-step')).toMatchObject({ ok: false });
+    expect(launches).toHaveLength(1);
+    expect(credentialReads).toBe(0);
+  });
+
   it('retains the signed guest requester for the cold launch and releases it on a launch refusal', async () => {
     const home = await createProjectSessionRuntimeFixture({ accountId: 'bob', serverId: 'home',
       homeServerIdentityId: 'srv_resume_home', serverUrl: 'https://home.test',

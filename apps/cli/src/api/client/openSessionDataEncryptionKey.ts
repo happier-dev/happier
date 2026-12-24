@@ -3,6 +3,7 @@ import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMeta
 
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { deriveChildSessionDataKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readSessionKeyBoundSharedMetadataV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { decodeBase64, decrypt } from '../encryption';
@@ -55,6 +56,18 @@ export function readProtectedSessionDataKeyScope(credential: StoredCredentials |
 
 export type SessionKeyCustody = 'current' | 'predecessor';
 
+/** A step Session of the encrypted Run this computer holds the key of. The guest's Account keys never come here. */
+export function openHeldWorkflowStepSessionKey(credential: StoredCredentials, session: ServedSessionKeyRow | undefined): Uint8Array | null {
+  const heldRun = credential.heldWorkflowRun;
+  if (!heldRun || typeof session?.id !== 'string') return null;
+  const runDataKey = decodeBase64(heldRun.birth.runDataKey);
+  try {
+    return proveServedSessionDataKey(session, deriveChildSessionDataKeyV1(runDataKey, session.id))?.dataKey ?? null;
+  } finally {
+    runDataKey.fill(0);
+  }
+}
+
 /** Carries the key's read or write eligibility and any authenticated Account authorship. */
 export async function openServedSessionDataEncryptionKey(params: Readonly<{
   credential: StoredCredentials;
@@ -82,6 +95,8 @@ export async function openServedSessionDataEncryptionKey(params: Readonly<{
     const key = proveServedSessionDataKey(session, admittedSessionDataKey.dataKey)?.dataKey;
     return key ? { key, custody: 'current' } : null;
   }
+  const stepSessionKey = openHeldWorkflowStepSessionKey(credential, session);
+  if (stepSessionKey) return { key: stepSessionKey, custody: 'current' };
   if (!credential.encryption || typeof dataEncryptionKey !== 'string') return null;
   try {
     const opened = await openResourceDataKey({ credentials: credential, mode: 'e2ee', dataEncryptionKey,

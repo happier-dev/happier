@@ -108,11 +108,45 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   that kept its keys after moving to Plain, need no proof.
 - **Another person's Machine.** The encrypted Action transport uses a
   one-request key sealed to the installation. Scoped Session and Review
-  starts seal only Session material and selected secrets. Encrypted Workflow
-  steps and background Runs that need Account content there return
+  starts seal only Session material and selected secrets. A background Run or
+  an unconfirmed Workflow start that needs Account content there returns
   `pq_account_foreign_machine`. An Account whose enrollment is incomplete
   receives upgrade guidance. Plain Accounts can continue with either CLI
   sign-in.
+- **An encrypted guest's Workflow on another person's Machine.** The guest's
+  device confirms the start, makes the Run key and seals it to the
+  installation's X-Wing key together with the guest's sign-in, start limits and
+  the saved Workflows this start uses (`WorkflowRunBirthV1Schema`,
+  `workflowRunSourcesV1.ts`). No Account or recovery key goes along. The
+  requester custody of that one Run keeps the sign-in, the Run key and the
+  guest's public key named in the sealed start until the Run ends. A different
+  key named by Home later ends the step with `recipient_changed`. The held Run
+  key proves an encrypted Account, so that Machine refuses a Home that reports
+  the Account, the Run or a Session as plain. It seals the Run key to nobody
+  else Home lists; the guest's own device shares the Run later.
+- **Sign-ins that Run borrows.** Starting a Workflow on another person's
+  computer lends that computer the connected accounts its steps use until the
+  Run ends: those the steps name, plus the guest's default account for each
+  Agent they name (`workflowRunSignInsV1.ts`). A Pool or Team default is not
+  lent. The guest's device cuts each account to what a Session start may lend.
+  They are kept with the Run key, and each step Session gets only its own as a
+  sealed grant.
+- **That Run's step Sessions.** The Machine starts them as scoped Sessions of
+  the guest, without the sign-in in the Session's process. Session key and
+  owner-metadata key derive from the Run key and Session id
+  (`workflowStepSessionV1.ts`). Home admits such a birth only for a Run of that
+  guest which this Machine is running. When the guest's App opens the Session it
+  opens the Run with its own Account key, compares the derived Session key, and
+  only then writes its own owner metadata
+  (`claimWorkflowStepSession.ts`). The key copy stays a received one: that
+  Machine made the key, so nothing sealed with it counts as written by the
+  guest. Anything else stays locked. When the guest turns encryption off, a
+  step Session keeps its folder and computer. It loses them only when its Run
+  no longer exists and nothing the guest holds opens them; any other doubt
+  stops the change (`readStepSessionOwnerFactsForPlain`). The owner
+  metadata may not name one of the guest's own Machines. Anyone who can open the
+  Run can derive the keys of its step Sessions; Home still decides who receives
+  a Session's encrypted content.
 - **Restricted credentials.** The sign-in transport lends no Account keys to
   scoped or API-token credentials. API-token V1 inputs, the origin of
   Workflow Runs and first messages using `own_content_root_v1` have their

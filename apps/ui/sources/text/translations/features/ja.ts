@@ -25598,6 +25598,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         targetUnavailable: 'このワークフローに必要なマシンまたはエージェントが今は利用できません。',
         requesterCustodyUnavailable: 'このマシンでスケジュールを保存し直すか、もう一度開始してください。',
         recipientKeyUnavailable: 'このオートメーションを実行するマシンでアカウントの暗号化を復元してから、新しい実行を開始してください。',
+        recipientChanged: 'この実行の開始後に復元キーが変更されました。自分のデバイスから新しい実行を開始してください。',
         notFound: 'この実行はもうありません。',
         notFoundTitle: '実行が見つかりません',
         accessDenied: 'これにはアクセスできません。',

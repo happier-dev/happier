@@ -1,18 +1,23 @@
 import axios from 'axios';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
 import { UpdateBodySchema } from '@happier-dev/protocol/updates';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import type { StoredCredentials } from '@/persistence';
+import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
 import { createRequesterSessionCredentialCustody } from '../sessionEncryption/requesterSessionCredentials';
 import { retainWorkflowRequesterCredentials, acquireWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from './requesterCustody';
 import * as requesterCustody from './requesterCustody';
@@ -694,5 +699,62 @@ it('preserves a claimed Run admission when its trigger is resaved and never upgr
     expect(await acquireWorkflowRequesterCredentials({ ...binding, scopeId: 'claimed-run', homeServerIdentityId: 'srv_other' })).toBeNull();
     await recovered?.release(); await trigger?.release(); await legacy?.release();
     expect(machineReads).toBe(0);
+  } finally { restore(); await app.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+it('keeps an encrypted guest Run key with its sign-in over a restart, unchanged, until the Run ends', async () => {
+  const app = fastify();
+  const origin = 'http://workflow-run-key.test';
+  registerFullMachineAccess(app);
+  app.get('/v1/account/profile', async () => ({ id: 'guest' }));
+  app.get('/v1/account/encryption/currentness', async () => ({ mode: 'e2ee', version: 1, updatedAt: 1,
+    signingKeyFingerprint: null, contentKeyFingerprint: null }));
+  app.post(WORKFLOW_RUN_STORAGE_HTTP_PATH, async () => ({ runs: [] }));
+  await app.ready();
+  const restore = installAxiosFastifyAdapter({ app, origin });
+  const directory = await mkdtemp(join(tmpdir(), 'workflow-run-key-'));
+  const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+  const binding = { ...attribution, happyHomeDir: directory, scopeId: 'run-a', serverHttpBaseUrl: origin };
+  const publicKey = async (seed: number) => (await createXWingDraft11Recipient(new Uint8Array(32).fill(seed))).publicKey;
+  const [guestKey, laterKey] = [await publicKey(1), await publicKey(2)];
+  // An account the guest's device lent this Run stays with its key and goes with it.
+  const signIns = { defaultsByAgentTargetKey: {}, accounts: [{ account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' },
+    content: { kind: 'connectedService' as const, authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`,
+      payload: { v: 1 as const, values: { apiKey: 'fixture' } } } }] };
+  const birth = (fill: number) => {
+    const dataKey = new Uint8Array(32).fill(fill);
+    return { signIns, launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+      runDataKey: encodeBase64(dataKey), dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self',
+      purpose: 'workflow-run', contentRoot: new Uint8Array(32).fill(7), dataKey, randomBytes: length => new Uint8Array(length).fill(5) })) };
+  };
+  const credentials = (accountXWingPublicKey = guestKey): StoredCredentials => ({ token: 'guest-token', encryption: null, accountXWingPublicKey });
+  const started = (fill: number, runId = 'run-a', from = credentials()) => bindHeldWorkflowRun(from, { runId, birth: birth(fill) });
+  const machineAdmission = { actorAccountId: 'guest', custodianAccountId: 'custodian', role: 'use' as const, encryptionMode: 'e2ee' as const };
+  const retain = (input: Partial<Parameters<typeof retainWorkflowRequesterCredentials>[0]>) => retainWorkflowRequesterCredentials({
+    happyHomeDir: directory, scopeId: 'run-a', attribution, credentials: credentials(), machineAdmission, ...input });
+  const read = async () => {
+    const acquired = await acquireWorkflowRequesterCredentials(binding);
+    await acquired?.release();
+    return acquired;
+  };
+  try {
+    await retain({ credentials: started(8) });
+    // The claim rewrites this record without the key; what the guest's device sealed stays.
+    await retain({ fromRunClaim: true });
+    const kept = await read();
+    expect(kept).toMatchObject({ attribution, credentials: { token: 'guest-token', encryption: null, accountXWingPublicKey: guestKey } });
+    expect(kept?.credentials.heldWorkflowRun).toEqual({ runId: 'run-a', birth: birth(8) });
+    await expect(retain({ credentials: started(9) })).rejects.toThrow('requester_session_custody_mismatch');
+    await expect(retain({ fromRunClaim: true, credentials: credentials(laterKey) })).rejects.toThrow('requester_session_custody_mismatch');
+    expect((await read())?.credentials).toMatchObject({ accountXWingPublicKey: guestKey, heldWorkflowRun: { birth: birth(8) } });
+    // It belongs to one Run, never to a saved trigger, and never without the guest's public key.
+    for (const input of [{ scopeId: 'trigger', automationId: 'automation', credentials: started(8, 'trigger') },
+      { scopeId: 'another-run', credentials: started(8) }]) {
+      const other = await retain(input);
+      expect(await readFile(other.path, 'utf8')).not.toContain(birth(8).runDataKey);
+    }
+    await expect(retain({ scopeId: 'run-b', credentials: started(8, 'run-b', { token: 'guest-token', encryption: null }) })).rejects.toThrow();
+    await retireWorkflowRequesterCredentials(binding);
+    expect(await read()).toBeNull();
   } finally { restore(); await app.close(); await rm(directory, { recursive: true, force: true }); }
 });

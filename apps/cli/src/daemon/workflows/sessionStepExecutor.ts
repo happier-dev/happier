@@ -270,7 +270,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ? SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: launchConfiguration.model.updatedAtMs,
         ref: { agentTargetKey: buildBackendTargetKeyV2(launch.agentTarget), providerConnectionId: null,
           modelId: launchConfiguration.model.value } }) : undefined;
-    const selection: Omit<WorkflowStepExecutionSelection, 'conversation' | 'workspace'> = launch ? {
+    const chosenSelection: Omit<WorkflowStepExecutionSelection, 'conversation' | 'workspace'> = launch ? {
       agentTarget: launch.agentTarget,
       ...(launch.projectContext ? { projectContext: launch.projectContext } : {}),
       ...(launch.modelSelection ?? configuredModelSelection
@@ -312,6 +312,10 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     } : tools !== undefined
       ? { ...authoredSelection, allowedTools: [...tools], unlistedTools: 'deny' as const }
       : authoredSelection;
+    // This computer cannot read an encrypted guest's Settings, so the guest's device sent their default accounts along.
+    const guestDefault = chosenSelection.connectedServices === undefined && chosenSelection.agentTarget
+      ? deps.credentials.heldWorkflowRun?.birth.signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(chosenSelection.agentTarget)] : undefined;
+    const selection = guestDefault ? { ...chosenSelection, connectedServices: guestDefault } : chosenSelection;
     const startupApprovalProfileId = resolveWorkflowAgentBirthApprovalProfileIdV1(
       selection.approvalProfileId, acceptedOrigin?.newSessionApprovalProfileId);
     const discussionParticipant = deps.discussionOrigin && launch

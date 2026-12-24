@@ -91,7 +91,7 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
     ? { ...params.body, tag: deriveRestrictedSpawnSessionCreationTagV1(params.restrictedSpawn) }
     : creationAuthorizationProof ? { ...params.body, creationAuthorizationProof } : params.body;
   const managedBirthHeader = params.restrictedSpawn ? undefined : readManagedSessionBirthHeader(params.localBirthMachineId, params.token, body);
-  if (params.body.ownerRecipientContentPublicKeyFingerprint !== undefined && !managedBirthHeader) {
+  if (params.body.ownerRecipientContentPublicKeyFingerprint !== undefined && !managedBirthHeader && !params.restrictedSpawn) {
     throw createHttpStatusError(403, 'Managed Session birth requires the committing installation');
   }
   const launch: SessionLaunchHeaderV1 = {

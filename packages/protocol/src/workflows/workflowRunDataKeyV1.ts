@@ -2,27 +2,63 @@ import tweetnacl from 'tweetnacl';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { isAvailableE2eeAutomationAccountEncryptionV1, type AvailableAutomationAccountEncryptionV1,
-  type AutomationAccountCurrentnessWitnessV1 } from '../automations/automationAccountCurrentnessV1.js';
+  type AvailableE2eeAutomationAccountEncryptionV1, type AutomationAccountCurrentnessWitnessV1, type ValidatedAutomationAccountEncryptionV1 } from '../automations/automationAccountCurrentnessV1.js';
 import { resolveAccountContentSecretKey } from '../crypto/accountScopedCipher.js';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
-import { encodeBase64 } from '../crypto/base64.js';
+import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11, readXWingDraft11PublicKeyBase64 } from '../crypto/xWingDraft11.js';
 import type { WorkflowRunRecipientCensusResponseV1, WorkflowRunRecipientKeyEnvelopeV1,
   WorkflowRunRecipientKeyEnvelopeCommitInputV1, WorkflowRunRecipientKeyEnvelopeCommitResponseV1 } from './workflowRunKeyV1.js';
+import type { WorkflowRunBirthV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
+import type { WorkflowRunSavedSourceV1 } from './workflowRunSourcesV1.js';
 import type { AccountScopedCryptoMaterialSnapshotV1, ReadAccountScopedPredecessorHistory } from '../crypto/accountScopedCipher.js';
 import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 
 /** Reader material has no Account cursor and cannot authorize execution or sealing. */
 export type WorkflowRunReadEncryptionV1 =
   | Readonly<{ witness: Readonly<{ mode: 'plain' }> }>
+  | Readonly<{ witness: Readonly<{ mode: 'e2ee' }>; heldRun: HeldWorkflowRunV1 }>
   | Readonly<{ witness: Readonly<{ mode: 'e2ee' }>; material: AccountScopedCryptoMaterialSnapshotV1;
     /** Opens a Run whose key copy was sealed before a recovery-key replacement; read only when the current key can't. */
     readPredecessorHistory?: ReadAccountScopedPredecessorHistory }>;
 
+/** One Run an encrypted guest's device started on another person's computer, with the key it chose for that Run. */
+export type HeldWorkflowRunV1 = Readonly<{ runId: string; birth: WorkflowRunBirthV1;
+  /** Present only while its start runs; private custody never keeps them. */
+  savedSources?: readonly WorkflowRunSavedSourceV1[] }>;
+
+/** This computer holds one Run's key for its owner and no Account key. */
+export type HeldWorkflowRunEncryptionV1 = Readonly<{
+  kind: 'available';
+  witness: AvailableE2eeAutomationAccountEncryptionV1['witness'];
+  heldRun: HeldWorkflowRunV1;
+  material?: never;
+  readPredecessorHistory?: never;
+  rotatedContentKeyFingerprint?: never;
+}>;
+export type WorkflowRunAccountEncryptionV1 = AvailableAutomationAccountEncryptionV1 | HeldWorkflowRunEncryptionV1;
+
+/**
+ * Without the Account's own keys, the sealed Run key is all this computer may use, and only for that Run.
+ * It also proves that the Account is encrypted: a Home that says otherwise gets nothing in clear.
+ */
+export function admitHeldWorkflowRunEncryptionV1<T extends ValidatedAutomationAccountEncryptionV1>(
+  resolved: T, heldRun: HeldWorkflowRunV1 | undefined): T | HeldWorkflowRunEncryptionV1 | Readonly<{ kind: 'unavailable'; cause?: unknown }> {
+  if (!heldRun || resolved.kind === 'unavailable') return resolved;
+  if (resolved.kind !== 'retry' || resolved.witness.mode !== 'e2ee' || resolved.witness.contentKeyFingerprint === null) return { kind: 'unavailable' };
+  return { kind: 'available', heldRun,
+    witness: { mode: 'e2ee', version: resolved.witness.version, contentKeyFingerprint: resolved.witness.contentKeyFingerprint } };
+}
+
+function openHeldWorkflowRunKey(heldRun: HeldWorkflowRunV1, runId: string | undefined): Uint8Array | null {
+  return runId === heldRun.runId ? decodeBase64(heldRun.birth.runDataKey) : null;
+}
+
 export type WorkflowRunDataKeyV1 = Readonly<{ mode: 'plain' }>
-  | Readonly<{ mode: 'e2ee'; runDataKey: Uint8Array }>;
+  /** `ownerOnly`: a computer that merely holds the key for its owner never passes it on; the owner's own device does. */
+  | Readonly<{ mode: 'e2ee'; runDataKey: Uint8Array; ownerOnly?: true }>;
 export type WorkflowRunEncryptionV1 = Readonly<{
   witness: AutomationAccountCurrentnessWitnessV1;
   runCrypto: WorkflowRunDataKeyV1;
@@ -157,6 +193,15 @@ async function openWorkflowRunOwnerKey(envelope: Uint8Array, snapshot: Pick<Acco
   }
 }
 
+function requireWorkflowRunOwnerRecipient(accountId: string, census: WorkflowRunRecipientCensusResponseV1 | undefined) {
+  const ownerRecipient = census?.ownerWriteRecipient;
+  if (ownerRecipient?.kind === 'other') return ownerRecipient;
+  // The prospective census already carries the Home's typed cause on the owner row.
+  const readiness = census?.recipients.find(entry => entry.recipientAccountId === accountId)?.contentKey;
+  throw new AccountRecipientKeyUnavailableError(readiness?.status === 'unavailable'
+    ? readiness.reason : 'encryption_inconsistent');
+}
+
 async function sealWorkflowRunOwnerKey(input: Readonly<{
   accountId: string;
   snapshot: AccountScopedCryptoMaterialSnapshotV1;
@@ -165,13 +210,7 @@ async function sealWorkflowRunOwnerKey(input: Readonly<{
   randomBytes: (length: number) => Uint8Array;
 }>): Promise<WorkflowRunRecipientKeyEnvelopeV1> {
   const { accountId, snapshot, census, dataKey, randomBytes } = input;
-  const ownerRecipient = census?.ownerWriteRecipient;
-  if (ownerRecipient?.kind !== 'other') {
-    // The prospective census already carries the Home's typed cause on the owner row.
-    const readiness = census?.recipients.find(entry => entry.recipientAccountId === accountId)?.contentKey;
-    throw new AccountRecipientKeyUnavailableError(readiness?.status === 'unavailable'
-      ? readiness.reason : 'encryption_inconsistent');
-  }
+  const ownerRecipient = requireWorkflowRunOwnerRecipient(accountId, census);
   const root = snapshot.material.contentRoot;
   if (!root) {
     throw createActionExecuteFailureError({
@@ -208,16 +247,20 @@ export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
   homeId?: string;
   randomBytes: (length: number) => Uint8Array;
 }> & (
-  | Readonly<{ encryption: AvailableAutomationAccountEncryptionV1; targetAccountRecipient?: never }>
+  | Readonly<{ encryption: WorkflowRunAccountEncryptionV1; targetAccountRecipient?: never }>
   /** The owner's device passes its content root. Without it the Run stays readable, but no computer continues it. */
   | Readonly<{ encryption?: never; targetAccountRecipient: VerifiedOtherResourceRecipientV1; targetContentRoot?: Uint8Array }>
 )): Promise<Readonly<{ runCrypto: WorkflowRunDataKeyV1; recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopeV1[] }>> {
-  if (!params.targetAccountRecipient && !isAvailableE2eeAutomationAccountEncryptionV1(params.encryption)) {
+  const heldRun = params.encryption && 'heldRun' in params.encryption ? params.encryption.heldRun : undefined;
+  const accountEncryption = params.encryption && !('heldRun' in params.encryption)
+    && isAvailableE2eeAutomationAccountEncryptionV1(params.encryption) ? params.encryption : undefined;
+  if (!params.targetAccountRecipient && !heldRun && !accountEncryption) {
     return { runCrypto: { mode: 'plain' }, recipientKeyEnvelopes: [] };
   }
   if (params.census && params.census.ownerAccountId !== params.accountId) throw new Error('workflow_run_key_owner_mismatch');
-  const runDataKey = params.existingRunCrypto?.runDataKey ?? new Uint8Array(params.randomBytes(32));
-  if (runDataKey.length !== 32) throw new Error('workflow_run_key_unavailable');
+  const runDataKey = heldRun ? openHeldWorkflowRunKey(heldRun, params.census?.runId)
+    : params.existingRunCrypto?.runDataKey ?? new Uint8Array(params.randomBytes(32));
+  if (runDataKey?.length !== 32) throw new Error('workflow_run_key_unavailable');
   if (params.targetAccountRecipient && params.targetAccountRecipient.recipientAccountId !== params.accountId) {
     throw new Error('workflow_run_key_owner_mismatch');
   }
@@ -227,8 +270,11 @@ export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
         bindingFingerprint: params.targetAccountRecipient.bindingFingerprint, dataKey: runDataKey, randomBytes: params.randomBytes })
     : await sealAccountRecipientDataKey({ purpose: 'workflow-run', dataKey: runDataKey, randomBytes: params.randomBytes,
         recipient: { kind: 'other', recipient: params.targetAccountRecipient } })
-    : await sealWorkflowRunOwnerKey({ accountId: params.accountId, snapshot: params.encryption.material!,
+    : heldRun ? { recipientAccountId: params.accountId, encryptedDataKey: heldRun.birth.dataEncryptionKey,
+        recipientContentPublicKeyFingerprint: requireWorkflowRunOwnerRecipient(params.accountId, params.census).bindingFingerprint }
+    : await sealWorkflowRunOwnerKey({ accountId: params.accountId, snapshot: accountEncryption!.material,
         census: params.census, dataKey: runDataKey, randomBytes: params.randomBytes });
+  if (heldRun) return { runCrypto: { mode: 'e2ee', runDataKey, ownerOnly: true }, recipientKeyEnvelopes: [owner] };
   const recipients = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: runDataKey,
     homeId: params.homeId, randomBytes: params.randomBytes, replaceExisting: true,
     recipients: (params.census?.recipients ?? []).filter(item => item.recipientAccountId !== params.accountId) });
@@ -249,11 +295,17 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
     return { kind: 'unavailable', reason: 'waiting_for_keys' };
   }
   if (census.encryptionMode === 'plain') {
+    if ('heldRun' in params.encryption) return { kind: 'unavailable', reason: 'waiting_for_keys' };
     if (params.accountMadeOnly && params.encryption.witness.mode !== 'plain') return { kind: 'unavailable', reason: 'waiting_for_keys' };
     return { kind: 'available', encryption: { witness: census.ownerAccountCurrentness, runCrypto: { mode: 'plain' } } };
   }
   // An erased owner's receipt has no owner envelope. A member who already holds one still opens it.
   if (!census.dataEncryptionKey && !census.callerDataEncryptionKey) return { kind: 'unavailable', reason: 'history_not_readable' };
+  if ('heldRun' in params.encryption) {
+    const runDataKey = openHeldWorkflowRunKey(params.encryption.heldRun, census.runId);
+    return runDataKey ? { kind: 'available', encryption: { witness: census.ownerAccountCurrentness, runCrypto: { mode: 'e2ee', runDataKey, ownerOnly: true } } }
+      : { kind: 'unavailable', reason: 'waiting_for_keys' };
+  }
   if (params.encryption.witness.mode !== 'e2ee' || !('material' in params.encryption)) return { kind: 'unavailable', reason: 'encryption_setup_required' };
   if (!census.callerDataEncryptionKey) return { kind: 'unavailable', reason: 'waiting_for_keys' };
   const { material } = params.encryption;
@@ -280,7 +332,7 @@ export async function runWorkflowRecipientKeyPreparationV1(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<WorkflowRunRecipientKeyEnvelopeCommitResponseV1> {
   const empty = { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [] };
-  if (params.runCrypto.mode === 'plain') return empty;
+  if (params.runCrypto.mode === 'plain' || params.runCrypto.ownerOnly) return empty;
   params.signal?.throwIfAborted();
   const census = await params.readCensus();
   params.signal?.throwIfAborted();

@@ -2379,7 +2379,6 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         installationBinding: z.ZodMiniOptional<typeof MachineInstallationBindingV1Schema>;
         custodianRecipient: z.ZodMiniOptional<typeof ResourceCurrentAccountRecipientV1Schema>;
     }, z.core.$strict>>;
-    requesterInstallationPublication: z.ZodMiniOptional<typeof MachineInstallationRecipientPublicationV1Schema>;
     telemetryReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
     deploymentReadCarrierInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
     managedFiniteWake: z.ZodMiniOptional<z.ZodMiniObject<{
@@ -2415,7 +2414,6 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     installationBinding: z.optional(MachineInstallationBindingV1Schema),
     custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
   })),
-  requesterInstallationPublication: z.optional(MachineInstallationRecipientPublicationV1Schema),
   telemetryReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   deploymentReadCarrierInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   /** Home-proved finite placement hint and private custody; neither retargets the root. */
@@ -2427,7 +2425,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     requesterAccountContext: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   })),
 }).check(z.superRefine((value, context) => {
-  if (value.sessionSpawnInstallation && ((!value.binding.restrictedReviewStartCodec
+  if (value.sessionSpawnInstallation && ((!value.binding.restrictedReviewStartCodec && !value.binding.fullRequesterStart
     && value.binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) || value.sessionSpawnInstallation.installationId !== value.binding.installationId)) {
     context.addIssue({ code: 'custom', path: ['sessionSpawnInstallation'], message: 'Expected the admitted Session spawn installation' });
   }
@@ -2437,9 +2435,6 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
   }
   if (value.requesterOperationReadInstallationPublicKey && !value.binding.requesterOperationRead) {
     context.addIssue({ code: 'custom', path: ['requesterOperationReadInstallationPublicKey'], message: 'Expected the requester operation carrier' });
-  }
-  if (value.requesterInstallationPublication && !value.binding.fullRequesterStart) {
-    context.addIssue({ code: 'custom', path: ['requesterInstallationPublication'], message: 'Expected the admitted Full requester installation' });
   }
   if (value.telemetryReadInstallationPublicKey && (!value.binding.telemetryCollectorCodec || (!value.binding.deploymentTelemetryRead
     && (!value.binding.deploymentReadAdmission || !('savedHealthWatcher' in value.binding.deploymentReadAdmission))))) {

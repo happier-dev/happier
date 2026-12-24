@@ -25601,6 +25601,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         targetUnavailable: 'La máquina o el agente que necesita este flujo de trabajo no está disponible ahora mismo.',
         requesterCustodyUnavailable: 'Vuelve a guardar la programación, o inicia de nuevo, en esta máquina.',
         recipientKeyUnavailable: 'Restaura el cifrado de la cuenta en la máquina que ejecuta esta automatización y luego inicia una nueva ejecución.',
+        recipientChanged: 'Tu clave de recuperación cambió después de iniciar esta ejecución. Inicia una nueva ejecución desde tu propio dispositivo.',
         notFound: 'Esta ejecución ya no existe.',
         notFoundTitle: 'Ejecución no encontrada',
         accessDenied: 'No tienes acceso a esto.',

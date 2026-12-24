@@ -3,6 +3,7 @@ import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happ
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import { decodeJwtPayload, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 
 /** A routing hint only. The Home verifies the bearer and its installed binding. */
 export function readRestrictedMachineCredentialScope(token: string) {
@@ -27,8 +28,9 @@ export function matchesInstalledRestrictedSpawnScope(
 ): boolean {
   const { binding } = authorization;
   return matchesInstalledRestrictedSpawnBinding(scope, binding)
-    // E2EE starts carry installation input; plain Accounts need no private content.
-    && Boolean(authorization.requesterAccountContext) === (binding.accountEncryptionMode !== 'plain')
+    // E2EE starts carry installation input, unless this computer made it; plain Accounts need no private content.
+    && Boolean(authorization.requesterAccountContext || readRestrictedSessionBirthCarrier(authorization)?.workflowStep)
+      === (binding.accountEncryptionMode !== 'plain')
     && !authorization.managedFiniteWake;
 }
 

@@ -1,6 +1,7 @@
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import type { HeldWorkflowRunV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -720,6 +721,8 @@ type CredentialProvenanceMarker = Readonly<{
       /** The daemon's Machine admission for this requester, carried from private custody. */
       machineAdmission?: Readonly<{ custodianAccountId: string; role?: 'use' | 'manage' }> }>;
   }>;
+  /** The one Run an encrypted guest's device started here, with the key it chose for it. Never encoded or transported. */
+  heldWorkflowRun?: HeldWorkflowRunV1;
 }>;
 
 export type Credentials = CredentialProvenanceMarker & {
@@ -773,6 +776,13 @@ export function bindRequesterSessionCredentialScope(credentials: StoredCredentia
   return credentials;
 }
 
+/** Called only by the opener of the guest's sealed start and by the private custody that keeps it. */
+export function bindHeldWorkflowRun(credentials: StoredCredentials, run: HeldWorkflowRunV1): StoredCredentials {
+  return Object.defineProperty(credentials, 'heldWorkflowRun', { value: Object.freeze({ runId: run.runId, birth: Object.freeze({ ...run.birth }),
+    ...(run.savedSources ? { savedSources: run.savedSources } : {}) }),
+    enumerable: false, writable: false, configurable: false });
+}
+
 /** Preserve invocation-only context while a host parser validates/clones the
  * credential bytes. Serialized/authored scope properties are not custody and
  * must not downgrade into an interactive stored-session identity. */
@@ -822,7 +832,7 @@ function decodeValidatedStoredCredentials(credentials: z.infer<typeof credential
 }
 
 /** Any in-hand credential: custody is read from what the caller holds, not from disk. */
-export type AccountE2eeCustodyHolder = Readonly<{ encryption: unknown; accountE2eeCustody?: 'historical' }>;
+export type AccountE2eeCustodyHolder = Readonly<{ encryption: unknown; accountE2eeCustody?: 'historical'; heldWorkflowRun?: HeldWorkflowRunV1 }>;
 
 /** The custody input to the shared Account mode admission decision. */
 export function readAccountE2eeCustody(credentials: AccountE2eeCustodyHolder): AccountE2eeCustody {

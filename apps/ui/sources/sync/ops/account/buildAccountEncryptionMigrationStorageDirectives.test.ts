@@ -39,7 +39,8 @@ import {
 import {
     sealEncryptedDataKeyEnvelopeV1,
     openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { encodeBase64 } from '@/encryption/base64';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
     WorkflowDefinitionArtifactHeaderV1Schema} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import {
@@ -1265,6 +1266,37 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
                 expectedOwnerMetadata: ownerMetadata, ownerMetadata,
             }] });
         }
+    });
+
+    it('turns encryption off although a Workflow step on another person’s computer was never opened', async () => {
+        const foreign = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
+            material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(33) }, ownerMetadata: { v: 1 },
+            randomBytes: length => new Uint8Array(length).fill(11) });
+        const receivedCopy = encodeBase64(Uint8Array.from({ length: ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[ENCRYPTED_DATA_KEY_OTHER_TAG].bytes },
+            (_, index) => index ? 7 : ENCRYPTED_DATA_KEY_OTHER_TAG));
+        // The person opened this one before: its facts are sealed for the Account, its key is still the received one.
+        const taken = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            material: { type: 'legacy', secret: new Uint8Array(32).fill(7) }, randomBytes: length => new Uint8Array(length).fill(11),
+            ownerMetadata: { v: 1, workspace: { machineId: 'friend-computer', path: '/work/site' } } });
+        const step = (id: string) => ({ id, metadataLayoutVersion: 1 as const, metadataVersion: 1, agentStateVersion: 1, ownerMetadata: foreign,
+            encryptionMode: 'e2ee' as const, origin: { kind: 'run_step' as const, runId: 'run-1' }, dataEncryptionKey: receivedCopy });
+        const { origin: _origin, ...ordinary } = step('ordinary');
+        const convert = (sessions: Parameters<typeof buildAccountEncryptionMigrationStorageDirectives>[0]['sessions']) =>
+            buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories, fromMode: 'e2ee', toMode: 'plain',
+                sourceEncryption: null, targetEncryption: null, machines: [], todos: [], artifacts: [], sessions,
+                sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
+                openStepSessionOwnerMetadata: async row => row.id === 'genuine'
+                    ? { v: 1, sessionId: 'genuine', workspace: { machineId: 'friend-computer', path: '/work/site' } }
+                    : row.id === 'run-gone' ? { v: 1 } : null });
+        expect((await convert([step('genuine'), step('run-gone'), { ...step('opened-before'), ownerMetadata: taken }])).sessions).toMatchObject({ action: 'migrate', items: [
+            { sessionId: 'genuine', expectedOwnerMetadata: foreign,
+                ownerMetadata: { t: 'plain', v: { v: 1, workspace: { machineId: 'friend-computer', path: '/work/site' } } } },
+            { sessionId: 'run-gone', expectedOwnerMetadata: foreign, ownerMetadata: { t: 'plain', v: { v: 1 } } },
+            { sessionId: 'opened-before', expectedOwnerMetadata: taken,
+                ownerMetadata: { t: 'plain', v: { v: 1, workspace: { machineId: 'friend-computer', path: '/work/site' } } } },
+        ] });
+        await expect(convert([ordinary])).rejects.toThrow('Session owner metadata is unavailable');
+        await expect(convert([step('unopened')])).rejects.toThrow('Session owner metadata is unavailable');
     });
 
     it('builds every Session replacement beyond the former 500-item ceiling', async () => {

@@ -82,6 +82,9 @@ import { readHostReviewedParentV1, readHostReviewedChildPresentUserApprovalV1 } 
 import { ManagedSessionDefaultsContextV1Schema } from '../../teams/managedDefaults.js';
 import { SessionSpawnPlacementV1Schema } from './sessionPlacementSelectionV1.js';
 import { ManagedControllerAccessV1Schema } from '../../machines/managed/managedMachineV1.js';
+import { WorkflowMaterializationLaunchFactsSchema } from '../../automations/automationArmedWorkflowMaterialV1.js';
+import { WorkflowRunSignInsV1Schema } from '../../workflows/workflowRunSignInsV1.js';
+import { WorkflowRunSavedSourceV1Schema, type WorkflowRunSavedSourceV1 } from '../../workflows/workflowRunSourcesV1.js';
 export { SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
 
 /**
@@ -467,13 +470,30 @@ const installationContextRootShape = () => ({
     v: value.v, token: value.token, binding: value.binding,
   }))),
 });
+export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
+  /** The Run key sealed to the guest's own Account; the Home stores it with the Run. */
+  dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),
+  runDataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
+  /** The guest's start limits, read on their own device; the other computer can't open their Settings. */
+  launchFacts: WorkflowMaterializationLaunchFactsSchema,
+  signIns: z.optional(WorkflowRunSignInsV1Schema),
+}));
+export type WorkflowRunBirthV1 = Readonly<z.infer<typeof WorkflowRunBirthV1Schema>>;
+
 const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObject({
   ...installationContextRootShape(),
   purpose: RequesterAccountContextPurposeV1Schema, credentials: SessionRequesterBootstrapCredentialsV1Schema,
   invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
   accountKeyProof: z.optional(RequesterAccountKeyProofV1Schema),
+  workflowRunBirth: z.optional(WorkflowRunBirthV1Schema),
+  /** Only this start reads them; the accepted Run then holds its own copy. */
+  workflowRunSources: z.optional(z.array(WorkflowRunSavedSourceV1Schema)),
 }).check(z.refine(({ authorization }) => !readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'),
-  { message: 'This Action binding cannot carry requester Account credentials' })));
+  { message: 'This Action binding cannot carry requester Account credentials' }),
+z.refine(({ authorization, purpose, workflowRunBirth }) =>
+  carriesWorkflowRunBirthV1(authorization.binding, purpose.kind) === (workflowRunBirth !== undefined)),
+z.refine(({ workflowRunSources, workflowRunBirth }) => !workflowRunSources || workflowRunBirth !== undefined),
+z.refine(({ credentials, workflowRunBirth }) => !workflowRunBirth || credentials.accountXWingPublicKey !== undefined)));
 const invocationTransportBindingShape = () => ({
   serverIdentityId: z.string(), accountId: z.string(), machineId: z.string(), installationId: z.string(),
   requestId: z.string(), requestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
@@ -799,6 +819,16 @@ export function isInstallationXWingCodecRootV1(binding: ExternalActionExecutionA
   return binding.restrictedSessionSpawnCodec === true || binding.restrictedReviewStartCodec === true;
 }
 
+/** On an E2EE Account the signed Full Workflow start needs that Run's key; a Plain Account has none to send. */
+export function requiresWorkflowRunBirthV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  return binding.fullRequesterStart === true && binding.accountEncryptionMode === 'e2ee';
+}
+
+/** Only the start itself carries the Run key, and only to the installation's X-Wing key. A wake or RPC under it never does. */
+function carriesWorkflowRunBirthV1(binding: ExternalActionExecutionAuthorizationV1['binding'], purposeKind: string): boolean {
+  return purposeKind === 'external_action' && requiresWorkflowRunBirthV1(binding);
+}
+
 /** The exact signed start the X-Wing box is bound to. */
 function installationXWingCodecContextV1(authorization: ExternalActionExecutionAuthorizationV1): Uint8Array {
   return new TextEncoder().encode(createCanonicalJsonSigningInput({
@@ -1049,6 +1079,11 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>;
   invocation?: ExternalActionRequesterInvocationV1;
+  /** Required exactly when `requiresWorkflowRunBirthV1` holds for the signed start. */
+  workflowRunBirth?: WorkflowRunBirthV1;
+  workflowRunSources?: readonly WorkflowRunSavedSourceV1[];
+  /** The verified installation recipient; a Run key has no classical form. */
+  installationXWing?: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem }>;
   transportMaterial?: ExternalActionInvocationMaterialV2;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
   installationPublicKey: Uint8Array;
@@ -1085,7 +1120,11 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     authorization: { v: authorization.v, token: authorization.token, binding: authorization.binding },
     purpose: projectRequesterAccountContextPurpose(input.purpose, authorization.binding.machineId),
     credentials: input.credentials,
+    ...(input.workflowRunBirth ? { workflowRunBirth: input.workflowRunBirth } : {}),
+    ...(input.workflowRunSources?.length ? { workflowRunSources: input.workflowRunSources } : {}),
     ...(invocation ? { invocation } : {}) });
+  const installationXWing = carriesWorkflowRunBirthV1(authorization.binding, input.purpose.kind) ? input.installationXWing : undefined;
+  if (plaintext.workflowRunBirth && !installationXWing) throw new Error('installation_xwing_recipient_required');
   const mode = authorization.binding.accountEncryptionMode;
   if (mode === undefined) throw new Error('requester_account_mode_mismatch');
   // Another person's installation opens an encrypted Action only with its one-request key.
@@ -1105,6 +1144,7 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
   });
   const sealed = sealInstallationContext({ ...input,
+    installationXWing: installationXWing && { ...installationXWing, context: installationXWingCodecContextV1(authorization) },
     plaintext: accountKeyProof ? { ...plaintext, accountKeyProof } : plaintext,
     installationId: moveRecipient?.installationId ?? preparation?.controller.installationId ?? wake?.target.controller?.installationId ?? authorization.binding.installationId,
     machineId: moveRecipient?.machineId ?? preparation?.controller.machineId ?? wake?.target.controller?.machineId ?? authorization.binding.machineId,
@@ -1115,7 +1155,8 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     if (binding?.kind !== 'external_action_invocation_key' || input.purpose.kind !== 'external_action') {
       throw new Error('invocation_transport_scope_mismatch');
     }
-    return sealInvocationTransportKey({ ...input, transportBinding: binding, invocationSecret: input.transportMaterial.machineKey });
+    return sealInvocationTransportKey({ installationPublicKey: input.installationPublicKey,
+      executorKeyPin: input.executorKeyPin, randomBytes: input.randomBytes, transportBinding: binding, invocationSecret: input.transportMaterial.machineKey });
   })() : undefined;
   return wake ? { ...authorization, managedFiniteWake: { ...wake, requesterAccountContext: sealed } }
     : { ...authorization, requesterAccountContext: sealed, ...(invocationTransportKey ? { invocationTransportKey } : {}) };
@@ -1129,24 +1170,27 @@ type OpenRequesterAccountContextInput = Readonly<{
   installationId: string;
   serverIdentityId: string;
   installationPrivateKey: Uint8Array;
+  installationXWing?: InstallationXWingOpenerV1;
 }>;
-/** Opens a Session birth; every other root stays with `installationPrivateKey`. */
+/** Opens a Session birth or a Run key; every other root stays with `installationPrivateKey`. */
 export type InstallationXWingOpenerV1 = Readonly<{ recipient: XWingDraft11Recipient; kem: XWingDraft11Kem }>;
-type OpenManagedControllerActionCodecInput = Omit<OpenRequesterAccountContextInput, 'purpose'>
-  & Readonly<{ installationXWing?: InstallationXWingOpenerV1 }>;
+type OpenManagedControllerActionCodecInput = Omit<OpenRequesterAccountContextInput, 'purpose'>;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation: true }>):
   Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>; invocation?: ExternalActionRequesterInvocationV1;
-    provenRequest: ProvenRequesterRequestV1;
+    provenRequest: ProvenRequesterRequestV1; workflowRunBirth?: WorkflowRunBirthV1; workflowRunSources?: readonly WorkflowRunSavedSourceV1[];
   }> | null;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput): z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema> | null;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation?: boolean }>):
   z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema> | Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>;
-    invocation?: ExternalActionRequesterInvocationV1; provenRequest: ProvenRequesterRequestV1 }> | null {
+    invocation?: ExternalActionRequesterInvocationV1; provenRequest: ProvenRequesterRequestV1; workflowRunBirth?: WorkflowRunBirthV1;
+    workflowRunSources?: readonly WorkflowRunSavedSourceV1[] }> | null {
   const plaintext = openInstallationContext(input);
   if (!plaintext || !('credentials' in plaintext)) return null;
   if (!input.includeInvocation) return plaintext.credentials;
   const { accountKeyProof, ...request } = plaintext;
   return { credentials: plaintext.credentials, provenRequest: { request, ...(accountKeyProof ? { proof: accountKeyProof } : {}) },
+    ...(plaintext.workflowRunBirth ? { workflowRunBirth: plaintext.workflowRunBirth } : {}),
+    ...(plaintext.workflowRunSources ? { workflowRunSources: plaintext.workflowRunSources } : {}),
     ...(plaintext.invocation ? { invocation: plaintext.invocation } : {}) };
 }
 
@@ -1285,9 +1329,10 @@ function openInstallationContext(input: OpenManagedControllerActionCodecInput & 
       || recipient.machineId !== input.machineId || recipient.installationId !== input.installationId
       || authorization.binding.serverIdentityId !== input.serverIdentityId
       || input.installationPrivateKey.length !== ED25519_SECRET_KEY_BYTES) return null;
-    const plaintext = !isInstallationXWingCodecRootV1(authorization.binding)
+    const startsWorkflowRun = carriesWorkflowRunBirthV1(authorization.binding, input.purpose.kind);
+    const plaintext = !isInstallationXWingCodecRootV1(authorization.binding) && !startsWorkflowRun
       ? openInstallationSealedContext(sealed, input.installationPrivateKey)
-      : input.purpose.kind === 'managed_controller_codec' && input.installationXWing
+      : (input.purpose.kind === 'managed_controller_codec' || startsWorkflowRun) && input.installationXWing
         ? openInstallationXWingSealedContext(sealed, authorization, input.installationXWing) : null;
     if (!plaintext
       || createCanonicalJsonSigningInput(plaintext.authorization) !== createCanonicalJsonSigningInput({

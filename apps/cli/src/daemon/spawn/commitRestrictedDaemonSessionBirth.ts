@@ -7,6 +7,7 @@ import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } fr
 import { decodeBase64, encodeBase64, encrypt } from '@/api/encryption';
 import type { SessionMetadata } from '@happier-dev/protocol';
 import { readRestrictedSessionBirthCarrier, retainRestrictedSessionBirthRequest } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { postSessionCreationRequest } from '@/session/transport/http/sessionCreation';
 
@@ -68,7 +69,11 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   }
   // Keep the original randomized ciphertext together with the opened key wrap.
   // Retrying this admitted frame must not manufacture a new opaque birth body.
-  const preparedBody = { ...fields, encryptionMode: mode, originKind: 'none', workDepth: 0 };
+  const workflowStep = readRestrictedSessionBirthCarrier(authorization)?.workflowStep;
+  const preparedBody = { ...fields, encryptionMode: mode, ...(workflowStep
+    ? { originKind: 'run_step', originRunId: workflowStep.runId, workDepth: workflowStep.workDepth,
+      ownerRecipientContentPublicKeyFingerprint: workflowStep.recipientFingerprint }
+    : { originKind: 'none', workDepth: 0 }) };
   const body = mode === 'e2ee'
     ? retainRestrictedSessionBirthRequest(authorization, () => preparedBody)
     : preparedBody;
@@ -80,8 +85,12 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
     authorizeRequest: request => authority.authorizeRequest(request, signal), signal,
     validateStatus: () => true,
   });
+  const refusal = workflowStep && response.status !== 200 ? readSessionInitialAccessServerError(response.data, response.status) : null;
+  if (refusal) throw refusal;
   const result = restrictedBirthResponse.safeParse(response.data);
   if (response.status !== 200 || !result.success || result.data.session.encryptionMode !== mode) return null;
+  // No device of the guest waits for this Session, so this computer publishes the key it made.
+  await workflowStep?.publishKey(result.data.session.id);
   return {
     sessionId: result.data.session.id,
     created: result.data.created,

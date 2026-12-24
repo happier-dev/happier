@@ -65,7 +65,7 @@ import { readTriggerTargetV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@
 import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
@@ -2155,7 +2155,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   token: string;
   accountId: string;
   machineId: string;
-  resolveAccountEncryption: (signal?: AbortSignal) => Promise<AvailableAutomationAccountEncryptionV1>;
+  resolveAccountEncryption: (signal?: AbortSignal) => Promise<WorkflowRunAccountEncryptionV1>;
   isAcceptedAuthorizationCurrent: WorkflowAcceptedAuthorizationCurrentness;
   waitForNewWorkAdmission?: (signal?: AbortSignal) => Promise<void>;
   /** Fresh host policy for trigger admission; Resume consumes its actual Action caller. */
@@ -2284,8 +2284,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       } : undefined;
       return { checkpoint, rootRecordId, run, createdRoot };
     };
-    const accountEncryption = restricted ? undefined : await params.resolveAccountEncryption(claim.signal);
-    const accountWitness = restricted?.accountCurrentness ?? accountEncryption?.witness;
+    const runEncryption = restricted ? undefined : await params.resolveAccountEncryption(claim.signal);
+    // A held Run key opens its own Run, never the Account's saved definitions or triggers.
+    const accountEncryption = runEncryption && !('heldRun' in runEncryption) ? runEncryption : undefined;
+    const accountWitness = restricted?.accountCurrentness ?? runEncryption?.witness;
     if (!accountWitness) return refuseWorkflowTriggerAdmission('content_unavailable');
     // The claim owns this Run/attempt, not the Account-wide change cursor.
     // Unrelated publications can advance that cursor before we open content;
@@ -3117,14 +3119,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           checkpointEnvelope: null, resultEnvelope: null, keyCensus: resolution.keyCensus });
       }
     }
-    if (!accountEncryption) return refuseWorkflowTriggerAdmission('content_unavailable');
+    if (!runEncryption) return refuseWorkflowTriggerAdmission('content_unavailable');
     const claimedSnapshot = claim.workflowSnapshot && claim.acceptedEnvelope
       ? { ...claim.workflowSnapshot, acceptedEnvelope: claim.acceptedEnvelope }
       : undefined;
     const initial: RunStorageSnapshot = cancellation?.snapshot ?? resolvedSnapshot ?? claimedSnapshot
       ?? parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }, { ...(claim.signal ? { signal: claim.signal } : {}) }));
     // Every claim meets here, before any step. Home can hand over a Run, but can't make one for this Account.
-    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census: initial.keyCensus, accountMadeOnly: true });
+    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: runEncryption, census: initial.keyCensus, accountMadeOnly: true });
     if (resolved.kind !== 'available' || initial.keyCensus.ownerAccountId !== params.accountId) {
       logger.debug('[WORKFLOW] Run key unavailable before initialization', { runId: claim.runId, attempt: claim.attempt,
         stage: 'run_key', reason: resolved.kind === 'unavailable' ? resolved.reason : 'owner_mismatch' });
@@ -3188,7 +3190,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }
     const isOpenedAuthorizationCurrent = async (signal?: AbortSignal): Promise<boolean> => {
       const current = await params.resolveAccountEncryption(signal);
-      return sameAutomationAccountContentIdentityV1(current.witness, accountEncryption.witness)
+      return sameAutomationAccountContentIdentityV1(current.witness, runEncryption.witness)
         && await params.isAcceptedAuthorizationCurrent({
           authorization: accepted.authorization,
           ...(signal ? { signal } : {}),
@@ -3198,7 +3200,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     // Delivering a result to the frozen origin Discussion is admitted work: it keeps the
     // Account-encryption witness and abort signal but never re-reads principal authority.
     const isPublicationEncryptionCurrent = async (signal?: AbortSignal): Promise<boolean> =>
-      sameAutomationAccountContentIdentityV1((await params.resolveAccountEncryption(signal)).witness, accountEncryption.witness);
+      sameAutomationAccountContentIdentityV1((await params.resolveAccountEncryption(signal)).witness, runEncryption.witness);
 
     const checkResumeSourceCurrentness = async (signal?: AbortSignal) => {
       try {
@@ -3726,7 +3728,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({
           operation: 'run-key.census', runId: previous.runId,
         }, claim.signal ? { signal: claim.signal } : {}));
-        const key = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census });
+        const key = await resolveWorkflowRunDataKeyV1({ encryption: runEncryption, census });
         if (key.kind === 'available' && census.runId === previous.runId && census.ownerAccountId === params.accountId) {
           const opened = openWorkflowCheckpointStoredEnvelopeV1({
             ...openMode(key.encryption),

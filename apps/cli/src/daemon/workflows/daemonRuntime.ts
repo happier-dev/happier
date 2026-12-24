@@ -67,6 +67,7 @@ import { ensureAcceptedManagedWorkspaceTarget } from '@/daemon/sessions/sessionT
 import type { StoredCredentials } from '@/persistence';
 import { waitForDaemonAdmission, type DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
+import { admitHeldWorkflowRunEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { createWorkflowDiscussionResultPublisher } from './workflowDiscussionPublication';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
@@ -158,8 +159,9 @@ async function resolveAvailableEncryption(credentials: StoredCredentials, signal
     credentials,
     ...(signal ? { signal } : {}),
   });
-  if (resolved.kind !== 'available') throw new Error('workflow_account_encryption_unavailable');
-  return resolved;
+  const admitted = admitHeldWorkflowRunEncryptionV1(resolved, credentials.heldWorkflowRun);
+  if (admitted.kind !== 'available') throw new Error('workflow_account_encryption_unavailable');
+  return admitted;
 }
 
 export { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
@@ -391,6 +393,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         credentials: params.credentials, accountId: params.accountId,
         ...(input.savedSecretOperationContext ? { savedSecretOperationContext: input.savedSecretOperationContext } : {}),
         serverId, serverIdentityId: input.serverIdentityId,
+        heldRunMachineTransport: input.machineActionDirectTargetTransport,
         callMachineAction: async (request) => {
           // Discovery spends the original Account's current Home admission even
           // on this Machine. A closed local call has no requester receipt and
@@ -844,7 +847,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               const session = found.sessions[0];
               if (!session) return null;
               const authorized = await resolveWorkflowAuthorizedSession({ credentials: params.credentials,
-                sessionId: session.id, machineId: input.machineId, sessionCreationTag: tag,
+                sessionId: session.id, machineId: input.machineId, sessionCreationTag: tag, creationKey,
                 ...(signal ? { signal } : {}) });
               if (!authorized) throw new Error('workflow_startup_discovery_unavailable');
               return session.id;

@@ -216,10 +216,8 @@ export function readSessionStartOnMachine(input: Readonly<{
     if (input.requesterAccountId === input.custodianAccountId) {
         return input.installationAccessClass === 'restricted' ? 'run_only' : undefined;
     }
-    // A post-quantum requester's Account content can't be opened on another person's installation:
-    // a reviewed Workflow falls through to 'scoped', and admission then returns the typed
-    // pq_account_foreign_machine refusal before any mint.
-    if (input.reviewedWorkflow && !input.postQuantumRequester
+    // A reviewed Workflow brings its requester's sign-in and, on an encrypted Account, only that Run's key.
+    if (input.reviewedWorkflow
         && input.effectiveAccessClass === 'full' && input.installationAccessClass === 'full') return 'full';
     return input.effectiveAccessClass === 'restricted' || input.installationAccessClass === 'restricted'
         || input.postQuantumRequester ? 'scoped' : undefined;
@@ -1427,7 +1425,8 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
                 requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId, effectiveAccessClass,
                 installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), reviewedWorkflow,
             }) };
-            const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account, directSessionStart);
+            const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account,
+                directSessionStart || requesterStart.placement === 'full');
             if (denied) return denied;
         } else {
             const account = postQuantumAccountsById?.get(input.actorAccountId)

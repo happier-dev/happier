@@ -34,6 +34,7 @@ import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEnc
 import { fetchLiveOwnedMachineRows } from '@/sync/engine/machines/syncMachines';
 import { fetchAccountEncryptionMigrationKvInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationKvInventory';
 import { createArtifactAccessApi, fetchArtifactBlob, stageArtifactBlobAccountEncryptionConversion, cancelArtifactBlobAccountEncryptionConversion } from '@/sync/api/artifacts/apiArtifacts';
+import { readStepSessionOwnerFactsForPlain } from '@/sync/api/session/claimWorkflowStepSession';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { AccountEncryptionMachineKeyUnavailableError, buildAccountEncryptionMigrationStorageDirectives } from '@/sync/ops/account/buildAccountEncryptionMigrationStorageDirectives';
 import { fetchAccountEncryptionMigrationSessionInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationSessionInventory';
@@ -471,6 +472,10 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     return staged;
                 },
                 readArtifactRecipients: createArtifactAccessApi(credentials, { request: homeRequest }).readRecipients,
+                ...(sourceEncryption ? { openStepSessionOwnerMetadata: row => readStepSessionOwnerFactsForPlain({
+                    scope: capturedRequest.scope, credentials, encryption: sourceEncryption, request: homeRequest,
+                    check: requireCurrentScope, signal: params.signal, sessionId: row.id, row,
+                }) } : {}),
                 readArtifactBlob: (artifactId, blobId) => fetchArtifactBlob(credentials, artifactId, blobId, currentness.mode, { request: homeRequest }),
                 savedSecretResources: savedSecretCatalog.ok ? savedSecretCatalog.resources : undefined,
                 stageArtifactBlob: async (artifactId, blobId, content) => {

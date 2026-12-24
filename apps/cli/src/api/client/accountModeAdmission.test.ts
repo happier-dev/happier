@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
@@ -61,6 +62,24 @@ describe('CLI Account mode downgrade pin', () => {
         request: async () => ({ status: 200, data: { mode: 'plain', updatedAt: 2 } }) })).rejects.toMatchObject(DOWNGRADE);
       await expect(m.currentness.fetchAccountEncryptionCurrentnessFromServer({ token: bearer, credentials, serverBaseUrl: 'https://home.test',
         request: async () => ({ status: 200, data: plainCurrentness }) })).rejects.toMatchObject(DOWNGRADE);
+    });
+  });
+
+  it("refuses plain for the sign-in of an encrypted guest's Run, whose keys never came to this computer", async () => {
+    await withHome(async m => {
+      const bearer = token('guest');
+      const credentials = m.persistence.bindHeldWorkflowRun({ token: bearer, encryption: null }, { runId: 'run',
+        birth: { runDataKey: '', dataEncryptionKey: '', launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
+          allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } });
+      await expect(m.mode.readAccountEncryptionModeOnce({ credentials,
+        request: async () => ({ status: 200, data: { mode: 'plain', updatedAt: 2 } }) })).rejects.toMatchObject(DOWNGRADE);
+      await expect(m.currentness.fetchAccountEncryptionCurrentnessFromServer({ token: bearer, credentials, serverBaseUrl: 'https://home.test',
+        request: async () => ({ status: 200, data: plainCurrentness }) })).rejects.toMatchObject(DOWNGRADE);
+      // The same for a Session of that Run: its next input is never written in clear.
+      const { resolveCredentialSessionContentCrypto } = await import('@/session/transport/encryption/sessionEncryptionContext');
+      const session = { id: 'step', encryptionMode: 'plain', dataEncryptionKey: null };
+      expect(() => resolveCredentialSessionContentCrypto(credentials, session)).toThrow(expect.objectContaining(DOWNGRADE));
+      expect(resolveCredentialSessionContentCrypto({ token: bearer, encryption: null }, session).crypto).toEqual({ mode: 'plain', ctx: null });
     });
   });
 

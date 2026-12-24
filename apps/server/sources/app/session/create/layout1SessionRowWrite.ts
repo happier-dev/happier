@@ -276,7 +276,9 @@ export async function insertLayout1SessionRowInTx(
     const signedBirth = prepared.enrolledManagedBirth && (!prepared.managedCreation || inPlace || ownerRecipientFingerprint !== undefined)
         ? await readSignedSessionBirthInTx(tx, prepared.accountId, prepared.enrolledManagedBirth)
         : null;
-    if (ownerRecipientFingerprint !== undefined && !signedBirth) throw new SessionCreationOriginError();
+    // A step Session another person's computer starts for an encrypted Run: only the owner's public key is known there.
+    const scopedStepBirth = prepared.restrictedSpawnBirth === true && prepared.originKind === "run_step";
+    if (ownerRecipientFingerprint !== undefined && !signedBirth && !scopedStepBirth) throw new SessionCreationOriginError();
     const managedBirth = prepared.managedCreation ? await validateManagedCreationBirthInTx(tx, {
         accountId: prepared.accountId,
         birth: prepared.managedCreation,
@@ -297,7 +299,7 @@ export async function insertLayout1SessionRowInTx(
         || !prepared.dataEncryptionKey || Buffer.from(prepared.dataEncryptionKey).toString('base64') !== runnerBirth.sessionDataKey
         || hasSessionInitialAccessAudienceV1(prepared))) throw new SessionOwnerEnvelopeError();
     if (ownerRecipientFingerprint !== undefined) {
-        if (!managedBirth || runnerBirth || effectiveEncryptionMode !== 'e2ee' || params.ownerAccountMode !== 'e2ee'
+        if ((!managedBirth && !scopedStepBirth) || runnerBirth || effectiveEncryptionMode !== 'e2ee' || params.ownerAccountMode !== 'e2ee'
             || !prepared.dataEncryptionKey) throw new SessionOwnerEnvelopeError();
         const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx, [prepared.accountId]);
         const recipient = currentRecipients.get(prepared.accountId)?.recipient;

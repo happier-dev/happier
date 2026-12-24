@@ -21,6 +21,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createNotAuthenticatedError, isAuthenticationResponseStatus } from '@/sync/runtime/connectivity/authErrors';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { parseToken } from '@/utils/auth/parseToken';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -519,10 +520,34 @@ async function maintainAuthorizedFullRead(params: Readonly<{
     }
 }
 
+/**
+ * A step Session another person's computer started for this Account's Run arrives with owner facts only the Run's key opens.
+ * Opening it here once makes it an ordinary own Session; one that isn't genuine stays locked.
+ */
+async function claimLockedStepSession(params: Parameters<typeof maintainAuthorizedFullRead>[0]): Promise<boolean> {
+    const session = params.result.ok ? params.result.session : null;
+    const { serverId } = params.readParams;
+    if (!session || !serverId || session.origin?.kind !== 'run_step' || session.access?.role !== 'owner'
+        || session.encryptionMode !== 'e2ee' || session.metadata !== null || session.ownerMetadataView
+        || readCredentialAuthorityKind(params.credentials.token) !== 'account') return false;
+    try {
+        const { claimWorkflowStepSession } = await import('@/sync/api/session/claimWorkflowStepSession');
+        const { runWithSessionEnvelopeAuthority } = await import('@/sync/api/session/sessionDataKeyEnvelopeTransport');
+        return await runWithSessionEnvelopeAuthority({
+            scope: { serverId, accountId: parseToken(params.credentials.token) }, signal: params.signal, isCurrent: params.readParams.isCurrent,
+        }, async bound => await claimWorkflowStepSession({ ...bound, sessionId: params.sessionId }));
+    } catch (error) {
+        console.warn('[Session] Step Session stays locked', readSessionMetadataMutationFailureCodeV1(error));
+        return false;
+    }
+}
+
 /** Ordinary reads publish immediately; explicit maintenance keeps its containing work budget. */
-async function completeAuthorizedFullRead(params: Parameters<typeof maintainAuthorizedFullRead>[0] & Readonly<{
+async function completeAuthorizedFullRead(input: Parameters<typeof maintainAuthorizedFullRead>[0] & Readonly<{
     awaitDisplayProjectionMaintenance?: true;
 }>): Promise<CapturedTupleRead> {
+    const params = await claimLockedStepSession(input)
+        ? { ...input, result: await fetchAndApplySessionById({ ...input.readParams, prefetched: undefined, fresh: true }) } : input;
     if (params.requestedTuple || params.awaitDisplayProjectionMaintenance) return maintainAuthorizedFullRead(params);
     const snapshot = params.result.ok ? params.result.metadataTupleMutationSnapshot : null;
     if (!snapshot || snapshot.mode === 'shared_editor' || readCredentialAuthorityKind(params.credentials.token) !== 'account') return params.result;

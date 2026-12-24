@@ -3,7 +3,9 @@ import axios from 'axios';
 import { SessionDetailInvalidResponseError } from '@/session/transport/http/sessionDetailInvalidResponse';
 // Collect the real Session resolver graph before timing individual admission cases.
 import '@/daemon/workflows/invocationRecoveryObserver';
+import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { bindHeldWorkflowRun } from '@/persistence';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, resolveRoleSelectionV1, materializeWorkflowAcceptedSnapshotV1, admitAgentStartV1, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, WorkflowActionFailureV1Schema } from '@happier-dev/protocol';
 import { createCredentialedWorkflowMaterializationHostV1, createWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, type WorkflowMaterializationHostDeps } from './workflowMaterializationHost';
@@ -584,6 +586,44 @@ describe('exact-machine workflow materialization effects', () => {
       readWorkflowDefinition: async () => null, callMachineAction: async () => { throw new Error('must_not_probe_unadmitted_account'); },
     });
     await expect(resolve({ machineId: 'run-machine', directory: '/repo' })).rejects.toMatchObject({ code: 'source_unavailable' });
+  });
+  it('starts an encrypted guest\'s Run with the start rules its own device sealed, and asks for neither Account\'s Settings', async () => {
+    const reads = vi.spyOn(axios, 'get').mockRejectedValue(new Error('a held Run reads no Settings'));
+    const launchFacts = { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 7, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 };
+    const resolve = createCredentialedWorkflowMaterializationHostV1({
+      credentials: bindHeldWorkflowRun({ token: 'guest-token', encryption: null }, { runId: 'guest-run',
+        birth: { runDataKey: 'unused', dataEncryptionKey: 'unused', launchFacts } }),
+      serverHttpBaseUrl: 'http://127.0.0.1:41371',
+      readWorkflowDefinition: async () => null,
+      // Through Home the computer's own content key would be needed, which a guest's sign-in never opens.
+      callMachineAction: async () => { throw Object.assign(new Error('machine_content_key_unavailable'), { code: 'machine_content_key_unavailable' }); },
+      heldRunMachineTransport: { machineId: 'run-machine', invoke: async (method: string) => {
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+          protocolVersion: 1, projection: { v: 2, generation: 3, agentsById: { installed: {
+            id: 'installed', identity: { pluginId: 'test.agent', localId: 'agent' }, catalogAgentId: 'installed',
+            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          } } },
+        };
+        if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {
+          'cli.installed': { ok: true, data: { installed: true, version: '1', latestVersion: null,
+            update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+            platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } },
+        } };
+        throw new Error('unexpected_machine_method');
+      } },
+    });
+    const host = await resolve({ machineId: 'run-machine', directory: '/repo' });
+    expect(host.agentStartPolicySnapshot).toEqual(launchFacts);
+    await expect(host.effects.resolveTargetAvailability({ blockId: 'work', executionTarget: { kind: 'session' },
+      selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'test.agent', localId: 'agent' } } } }, { sessionIds: [] })).resolves.toBe(true);
+    // Another computer isn't reachable with what this Run holds.
+    const elsewhere = await resolve({ machineId: 'other-machine', directory: '/repo' });
+    await expect(elsewhere.effects.resolveTargetAvailability({ blockId: 'work', executionTarget: { kind: 'session' },
+      selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'test.agent', localId: 'agent' } } } }, { sessionIds: [] }))
+      .rejects.toMatchObject({ code: 'source_unavailable' });
+    // The guest's saved Roles stay closed here: a plain refusal, not the computer owner's Roles.
+    await expect(host.effects.readRoleSelection?.('reviewer')).rejects.toMatchObject({ code: 'source_unavailable' });
+    expect(reads).not.toHaveBeenCalled();
   });
   it.each([true, false])('uses native run machine readiness despite unavailable optional ACP authority: %s', async (detachedAvailable) => {
     const calls: string[] = [];

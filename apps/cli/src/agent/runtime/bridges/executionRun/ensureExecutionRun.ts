@@ -44,6 +44,7 @@ export type ExecutionRunEnsureResult =
 export async function ensureExecutionRun(args: Readonly<{
   runId: string;
   params: Readonly<{
+    projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
     actionInvocation?: ExecutionRunState['actionInvocation'];
     resume?: boolean | 'if_running';
     signal?: AbortSignal;
@@ -374,6 +375,7 @@ export async function ensureExecutionRun(args: Readonly<{
     profileCatalog: args.profileCatalog,
     readNativeOfferedModel: args.readNativeOfferedModel,
     nativeModelRegistry: args.nativeModelRegistry,
+    ...(args.params.projectLaunchContext ? { projectLaunchContext: args.params.projectLaunchContext } : {}),
     ...(args.params.causalPermissionAuthority
       ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
       : {}),

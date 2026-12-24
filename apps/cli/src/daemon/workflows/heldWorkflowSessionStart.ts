@@ -1,0 +1,126 @@
+import { randomBytes as nodeRandomBytes } from 'node:crypto';
+
+import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
+
+import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import axios from '@/api/client/credentialAxios';
+import { requireOwnAccountSealRecipient } from '@/api/encryption/resourceDataKey';
+import { mintExternalActionExecutionAuthorization } from '@/api/externalActionAuthorizationHttp';
+import { projectExternalActionRequesterHttpAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import type { StoredCredentials } from '@/persistence';
+
+import { deriveHeldWorkflowStepSessionId } from './heldWorkflowStepSession';
+import { WorkflowSessionCompositionError } from './workflowConversation';
+import type { WorkflowSessionStartup } from './sessionStepExecutor';
+
+type StepAdmission = NonNullable<Parameters<WorkflowSessionStartup>[0]['actionAdmission']>;
+
+/**
+ * An encrypted guest's Run starts its step Sessions the way the guest's own device starts one on somebody else's
+ * computer: the Home signs the start for the guest, and the Session runs here without the guest's sign-in or keys.
+ * The Run key the guest's device sent stands in for that device. A repeated step finds the Session it started before.
+ */
+export async function prepareHeldWorkflowSessionStart(input: Readonly<{
+  credentials: StoredCredentials;
+  runId: string;
+  creationKey: string;
+  workDepth: number;
+  admission: StepAdmission;
+  serverId: string;
+  serverIdentityId: string;
+  serverHttpBaseUrl: string;
+  machineId: string;
+  installation: Readonly<{ installationId: string; publicKey: string; privateKey: ExternalActionMachineRequestSigningKey }>;
+  isCurrent: () => Promise<boolean>;
+  signal?: AbortSignal;
+}>): Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; admission: StepAdmission }>> {
+  const { credentials, runId, creationKey, machineId, installation, serverIdentityId, serverHttpBaseUrl, signal } = input;
+  const { heldWorkflowRun, token } = credentials;
+  const accountId = readAccountIdFromToken(token);
+  if (!accountId || heldWorkflowRun?.runId !== runId) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  // The accounts the guest's device lent this Run. One it could not lend stops this step with that account's own reason.
+  const lent = selectWorkflowStepSignInGrantsV1(heldWorkflowRun.birth.signIns, input.admission.input.connectedServices);
+  if (!lent.ok) throw new WorkflowSessionCompositionError(lent.code);
+  const checkCurrent = async () => {
+    signal?.throwIfAborted();
+    if (!await input.isCurrent()) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  };
+  const randomBytes = (length: number) => new Uint8Array(nodeRandomBytes(length));
+  const currentness = await fetchAccountEncryptionCurrentness({ credentials, token, serverBaseUrl: serverHttpBaseUrl, ...(signal ? { signal } : {}) });
+  // The guest's device named this key when it started the Run. The Home may only confirm it.
+  const { recipient } = await requireOwnAccountSealRecipient({ credentials, homeId: serverIdentityId, accountId,
+    signedXWingRecipient: requireAccountSealCurrentnessProofV1(currentness) }).catch((error: unknown) => {
+    // This computer cannot follow a new recovery key; the guest's own device starts the next Run with it.
+    if (error instanceof AccountRecipientKeyUnavailableError) throw new WorkflowSessionCompositionError('recipient_changed');
+    throw error;
+  });
+  const runDataKey = decodeBase64(heldWorkflowRun.birth.runDataKey);
+  try {
+    const target = { kind: 'machine' as const, machineId };
+    // The Home names the Session after this envelope. The same step must send the same bytes, so its key and nonce
+    // come from the Run key, and its input is only the step's own name.
+    const seed = (purpose: string, length: number) => deriveWorkflowStepSessionSeedV1(runDataKey, creationKey, purpose, length);
+    const envelope = sealExternalActionRequestV2({
+      binding: { serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: 0 }, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+        requestId: creationKey, target },
+      material: { type: 'dataKey', machineKey: seed('request-key', 32) }, writePolicy: 'invocation', input: { creationKey },
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: length => seed('request-nonce', length),
+    });
+    const minted = await mintExternalActionExecutionAuthorization({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, envelope, machineId,
+      serverHttpBaseUrl, pat: token, authorityCeiling: 'account_automation', restrictedSpawnBeforeActionSelection: [], ...(signal ? { signal } : {}) });
+    if (!minted.ok) throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
+    const { sessionSpawnInstallation, ...signed } = minted.authorization;
+    const { binding } = signed;
+    if (!sessionSpawnInstallation || binding.accountId !== accountId || binding.serverIdentityId !== serverIdentityId
+      || binding.machineId !== machineId || binding.installationId !== installation.installationId || binding.requestId !== creationKey
+      // The Session's key and its accounts are sealed to this computer itself, never to a key the Home names for it.
+      || sessionSpawnInstallation.installationXWingPublicKey !== await readInstallationXWingPublicKey(installation)
+      || binding.restrictedSessionSpawnCodec !== true || binding.restrictedTarget !== true
+      || !await verifyRestrictedSpawnSessionRecipientV1({ binding, installation: sessionSpawnInstallation })) {
+      throw new WorkflowSessionCompositionError('credential_scope_denied');
+    }
+    const sessionId = deriveHeldWorkflowStepSessionId(runDataKey, creationKey);
+    const { directory } = input.admission.input;
+    if (directory.kind !== 'path' && directory.kind !== 'managed') throw new WorkflowSessionCompositionError('target_unavailable');
+    const owner = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata(machineId, { ...input.admission.input, directory }) });
+    if (!owner.ok) throw new WorkflowSessionCompositionError('target_unavailable');
+    const birth = sealWorkflowStepSessionBirthV1({ runDataKey, sessionId, ownerMetadata: { ...owner.ownerMetadata, sessionId },
+      recipient, kem: await loadXWingDraft11(), randomBytes });
+    const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: signed, serverId: input.serverId,
+      serverIdentityId, serverHttpBaseUrl, target, installationId: installation.installationId, privateKey: installation.privateKey,
+      isCurrent: input.isCurrent, rootAdmitted: true, ...(signal ? { signal } : {}) });
+    if (!authorization) throw new WorkflowSessionCompositionError('credential_scope_denied');
+    retainRestrictedSessionBirthCarrier(authorization, { birth, workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
+      // The Session's own process reads its key back from here, as every Session of another person does.
+      publishKey: async bornSessionId => {
+        const publication: Parameters<typeof publishRestrictedSpawnSessionKeyV1>[0] = { authorization, installation: sessionSpawnInstallation,
+          sessionId: bornSessionId, dataKey: decodeBase64(birth.sessionDataKey), randomBytes, checkCurrent,
+          request: async (method, path, body, headers) => {
+            const response = await axios[method === 'POST' ? 'post' : 'put']<unknown>(`${serverHttpBaseUrl}${path}`, body, {
+              headers: { Authorization: `Bearer ${token}`, ...headers }, ...(signal ? { signal } : {}), maxRedirects: 0, validateStatus: () => true });
+            return { status: response.status, ok: response.status === 200, body: response.data };
+          } };
+        if (lent.selected.length > 0) await publishRestrictedSpawnSessionV1({ ...publication, authorization, selected: lent.selected });
+        else await publishRestrictedSpawnSessionKeyV1(publication);
+      } } });
+    return { authorization, admission: { ...input.admission, context: { ...input.admission.context,
+      externalActionExecutionAuthorization: authorization, externalActionTarget: target } } };
+  } finally {
+    runDataKey.fill(0);
+  }
+}

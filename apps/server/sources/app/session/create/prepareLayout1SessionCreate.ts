@@ -294,7 +294,7 @@ export function prepareLayout1SessionCreate(
     }
 
     if (request.ownerRecipientContentPublicKeyFingerprint !== undefined
-        && (!managedCreation.data || !request.dataEncryptionKey || effectiveEncryptionMode !== "e2ee")) {
+        && ((!managedCreation.data && origin.data.originKind !== "run_step") || !request.dataEncryptionKey || effectiveEncryptionMode !== "e2ee")) {
         return { ok: false, rejection: { reason: "invalid-params" } };
     }
     if (effectiveEncryptionMode === "plain" && request.dataEncryptionKey != null) {

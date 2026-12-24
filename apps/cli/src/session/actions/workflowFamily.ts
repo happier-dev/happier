@@ -18,7 +18,7 @@ import type { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/r
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { admitHeldWorkflowRunEncryptionV1, resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
@@ -219,7 +219,9 @@ export function createCliWorkflowFamily(
   const workflowDefinitions: ReturnType<typeof createWorkflowDefinitionActions> | null = params.credentials
     ? createWorkflowDefinitionActions({ artifactStore: {
       ...roleArtifactStore!,
-      read: (artifactId, options) => roleArtifactStore!.read(artifactId, {
+      // An encrypted guest's sign-in can't open its saved Workflows here; its own device sent the ones this start uses.
+      read: async (artifactId, options) => params.credentials?.heldWorkflowRun?.savedSources?.find(source => source.artifactId === artifactId)
+        ?? await roleArtifactStore!.read(artifactId, {
         ...(options?.signal ? { signal: options.signal } : {}),
         prepareRecipients: false,
         includeSharedAudience: false,
@@ -259,6 +261,7 @@ export function createCliWorkflowFamily(
       savedSecretOperationContext: params.savedSecretOperationContext,
       ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
       callMachineAction,
+      ...(params.machineActionDirectTargetTransport ? { heldRunMachineTransport: params.machineActionDirectTargetTransport } : {}),
       readHostActionContract: createWorkflowHostActionContractReader({ ...params, credentials: params.credentials }, host.readLocalActionSpec),
       readWorkflowDefinition: (ref, signal, requireAccountAuthorship) => resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
         readPluginWorkflows: workflowDefinitions.readPluginWorkflows,
@@ -426,7 +429,7 @@ export function createCliWorkflowFamily(
       && authorization.binding.accountId !== readAccountIdFromToken(credentials.token)) {
       throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
     }
-    return await resolveValidatedAutomationAccountEncryptionV1({
+    return admitHeldWorkflowRunEncryptionV1(await resolveValidatedAutomationAccountEncryptionV1({
       signal: signal ?? context.signal ?? new AbortController().signal,
       resolveAccountEncryptionCurrentness: currentnessSignal => {
         if (requester) return Promise.resolve(requester.accountEncryptionCurrentness);
@@ -450,7 +453,7 @@ export function createCliWorkflowFamily(
       resolveAccountEncryptionMaterial: async () => requesterHttp
         ? readRequesterAccountEncryptionMaterialSnapshot(authorization)
         : createAutomationAccountEncryptionMaterialSnapshotV1(credentials),
-    });
+    }), credentials.heldWorkflowRun);
   };
   const workflowCredentials = params.credentials;
   let workflowApprovedOperationReader: CliWorkflowFamily['readWorkflowApprovedOperation'];
@@ -509,7 +512,7 @@ export function createCliWorkflowFamily(
     }
     // The Account's own sign-in can still open a Run from before a recovery-key replacement; signed requests can't.
     const { credentials } = params;
-    if (!credentials || caller.context.externalActionExecutionAuthorization || !isAvailableE2eeAutomationAccountEncryptionV1(resolved)) return resolved;
+    if (!credentials || caller.context.externalActionExecutionAuthorization || 'heldRun' in resolved || !isAvailableE2eeAutomationAccountEncryptionV1(resolved)) return resolved;
     return { ...resolved, readPredecessorHistory: async () => {
       const { readCliAccountPredecessorHistory } = await import('@/api/client/accountKvJsonTransport');
       const historySignal = signal ?? caller.context.signal;

@@ -112,13 +112,14 @@ type RestrictedSpawnRecipientInput = Readonly<{
 }>;
 
 /**
- * Both the invocation and the Session key use the same direct installation recipient.
+ * Both the invocation and the Session or Workflow Run key use the same direct installation recipient.
  * A Restricted Machine needs its custodian's signature over these keys. A Full Machine may
  * have none; one the custodian's current key can check must still match.
  */
 export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation }: RestrictedSpawnRecipientInput) {
   const { custodianRecipient, installationBinding } = installation;
-  if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start') || binding.accountEncryptionMode !== 'e2ee'
+  if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start' && binding.actionId !== 'workflow.run.start')
+    || binding.accountEncryptionMode !== 'e2ee'
     || binding.accountId === binding.custodianAccountId || installation.installationId !== binding.installationId
     || installation.accessClass !== 'full' && (!custodianRecipient || !installationBinding)) return null;
   const expected: MachineInstallationBindingPayloadV1 = {
@@ -283,31 +284,20 @@ export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
   return { operation: 'set', ...target, grants };
 }
 
-/** Publish the grants and Machine binding for an accepted signed Session Start. */
-export async function publishRestrictedSpawnSessionV1(input: Readonly<{
-  authorization: Pick<ExternalActionExecutionAuthorizationV1, 'binding' | 'token'>;
+type RestrictedSpawnKeyPublicationInput = Readonly<{
+  authorization: Pick<ExternalActionExecutionAuthorizationV1, 'binding'>;
   installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
   sessionId: string;
   dataKey: Uint8Array | undefined;
   randomBytes: (length: number) => Uint8Array;
-  selected: readonly RestrictedSpawnSelectedGrantV1[];
-  teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
   checkCurrent: () => void | Promise<void>;
   request: (method: 'POST' | 'PUT', path: string, body: unknown, headers?: Readonly<Record<string, string>>)
     => Promise<Readonly<{ status: number; ok: boolean; body: unknown }>>;
-}>): Promise<void> {
-  const { authorization: { binding, token }, installation, sessionId, dataKey, randomBytes, checkCurrent, request } = input;
-  const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, SessionSecretGrantResultV1Schema } =
-    await import('../../deployments/machineSessionSecretGrantV1.js');
-  const sealSelected = async () => {
-    const grants = await sealRestrictedSpawnSelectedGrantsV1({ binding, installation, sessionId, selected: input.selected, randomBytes });
-    if (!grants) throw new Error('Selected Session grants are unavailable');
-    await checkCurrent();
-    return grants;
-  };
-  const teamCredentialBindings = input.teamCredentialBindings;
-  // Direct Team material becomes available to the requester after Home records the Session pick.
-  const grants = teamCredentialBindings?.length ? null : await sealSelected();
+}>;
+
+/** Bind the started Session to its Machine, with an encrypted Session's key sealed to that installation. */
+export async function publishRestrictedSpawnSessionKeyV1(input: RestrictedSpawnKeyPublicationInput): Promise<void> {
+  const { authorization: { binding }, installation, sessionId, dataKey, randomBytes, checkCurrent, request } = input;
   const path = `/v1/access-keys/${encodeURIComponent(sessionId)}/${encodeURIComponent(binding.machineId)}`;
   const machineEnvelope = dataKey ? await sealRestrictedSpawnSessionDataKeyV1({ binding, installation, sessionId, dataKey, randomBytes }) : null;
   if (binding.accountEncryptionMode === 'e2ee' && !machineEnvelope) throw new Error('Session Machine recipient unavailable');
@@ -327,6 +317,27 @@ export async function publishRestrictedSpawnSessionV1(input: Readonly<{
       throw new Error(`Session Machine key envelope publication failed (${repair.status})`);
     }
   }
+}
+
+/** Publish the grants and Machine binding for an accepted signed Session Start. */
+export async function publishRestrictedSpawnSessionV1(input: RestrictedSpawnKeyPublicationInput & Readonly<{
+  authorization: Pick<ExternalActionExecutionAuthorizationV1, 'token'>;
+  selected: readonly RestrictedSpawnSelectedGrantV1[];
+  teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
+}>): Promise<void> {
+  const { authorization: { binding, token }, installation, sessionId, randomBytes, checkCurrent, request } = input;
+  const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, SessionSecretGrantResultV1Schema } =
+    await import('../../deployments/machineSessionSecretGrantV1.js');
+  const sealSelected = async () => {
+    const grants = await sealRestrictedSpawnSelectedGrantsV1({ binding, installation, sessionId, selected: input.selected, randomBytes });
+    if (!grants) throw new Error('Selected Session grants are unavailable');
+    await checkCurrent();
+    return grants;
+  };
+  const teamCredentialBindings = input.teamCredentialBindings;
+  // Direct Team material becomes available to the requester after Home records the Session pick.
+  const grants = teamCredentialBindings?.length ? null : await sealSelected();
+  await publishRestrictedSpawnSessionKeyV1(input);
   const publishGrants = async (grantRequest: SessionSecretGrantRequestV1) => {
     const published = await request('POST', `/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`, grantRequest,
       { [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: token });

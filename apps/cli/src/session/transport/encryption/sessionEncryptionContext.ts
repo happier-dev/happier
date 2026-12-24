@@ -19,7 +19,7 @@ import {
   encodeBase64,
   encrypt,
 } from '../../../api/encryption';
-import { openServedSessionDataEncryptionKey, openSessionDataEncryptionKey, readProtectedSessionDataKeyScope, type AdmittedSessionDataKey, type SessionKeyCustody } from '../../../api/client/openSessionDataEncryptionKey';
+import { openHeldWorkflowStepSessionKey, openServedSessionDataEncryptionKey, openSessionDataEncryptionKey, readProtectedSessionDataKeyScope, type AdmittedSessionDataKey, type SessionKeyCustody } from '../../../api/client/openSessionDataEncryptionKey';
 import { assertAccountContentKeysAvailable, type ResourceDataKeyHistory } from '../../../api/encryption/resourceDataKey';
 import { tryParseJsonRecord } from '../../../utils/tryParseJsonRecord';
 import { resolveSessionOwnerContentReadScope, withSessionOwnerContentMaterial } from '../../metadata/sessionOwnerContentMaterial';
@@ -191,7 +191,7 @@ export async function resolveExactSessionOrCredentialCryptoContext(
     return resolved.mode === 'e2ee' ? { mode: 'e2ee', ctx: resolved.ctx } : { mode: 'plain', ctx: null };
   }
   try {
-    const mode = resolveSessionStoredContentEncryptionMode(rawSession);
+    const mode = resolveSessionStoredContentEncryptionMode(rawSession, Boolean(options.credentials.heldWorkflowRun));
     if (mode === 'plain') return { mode, ctx: null };
     const ctx = await openSessionEncryptionContextFromCredentials(options.credentials, rawSession, undefined, options.history);
     return ctx ? { mode, ctx } : null;
@@ -208,7 +208,7 @@ export function resolveCredentialSessionContentCrypto(
 ): Readonly<{ crypto: SessionStoredContentCryptoContext }> | Readonly<{ crypto: null; errorCode: string }> {
   let mode: SessionStoredContentEncryptionMode;
   try {
-    mode = resolveSessionStoredContentEncryptionMode(rawSession ?? {});
+    mode = resolveSessionStoredContentEncryptionMode(rawSession ?? {}, Boolean(credentials.heldWorkflowRun));
   } catch (error) {
     if (error instanceof SessionStoredContentError) return { crypto: null, errorCode: error.code };
     throw error;
@@ -307,6 +307,9 @@ function resolveSessionEncryptionContext(
 ): SessionEncryptionContextResolution {
   const published = rawSession?.dataEncryptionKey;
   if (published !== null && published !== undefined) {
+    const stepSessionKey = openHeldWorkflowStepSessionKey(credentials, rawSession);
+    const stepSessionContext = stepSessionKey ? createSessionDataKeyEncryptionContext(stepSessionKey) : null;
+    if (stepSessionContext) return { ctx: stepSessionContext };
     if (!credentials.encryption) return { ctx: null, failure: 'unknown' };
     const opened = openSessionDataEncryptionKey({
       credential: credentials,

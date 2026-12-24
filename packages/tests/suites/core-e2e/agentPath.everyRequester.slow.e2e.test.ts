@@ -30,11 +30,10 @@ type Execute = Parameters<Parameters<Person['withPersonActionClient']>[0]>[0];
 /** What a person starts, and how they read its answer or stop it. */
 type Call = readonly [ActionId, unknown, Parameters<Execute>[2]?];
 type Work = Readonly<{ sessionId?: string; read: Call; stop: Call }>;
-/** An encrypted Account's Runs stay on its own computers; on another person's computer only a Session starts. */
+/** An encrypted Account's Runs stay on its own computers; on another person's computer a Session or a Workflow starts. */
 const attachedRunRefusal = ['"errorCode":"execution_run_not_allowed"', 'your own Machine', '"runCreation":"noRunCreated"'];
 const refusedOnAnotherPersonsComputer: Partial<Record<Way, readonly string[]>> = { 'attached Run': attachedRunRefusal,
-  'attached Run with an own key': attachedRunRefusal, 'background Run': ['"errorCode":"pq_account_foreign_machine"'],
-  'Workflow step': ['"errorCode":"pq_account_foreign_machine"'] };
+  'attached Run with an own key': attachedRunRefusal, 'background Run': ['"errorCode":"pq_account_foreign_machine"'] };
 /** To anyone else this work doesn't exist. */
 const unknownToOthers: Record<Way, string> = { Session: 'not_found', 'attached Run': 'session_not_found',
   'attached Run with an own key': 'session_not_found', 'background Run': 'execution_run_not_found', 'Workflow step': 'run_not_found' };

@@ -25690,6 +25690,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         targetUnavailable: 'Maszyna lub agent, których potrzebuje ten przepływ pracy, są teraz niedostępne.',
         requesterCustodyUnavailable: 'Zapisz harmonogram ponownie lub uruchom jeszcze raz na tej maszynie.',
         recipientKeyUnavailable: 'Przywróć szyfrowanie konta na maszynie, która uruchamia tę automatyzację, a następnie rozpocznij nowe uruchomienie.',
+        recipientChanged: 'Twój klucz odzyskiwania zmienił się po rozpoczęciu tego uruchomienia. Rozpocznij nowe uruchomienie z własnego urządzenia.',
         notFound: 'To uruchomienie już nie istnieje.',
         notFoundTitle: 'Nie znaleziono uruchomienia',
         accessDenied: 'Nie masz do tego dostępu.',

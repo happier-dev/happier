@@ -1,0 +1,63 @@
+import { ArtifactCallerAccessV1Schema } from '../artifacts/artifactAccessV1.js';
+import { ArtifactRevisionProvenanceV1Schema } from '../artifacts/artifactBinaryV1.js';
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+import type { WorkflowRunStartRequestV1 } from './actionsV1.js';
+import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
+import { WorkflowDefinitionArtifactBodyV1ReadSchema } from './workflowDefinitionV1.js';
+import { collectWorkflowLeavesV1 } from './workflowDestinationsV1.js';
+import { WorkflowDefinitionV1Schema } from './workflowV1.js';
+import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionIdV1Schema } from './workflowIdsV1.js';
+
+/** One saved Workflow as the guest's own device opened it, for a computer that can't open it. */
+export const WorkflowRunSavedSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  artifactId: WorkflowDefinitionIdV1Schema,
+  revision: WorkflowArtifactRevisionV1Schema,
+  header: z.record(z.string(), StrictJsonValueSchema),
+  body: z.string(),
+  access: ArtifactCallerAccessV1Schema,
+  provenance: z.optional(ArtifactRevisionProvenanceV1Schema),
+}));
+export type WorkflowRunSavedSourceV1 = Readonly<z.infer<typeof WorkflowRunSavedSourceV1Schema>>;
+
+/**
+ * The saved Workflow a start names and the saved Workflows inside it. One that can't be read is left out:
+ * the start then ends with the ordinary missing-source refusal of its materializer.
+ */
+export async function readWorkflowRunSavedSourcesV1(
+  source: WorkflowRunStartRequestV1['source'],
+  read: (artifactId: string) => Promise<Omit<WorkflowRunSavedSourceV1, 'header' | 'body'>
+    & Readonly<{ header: Readonly<Record<string, unknown>>; body: unknown }> | null>,
+): Promise<WorkflowRunSavedSourceV1[]> {
+  const sources = new Map<string, WorkflowRunSavedSourceV1>();
+  const seen = new Set<string>();
+  const pending: string[] = [];
+  const addChildren = (definition: Parameters<typeof collectWorkflowLeavesV1>[0]) => {
+    for (const leaf of collectWorkflowLeavesV1(definition)) {
+      const ref = leaf.kind === 'workflow' ? parseWorkflowDefinitionRefV1(leaf.workflowRef) : null;
+      if (ref?.kind === 'artifact') pending.push(ref.artifactId);
+    }
+  };
+  if (source.kind === 'saved') pending.push(source.definitionId);
+  if (source.kind === 'inline') {
+    if (source.sourceArtifactId !== undefined) pending.push(source.sourceArtifactId);
+    // The materializer says what is wrong with a Workflow that doesn't parse.
+    const definition = WorkflowDefinitionV1Schema.safeParse(source.definition);
+    if (definition.success) addChildren(definition.data);
+  }
+  for (let artifactId = pending.shift(); artifactId !== undefined; artifactId = pending.shift()) {
+    if (seen.has(artifactId)) continue;
+    seen.add(artifactId);
+    const artifact = await read(artifactId);
+    if (!artifact || typeof artifact.body !== 'string') continue;
+    const { revision, header, body, access, provenance } = artifact;
+    sources.set(artifactId, WorkflowRunSavedSourceV1Schema.parse({ artifactId, revision, header, body, access,
+      ...(provenance ? { provenance } : {}) }));
+    let content: unknown;
+    try { content = JSON.parse(body); } catch { continue; }
+    const opened = WorkflowDefinitionArtifactBodyV1ReadSchema.safeParse(content);
+    if (opened.success) addChildren(opened.data.definition);
+  }
+  return [...sources.values()];
+}

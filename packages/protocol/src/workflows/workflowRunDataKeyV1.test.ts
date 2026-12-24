@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
+import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '../account/settings/sessionAgentStartAllowListsV1.js';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
@@ -13,7 +15,7 @@ import { projectVerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipi
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '../account/encryptionKeyFingerprintV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import type { AvailableAutomationAccountEncryptionV1 } from '../automations/automationAccountCurrentnessV1.js';
-import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1 } from './workflowRunDataKeyV1.js';
+import { admitHeldWorkflowRunEncryptionV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1 } from './workflowRunDataKeyV1.js';
 import type { WorkflowRunRecipientCensusResponseV1 } from './workflowRunKeyV1.js';
 
 async function xwingOwner() {
@@ -46,6 +48,66 @@ describe('Workflow run key lifecycle', () => {
     await expect(prepareWorkflowRunDataKeyV1({ accountId: 'owner', encryption, census: { ...census, recipients: [],
       ownerWriteRecipient: { ...census.ownerWriteRecipient, publicKey: encodeBase64(otherKey) } }, randomBytes }))
       .rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
+  });
+
+  it("keeps the key a guest's device chose for its Run, on a computer without the guest's Account keys", async () => {
+    const root = randomBytes(32), runDataKey = randomBytes(32);
+    const publicKey = await deriveAccountXWingDraft11PublicKey(root);
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret: randomBytes(32), contentRoot: root } });
+    const witness = { mode: 'e2ee' as const, version: 1,
+      contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) };
+    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
+      contentRoot: root, dataKey: runDataKey, randomBytes }));
+    const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness }, { runId: 'run', birth: { dataEncryptionKey, runDataKey: encodeBase64(runDataKey),
+      launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } });
+    if (held.kind !== 'available') throw new Error('Missing the held Run key');
+    const census: WorkflowRunRecipientCensusResponseV1 = { runId: 'run', ownerAccountId: 'guest', access: 'owner', encryptionMode: 'e2ee',
+      visibleTeamId: null, ownerAccountCurrentness: witness, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+      ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(publicKey), bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) } };
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'guest', encryption: held, census, randomBytes });
+    expect(prepared).toMatchObject({ runCrypto: { mode: 'e2ee', runDataKey: new Uint8Array(runDataKey) }, recipientKeyEnvelopes: [{ recipientAccountId: 'guest',
+      encryptedDataKey: dataEncryptionKey, recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }] });
+    const stored = { ...census, ownerWriteRecipient: undefined, dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey };
+    const opened = { kind: 'available', encryption: { runCrypto: { mode: 'e2ee', runDataKey: new Uint8Array(runDataKey) } } };
+    await expect(resolveWorkflowRunDataKeyV1({ encryption: held, census: stored })).resolves.toMatchObject(opened);
+    // The key belongs to this Run alone, for reading and for a new one.
+    const otherRun = { ...stored, runId: 'other-run' };
+    await expect(resolveWorkflowRunDataKeyV1({ encryption: held, census: otherRun })).resolves.toEqual({ kind: 'unavailable', reason: 'waiting_for_keys' });
+    await expect(prepareWorkflowRunDataKeyV1({ accountId: 'guest', encryption: held, census: { ...census, runId: 'other-run' }, randomBytes }))
+      .rejects.toThrow('workflow_run_key_unavailable');
+    // The guest's device sealed an encrypted Run, so a Home that calls the Account or the Run plain gets nothing in clear.
+    const plainWitness = { mode: 'plain' as const, version: 2, contentKeyFingerprint: null };
+    expect.soft(admitHeldWorkflowRunEncryptionV1({ kind: 'available', witness: plainWitness }, held.heldRun)).toEqual({ kind: 'unavailable' });
+    expect.soft(await resolveWorkflowRunDataKeyV1({ encryption: held, census: { ...stored, encryptionMode: 'plain',
+      ownerAccountCurrentness: plainWitness, dataEncryptionKey: null, callerDataEncryptionKey: null } })).toMatchObject({ kind: 'unavailable' });
+    // The key goes to nobody else the Home lists. The guest's own device shares the Run later.
+    const homeId = 'srv_12345678901234567890123456789012';
+    const listed = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ homeId, accountId: 'listed', recoverySecret: randomBytes(32), randomBytes });
+    const recipients: WorkflowRunRecipientCensusResponseV1['recipients'] = [{ recipientAccountId: 'listed',
+      contentKey: { status: 'unavailable', reason: 'encryption_setup_required' }, signedXWingRecipient: listed, recipientEd25519Pk: listed.binding.ed25519Pk,
+      contentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(listed.binding).bindingFingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }];
+    const listing = await prepareWorkflowRunDataKeyV1({ accountId: 'guest', encryption: held, census: { ...census, recipients }, homeId, randomBytes });
+    expect.soft(listing.recipientKeyEnvelopes.map(({ recipientAccountId }) => recipientAccountId)).toEqual(['guest']);
+    const reopened = await resolveWorkflowRunDataKeyV1({ encryption: held, census: stored });
+    if (reopened.kind !== 'available') throw new Error('Missing the held Run key');
+    for (const runCrypto of [listing.runCrypto, reopened.encryption.runCrypto]) {
+      const sent: string[] = [];
+      await runWorkflowRecipientKeyPreparationV1({ runId: 'run', runCrypto, openedDataEncryptionKey: dataEncryptionKey, homeId, randomBytes,
+        readCensus: async () => ({ ...stored, recipients }), commit: async ({ recipientKeyEnvelopes }) => {
+          sent.push(...recipientKeyEnvelopes.map(({ recipientAccountId }) => recipientAccountId));
+          return { appliedRecipientAccountIds: sent, skippedRecipientAccountIds: [] };
+        } });
+      expect.soft(sent).toEqual([]);
+    }
+    // The guest's own device opens what it sealed, alone and across one page; another Account's key doesn't.
+    const own = { kind: 'available' as const, witness, material };
+    await expect(resolveWorkflowRunDataKeyV1({ encryption: own, census: stored })).resolves.toMatchObject(opened);
+    await expect(withWorkflowRunOwnerKeyOpenerV1(own, openOwnerKey => resolveWorkflowRunDataKeyV1({ encryption: own, census: stored, openOwnerKey })))
+      .resolves.toMatchObject(opened);
+    const stranger = { ...own, material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret: randomBytes(32), contentRoot: randomBytes(32) } }) };
+    await expect(resolveWorkflowRunDataKeyV1({ encryption: stranger, census: stored })).resolves.toMatchObject({ kind: 'unavailable' });
   });
 
   it('continues without a person only a Run whose key the Account made', async () => {

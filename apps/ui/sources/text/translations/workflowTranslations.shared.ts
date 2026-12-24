@@ -1299,6 +1299,7 @@ export const en = {
         targetUnavailable: 'The machine or agent this workflow needs is not available right now.',
         requesterCustodyUnavailable: 'Re-save the schedule, or start again, on this Machine.',
         recipientKeyUnavailable: 'Restore Account encryption on the Machine that runs this Automation, then start a new Run.',
+        recipientChanged: 'Your recovery key changed after this Run started. Start a new Run from your own device.',
         encryptedWorkflowPlainAccount: 'The author’s Workflow is end-to-end encrypted and cannot be opened by a Plain Account.',
         notFoundTitle: 'Run not found',
         notFound: 'This run no longer exists.',

@@ -123,6 +123,7 @@ export async function fetchAccountEncryptionMigrationSessionInventory(
         rows.push({ id: row.id, metadataLayoutVersion: 1, metadataVersion: row.metadataVersion,
             agentStateVersion: row.agentStateVersion!, ownerMetadata: ownerMetadata.data, encryptionMode,
             ...(row.runtimePlacement ? { runtimePlacement: row.runtimePlacement } : {}),
+            ...(row.origin?.kind === 'run_step' ? { origin: row.origin, dataEncryptionKey: row.dataEncryptionKey } : {}),
             displayProjectionV1: display.success ? display.data : null });
     }
     assertAccountEncryptionMigrationScopeCurrent(params.scope);

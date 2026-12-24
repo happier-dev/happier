@@ -1,0 +1,328 @@
+// @happier-test-preparation host-native
+// @happier-test-required-tools docker
+
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
+import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
+import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { fetchJson } from '../../src/testkit/http';
+import { repoRootDir } from '../../src/testkit/paths';
+import { createRunDirs } from '../../src/testkit/runDir';
+import { waitFor } from '../../src/testkit/timing';
+
+const FEATURES = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
+const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+const SERVICE = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+const onAccount = (binding: Readonly<Record<string, string>>) => ({ v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(SERVICE)]: { source: 'connected', ...binding } } });
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+const modes = ['plain', 'encrypted'] as const;
+type Mode = typeof modes[number];
+type Person = Awaited<ReturnType<ProjectDaemonFixture['createAccount']>>;
+type Execute = Parameters<Parameters<Person['withPersonActionClient']>[0]>[0];
+const document = (text: string) => ({ text, references: [], attachments: [] });
+
+let fixture: ProjectDaemonFixture;
+let testDir: string;
+let people: Record<Mode, Readonly<{ owner: Person; guest: Person; stranger: Person }>>;
+const restore: (() => void)[] = [];
+
+function accountIdOf(person: Person) {
+  const accountId = readAccountIdFromToken(person.credentials.token);
+  if (!accountId) throw new Error('Fixture credential omitted its Account');
+  return accountId;
+}
+
+async function accept(person: Person, actionId: ActionId, input: unknown) {
+  const settled = await person.executeAsPerson(actionId, input);
+  if (!settled.ok) throw new Error(`${actionId} refused: ${JSON.stringify(settled)}`);
+  return settled.result;
+}
+
+/** The person connects an AI account of their own, sealed the way their Account keeps its content. */
+async function connectAccount(person: Person) {
+  const headers = { Authorization: `Bearer ${person.credentials.token}` };
+  const { mode: accountMode, accountScopedWriteV2At } = AccountEncryptionCurrentnessResponseSchema.parse((await fetchJson<unknown>(
+    new URL(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, fixture.server.baseUrl).href, { headers })).data);
+  const key = `sk-ant-synthetic-${randomUUID()}`;
+  const ref = { service: SERVICE, accountId: randomUUID() };
+  const metadata = { displayName: 'Own Anthropic key', providerIdentity: { accountId: ref.accountId } };
+  const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'api-key',
+    payload: { v: 1, values: { token: key } }, metadata, now: Date.now() });
+  const material = resolveCliAccountScopedCryptoMaterial(person.credentials);
+  if (accountMode === 'e2ee' && !material) throw new Error('An encrypted Account seals its accounts');
+  const content = sealQualifiedConnectedAccountContentEnvelope(accountMode === 'plain' ? { kind: 'credential', accountMode, payload, randomBytes }
+    : { kind: 'credential', accountMode, material: material!, writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At }), payload, randomBytes });
+  const saved = await fetchJson<unknown>(`${fixture.server.baseUrl}/v4/connect/qualified/credential`, { method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({
+      ref, authenticationModeId: 'api-key', content, metadata, expectedCredentialRevision: null })) });
+  expect(saved.status, JSON.stringify(saved.data)).toBe(200);
+  return { key, choice: onAccount({ selection: 'profile', profileId: ref.accountId }) };
+}
+
+/** Whose Session the Home keeps, and which kind of key copy its owner holds. */
+function storedSession(sessionId: string) {
+  const database = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+  try {
+    const row = database.prepare(`SELECT accountId, encryptedDataKey FROM Session LEFT JOIN SessionDataKeyEnvelope
+      ON sessionId = id AND recipientAccountId = accountId WHERE id = ?`).get(sessionId);
+    return { accountId: row?.accountId, keyCopy: row?.encryptedDataKey instanceof Uint8Array ? row.encryptedDataKey[0] : null };
+  } finally { database.close(); }
+}
+
+async function filesContaining(directory: string, values: readonly string[]) {
+  const files = (await readdir(directory, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile());
+  const found = await Promise.all(files.map(async entry => {
+    const path = join(entry.parentPath, entry.name);
+    const bytes = await readFile(path).catch(() => Buffer.alloc(0));
+    return values.some(value => bytes.includes(value)) ? path : null;
+  }));
+  return found.filter(path => path !== null);
+}
+
+beforeAll(async () => {
+  restore.push(installPersonFirstUseAnswerBoundary(), installPersonTransientConfirmationBoundary());
+  // The App ships Claude's declaration, which says what of a sign-in may be lent. This test App has no packaged plugins.
+  const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
+    join(repoRootDir(), 'apps/cli/assets/bundled-plugin-manifests/claude.json')));
+  restore.push(installBundledPluginUiDeclarationsForTests([await projectBundledPluginUiDeclaration({
+    packageName: '@happier-dev/plugins-claude', packageVersion: manifest.version, manifest, artifactGraphs: [] })]));
+  testDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-workflow-${randomUUID()}`);
+  fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+    serverEnv: { ...FEATURES, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+  const encrypted = { owner: await fixture.createAccount('encrypted-owner'), guest: await fixture.createAccount('encrypted-guest'),
+    stranger: await fixture.createAccount('encrypted-stranger') };
+  await fixture.claimHomeOwner(encrypted.owner);
+  // The Home owner's recommendation decides whether the next new Accounts are encrypted.
+  const home = HomeGovernanceProjectionV1Schema.parse(await accept(encrypted.owner, 'home.governance.get', {}));
+  HomeGovernancePolicyProjectionV1Schema.parse(await accept(encrypted.owner, 'home.policy.set', {
+    expectedRevision: home.policy.revision, confirmWidening: true,
+    authenticationPolicy: { v: 1, permittedAccountModes: ['e2ee', 'plain'], recommendedProvisioningMode: 'plain' } }));
+  const plain = { owner: await fixture.createAccount('plain-owner', { encryptionMode: 'plain' }),
+    guest: await fixture.createAccount('plain-guest', { encryptionMode: 'plain' }),
+    stranger: await fixture.createAccount('plain-stranger', { encryptionMode: 'plain' }) };
+  const team = TeamSummaryV1Schema.parse(await accept(encrypted.owner, 'teams.create', { v: 1, name: 'Guest Workflow',
+    initialOwnerAccountId: accountIdOf(encrypted.owner), requestKey: randomUUID() }));
+  for (const person of [encrypted.guest, encrypted.stranger, ...Object.values(plain)]) {
+    await accept(encrypted.owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(person),
+      role: 'member', historyAccess: 'all_existing' });
+  }
+  people = { plain, encrypted };
+}, 600_000);
+afterAll(async () => { for (const undo of restore) undo(); await fixture?.stop(); }, 180_000);
+
+it.each(modes)("runs a guest's Workflow on a computer shared with them, across a restart, and opens its Session in their App (%s)", async mode => {
+  const { owner, guest, stranger } = people[mode];
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `agent-${mode}`),
+    captureEnvironmentKeys: ['ANTHROPIC_API_KEY'], logFullStdin: true, scenario: 'echo-user-text' });
+  // The sign-ins of whoever runs this test must not reach the fake Agent.
+  const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
+  const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
+  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  if (mode === 'encrypted') await accept(owner, 'machines.access.prepareKeys', machine.target);
+  // Everybody has accounts at the same AI service, and the guest has two, so a mix-up shows.
+  const [guestAccount, otherGuestAccount, ownerAccount] = [await connectAccount(guest), await connectAccount(guest), await connectAccount(owner)];
+  const { machineId } = machine.target;
+  const onMachine = { executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
+  const words = { first: '', second: '', later: '', before: '', after: '', background: '', pool: '', none: '' };
+  for (const name of Object.keys(words) as (keyof typeof words)[]) words[name] = `guest-${name}-${randomUUID()}`;
+  const { first, second, later, before, after, background, pool, none } = words;
+  const act = async (execute: Execute, actionId: ActionId, input: unknown) => {
+    const settled = await execute(actionId, input, onMachine);
+    if (!settled.ok) throw new Error(`${actionId} refused: ${JSON.stringify(settled)}`);
+    return settled.result;
+  };
+  const startInput = (blocks: readonly unknown[]) => ({ runId: randomUUID(), executionTarget: { kind: 'session' }, source: { kind: 'inline',
+    definition: { version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks } } });
+  const invocations = async (execute: Execute, runId: string) =>
+    WorkflowInvocationListResultV1Schema.parse(await act(execute, 'workflow.run.invocations.list', { runId, includeContent: true })).invocationDetails ?? [];
+  const settle = async (execute: Execute, runId: string, condition: 'attention' | 'terminal') => {
+    // An interrupted Run waits for its person and never ends this wait by itself.
+    const observed = await act(execute, 'workflow.run.wait', { runId, timeoutSeconds: 180,
+      conditions: condition === 'terminal' ? ['terminal', 'attention'] : [condition] });
+    return { observed, detail: JSON.stringify(await invocations(execute, runId)) };
+  };
+
+  const step = (id: string, text: string, conversation: unknown, connectedServices?: unknown) => ({ kind: 'step', id, document: document(text), input: [],
+    execution: { conversation, ...(connectedServices ? { connectedServices } : {}) }, result: { kind: 'text' } });
+  const fresh = { kind: 'fresh' };
+  const pause = { kind: 'wait', id: 'pause', document: document('Continue when you are ready') };
+  const echoed = async (text: string) => fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(text)));
+  const sessionsOf = (detail: string) => [...new Set([...detail.matchAll(/"sessionId":"([^"]+)"/gu)].map(match => match[1]!))];
+  const startToPause = async (execute: Execute, blocks: readonly unknown[], text: string) => {
+    const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', startInput(blocks)));
+    const paused = await settle(execute, run.id, 'attention');
+    expect(paused.observed, paused.detail).toMatchObject({ observation: 'needs_attention' });
+    const gate = (await invocations(execute, run.id)).find(row => row.progress.invocationPath.blockId === 'pause');
+    if (!gate) throw new Error(`The Workflow never reached its pause: ${paused.detail}`);
+    expect(paused.detail).toContain(await echoed(text));
+    return { runId: run.id, sessionIds: sessionsOf(paused.detail), finish: async (text: string) => {
+      await act(execute, 'workflow.run.invocations.complete_review', { runId: run.id, invocation: { recordId: gate.index.id },
+        expectedContentRevision: gate.index.contentRevision, mode: 'use_result' });
+      const finished = await settle(execute, run.id, 'terminal');
+      expect(finished.observed, finished.detail).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+      expect(finished.detail).toContain(await echoed(text));
+      return sessionsOf(finished.detail);
+    } };
+  };
+
+  const { runId, sessionId } = await guest.withPersonActionClient(async execute => {
+    const run = await startToPause(execute, [step('first', first, fresh, guestAccount.choice), pause,
+      step('second', second, { kind: 'from_step', producer: { blockId: 'first', scope: { kind: 'current' } } })], first);
+    expect(run.sessionIds).toHaveLength(1);
+    const sessionId = run.sessionIds[0]!;
+    expect(storedSession(sessionId)).toEqual({ accountId: accountIdOf(guest), keyCopy: mode === 'encrypted' ? 2 : null });
+
+    // The guest looks at the step's Session while the Run waits. Their App then takes over its folder and computer, and the computer goes on with the same Session.
+    expect(JSON.stringify(await act(execute, 'session.transcript.get', { sessionId }))).toContain(first);
+    await waitFor(async () => JSON.stringify(await guest.readSessionMetadata(sessionId)).includes(machine.workspaceDir), { context: 'the App takes over the folder' });
+    // The computer made this key and still has it, so it never counts as one the guest's Account made.
+    if (mode === 'encrypted') expect(storedSession(sessionId).keyCopy).toBe(2);
+    expect(await run.finish(second)).toEqual([sessionId]);
+    return { runId: run.runId, sessionId };
+  });
+
+  // Each later part runs even when an earlier one failed, and the end names every part that did.
+  const failed: Error[] = [];
+  const part = async (name: string, run: () => Promise<void>) => {
+    try { await run(); } catch (error) { failed.push(new Error(`${name}: ${error instanceof Error ? error.message : String(error)}`, { cause: error })); }
+  };
+
+  await part('the App opens the Session again', async () => {
+    // A new App opens the step's Session, with its folder and computer, and goes on talking to it.
+    await guest.withPersonActionClient(async execute => {
+      const transcript = JSON.stringify(await act(execute, 'session.transcript.get', { sessionId }));
+      for (const message of [first, second]) expect(transcript).toContain(message);
+      // Sent as the App does: to the Session, not to a computer.
+      const sent = await execute('session.message.send', { sessionId, message: later, reply: 'none' });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+      await echoed(later);
+    });
+    expect(JSON.stringify(await guest.readSessionMetadata(sessionId))).toContain(machine.workspaceDir);
+  });
+
+  await part('stopping a step', async () => {
+    // Stopping a step that is still working.
+    await guest.withPersonActionClient(async execute => {
+      const long = `guest-long-${randomUUID()}`;
+      const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', startInput([step('long', `${long} lsl 400 20 100 `, fresh, guestAccount.choice)])));
+      await waitForFakeClaudeUserText(agent.logPath, text => text.includes(long));
+      const current = WorkflowRunGetResultV1Schema.parse(await act(execute, 'workflow.run.get', { runId: run.id }));
+      await act(execute, 'workflow.run.cancel', { runId: run.id, expectedRevision: current.run.revision });
+      const cancelled = await settle(execute, run.id, 'terminal');
+      expect(cancelled.observed, cancelled.detail).toMatchObject({ observation: 'terminal', run: { state: 'cancelled' } });
+    });
+  });
+
+  await part('a step without an account to use', async () => {
+    // A Pool names no single account, and a step may name none. It stops, and no Agent starts on somebody else's sign-in in its place.
+    if (mode === 'encrypted') await guest.withPersonActionClient(async execute => {
+      for (const [blocked, reason] of [[step('pool', pool, fresh, onAccount({ selection: 'group', groupId: 'pool' })), 'connected_account_not_lendable'],
+        [step('none', none, fresh), 'requester_agent_credential_required']] as const) {
+        const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', startInput([blocked])));
+        const stopped = await settle(execute, run.id, 'terminal');
+        expect(stopped.observed, stopped.detail).not.toMatchObject({ run: { state: 'succeeded' } });
+        expect(stopped.detail).toContain(reason);
+      }
+    });
+  });
+
+  await part('a restart half way', async () => {
+    // The computer restarts with a Run half done. It still holds what the guest's device gave this Run, with the account its last step uses.
+    await guest.withPersonActionClient(async execute => {
+      const run = await startToPause(execute, [step('before', before, fresh, guestAccount.choice), pause, step('after', after, fresh, otherGuestAccount.choice)], before);
+      await machine.restart();
+      const sessionIds = await run.finish(after);
+      expect(sessionIds).toHaveLength(2);
+      for (const id of sessionIds) expect(storedSession(id).accountId).toBe(accountIdOf(guest));
+      expect(JSON.stringify(await Promise.all(sessionIds.map(async id => await act(execute, 'session.transcript.get', { sessionId: id }))))).toContain(after);
+    });
+  });
+
+  await part('a background Agent across a restart', async () => {
+    // A background Agent's answer waits for the guest while the computer restarts. The same conversation then writes a new one.
+    await guest.withPersonActionClient(async execute => {
+      const input = startInput([{ ...step('background', background, fresh), pauseForReview: true, execution: { roleId: 'helper' } }]);
+      const start = { ...input, source: { ...input.source, definition: { ...input.source.definition, roles: [{ roleId: 'helper', name: 'Helper',
+        instructions: [], engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) }, runsAs: { kind: 'background_run', intent: 'task' } }] } } };
+      if (mode === 'encrypted') {
+        // A background Agent needs a Role, and an encrypted guest's Roles can't be read on this computer yet. Nothing starts, on nobody's account.
+        expect(await execute('workflow.run.start', start, onMachine)).toMatchObject({ ok: false, errorCode: 'source_unavailable', effectAttempted: false });
+        return;
+      }
+      const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', start));
+      const waiting = await settle(execute, run.id, 'attention');
+      expect(waiting.observed, waiting.detail).toMatchObject({ observation: 'needs_attention' });
+      const [reviewed] = (await invocations(execute, run.id)).filter(row => row.progress.invocationPath.blockId === 'background');
+      expect(reviewed?.index.lifecycle, waiting.detail).toBe('waiting_for_review');
+      expect(reviewed!.progress.execution, waiting.detail).toMatchObject({ kind: 'detached_run' });
+      await machine.restart();
+      await act(execute, 'workflow.run.invocations.complete_review', { runId: run.id, invocation: { recordId: reviewed!.index.id },
+        expectedContentRevision: reviewed!.index.contentRevision, mode: 'generate' });
+      await waitFor(async () => {
+        const again = (await invocations(execute, run.id)).find(row => row.progress.invocationPath.blockId === 'background' && row.index.attempt === '1');
+        return again !== undefined && ['completed', 'waiting_for_review', 'failed'].includes(again.index.lifecycle);
+      }, { timeoutMs: 60_000, context: 'the background Agent answers again' });
+      const finished = await settle(execute, run.id, 'terminal');
+      expect(finished.observed, finished.detail).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+    });
+  });
+
+  await part('other people', async () => {
+    // The computer's owner and somebody who wasn't chosen see neither the Run nor its Session.
+    for (const person of [owner, stranger]) {
+      expect(await person.executeAsPerson('workflow.run.get', { runId }, onMachine)).toMatchObject({ ok: false });
+      expect(await person.executeAsPerson('session.transcript.get', { sessionId })).toMatchObject({ ok: false });
+    }
+    expect(await stranger.executeAsPerson('workflow.run.start', startInput([
+      { kind: 'step', id: 'stranger', document: document('No access'), input: [], result: { kind: 'text' } }]), onMachine)).toMatchObject({ ok: false });
+  });
+
+  await part('accounts and keys', async () => {
+    const deliveries = (await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'sdk_stdin');
+    for (const message of [first, second, later, before, after]) expect(deliveries.filter(event => String(event.userText).includes(message))).toHaveLength(1);
+
+    expect(deliveries.filter(event => [pool, none, ...(mode === 'encrypted' ? [background] : [])].some(text => String(event.userText).includes(text)))).toEqual([]);
+
+    // Each step has the account it names. Nothing runs on the account of the computer's owner, and no log holds a key.
+    const agentKeys = new Map((await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'invocation')
+      .map(event => [event.invocationId, event.environmentAttestation]));
+    const keyFor = (text: string) => agentKeys.get(deliveries.find(event => String(event.userText).includes(text))!.invocationId);
+    expect(keyFor(after)).toMatchObject({ ANTHROPIC_API_KEY: { sha256: sha256(otherGuestAccount.key) } });
+    for (const text of [first, before]) expect(keyFor(text)).toMatchObject({ ANTHROPIC_API_KEY: { sha256: sha256(guestAccount.key) } });
+    expect(JSON.stringify([...agentKeys.values()])).not.toContain(sha256(ownerAccount.key));
+    expect((await filesContaining(machine.homeDir, [guestAccount.key, otherGuestAccount.key, ownerAccount.key])).filter(path => path.endsWith('.log'))).toEqual([]);
+  });
+
+  await part('no Account key on the computer', async () => {
+    // Neither the guest's recovery key nor their Account key ever reached the computer.
+    if (mode === 'encrypted') {
+      const secrets = [guest.auth.accountSigningSeed, deriveAccountContentRootV2(guest.auth.accountSigningSeed)]
+        .flatMap(secret => (['base64', 'base64url', 'hex'] as const).map(encoding => Buffer.from(secret).toString(encoding)));
+      expect(await filesContaining(machine.homeDir, secrets)).toEqual([]);
+    }
+  });
+  if (failed.length > 0) throw new AggregateError(failed, failed.map(error => error.message).join('\n'));
+});

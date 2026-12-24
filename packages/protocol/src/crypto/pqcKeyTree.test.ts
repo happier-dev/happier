@@ -1,3 +1,4 @@
+import { hkdfSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import * as keyTree from './keyDerivation.js';
@@ -36,5 +37,20 @@ describe('fixed data key envelope wire allocation', () => {
       1: { bytes: 73 },
       2: { bytes: 1169 },
     });
+  });
+});
+
+describe('Session keys derived from an admitted parent', () => {
+  it('binds a child key to its parent key and exact Session ID', () => {
+    const parentKey = new Uint8Array(32).fill(17);
+    const otherParentKey = new Uint8Array(32).fill(23);
+    const sessionId = 'child-a';
+    const key = keyTree.deriveChildSessionDataKeyV1(parentKey, sessionId);
+
+    expect(key).toEqual(new Uint8Array(hkdfSync('sha256', parentKey, new Uint8Array(),
+      `happier:child-session-data-key:v1\0${sessionId}`, 32)));
+    expect(key).not.toEqual(parentKey);
+    expect(keyTree.deriveChildSessionDataKeyV1(parentKey, 'child-b')).not.toEqual(key);
+    expect(keyTree.deriveChildSessionDataKeyV1(otherParentKey, sessionId)).not.toEqual(key);
   });
 });

@@ -67,6 +67,7 @@ import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machi
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { storage } from '@/sync/domains/state/storageStore';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 
 const disclosureConsent = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
@@ -879,6 +880,38 @@ describe('captured Account Action response decoding', () => {
         ]);
     });
 
+    /** The person's own Codex sign-in right after a page load: the app has listed the plugin and not opened it yet. */
+    const ownCodex = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, revision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+        expiry: String(Date.now() + 3_600_000), selection: { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+            source: 'connected' as const, selection: 'profile' as const, profileId: 'own-account' } } } };
+    async function installOwnCodexAccount(captured: Awaited<ReturnType<typeof captureEncryptedActionHome>>) {
+        if (!captured) throw new Error('Expected captured encrypted Account');
+        const { service, revision: ownCredentialRevision, expiry: ownExpiry } = ownCodex;
+        const { PLUGIN_MANIFEST } = await import('../../../../../packages/plugins/codex/src/manifest');
+        const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+        const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+        const { projectBundledPluginUiFirstPaintDeclaration } = await import('../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
+        const { replacePluginAccountAvailabilityProjection, ensureBundledPluginUiDeclarationsLoaded } =
+            await import('@/sync/domains/plugins/availability/projection');
+        const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+        const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Codex',
+            packageName: '@happier-dev/plugins-codex', normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest),
+            artifactGraphs: [], collectionContracts: [], declaredExecution: { daemonActions: false, contributionPoints: false } };
+        packagedPlugins.cold = { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration };
+        onTestFinished(() => { packagedPlugins.cold = undefined; });
+        await ensureBundledPluginUiDeclarationsLoaded();
+        const { scope } = captured.accountLifetime;
+        replacePluginAccountAvailabilityProjection({ scope,
+            snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
+            ref: { service, accountId: 'own-account' }, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+            credentialRevision: ownCredentialRevision, configurationRevision: null, metadata: { kind: 'oauth', scopes: [] },
+            content: await createUiConnectedAccountContent(captured).seal('credential', 'e2ee', { v: 1, values: {
+                accessToken: 'own-access', refreshToken: 'own-refresh', expiresAtMs: ownExpiry } }),
+        } });
+    }
+
     it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const unfinishedUpgrade = caller === 'unfinished Account upgrade';
         const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply';
@@ -1041,34 +1074,12 @@ describe('captured Account Action response decoding', () => {
             return { body: { ok: true, grants: [] } };
         } });
         // The person's own Codex sign-in, picked right after a page load: the app has listed the plugin and not opened it yet.
-        const ownCredentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
-        const ownExpiry = String(Date.now() + 3_600_000);
+        const { revision: ownCredentialRevision, expiry: ownExpiry } = ownCodex;
         if (ownAccount) {
-            const { PLUGIN_MANIFEST } = await import('../../../../../packages/plugins/codex/src/manifest');
-            const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
-            const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
-            const { projectBundledPluginUiFirstPaintDeclaration } = await import('../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
-            const { replacePluginAccountAvailabilityProjection, readPluginAccountAvailability, ensureBundledPluginUiDeclarationsLoaded } =
-                await import('@/sync/domains/plugins/availability/projection');
-            const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
-            const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
-            const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Codex',
-                packageName: '@happier-dev/plugins-codex', normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest),
-                artifactGraphs: [], collectionContracts: [], declaredExecution: { daemonActions: false, contributionPoints: false } };
-            packagedPlugins.cold = { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration };
-            onTestFinished(() => { packagedPlugins.cold = undefined; });
-            await ensureBundledPluginUiDeclarationsLoaded();
-            const { scope } = captured.accountLifetime;
-            replacePluginAccountAvailabilityProjection({ scope,
-                snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
-            expect(readPluginAccountAvailability(scope).readCurrentAccountExecution(service.pluginId))
+            await installOwnCodexAccount(captured);
+            const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
+            expect(readPluginAccountAvailability(captured!.accountLifetime.scope).readCurrentAccountExecution(ownCodex.service.pluginId))
                 .toMatchObject({ kind: 'unavailable', code: 'plugin_ui_declaration_pending' });
-            homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
-                ref: { service, accountId: 'own-account' }, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
-                credentialRevision: ownCredentialRevision, configurationRevision: null, metadata: { kind: 'oauth', scopes: [] },
-                content: await createUiConnectedAccountContent(captured).seal('credential', 'e2ee', { v: 1, values: {
-                    accessToken: 'own-access', refreshToken: 'own-refresh', expiresAtMs: ownExpiry } }),
-            } });
         }
         const cancellation = new AbortController();
         const retiresAccount = caller === 'Account retirement';
@@ -1559,6 +1570,106 @@ describe('captured Account Action response decoding', () => {
             });
         }
         expect(homes.requestsFor('/v2/account/settings')).toHaveLength(1);
+    });
+
+    it.each(['signed encrypted', 'signed plain', 'other installation key'] as const)(
+        'gives an encrypted Workflow on another person’s Machine only that Run’s key (%s)', async variant => {
+        const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const secret = new Uint8Array(32).fill(71);
+        const captured = await captureEncryptedActionHome(secret, 1);
+        if (!captured) throw new Error('Expected captured encrypted Account');
+        // Reading the person's defaults looks at the Home in use. The connection owner, not run here, would let go of it.
+        onTestFinished(async () => {
+            const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+            publishAppliedActiveServerSnapshot({ serverId: '', serverUrl: '', generation: 0 }, false);
+        });
+        const machineId = 'machine-1';
+        const installationId = 'guest-workflow-installation';
+        const custodian = { accountId: 'custodian' };
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(73));
+        const kem = await loadXWingDraft11();
+        const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+        const root = { ...binding, actionId, requestId: 'guest-encrypted-workflow' };
+        const savedWorkflowId = '5b0c0f7e-8f43-4a53-9f5f-0b2a7a4b8c11';
+        const savedWorkflow = { artifactId: savedWorkflowId, revision: { headerVersion: 2, bodyVersion: 3 }, header: { kind: 'workflow-definition.v1' },
+            body: JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'action', id: 'list', actionId: 'session.list', input: {} }] } }),
+            access: 'owner' as const };
+        vi.spyOn(captured.workflowArtifacts, 'read').mockImplementation(async id => id === savedWorkflowId ? savedWorkflow : null);
+        const input = { runId: '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d', source: { kind: 'inline', definition: {
+            version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'workflow', id: 'child', workflowRef: savedWorkflowId },
+                { kind: 'step', id: 'ask', document: { text: 'Go' }, input: [], execution: { agentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } }, connectedServices: ownCodex.selection } }],
+        } } };
+        await installOwnCodexAccount(captured);
+        // This person has not saved a default account for any Agent yet.
+        homes.answer(serverId, 'GET /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
+        homes.answer(serverId, 'POST /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'updated', revision: 1, cursor: 1 } });
+        const requesterDisclosure = { custodianAccountId: custodian.accountId, effectiveAccessClass: 'full' as const };
+        const actionPath = `/v1/actions/${actionId}`;
+        const authorizationPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+        await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
+            c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+                payload: { workDepthLimit: 3, actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [] } } } },
+            }) } } });
+        homes.answer(serverId, authorizationPath, { select: body => {
+            const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'home-workflow-proof',
+                binding: { ...root, machineId, installationId, admittedMachineRole: 'use',
+                    accountEncryptionMode: variant === 'signed plain' ? 'plain' : 'e2ee', custodianAccountId: custodian.accountId,
+                    fullRequesterStart: true, workflowRequesterConfirmation,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+                ...(variant === 'signed plain' ? {} : { sessionSpawnInstallation: {
+                    installationId: variant === 'other installation key' ? 'another-installation' : installationId, accessClass: 'full',
+                    installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
+                    installationXWingPublicKey: encodeBase64(recipient.publicKey, 'base64url') } }),
+            } };
+        } });
+        const received = vi.fn();
+        homes.answer(serverId, actionPath, { select: body => {
+            received(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).executionAuthorization);
+            return { body: {} };
+        } });
+
+        const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+            binding: root, input, authority: 'present_user', workflowRequesterDisclosure: requesterDisclosure,
+            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+        });
+
+        if (variant !== 'signed encrypted') {
+            expect(dispatched).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+            expect(received).not.toHaveBeenCalled();
+            return;
+        }
+        expect(received, JSON.stringify(dispatched)).toHaveBeenCalledOnce();
+        const authorization = received.mock.calls[0]![0];
+        const address = { authorization, machineId, installationId, serverIdentityId: root.serverIdentityId,
+            installationPrivateKey: installation.secretKey, purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
+        expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
+        const opened = openExternalActionRequesterAccountContextV1({ ...address, installationXWing: { recipient, kem } });
+        if (!opened?.workflowRunBirth) throw new Error('Expected the Run key');
+        expect(opened.credentials.token === captured.credentials.token).toBe(true);
+        expect(opened.credentials.accountXWingPublicKey).toBeDefined();
+        const contentRoot = deriveAccountContentRootV2(secret);
+        const { runDataKey, dataEncryptionKey } = opened.workflowRunBirth;
+        expect(encodeBase64(openEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', contentRoot,
+            envelope: decodeBase64(dataEncryptionKey, 'base64') })!) === runDataKey).toBe(true);
+        // That computer opens neither the person's Settings nor their saved Workflow, so the start brings both.
+        expect(opened.workflowRunBirth.launchFacts).toMatchObject({ workDepthLimit: 3 });
+        expect(opened.workflowRunSources).toEqual([savedWorkflow]);
+        // The account its step names goes along as a Session start lends it: the access token, never the refresh token.
+        expect(opened.workflowRunBirth.signIns).toEqual({ defaultsByAgentTargetKey: {}, accounts: [{ account: { service: ownCodex.service, accountId: 'own-account' },
+            content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: ownCodex.revision,
+                payload: { v: 1, values: { accessToken: 'own-access', expiresAtMs: ownCodex.expiry } } } }] });
+        // One read for the start itself; creating the missing list of defaults reads its source once more, that first time only.
+        expect(homes.requestsFor('/v2/account/settings')).toHaveLength(2);
+        const carried = JSON.stringify(opened);
+        expect([secret, contentRoot].some(key => carried.includes(encodeBase64(key)) || carried.includes(encodeBase64(key, 'base64url')))).toBe(false);
     });
 
     it('authenticates the reply to a request sealed under the switched Home policy', async () => {

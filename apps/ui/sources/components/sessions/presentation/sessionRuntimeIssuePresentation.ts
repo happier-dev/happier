@@ -139,6 +139,10 @@ function resolveSessionStartupFailureCause(
         return `${t('settingsProviders.status.sourceUnavailable')}. ${t('errors.tryAgain')}.`;
     }
     if (code === 'context_source_unavailable') return t('session.startFailure.cause.context_source_unavailable');
+    // The account a member picked for a start on another person's Machine (the export owner's refusals).
+    if (code === 'connected_account_not_lendable' || code === 'access_only_expired' || code === 'access_only_expiry_unavailable') {
+        return t(`session.startFailure.cause.${code}`);
+    }
     if (code === 'database_transaction_timeout') return t('session.startFailure.cause.database_transaction_timeout');
     if (code === 'agent_startup_model_reconciliation_failed'
         && failureCause?.failureReason === 'model_selection_required') return t('session.startFailure.modelSelectionRequired');

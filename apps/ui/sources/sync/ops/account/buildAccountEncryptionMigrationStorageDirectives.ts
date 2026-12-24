@@ -6,7 +6,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encod
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodePlainMachineStoredContent, encodePlainMachineStoredContent, isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1, resolveSessionOwnerMetadataModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1, resolveSessionOwnerMetadataModeV1, SessionOwnerMetadataEnvelopeV1Schema, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import { sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
@@ -125,7 +125,9 @@ export type AccountEncryptionMigrationSessionRow = Readonly<{
     agentStateVersion: number;
     ownerMetadata: unknown;
     displayProjectionV1?: SessionDisplayProjectionV1 | null;
-}> & Pick<V2SessionRecord, 'encryptionMode' | 'runtimePlacement'>;
+}> & Pick<V2SessionRecord, 'encryptionMode' | 'runtimePlacement'>
+    // Only on a Workflow step, whose owner facts may still be the ones another person's computer wrote.
+    & Partial<Pick<V2SessionRecord, 'origin' | 'dataEncryptionKey'>>;
 
 export type AccountEncryptionMigrationStorageDirectives = Readonly<{
     automations?: AccountEncryptionMigrateAutomationsDirective;
@@ -603,6 +605,9 @@ export async function buildArtifactDirective(params: Readonly<{
     return { action: 'migrate', items };
 }
 
+/** The owner facts of a step Session the Account's own key doesn't open; `null` stops the change. */
+type OpenStepSessionOwnerMetadata = (row: AccountEncryptionMigrationSessionRow) => Promise<SessionOwnerMetadataV1 | null>;
+
 async function buildSessionDirective(params: Readonly<{
     fromMode: 'plain' | 'e2ee';
     toMode: 'plain' | 'e2ee';
@@ -612,6 +617,7 @@ async function buildSessionDirective(params: Readonly<{
     targetWritePolicy: ReturnType<typeof admitAccountWritePolicy>;
     sourceAccountCurrentness?: AccountEncryptionCurrentnessResponse;
     sourceStorage: AccountScopedStorageContext;
+    openStepSessionOwnerMetadata?: OpenStepSessionOwnerMetadata;
 }>): Promise<AccountEncryptionMigrateSessionsDirective> {
     if (params.rows.length === 0) return { action: 'assert_empty' };
     const seenSessionIds = new Set<string>();
@@ -663,7 +669,13 @@ async function buildSessionDirective(params: Readonly<{
             return { status: ownerRead.kind === 'unavailable' && ownerRead.reason === 'invalid_ciphertext'
                 ? 'unavailable' : 'settled', ownerRead };
         });
-        if (ownerRead.kind !== 'owner') {
+        // A Workflow step another person's computer started may still have the facts that computer sealed.
+        const step = ownerRead.kind === 'unavailable' && ownerRead.reason !== 'account_mode_mismatch'
+            && row.origin?.kind === 'run_step' && params.fromMode === 'e2ee' && ownerMetadataTargetMode === 'plain' && params.openStepSessionOwnerMetadata
+            ? await params.openStepSessionOwnerMetadata(row) : null;
+        const owner = step ? { ownerMetadata: step, ownerMetadataEnvelope: SessionOwnerMetadataEnvelopeV1Schema.parse(row.ownerMetadata) }
+            : ownerRead.kind === 'owner' ? ownerRead : null;
+        if (!owner) {
             if (
                 ownerRead.kind === 'unavailable'
                 && ownerRead.reason === 'account_mode_mismatch'
@@ -683,9 +695,9 @@ async function buildSessionDirective(params: Readonly<{
             );
         }
         // Crossing plaintext loses the Session birth proof, even when the owner record is retained.
-        const { sessionId: _birthProof, ...ownerMetadataForConversion } = ownerRead.ownerMetadata;
+        const { sessionId: _birthProof, ...ownerMetadataForConversion } = owner.ownerMetadata;
         const ownerMetadata = ownerMetadataTargetMode === 'plain'
-            ? ownerRead.ownerMetadataEnvelope.t === 'plain' ? ownerRead.ownerMetadataEnvelope
+            ? owner.ownerMetadataEnvelope.t === 'plain' ? owner.ownerMetadataEnvelope
                 : createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadataForConversion)
             : (() => {
                 if (!targetMaterial) {
@@ -747,7 +759,7 @@ async function buildSessionDirective(params: Readonly<{
             expectedMetadataLayoutVersion: 1 as const,
             expectedMetadataVersion: row.metadataVersion,
             expectedAgentStateVersion: row.agentStateVersion,
-            expectedOwnerMetadata: ownerRead.ownerMetadataEnvelope,
+            expectedOwnerMetadata: owner.ownerMetadataEnvelope,
             ownerMetadata,
             ...(ownerDisplay?.ok ? { ownerDisplay: ownerDisplay.envelope } : {}),
         };
@@ -791,6 +803,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         scope: AccountEncryptionMigrationScope;
         /** The network reader captured for this exact Home/Account transition. */
         readArtifactRecipients?: (artifactId: string) => Promise<ArtifactAccessRecipientCensusResponseV1>;
+        openStepSessionOwnerMetadata?: OpenStepSessionOwnerMetadata;
         reportSharedRecipients?: (recipients: readonly ResourceRecipientCensusRowV1[]) => void;
         readArtifactBlob?: (artifactId: string, blobId: string) => Promise<ArtifactBlobReadResponseV1>;
         stageArtifactBlob?: (artifactId: string, blobId: string, content: ArtifactBlobStoredContentV1) => Promise<ArtifactBlobAccountEncryptionStageV1>;
@@ -867,6 +880,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         targetWritePolicy,
         sourceAccountCurrentness: params.sourceAccountCurrentness,
         sourceStorage: sourceAccountStorage,
+        openStepSessionOwnerMetadata: params.openStepSessionOwnerMetadata,
     });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const sourceReviewMaterial = params.toMode === 'plain' && hasReviewComments

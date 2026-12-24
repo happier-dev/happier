@@ -50,7 +50,7 @@ import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client'
 import type { ProvenRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { admitOwnMachineAccount, admitRotatedAccountContent, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, readOlderSourceCredentials } from './ownMachineAccountKeys';
 import { createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
-import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials,
+import { bindHeldWorkflowRun, bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials,
   withoutHistoricalAccountKeys, type Credentials, type StoredCredentials, type TokenOnlyCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { createAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -64,7 +64,7 @@ import { admitAccountWritePolicy, type AccountScopedCryptoMaterial,
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { isReviewedChildRecipientPurposeV1, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { isReviewedMachineSetupCodecV1, openExternalActionRequesterAccountContextV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
+import { isReviewedMachineSetupCodecV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterAccountContextPurposeV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { verifyRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
@@ -80,8 +80,11 @@ import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalA
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { decodeBase64 } from '@/api/encryption';
+import { requireOwnAccountSealRecipient } from '@/api/encryption/resourceDataKey';
+import { requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import { openInstalledRequesterAccountContext } from '../externalActions/openInstalledControllerCodec';
 import { refuseExternalActionPhase, runTracedExternalActionStage, readSessionInputAdmissionDiagnostic } from '../externalActions/externalActionPhase';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isSessionStopChildRootV1, isSessionStopChildV1, readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
@@ -1254,6 +1257,9 @@ async function admitRequesterAccountActionContextForAccount(
       if (ownCustody) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
       return refused();
     }
+    // The sealed start named the guest's key. The key Home names must be that one and never replaces it.
+    if (credentials.heldWorkflowRun) await requireOwnAccountSealRecipient({ credentials, homeId: input.serverIdentityId, accountId,
+      signedXWingRecipient: requireAccountSealCurrentnessProofV1(currentness) });
     phase = 'requester_settings';
     if (!observation.isCurrent(currentness)) return refused('settings_identity');
     const verifiedSettingsBaseKey = buildVerifiedRequesterAccountSettingsBaseKey({
@@ -1740,7 +1746,7 @@ async function prepareRequesterAccountActionContextWithCustody(
     // A reviewed Setup leaf's box is its controller codec, which carries no credentials.
     const hasBox = finiteWake ? Boolean(finiteWake.requesterAccountContext)
       : !runCustody && readWorkflowSetupRequesterRunId(root.data.binding) === null && Boolean(root.data.requesterAccountContext);
-    const encoded = hasBox ? openExternalActionRequesterAccountContextV1({ ...input, includeInvocation: true }) : null;
+    const encoded = hasBox ? await openInstalledRequesterAccountContext({ ...input, authorization: root.data }) : null;
     const retainedCredentials = custody?.credentials ?? (ownAccount ? input.ownCredentials : undefined);
     const credentials = hasBox
       ? encoded ? decodeStoredCredentials(encoded.credentials) : null
@@ -1751,6 +1757,9 @@ async function prepareRequesterAccountActionContextWithCustody(
         ? Object.defineProperties({ ...retainedCredentials }, Object.getOwnPropertyDescriptors(retainedCredentials))
         : null;
     if (!credentials) return refused('requester_credentials_open');
+    const workflowRunId = root.data.binding.workflowRequesterConfirmation?.runId;
+    if (encoded?.workflowRunBirth && workflowRunId) bindHeldWorkflowRun(credentials, { runId: workflowRunId, birth: encoded.workflowRunBirth,
+      ...(encoded.workflowRunSources ? { savedSources: encoded.workflowRunSources } : {}) });
     // Home verifies the signed root and the ordinary bearer independently.
     // Only borrow identity from custody for the exact bearer opened above.
     const resolveAuthenticatedAccountId = !hasBox && sessionCustody

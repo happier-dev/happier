@@ -141,6 +141,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     requester_custody_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     requester_account_material_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     recipient_key_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    recipient_changed: { repair: 'none', accessibilitySemantics: 'alert' },
     // The Account-content owner already has this sentence; a second one here
     // would be the same concept said two ways.
     content_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },

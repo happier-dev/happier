@@ -1,5 +1,6 @@
+import { hkdf } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
-import { sha512 } from '@noble/hashes/sha2.js';
+import { sha256, sha512 } from '@noble/hashes/sha2.js';
 
 import type { AccountScopedBlobKind } from './accountScopedCipherEnvelope.js';
 
@@ -102,6 +103,24 @@ export function deriveDataKeySelfWrappingKeyV1(
 
 export function deriveAccountXWingSeedV1(contentRoot: Uint8Array): Uint8Array {
   return deriveContentRootChild(contentRoot, 'happier:xwing:account:v1');
+}
+
+/** A holder of a Run or Session key can derive the key for that parent's exact child Session. */
+export function deriveChildSessionDataKeyV1(parentDataKey: Uint8Array, sessionId: string): Uint8Array {
+  requireKeyBytes(parentDataKey);
+  return hkdf(sha256, parentDataKey, undefined, encodeUtf8(`happier:child-session-data-key:v1\0${sessionId}`), 32);
+}
+
+/** Fixed bytes for one Workflow step's Session start, so repeating the step repeats the same start. */
+export function deriveWorkflowStepSessionSeedV1(runDataKey: Uint8Array, creationKey: string, purpose: string, length: number): Uint8Array {
+  requireKeyBytes(runDataKey);
+  return hkdf(sha256, runDataKey, undefined, encodeUtf8(`happier:workflow-step-session:v1\0${purpose}\0${creationKey}`), length);
+}
+
+/** Seals the owner facts of a parent's child Session until the owner's own device rewrites them with its own key. */
+export function deriveChildSessionOwnerFactsRootV1(parentDataKey: Uint8Array, sessionId: string): Uint8Array {
+  requireKeyBytes(parentDataKey);
+  return hkdf(sha256, parentDataKey, undefined, encodeUtf8(`happier:child-session-owner-facts:v1\0${sessionId}`), 32);
 }
 
 /** The key the person's app proves a remote assistant consent with; see `remoteAssistantConsentProof`. */

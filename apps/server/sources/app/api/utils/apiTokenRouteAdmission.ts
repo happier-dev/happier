@@ -122,15 +122,20 @@ export async function admitRestrictedMachineActionRoute(
     if (sessionRoute === "birth") {
         const launchHeader = request.headers?.[SESSION_LAUNCH_HEADER_V1];
         const launch = readSessionLaunchHeaderV1(launchHeader);
+        const stepRunId = body?.originKind === "run_step" && typeof body.originRunId === "string" ? body.originRunId : undefined;
         if (request.url !== "/v1/sessions" || !body || body.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1
-            || body.tag !== tag || !Object.keys(body).every(field => restrictedBirthFields.has(field)
+            || body.tag !== tag || !Object.keys(body).every(field => restrictedBirthFields.has(field) || stepRunId !== undefined
+                    && (field === "originRunId" || field === "ownerRecipientContentPublicKeyFingerprint")
                 // The person's device names an encrypted Session: it seals the owner record to that id.
                 || field === "preparedFinalSessionId" && binding.accountEncryptionMode === "e2ee")
-            || body.originKind !== undefined && body.originKind !== "none"
-            || body.workDepth !== undefined && body.workDepth !== 0
+            || stepRunId === undefined && (body.originKind !== undefined && body.originKind !== "none"
+                || body.workDepth !== undefined && body.workDepth !== 0)
             || request.headers?.[SESSION_BIRTH_PROJECT_HEADER_V1] !== undefined
             || request.headers?.[MANAGED_SESSION_BIRTH_HEADER_V1] !== undefined
             || launchHeader !== undefined && (launch?.machineId !== machineId || launch?.installationId !== installationId)) return false;
+        // A computer starts step Sessions only for a Run of this person that it is running itself.
+        if (stepRunId !== undefined && !await db.automationRun.findFirst({ select: { id: true }, where: { state: "running", claimedByMachineId: machineId,
+            ...workflowRunIdentityWhere({ accountId: binding.accountId, runId: stepRunId }) } })) return false;
         return { kind: "birth" };
     }
 

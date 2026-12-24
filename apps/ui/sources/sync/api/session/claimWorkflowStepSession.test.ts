@@ -1,0 +1,161 @@
+import { randomBytes } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { projectVerifiedOtherResourceRecipientV1, prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
+import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope } from '@/dev/testkit/harness/accountResourceRecipient';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { AES256Encryption } from '@/sync/encryption/encryptor';
+
+const homes = createHomeGovernanceHarness();
+const boundary = { ...homes, request: createSessionReadBatchFetchBoundary(homes.request) };
+beforeEach(() => installHomeGovernanceBoundaries(boundary));
+afterEach(() => homes.reset());
+
+const bytes = (length: number) => new Uint8Array(randomBytes(length));
+const ownerMetadata = { v: 1 as const, workspace: { path: '/work/site', machineId: 'friend-computer' } };
+const RUN = 'run-1';
+const STEP = 'step-session';
+
+/** A guest's Home that holds one encrypted Run and the step Session a friend's computer started for it. */
+async function guestHome(name: string, forge: Readonly<{
+    /** Whose Session the friend's key and owner facts were made for. */
+    bornAs?: string;
+    /** A Home that made up the Session's key, keeping the genuine owner facts. */
+    homeChoosesSessionKey?: boolean;
+    /** A Home that made up the whole Run and addressed its key to the guest. */
+    homeChoosesRunKey?: boolean;
+    runGone?: boolean;
+    /** The Home can't answer, or refuses to. */
+    runReadStatus?: 403 | 500;
+    /** A key that isn't sealed for the guest. */
+    keyForSomebodyElse?: boolean;
+    /** Owner facts that name one of the guest's own computers. */
+    namesOwnComputer?: boolean;
+}> = {}) {
+    const accountId = 'guest';
+    const secret = bytes(32);
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+    const { serverId, currentness } = await addSealingAccountHomeForTests(homes, { name, serverIdentityId: `srv_step_${name}`,
+        serverUrl: `https://${name}.test`, accountId, credentials, active: false });
+    const { scope } = await captureFixtureServerCredentialScope(serverId);
+    const recipient = projectVerifiedOtherResourceRecipientV1(currentness.signedXWingRecipient!.binding);
+    const kem = await loadXWingDraft11();
+    const runDataKey = bytes(32);
+    const birth = sealWorkflowStepSessionBirthV1({ runDataKey, sessionId: forge.bornAs ?? STEP, recipient,
+        ownerMetadata: forge.namesOwnComputer ? { ...ownerMetadata, workspace: { ...ownerMetadata.workspace, machineId: 'own-computer' } } : ownerMetadata, kem, randomBytes: bytes });
+    const sessionKey = forge.homeChoosesSessionKey ? bytes(32) : decodeBase64(birth.sessionDataKey, 'base64');
+    const addressed = (dataKey: Uint8Array, purpose: 'session' | 'workflow-run') =>
+        prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient, dataKey, purpose, kem, randomBytes: bytes }).encryptedDataKey;
+    const runEnvelope = forge.homeChoosesRunKey ? addressed(runDataKey, 'workflow-run')
+        : encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'workflow-run', dataKey: runDataKey,
+            contentRoot: deriveAccountContentRootV2(secret), randomBytes: bytes }), 'base64');
+    const [metadata] = await new AES256Encryption(sessionKey).encrypt([{ v: 1, summary: { text: 'Check the site', updatedAt: 1 } }]);
+    const row = { id: STEP, seq: 0, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, archivedAt: null, encryptionMode: 'e2ee',
+        metadataLayoutVersion: 1, metadata: encodeBase64(metadata!, 'base64'), metadataVersion: 2, agentState: null, agentStateVersion: 0,
+        ownerMetadata: birth.ownerMetadata as unknown, share: null, origin: { kind: 'run_step', runId: RUN },
+        dataEncryptionKey: forge.homeChoosesSessionKey ? addressed(sessionKey, 'session') : birth.dataEncryptionKey };
+    homes.answer(serverId, '/v1/machines', { body: [createPlainMachineRowFixture({ id: 'own-computer', accountId })] });
+    homes.answer(serverId, `GET /v2/sessions/${STEP}`, { select: () => ({ body: { session: row } }) });
+    homes.answer(serverId, `GET /v1/sessions/${STEP}/turns`, { status: 404, body: { error: 'not_found' } });
+    if (forge.keyForSomebodyElse) {
+        const somebody = projectVerifiedOtherResourceRecipientV1((await addSealingAccountHomeForTests(homes, { name: `${name}-other`,
+            serverIdentityId: `srv_step_${name}_other`, serverUrl: `https://${name}-other.test`, accountId: 'somebody',
+            credentials: { token: createAccountTokenForTests('somebody', { currentAccount: true }), secret: encodeBase64(bytes(32), 'base64url') },
+            active: false })).currentness.signedXWingRecipient!.binding);
+        row.dataEncryptionKey = prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient: somebody, dataKey: sessionKey, purpose: 'session',
+            kem, randomBytes: bytes }).encryptedDataKey;
+    }
+    homes.answer(serverId, `POST ${WORKFLOW_RUN_STORAGE_HTTP_PATH}`, { select: input => {
+        if (forge.runReadStatus) return { status: forge.runReadStatus, body: { error: forge.runReadStatus === 403 ? 'run_access_denied' : 'storage_unavailable' } };
+        const { operation } = input as { operation: string };
+        if (operation === 'get') return forge.runGone ? { status: 404, body: { error: 'run_not_found' } } : { body: { run: { id: RUN } } };
+        // Like the real Home: a missing Run gets the census of one that is about to start, without a key.
+        const envelope = forge.runGone ? null : runEnvelope;
+        return { body: { runId: RUN, visibleTeamId: null, ownerAccountId: accountId, encryptionMode: 'e2ee', access: 'owner',
+            dataEncryptionKey: envelope, callerDataEncryptionKey: envelope, recipients: [],
+            ownerAccountCurrentness: { mode: 'e2ee', version: currentness.version, contentKeyFingerprint: currentness.contentKeyFingerprint } } };
+    } });
+    homes.answer(serverId, `PATCH /v2/sessions/${STEP}`, { select: input => {
+        const patch = input as { ownerMetadata: unknown; expectedOwnerMetadata: unknown; sharedMetadata: { ciphertext: string } };
+        expect(patch.expectedOwnerMetadata).toEqual(row.ownerMetadata);
+        expect(patch.sharedMetadata.ciphertext).toBe(row.metadata);
+        row.ownerMetadata = patch.ownerMetadata;
+        row.metadataVersion += 1;
+        return { body: { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: row.metadataVersion },
+            agentState: { version: row.agentStateVersion } } };
+    } });
+    const sessions = new Map<string, Session>();
+    const open = async () => {
+        const { fetchSessionByIdWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope');
+        const result = await fetchSessionByIdWithServerScope({ sessionId: STEP, serverId, activeCredentials: { token: 'another-home', secret: '' },
+            sessionDataKeys: new Map(), activeRequest: async () => { throw new Error('wrong Home'); },
+            applySessions: applied => { for (const session of applied) sessions.set(session.id, session as Session); },
+            getExistingSession: id => sessions.get(id), log: { log: () => {} } });
+        expect(result.errorCode).toBeUndefined();
+        return sessions.get(STEP)!;
+    };
+    const factsForPlain = async () => {
+        const { readStepSessionOwnerFactsForPlain } = await import('./claimWorkflowStepSession');
+        const { runWithSessionEnvelopeAuthority } = await import('./sessionDataKeyEnvelopeTransport');
+        return await runWithSessionEnvelopeAuthority({ scope }, async ({ authority, guard }) =>
+            await readStepSessionOwnerFactsForPlain({ scope: authority.scope, credentials: authority.context.credentials!, encryption: authority.context.encryption!,
+                request: authority.request, check: guard.check, signal: guard.signal, sessionId: STEP, row }));
+    };
+    return { open, factsForPlain, row, original: { ...row },
+        writes: () => homes.requests.filter(request => request.method === 'PATCH').length };
+}
+
+describe('a step Session another person’s computer started', () => {
+    it('opens in the guest’s App, with a key that still counts as made by somebody else', async () => {
+        const { open, row, original, writes } = await guestHome('genuine');
+        const session = await open();
+        expect(session.ownerMetadataView).toMatchObject({ path: '/work/site', machineId: 'friend-computer' });
+        expect(session.metadata?.summary?.text).toBe('Check the site');
+        expect(row.dataEncryptionKey).toBe(original.dataEncryptionKey);
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(row.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+        const taken = writes();
+        expect(taken).toBe(1);
+        expect((await open()).ownerMetadataView).toMatchObject({ path: '/work/site' });
+        expect(writes()).toBe(taken);
+    });
+
+    it.each([
+        ['another step’s key and owner facts', { bornAs: 'step-other' }],
+        ['a key the Home chose', { homeChoosesSessionKey: true }],
+        ['a Run whose key the Home chose', { homeChoosesRunKey: true }],
+        ['a Run that can no longer be read', { runGone: true }],
+        ['owner facts that name the guest’s own computer', { namesOwnComputer: true }],
+    ])('stays locked with %s', async (_name, forge) => {
+        const { open, row, original, writes } = await guestHome('locked', forge);
+        const session = await open();
+        expect(session).toMatchObject({ metadata: null, encryptedContentAvailability: 'encrypted_content_unavailable' });
+        expect(session.ownerMetadataView ?? null).toBeNull();
+        expect(row).toEqual(original);
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(row.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+        expect(writes()).toBe(0);
+    });
+
+    it.each([
+        ['keeps the facts its Run vouches for', {}, { v: 1, workspace: ownerMetadata.workspace }],
+        ['goes on without folder and computer when its Run is gone', { runGone: true }, { v: 1 }],
+        ['stops when its Run is gone and its key doesn’t open', { runGone: true, keyForSomebodyElse: true }, null],
+        ['stops when its Run is there and doesn’t vouch for it', { bornAs: 'step-other' }, null],
+        ['stops when the read of its Run failed', { runReadStatus: 500 }, 'failed'],
+        ['stops when the read of its Run is refused', { runReadStatus: 403 }, 'failed'],
+    ] as const)('turning encryption off %s', async (_name, forge, expected) => {
+        const { factsForPlain } = await guestHome('plain', forge);
+        if (expected === 'failed') await expect(factsForPlain()).rejects.toMatchObject({ name: 'AutomationApiError' });
+        else if (expected === null) expect(await factsForPlain()).toBeNull();
+        else expect(await factsForPlain()).toMatchObject(expected);
+        if (expected && expected !== 'failed' && !('workspace' in expected)) expect(await factsForPlain()).toEqual(expected);
+    });
+});

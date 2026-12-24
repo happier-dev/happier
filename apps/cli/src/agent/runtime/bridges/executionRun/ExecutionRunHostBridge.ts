@@ -2256,6 +2256,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     // Cold detached recovery has the same requester custody requirement as Start.
     const capture = resolveAccountSettingsSnapshot?.captureForDetachedRun;
     const requester = readRequesterAccountActionContext(launch?.ingress?.callerInputAuthorization);
+    // A claimed Workflow lends its own requester for as long as it holds the Run, as it does at Start.
+    if (!requester && launch?.ingress?.requesterSessionBootstrap?.attribution.accountId === runAccountId) {
+      return createRuntime(launch, resolveAccountSettingsSnapshot);
+    }
     if (!capture || requester?.authorization.binding.accountId !== runAccountId) {
       throw createExecutionRunCodedError('provider_authorization_changed', 'requester_not_current');
     }

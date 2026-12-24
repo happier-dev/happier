@@ -1,4 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -47,6 +49,7 @@ import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFea
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
+import { inspect } from 'node:util';
 import { join } from 'node:path';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -77,6 +80,7 @@ import { createCliDeploymentActionDeps } from '@/deployments/createCliDeployment
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { captureRequesterCurrentnessRefusal } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
 import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { buildAccountIdentitiesChangeV1, type ChangeEntry } from '@happier-dev/protocol/changes';
@@ -1732,6 +1736,90 @@ describe('admitted requester Action projection', () => {
         error: `action_forbidden (home_request_headers_refused:${branch === 'ingress_abort' ? 'local_abort_signal' : branch})` });
       expect(http).not.toHaveBeenCalled();
     } finally { await prepared.dispose(); }
+  });
+
+  it.each(['guest', 'later'] as const)('opens a guest Run key at its installation when Home names the %s key', async named => {
+    const { createArtifactOwnerRecipientFixture } = await import('@/api/artifacts/accountArtifactStore.testkit');
+    const { createWorkflowRequesterCustody, acquireWorkflowRequesterCredentials } = await import('@/daemon/workflows/requesterCustody');
+    const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const homeId = 'srv_current_machine_fixture';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const accountSecrets = { guest: new Uint8Array(32).fill(41), later: new Uint8Array(32).fill(42) };
+    const proof = async (key: keyof typeof accountSecrets) =>
+      await createArtifactOwnerRecipientFixture({ homeId, accountId: 'bob', accountSecret: accountSecrets[key] });
+    const guestPublicKey = encodeBase64(Buffer.from((await proof('guest')).signedXWingRecipient.binding.xWingDraft11Pk, 'base64url'));
+    const homeProof = await proof(named);
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+    const installationSeed = new Uint8Array(32).fill(44);
+    const installed = { version: 1 as const, installationId: 'installation', createdAt: 1,
+      publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') };
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installed);
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(async () => installationSeed.slice());
+    const contentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(45));
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint, updatedAt: 1, settingsVersion: 1, ...homeProof } };
+      if (new URL(url).pathname.endsWith('/access')) return { status: 200, data: createMachineAccessReadFixture({ machineId: 'machine',
+        custodianAccountId: 'alice', effectiveAccessClass: 'full' }) };
+      throw new Error(`Unexpected requester GET ${url}`);
+    });
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } },
+    })), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-start', binding: {
+      accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+      serverIdentityId: homeId, machineId: 'machine', installationId: 'installation', actionId: 'workflow.run.start',
+      requestId: 'start', target: { kind: 'machine', machineId: 'machine' }, requestEnvelopeDigest: 'a'.repeat(43),
+      fullRequesterStart: true, admittedMachineRole: 'use', workflowRequesterConfirmation: { runId, inputDigest: 'b'.repeat(43),
+        requesterDisclosure: { custodianAccountId: 'alice', effectiveAccessClass: 'full' } },
+    } });
+    const runDataKey = new Uint8Array(32).fill(46);
+    const workflowRunBirth = { launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 }, runDataKey: encodeBase64(runDataKey), dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      suite: 'self', purpose: 'workflow-run', contentRoot: accountSecrets.guest, dataKey: runDataKey, randomBytes: nacl.randomBytes })) };
+    const purpose = { kind: 'external_action' } as const;
+    const token = fixtureAccountToken('bob', 'bob-guest');
+    const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose, workflowRunBirth,
+      credentials: { token, accountXWingPublicKey: guestPublicKey },
+      invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+        requesterPolicy: { actionId: 'workflow.run.start', requestId: 'start', approvalRequired: false, settingsVersion: 1 } },
+      transportMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(47) }, installationPublicKey: installation.publicKey,
+      installationXWing: { publicKey: (await createXWingDraft11Recipient(installationSeed)).publicKey, kem: await loadXWingDraft11() },
+      randomBytes: nacl.randomBytes });
+    const prepared = await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ authorization: sealed,
+      purpose, machineId: 'machine', serverId: 'home-profile', serverHttpBaseUrl: 'https://requester-home.test',
+      // The computer's owner is signed in here and must never stand in for the guest.
+      ownCredentials: { token: fixtureAccountToken('alice', 'alice-owner'), encryption: { type: 'legacy', secret: new Uint8Array(32).fill(48) } },
+      resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
+        serverUrl: 'https://requester-home.test', resolveCurrentMachineId: () => 'machine',
+      }), createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }) }).catch(() => null);
+    const admitted = requesterAccountOwner.readRequesterAccountActionContext(prepared?.authorization);
+    if (named === 'later') { expect(admitted).toBeNull(); return; }
+    if (!prepared || !admitted) throw new Error('Missing the admitted guest start');
+    const happyHomeDir = mkdtempSync(join(tmpdir(), 'guest-run-key-'));
+    try {
+      expect(admitted.credentials).toMatchObject({ token, encryption: null });
+      const attribution = { serverId: 'home-profile', accountId: 'bob', machineId: 'machine', installationId: 'installation' };
+      const custody = createWorkflowRequesterCustody({ happyHomeDir, attribution, credentials: admitted.credentials,
+        serverHttpBaseUrl: 'https://requester-home.test', machineAdmission: admitted.savedSecretOperationContext.machineAdmission });
+      const acquire = async (scopeId: string) => {
+        const acquired = await acquireWorkflowRequesterCredentials({ ...attribution, happyHomeDir, scopeId,
+          serverHttpBaseUrl: 'https://requester-home.test' });
+        await acquired?.release();
+        return acquired;
+      };
+      await custody.retain({ scopeId: runId, machineId: 'machine' });
+      await custody.retain({ scopeId: 'saved-trigger', machineId: 'machine', automationId: 'automation' });
+      expect((await acquire(runId))?.credentials.heldWorkflowRun).toEqual({ runId, birth: workflowRunBirth });
+      expect((await acquire('saved-trigger'))?.credentials.token).toBe(token);
+      expect((await acquire('saved-trigger'))?.credentials.heldWorkflowRun).toBeUndefined();
+      // Whatever prints or forwards the sign-in never carries the Run's key.
+      expect(JSON.stringify(admitted.credentials)).not.toContain(workflowRunBirth.runDataKey);
+      expect(inspect(admitted.credentials, { depth: null })).not.toContain(workflowRunBirth.runDataKey);
+    } finally { rmSync(happyHomeDir, { recursive: true, force: true }); await prepared.dispose(); }
   });
 
   it('admits a foreign-requester finite wake once and keeps it on local custody and cancel afterwards', async () => {

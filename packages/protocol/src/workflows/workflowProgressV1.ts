@@ -1140,6 +1140,7 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
 
 export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
   'recipient_key_unavailable',
+  'recipient_changed',
   ...WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1,
   ...AGENT_START_REFUSAL_CODES_V1,
   'invalid_input', 'currentness_conflict', 'workflow_http_error',
@@ -1188,6 +1189,7 @@ const workflowProblemCopy = {
   custodyPending: { key: 'workflows.problem.custodyPending', text: "Happier is still waiting for the machine to confirm." },
   requesterCustodyUnavailable: { key: 'workflows.problem.requesterCustodyUnavailable', text: "Re-save the schedule, or start again, on this Machine." },
   recipientKeyUnavailable: { key: 'workflows.problem.recipientKeyUnavailable', text: "Restore Account encryption on the Machine that runs this Automation, then start a new Run." },
+  recipientChanged: { key: 'workflows.problem.recipientChanged', text: "Your recovery key changed after this Run started. Start a new Run from your own device." },
   contentUnavailable: { key: 'workflows.contentUnavailable', text: "The saved Workflow content is unavailable." },
   historyBody: { key: 'workflows.readState.historyBody', text: "The Workflow history cannot be read on this device." },
   encryptionBody: { key: 'workflows.readState.encryptionBody', text: "Set up Account encryption before reading this Workflow." },
@@ -1269,6 +1271,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   requester_custody_unavailable: workflowProblemCopy.requesterCustodyUnavailable,
   requester_account_material_unavailable: workflowProblemCopy.requesterCustodyUnavailable,
   recipient_key_unavailable: workflowProblemCopy.recipientKeyUnavailable,
+  recipient_changed: workflowProblemCopy.recipientChanged,
   content_unavailable: workflowProblemCopy.contentUnavailable,
   history_not_readable: workflowProblemCopy.historyBody,
   encryption_setup_required: workflowProblemCopy.encryptionBody,

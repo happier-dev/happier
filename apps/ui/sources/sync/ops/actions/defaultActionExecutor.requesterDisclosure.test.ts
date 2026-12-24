@@ -605,7 +605,7 @@ describe('requester credential disclosure at the human Action front door', () =>
 
     // The composer's own dispatch, Project and typed input through the real confirmation sheet: what Start sends live.
     // A press after a cancelled one opens the sheet again rather than sending an unconfirmed Start.
-    it.each([['plain', 'default', 'inline'], ['plain', 'ask', 'inline'], ['plain', 'default', 'saved'], ['e2ee', 'default', 'inline']] as const)('shows the requester disclosure on the sheet each Start press opens, and cancelling sends nothing (%s Account, %s policy, %s Workflow)', async (mode, policy, sourceKind) => {
+    it.each([['plain', 'default', 'inline'], ['plain', 'ask', 'inline'], ['plain', 'default', 'saved'], ['e2ee', 'default', 'inline'], ['e2ee', 'default', 'inline', 'scoped']] as const)('shows the requester disclosure on the sheet each Start press opens, and cancelling sends nothing (%s Account, %s policy, %s Workflow, Home starts it %s)', async (mode, policy, sourceKind, sessionStart?) => {
         const serverId = await addHomeWithMachineAccessClass({ name: 'Composer Home', serverUrl: 'https://workflow-composer.test',
             serverIdentityId: 'srv_workflow_composer', accountId: 'bob', currentAccount: true, accountEncryptionMode: mode,
             ...(mode === 'e2ee' ? { credentials: { token: createAccountTokenForTests('bob', { currentAccount: true }),
@@ -619,9 +619,9 @@ describe('requester credential disclosure at the human Action front door', () =>
             installationId: 'alice-installation',
             installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
             access: { custodian, role: 'use', resourceMode: mode, accessState: 'ready' } as const };
-        answerMachineAccessClass(serverId, machine);
+        answerMachineAccessClass(serverId, machine, undefined, () => sessionStart === 'scoped');
         harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
-            machineId: 'alice-machine', custodian, access: { ...machine.access, effectiveAccessClass: 'full' },
+            machineId: 'alice-machine', custodian, access: { ...machine.access, effectiveAccessClass: 'full', ...(sessionStart ? { sessionStart } : {}) },
             canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
         } });
         const askOnce = getWorkflowStarterExamplesV1().find(example => example.key === 'ask-once')!.definition;
@@ -642,8 +642,8 @@ describe('requester credential disclosure at the human Action front door', () =>
         const { t } = await import('@/text');
         for (const [index, runId] of ['77777777-7777-4777-8777-777777777777', '77777777-7777-4777-8777-777777777778'].entries()) {
             const error = await press(runId);
-            if (mode === 'e2ee') {
-                // This work needs the Account's keys there, and they never leave the person's devices: no sheet to confirm.
+            if (mode === 'e2ee' && !sessionStart) {
+                // The Home knows no key of this Account to start with: no sheet to confirm.
                 expect(error).toMatchObject({ rawCode: 'pq_account_foreign_machine' });
                 expect(vi.mocked(Modal.show).mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')).toEqual([]);
                 continue;
@@ -651,6 +651,8 @@ describe('requester credential disclosure at the human Action front door', () =>
             expect(error, error instanceof Error ? error.stack : String(error)).toMatchObject({ rawCode: 'approval_canceled' });
             const reviews = vi.mocked(Modal.show).mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal');
             expect(reviews).toHaveLength(index + 1);
+            // The Run acts there as this person, so their sign-in goes along, whatever a Session start on this Machine carries.
+            expect(reviews[index]![0].props).toMatchObject({ preview: { requesterCredentialDisclosure: { fullSignIn: true } } });
             // The host places the consequence above the facts, so it must arrive as the sheet's own summary.
             expect((reviews[index]![0].chrome as { subtitle?: string }).subtitle)
                 .toContain(t('machineRequester.fullSignIn', { machine: 'alice-machine', retention: 'run' }));

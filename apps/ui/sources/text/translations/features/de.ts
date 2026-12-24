@@ -25159,6 +25159,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         targetUnavailable: 'Der Rechner oder der Agent, den dieser Workflow braucht, ist gerade nicht verfügbar.',
         requesterCustodyUnavailable: 'Speichere den Zeitplan erneut oder starte auf diesem Rechner noch einmal.',
         recipientKeyUnavailable: 'Stelle die Konto-Verschlüsselung auf dem Rechner wieder her, der diese Automatisierung ausführt, und starte dann einen neuen Lauf.',
+        recipientChanged: 'Dein Wiederherstellungsschlüssel hat sich nach dem Start dieses Laufs geändert. Starte einen neuen Lauf auf deinem eigenen Gerät.',
         notFound: 'Diesen Lauf gibt es nicht mehr.',
         notFoundTitle: 'Lauf nicht gefunden',
         accessDenied: 'Du hast darauf keinen Zugriff.',

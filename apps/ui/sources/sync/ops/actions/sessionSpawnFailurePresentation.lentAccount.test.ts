@@ -3,6 +3,7 @@ import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 
 installReactNativeWebMock();
 const { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
+const { presentSessionStartupFailureCause } = await import('@/components/sessions/presentation/sessionRuntimeIssuePresentation');
 const { resolveSessionSpawnNewActionFailureMessage } = await import('./sessionSpawnFailurePresentation');
 
 // The refusals a member's start gets when the account they picked can't be lent to another person's Machine.
@@ -16,6 +17,8 @@ describe("a picked account that can't be lent to another person's Machine", () =
       const message = resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: code, error: code }, 'details');
       expect(message).toBe(t(`session.startFailure.cause.${code}`));
       expect(message).not.toBe(t('newSession.failedToStart'));
+      // A Workflow step that needed the account says the same.
+      expect(presentSessionStartupFailureCause(code)).toBe(message);
     }
   });
 });

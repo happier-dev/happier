@@ -152,6 +152,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
   actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
   attachRetainedRunSessionInput?: AttachRetainedRunSessionInput;
   registerRunOccurrence?: (params: Parameters<AttachRetainedRunSessionInput>[0]) => () => void;
+  projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
 }>): Promise<ExecutionRunEnsureResult> {
   if (args.run.retentionPolicy !== 'resumable') {
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not resumable', resumeFailureKind: 'permanent' };
@@ -244,6 +245,8 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     ...(args.profileCatalog ? { profileCatalog: args.profileCatalog } : {}),
     // The Workflow that started this Run goes on observing it after the process that held it is gone.
     ...(args.run.originWorkflowRunId ? { workflowRunId: args.run.originWorkflowRunId } : {}),
+    ...(args.run.originWorkflowRunId && args.projectLaunchContext?.ingress?.requesterSessionBootstrap
+      ? { requesterSessionBootstrap: args.projectLaunchContext.ingress.requesterSessionBootstrap } : {}),
     readNativeOfferedModel: args.readNativeOfferedModel,
     nativeModelRegistry: args.nativeModelRegistry,
     controllerOccurrenceId,

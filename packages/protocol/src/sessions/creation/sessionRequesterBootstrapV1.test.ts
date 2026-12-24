@@ -1071,6 +1071,58 @@ describe('requester bootstrap installation confidentiality', () => {
       ciphertext: `${ciphertext[0] === 'A' ? 'B' : 'A'}${ciphertext.slice(1)}` } })).toBeNull();
   });
 
+  it('seals the Run key beside the guest sign-in for the admitted installation only', async () => {
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
+    const otherInstallation = await createXWingDraft11Recipient(new Uint8Array(32).fill(5));
+    const accountRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(6));
+    const kem = await loadXWingDraft11();
+    const contentRoot = new Uint8Array(32).fill(7);
+    const runDataKey = new Uint8Array(32).fill(8);
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-start', binding: {
+      accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId: 'workflow.run.start', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      fullRequesterStart: true, workflowRequesterConfirmation: {
+        runId: '11111111-1111-4111-8111-111111111111', inputDigest: 'b'.repeat(43),
+        requesterDisclosure: { custodianAccountId: 'custodian', effectiveAccessClass: 'full' },
+      },
+    } });
+    const credentials = { token: 'guest-sign-in', accountXWingPublicKey: encodeBase64(accountRecipient.publicKey) };
+    const { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } = await import('../../account/settings/sessionAgentSpawnPolicyV1.js');
+    const { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } = await import('../../account/settings/sessionAgentStartAllowListsV1.js');
+    const workflowRunBirth = { launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 }, runDataKey: encodeBase64(runDataKey),
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
+        contentRoot, dataKey: runDataKey, randomBytes: tweetnacl.randomBytes })) };
+    const purpose = { kind: 'external_action' } as const;
+    const input = { authorization, credentials, purpose, workflowRunBirth,
+      transportMaterial: { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) },
+      installationPublicKey: installation.publicKey, installationXWing: { publicKey: recipient.publicKey, kem },
+      randomBytes: tweetnacl.randomBytes };
+    const sealed = bootstrap.sealExternalActionRequesterAccountContextV1(input);
+    const route = { machineId: 'machine', installationId: 'installation', serverIdentityId: 'home',
+      installationPrivateKey: installation.secretKey, purpose, includeInvocation: true } as const;
+    const open = (candidate: typeof recipient) => bootstrap.openExternalActionRequesterAccountContextV1({ ...route,
+      authorization: sealed, installationXWing: { recipient: candidate, kem } });
+    expect(open(recipient)).toMatchObject({ credentials, workflowRunBirth });
+    expect(open(otherInstallation)).toBeNull();
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...route, authorization: sealed })).toBeNull();
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, installationXWing: undefined }))
+      .toThrow('installation_xwing_recipient_required');
+    // Neither half may go alone: the Run key without the guest's public key, or a sign-in without the Run key.
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, workflowRunBirth: undefined })).toThrow();
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, credentials: { token: credentials.token } })).toThrow();
+
+    // A Plain Account has no Run key. Its start keeps the present box, and a start signed as Plain never takes a Run key.
+    const plainStart = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization,
+      binding: { ...authorization.binding, accountEncryptionMode: 'plain' } });
+    const plain = { ...input, authorization: plainStart, credentials: { token: credentials.token },
+      transportMaterial: undefined, installationXWing: undefined, workflowRunBirth: undefined };
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...route,
+      authorization: bootstrap.sealExternalActionRequesterAccountContextV1(plain) })).toMatchObject({ credentials: plain.credentials });
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...plain, credentials, workflowRunBirth })).toThrow();
+  });
+
   it('seals a Session birth to the installation X-Wing key and opens it only for its exact signed start', async () => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
     const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));

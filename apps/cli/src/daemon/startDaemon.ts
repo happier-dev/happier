@@ -223,6 +223,7 @@ import type { LocalServicePublicPreviewRoutes } from './local/services/public/ro
 import type { createProductionDaemonWorkflowRuntime } from './workflows/daemonRuntime';
 import { prepareWorkflowSessionRequester, runObservedWorkflowSessionStartup } from './workflows/workflowSessionStartup';
 import { createMachineSessionSpawnRpcHandler } from '@/session/actions/sessionLifecycleActions';
+import { createRequesterAccountOperationContext } from './externalActions/executionAdmission';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { isWorkflowRuntimeEnabled } from './automation/workflowFeatureGate';
@@ -5080,7 +5081,15 @@ export async function startDaemon(
                     if (!client || !stamp || !externalActionAccountId || !sameStoredCredentials(request.request.credentials, selectedCredentials) || !await current()) {
                       throw Object.assign(new Error('Workflow requester Session authority unavailable'), { code: 'project_requester_credentials_unavailable' });
                     }
-                    const prepared = request.retainedOperation ? null : await prepareWorkflowSessionRequester({
+                    // An encrypted guest's step Session starts as that guest's scoped Session: no sign-in or Account key goes with it.
+                    const held = !request.retainedOperation && selectedCredentials.heldWorkflowRun && installation && request.actionAdmission
+                      ? await (await import('./workflows/heldWorkflowSessionStart')).prepareHeldWorkflowSessionStart({
+                        credentials: selectedCredentials, runId: selectedCredentials.heldWorkflowRun.runId, creationKey: request.creationKey,
+                        workDepth: request.request.workDepth ?? 0, admission: request.actionAdmission, serverId: stamp.serverId,
+                        serverIdentityId: resolveBoundHomeServerIdentityId() ?? '', serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
+                        machineId: input.machineId, installation, isCurrent: current,
+                        ...(request.request.signal ? { signal: request.request.signal } : {}) }) : null;
+                    const prepared = request.retainedOperation || held ? null : await prepareWorkflowSessionRequester({
                       credentials: request.request.credentials, attribution: stamp,
                       savedSecretOperationContext: input.savedSecretOperationContext,
                       boundary: { serverId: stamp.serverId, serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
@@ -5088,21 +5097,25 @@ export async function startDaemon(
                       verifyMachineAdmissionCurrent: current,
                       ...(request.request.signal ? { signal: request.request.signal } : {}),
                     });
-                    if (!request.retainedOperation && !prepared) throw Object.assign(new Error('Workflow requester Session authority unavailable'), {
+                    if (!request.retainedOperation && !prepared && !held) throw Object.assign(new Error('Workflow requester Session authority unavailable'), {
                       code: 'project_requester_credentials_unavailable',
                     });
                     const handler = createMachineSessionSpawnRpcHandler({ handlers: { spawnSession, stopSession },
                       serverId: stamp.serverId, awaitAgentSessionOpen });
-                    return await runObservedWorkflowSessionStartup(request, { serverId: stamp.serverId, machineId: input.machineId,
+                    return await runObservedWorkflowSessionStartup(held ? { ...request, actionAdmission: held.admission } : request, { serverId: stamp.serverId, machineId: input.machineId,
                       machineActionDirectTargetTransport: input.machineActionDirectTargetTransport,
                       readMachineMetadataSnapshot: () => client.getMachineMetadataSnapshot(),
                       managedMachineAction: managedMachinePolicyAdapter,
                       ...(installation ? { sessionCreationInstallation: installation } : {}),
                       observeExecution: observed => client.observeActionExecution(observed),
                       runActionOperation: input.runActionOperation,
-                      rpcContext: prepared ? { requesterSessionBootstrap: prepared.admitted } : {},
+                      rpcContext: prepared ? { requesterSessionBootstrap: prepared.admitted }
+                        : held ? createRequesterAccountOperationContext({ machineId: input.machineId, custodianAccountId: externalActionAccountId,
+                          installationIdentity: installation })(client, { authorization: held.authorization, isCurrent: current }) : {},
                       transport: operation => ({
                         spawn: async (spawnRequest, options) => {
+                          if (held && await current()) return await spawnSession({ ...spawnRequest, ...options,
+                            spawnActionContext: { ...options?.localActionContext, ...operation }, projectSetupOperation: operation });
                           if (!prepared || !await current()) throw new Error('project_requester_credentials_unavailable');
                           return await handler(spawnRequest, { ...options, signal: operation.signal,
                             requesterSessionBootstrap: prepared.admitted, localActionContext: { ...options?.localActionContext, ...operation } });

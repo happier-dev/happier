@@ -10,6 +10,8 @@ type OpenedRestrictedSessionStart = Readonly<{
   birth: RestrictedSessionBirthV1;
   startValues?: RestrictedSessionStartValuesV1 | undefined;
   invocation?: ExternalActionRequesterInvocationV1 | undefined;
+  /** This computer started the Session itself, as a step of an encrypted guest's Run it holds the key of. */
+  workflowStep?: Readonly<{ runId: string; workDepth: number; recipientFingerprint: string; publishKey(sessionId: string): Promise<void> }> | undefined;
 }>;
 
 const admittedStarts = new WeakMap<ExternalActionExecutionAuthorizationV1, OpenedRestrictedSessionStart & { birthRequest?: Readonly<Record<string, unknown>> }>();

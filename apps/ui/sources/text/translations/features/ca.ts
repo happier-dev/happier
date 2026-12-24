@@ -25679,6 +25679,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         targetUnavailable: 'La màquina o l’agent que necessita aquest flux de treball no està disponible ara mateix.',
         requesterCustodyUnavailable: 'Torna a desar la programació, o inicia-ho de nou, en aquesta màquina.',
         recipientKeyUnavailable: 'Restaura l’encriptació del compte a la màquina que executa aquesta automatització i inicia una execució nova.',
+        recipientChanged: 'La teva clau de recuperació ha canviat després de començar aquesta execució. Inicia una execució nova des del teu dispositiu.',
         notFound: 'Aquesta execució ja no existeix.',
         notFoundTitle: 'Execució no trobada',
         accessDenied: 'No hi tens accés.',

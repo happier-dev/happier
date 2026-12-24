@@ -25662,6 +25662,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         targetUnavailable: 'La macchina o l’agente che serve a questo flusso di lavoro non è disponibile in questo momento.',
         requesterCustodyUnavailable: 'Salva di nuovo la pianificazione, o avvia di nuovo, su questa macchina.',
         recipientKeyUnavailable: 'Ripristina la crittografia dell’account sulla macchina che esegue questa automazione, poi avvia una nuova esecuzione.',
+        recipientChanged: 'La tua chiave di recupero è cambiata dopo l’avvio di questa esecuzione. Avvia una nuova esecuzione dal tuo dispositivo.',
         notFound: 'Questa esecuzione non esiste più.',
         notFoundTitle: 'Esecuzione non trovata',
         accessDenied: 'Non hai accesso a questo elemento.',
