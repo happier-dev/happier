@@ -29,6 +29,23 @@ function byId(root: Element, id: string) {
 }
 
 describe('public Review finding presentation', () => {
+  it('draws the code words of a finding title as code, and an unpaired backtick as written', () => {
+    const title = '`may_edit` lets everyone in, unlike `may_view(user)`, on a ` key';
+    const drawn = 'may_edit lets everyone in, unlike may_view(user), on a ` key';
+    const mounted = mountThroughReactNativeWeb(inSurface(<>
+      <publicUi.HappierReviewFinding rowId="row" finding={{ ...finding, title }} severityLabel="High"
+        decision={null} expanded={false} onToggleExpanded={() => {}}>{null}</publicUi.HappierReviewFinding>
+      <publicUi.HappierReviewSummary heading="Review" subject={null} glance={{ sentence: '1 finding', tone: 'quiet', facts: [] }}
+        rows={[{ rowId: 'card', severity: 'high', severityLabel: 'High', title, reviewer: 'Claude' }]}
+        reviewers="Claude" actions={null} />
+    </>));
+    try {
+      for (const id of ['review-finding:row', 'review-summary:row:card']) {
+        expect(byId(mounted.container, id)!.textContent).toContain(drawn);
+      }
+    } finally { mounted.unmount(); }
+  });
+
   it('shows the severity count beside the heading of a findings section sheet', () => {
     const mounted = mountThroughReactNativeWeb(inSurface(<publicUi.List
       sections={[{ key: 'blockers', title: 'Blockers', count: 2, data: ['a', 'b'] }]}

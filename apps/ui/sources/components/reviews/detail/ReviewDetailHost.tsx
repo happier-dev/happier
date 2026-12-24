@@ -959,7 +959,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         {canEdit && scope && decisionBar ? <ReviewFindingTaskProjectionDemand scope={scope} /> : null}
         <ItemList testID="review-detail:finding-page" pageColumn="wide" keyboardAware>
           {homeNotice}
-          <PageHeader title={row.finding.title} alwaysShowTitle navigationTitle={t('detailsSurface.review.title')}
+          <PageHeader title={row.finding.title} titleStatement alwaysShowTitle navigationTitle={t('detailsSurface.review.title')}
             testID="review-detail:finding-page:header"
             kicker={joinHappierFacts(reviewSeverityLabel(row.finding.severity),
               t('reviewWalkthrough.detail.findingPosition', { index: index + 1, total: findings.rows.length }))}

@@ -1,5 +1,6 @@
 import { useThemeSurfaceBinding } from '../themeSurfaceBinding.js';
 import {
+  Fragment,
   memo,
   type ComponentType,
   type ReactElement,
@@ -7,11 +8,13 @@ import {
 } from 'react';
 import { Platform } from 'react-native';
 
+import { useOptionalHappierUiTheme } from '../../environment/context.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import type {
   HappierPortableStyle,
   HappierStyleProp,
 } from '../portableTypes.js';
+import { HappierText } from './Text.js';
 
 /** The chip's own type size and shape; its face, inks and inset come from the host. */
 export const HAPPIER_INLINE_CODE_METRICS = Object.freeze({
@@ -28,13 +31,17 @@ export type HappierInlineCodeTextProps = Readonly<{
 }>;
 
 export type HappierInlineCodeProps = Readonly<{
-  /** The host's text owner (core: its Text with the user's font scale). */
-  Text: ComponentType<HappierInlineCodeTextProps>;
-  /** The host's mono face; absent, the platform's. */
+  /** The host's text owner (core: its Text with the user's font scale); absent, the mounted environment's. */
+  Text?: ComponentType<HappierInlineCodeTextProps>;
+  /** The host's mono face; absent, the mounted environment's. */
   fontFamily?: string;
-  /** The code's ink and its fill (an ink tint in core, so the chip shows on every surface). */
-  ink: string;
-  fill: string;
+  /** The code's ink and its fill (an ink tint in core, so the chip shows on every surface); absent, the environment's. */
+  ink?: string;
+  fill?: string;
+  /** Code inside a larger line, such as a page title, at that line's own scale. */
+  fontSizePx?: number;
+  /** Code words in a title: they keep the title's ink, and may break onto the next line, so the title is read whole. */
+  inTitle?: boolean;
   /** The horizontal inset, the host's `s4` spacing step (density-aware in core). */
   paddingHorizontalPx?: number;
   style?: HappierStyleProp;
@@ -48,6 +55,19 @@ const WEB_NO_WRAP_STYLE =
     ? ({ whiteSpace: 'nowrap' } as unknown as HappierPortableStyle)
     : null;
 
+/** The mounted environment's text owner, so the chip follows the surface's text scale. */
+function EnvironmentInlineCodeText(props: HappierInlineCodeTextProps): ReactElement {
+  return (
+    <HappierText
+      {...{ dataSet: props.dataSet }}
+      style={props.style}
+      {...(props.testID === undefined ? {} : { testID: props.testID })}
+    >
+      {props.children}
+    </HappierText>
+  );
+}
+
 /**
  * A command, flag or identifier set inside a sentence: mono on a quiet ink fill. The prose
  * around it stays localized; the code itself is never translated. On web the chip never breaks inside
@@ -58,10 +78,12 @@ const WEB_NO_WRAP_STYLE =
 export const HappierInlineCode = memo(function HappierInlineCode(
   props: HappierInlineCodeProps,
 ): ReactElement {
-  const { Text } = props;
+  const environment = useOptionalHappierUiTheme();
+  const Text = props.Text ?? EnvironmentInlineCodeText;
+  const fontFamily = props.fontFamily ?? environment?.typography.code.fontFamily;
   const typeStyle = {
-    ...(props.fontFamily === undefined ? {} : { fontFamily: props.fontFamily }),
-    fontSize: HAPPIER_INLINE_CODE_METRICS.fontSizePx,
+    ...(fontFamily ? { fontFamily } : {}),
+    fontSize: props.fontSizePx ?? HAPPIER_INLINE_CODE_METRICS.fontSizePx,
   };
   const rootSurface = useThemeSurfaceBinding({ surface: 'inline-code', part: 'root' });
   const textSurface = useThemeSurfaceBinding({ surface: 'inline-code', part: 'text' });
@@ -71,14 +93,14 @@ export const HappierInlineCode = memo(function HappierInlineCode(
       style={[
         {
           ...typeStyle,
-          color: props.ink,
-          backgroundColor: props.fill,
+          ...(props.inTitle ? {} : { color: props.ink ?? environment?.colors.text }),
+          backgroundColor: props.fill ?? environment?.colors.elevatedSurface,
           borderRadius: HAPPIER_INLINE_CODE_METRICS.radiusPx,
           paddingHorizontal:
-            props.paddingHorizontalPx ?? HAPPIER_SPACE_STEPS.s4,
+            props.paddingHorizontalPx ?? environment?.spacing.xsmall ?? HAPPIER_SPACE_STEPS.s4,
           paddingVertical: HAPPIER_INLINE_CODE_METRICS.paddingVerticalPx,
         },
-        WEB_NO_WRAP_STYLE,
+        props.inTitle ? null : WEB_NO_WRAP_STYLE,
         props.style,
         rootSurface.style,
       ]}
@@ -88,3 +110,32 @@ export const HappierInlineCode = memo(function HappierInlineCode(
     </Text>
   );
 });
+
+/** Code between equal runs of backticks, as Markdown pairs them. */
+const INLINE_CODE_SPAN = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
+
+/**
+ * A one-line text somebody wrote with `code` between backticks (a review finding's title), as inline children for
+ * its Text: the code words through `renderCode`, everything else, an unpaired backtick included, as written. Each
+ * part comes with its offset in the source text, so Find can keep its own ranges.
+ */
+export function renderHappierInlineCodeText(
+  text: string,
+  renderCode: (code: string, start: number) => ReactNode,
+  renderText: (plain: string, start: number) => ReactNode = (plain) => plain,
+): ReactNode {
+  const parts: ReactNode[] = [];
+  let end = 0;
+  const plain = (to: number) => {
+    if (to > end) parts.push(<Fragment key={end}>{renderText(text.slice(end, to), end)}</Fragment>);
+  };
+  for (const match of text.matchAll(INLINE_CODE_SPAN)) {
+    plain(match.index);
+    const start = match.index + match[1]!.length;
+    parts.push(<Fragment key={start}>{renderCode(match[2]!, start)}</Fragment>);
+    end = match.index + match[0].length;
+  }
+  if (end === 0) return renderText(text, 0);
+  plain(text.length);
+  return parts;
+}

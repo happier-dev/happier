@@ -215,7 +215,7 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
             <View style={styles.body}>
                 <View style={styles.headRow}>
                     <View style={styles.head}>
-                        <StructuredFindText blockId={`${props.findBlockPrefix}:title`} text={finding.title} style={styles.title} />
+                        <StructuredFindText blockId={`${props.findBlockPrefix}:title`} text={finding.title} inlineCode style={styles.title} />
                         {location || props.attribution ? (
                             <View style={styles.placeRow}>
                                 {location ? <StructuredFindText blockId={`${props.findBlockPrefix}:location`} text={location} selectable numberOfLines={1} style={styles.location} /> : null}

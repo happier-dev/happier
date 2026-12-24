@@ -1,7 +1,9 @@
 import * as React from 'react';
 import type { Message } from '@happier-dev/session-core/messages';
 import { Text } from '@/components/ui/text/Text';
-import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
+import { renderHappierInlineCodeText } from '@happier-dev/plugin-ui/presentation';
+import { InlineCode } from '@/components/ui/text/InlineCode';
+import { FindHighlightedText, sliceFindRanges } from '@/components/ui/text/FindHighlightedText';
 import { useTranscriptFindActive, useTranscriptFindRow } from '../find/TranscriptFindContext';
 import type { ReviewRunCommentsSnapshot } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { useTranscriptRowLayoutMutation } from '../measurement/TranscriptRowLayoutMutationContext';
@@ -45,8 +47,13 @@ export function useStructuredFindState() {
 }
 
 /** Keep the incumbent Text host and typography; only matched glyphs gain nested spans. */
-export function StructuredFindText(props: Omit<React.ComponentProps<typeof Text>, 'children'> & Readonly<{ blockId: string; text: string }>) {
-    const { blockId, text, numberOfLines, ...textProps } = props;
+export function StructuredFindText(props: Omit<React.ComponentProps<typeof Text>, 'children'> & Readonly<{
+    blockId: string;
+    text: string;
+    /** The words between backticks are code (a finding's title). */
+    inlineCode?: boolean;
+}>) {
+    const { blockId, text, inlineCode, numberOfLines, ...textProps } = props;
     const find = useStructuredFindState();
     const ranges = find.ranges(blockId);
     const mutateLayout = useTranscriptRowLayoutMutation();
@@ -54,7 +61,12 @@ export function StructuredFindText(props: Omit<React.ComponentProps<typeof Text>
         if (numberOfLines === undefined || find.revealBlockId !== blockId) return;
         mutateLayout({ reason: 'expand', sourceId: `structured-find:${blockId}` });
     }, [blockId, find.revealBlockId, find.revealRequestId, mutateLayout, numberOfLines]);
+    const highlighted = (part: string, start: number) => {
+        const partRanges = ranges?.length ? sliceFindRanges(ranges, start, part.length) : undefined;
+        return partRanges?.length ? <FindHighlightedText text={part} ranges={partRanges} selectable={textProps.selectable} /> : part;
+    };
     return <Text {...textProps} numberOfLines={find.revealBlockId === blockId ? undefined : numberOfLines}>
-        {ranges?.length ? <FindHighlightedText text={text} ranges={ranges} selectable={textProps.selectable} /> : text}
+        {inlineCode ? renderHappierInlineCodeText(text, (code, start) => <InlineCode inTitle>{highlighted(code, start)}</InlineCode>, highlighted)
+            : highlighted(text, 0)}
     </Text>;
 }

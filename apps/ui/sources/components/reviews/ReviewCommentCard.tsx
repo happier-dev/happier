@@ -19,6 +19,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { StatusPill, type StatusPillVariant } from '@/components/ui/status/StatusPill';
+import { withInlineCode } from '@/components/ui/text/InlineCode';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -184,7 +185,7 @@ export const ReviewCommentCard = React.memo(function ReviewCommentCard(props: Re
                 {props.comment.flags.outdated ? <StatusPill variant="neutral" label={props.labels.outdated} hideDot /> : null}
                 <StatusPill variant={STATE_VARIANT[props.comment.state]} label={props.labels.states[props.comment.state]} />
             </View>
-            {finding ? <Text selectable style={styles.title}>{finding.title}</Text>
+            {finding ? <Text selectable style={styles.title}>{withInlineCode(finding.title)}</Text>
                 : parts?.title ? <Text selectable style={styles.title}>{parts.title}</Text> : null}
             {finding ? <ReviewFindingBody rowId={props.comment.id} finding={finding}
                 currentBodyMarkdown={props.comment.flags.redacted ? undefined : readReviewFindingRevisedBodyV1(props.comment)}

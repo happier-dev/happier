@@ -20,6 +20,7 @@ import type { SessionScmReviewComparison, SessionScmReviewView } from '@/compone
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { withInlineCode } from '@/components/ui/text/InlineCode';
 import { Text } from '@/components/ui/text/Text';
 import { useCheckoutReachability, describeCheckoutUnreachable } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 import { requestActiveReviewFileForComparison } from '@/components/workspaces/scm/review/activeReviewFile';
@@ -94,7 +95,7 @@ const ReviewEvidenceExcerptRow = React.memo(function ReviewEvidenceExcerptRow(pr
         <HappierPressable testID={`review-changes-excerpt:${comment.id}`} accessibilityRole="button"
             onPress={handleOpen} style={excerptStyles.head}>
             <Text variant="label" emphasis="semiBold" style={excerptStyles.title} numberOfLines={2}>
-                {title ?? path ?? t('common.open')}
+                {title ? withInlineCode(title) : path ?? t('common.open')}
             </Text>
             {comment.findingSeverity ? <Text variant="label" style={excerptStyles.severity}>
                 {reviewSeverityLabel(comment.findingSeverity)}</Text> : null}

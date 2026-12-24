@@ -126,7 +126,7 @@ it.each(['undecided', 'accept'] as const)('opens a finding with both saved sugge
     findingIdentity: 'b'.repeat(64),
     finding: {
       id: 'opened-finding',
-      title: 'Effect re-subscribes every render',
+      title: 'Effect re-subscribes every `render`',
       summary: 'No dependency list',
       severity: 'high',
       category: 'correctness',
@@ -200,7 +200,11 @@ it.each(['undecided', 'accept'] as const)('opens a finding with both saved sugge
     );
     const header = screen.findByType(PageHeader);
     // The finding is the page's title; the Review's own title is not repeated over it.
-    expect(header.props.title).toBe('Effect re-subscribes every render');
+    expect(header.props.title).toBe('Effect re-subscribes every `render`');
+    // It is read whole where it is decided on, its code words as code.
+    const heading = header.findAll(node => typeof node.type === 'string' && node.props['aria-level'] === 1)[0]!;
+    expect(heading.props.numberOfLines).toBeUndefined();
+    expect(screen.getTextContent()).not.toContain('`render`');
     expect(header.props.kicker).toContain(
       t('reviewWalkthrough.detail.findingPosition', { index: 2, total: 2 }),
     );

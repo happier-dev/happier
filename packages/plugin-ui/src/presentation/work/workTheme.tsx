@@ -11,6 +11,7 @@ import { HAPPIER_PAGE_TEXT, resolveHappierTextStepStyle, type HappierPageTextSte
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '../collection/CollectionList.js';
 import type { HappierStyleProp } from '../portableTypes.js';
+import { HappierInlineCode, renderHappierInlineCodeText } from '../text/InlineCode.js';
 import { HappierText } from '../text/Text.js';
 import { softenHappierWorkColor, type HappierWorkStateColors, type HappierWorkStatusColors } from './workStatus.js';
 
@@ -211,6 +212,8 @@ export type HappierWorkTextProps = Readonly<{
  */
 export type HappierWorkHost = Readonly<{
   Text: ComponentType<HappierWorkTextProps>;
+  /** The host's inline code chip, for code words in a title; omitted, the environment's. */
+  InlineCode?: ComponentType<Readonly<{ inTitle?: boolean; children: ReactNode }>>;
   /** The scale the host's `Text` draws roles at (the user's text size); omitted, the environment's. */
   textScale?: number;
 }>;
@@ -243,4 +246,10 @@ const ENVIRONMENT_WORK_HOST: HappierWorkHost = Object.freeze({ Text: Environment
 /** The explicit host, or the environment-driven one a plugin surface uses. */
 export function resolveHappierWorkHost(host: HappierWorkHost | undefined): HappierWorkHost {
   return host ?? ENVIRONMENT_WORK_HOST;
+}
+
+/** A finding's title as its row's Text children: the words between backticks are code, drawn by the host's chip. */
+export function renderHappierWorkTitle(title: string, host: HappierWorkHost | undefined): ReactNode {
+  const InlineCode = host?.InlineCode ?? HappierInlineCode;
+  return renderHappierInlineCodeText(title, (code) => <InlineCode inTitle>{code}</InlineCode>);
 }

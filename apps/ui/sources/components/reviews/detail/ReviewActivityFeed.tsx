@@ -15,6 +15,7 @@ import {
 } from '@/components/sharing/sharePrincipalPresentation';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { withInlineCode } from '@/components/ui/text/InlineCode';
 import { Text } from '@/components/ui/text/Text';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
@@ -80,7 +81,7 @@ export const ReviewActivityFeed = React.memo(function ReviewActivityFeed(
               </Text>
             ) : null}
             {actor ? ' ' : null}
-            {eventSentence(event)}
+            {withInlineCode(eventSentence(event))}
           </Text>
         ),
         time: (

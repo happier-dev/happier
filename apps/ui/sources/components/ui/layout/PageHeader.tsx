@@ -20,6 +20,7 @@ import { pageTitleTypography, usePageTitleMaxLines } from '@/components/ui/layou
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { BACK_INK_ON_EDGE_STYLE } from '@/components/navigation/Header';
+import { withInlineCode } from '@/components/ui/text/InlineCode';
 import { Text } from '@/components/ui/text/Text';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
@@ -96,6 +97,11 @@ export type PageHeaderProps = Readonly<{
      * pane keeps its title to one line so the header holds its height (the workflow editor, F5).
      */
     titleLines?: 1 | 2;
+    /**
+     * The title is a statement somebody decides on (a review finding), not a name: it is always read whole, and the
+     * words between its backticks are drawn as code.
+     */
+    titleStatement?: boolean;
     /**
      * The title is still being read (a Machine whose name has not opened yet): the quiet loading bar stands on the
      * title's own line box, as wide as `title` drawn there, so nothing moves when the name lands and the word is never
@@ -379,6 +385,9 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
         ? <InlineTextField editor={props.titleEditor} style={stylesheet.titleInput}
             restingLines={props.titleLines ?? titleMaxLines} />
         : props.titlePending ? <PendingPageTitle title={props.title} />
+        : props.titleStatement ? (
+            <PageTitleText header statement style={stylesheet.title}>{props.title}</PageTitleText>
+        )
         // A drawn title keeps each " · " separator with the word before it: a wrapped line never starts with "·".
         : props.title.replaceAll(' · ', '\u00A0· ');
     const titleNode = props.titleLeading != null
@@ -509,6 +518,8 @@ function PendingPageTitle(props: Readonly<{ title: string }>) {
 }
 
 const PAGE_TITLE_LINE_HEIGHT = happierPageTextMetrics('pageTitle').lineHeight;
+/** Mono reads larger than the title face, so its code stands a step below it, as the Markdown headings' does. */
+const STATEMENT_CODE_SIZE = Math.round(happierPageTextMetrics('pageTitle').fontSize * 0.88);
 
 /** A page title wraps before it ends in an ellipsis, by the one title line rule (`usePageTitleMaxLines`). */
 function PageTitleText(props: Readonly<{
@@ -516,6 +527,7 @@ function PageTitleText(props: Readonly<{
     style: React.ComponentProps<typeof Text>['style'];
     children: string;
     inlineEnd?: React.ReactNode;
+    statement?: boolean;
 }>) {
     const maxLines = usePageTitleMaxLines();
     return (
@@ -523,9 +535,9 @@ function PageTitleText(props: Readonly<{
         <Text accessibilityRole={props.header ? 'header' : undefined} aria-level={props.header ? 1 : undefined}
             accessibilityLabel={props.inlineEnd ? props.children : undefined}
             // Keep an attached action visible and reachable when a long name spans several lines.
-            numberOfLines={props.inlineEnd ? undefined : maxLines}
+            numberOfLines={props.inlineEnd || props.statement ? undefined : maxLines}
             style={[props.style, props.inlineEnd ? { textAlign: 'center' } : null]}>
-            {props.children}{props.inlineEnd}
+            {props.statement ? withInlineCode(props.children, STATEMENT_CODE_SIZE) : props.children}{props.inlineEnd}
         </Text>
     );
 }

@@ -6,6 +6,7 @@ import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding'
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { StructuredFindText } from '@/components/sessions/transcript/structured/structuredFindText';
+import { withInlineCode } from '@/components/ui/text/InlineCode';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
@@ -124,12 +125,13 @@ export function ReviewFindingLine(
           <StructuredFindText
             blockId={`${find}:title`}
             text={props.title}
+            inlineCode
             numberOfLines={2}
             style={styles.lineTitle}
           />
         ) : (
           <Text style={styles.lineTitle} numberOfLines={2}>
-            {props.title}
+            {withInlineCode(props.title)}
           </Text>
         )}
         {find ? (

@@ -83,7 +83,7 @@ export function ReviewSummary(props: ReviewSummaryProps): React.ReactElement {
     return find ? {
       rowId: row.rowId, severity: row.severity, accessibilityLabel: `${severityLabel}: ${row.title}`,
       severityLabel: <StructuredFindText blockId={`${find}:severity`} text={severityLabel} numberOfLines={1} style={styles.rowReviewer} />,
-      title: <StructuredFindText blockId={`${find}:title`} text={row.title} numberOfLines={1} style={styles.rowTitle} />,
+      title: <StructuredFindText blockId={`${find}:title`} text={row.title} inlineCode style={styles.rowTitle} />,
       reviewer: <StructuredFindText blockId={`${find}:reviewer`} text={row.reviewer} numberOfLines={1} style={styles.rowReviewer} />,
       glyph, ...place, ...(row.meta ? { meta: row.meta } : {}),
     } : { rowId: row.rowId, severity: row.severity, severityLabel, title: row.title, reviewer: row.reviewer,

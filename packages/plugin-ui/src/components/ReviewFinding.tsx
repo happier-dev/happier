@@ -9,7 +9,7 @@ import { Icon } from './Icon.js';
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import type { HappierCountedDisclosureFrameProps } from '../presentation/collection/CountedDisclosure.js';
-import { resolveHappierWorkHost, useHappierWorkTheme, type HappierWorkHost, type HappierWorkTheme } from '../presentation/work/workTheme.js';
+import { renderHappierWorkTitle, resolveHappierWorkHost, useHappierWorkTheme, type HappierWorkHost, type HappierWorkTheme } from '../presentation/work/workTheme.js';
 import { ListItemSelectionContext } from './List.js';
 import { nativeCollectionItem } from '../presentation/collection/semantics.js';
 import { ListGridRow } from '../presentation/collection/ListGridRow.js';
@@ -86,7 +86,9 @@ export function HappierReviewFinding(props: HappierReviewFindingProps) {
   const heading = (
     <View style={styles.titleColumn}>
       <Text role="pageRowTitle" strong style={{ color: ignored ? theme.colors.mutedText : theme.colors.text,
-        ...(ignored ? { textDecorationLine: 'line-through' } : {}) }}>{props.finding.title}</Text>
+        ...(ignored ? { textDecorationLine: 'line-through' } : {}) }}>
+        {renderHappierWorkTitle(props.finding.title, props.host)}
+      </Text>
       <View style={styles.meta}>
         {typeof props.severityLabel === 'string' ? <Text role="cardMeta" style={{ color: theme.colors.secondaryText }}>{props.severityLabel}</Text> : props.severityLabel}
         {typeof props.location === 'string' ? <Text role="cardMeta" numberOfLines={1} style={{ color: theme.colors.secondaryText, flexShrink: 1 }}>{props.location}</Text> : props.location}

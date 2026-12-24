@@ -9,6 +9,7 @@ import { HappierStatusDot } from '../status/StatusDot.js';
 import { HappierFactLine } from './FactLine.js';
 import { resolveHappierWorkStatusWordColor } from './workStatus.js';
 import {
+  renderHappierWorkTitle,
   resolveHappierWorkHost,
   useHappierWorkTheme,
   type HappierWorkHost,
@@ -276,7 +277,7 @@ export const HappierReviewSummary = memo(function HappierReviewSummary(
                 {row.glyph ? <View style={styles.glyph}>{row.glyph}</View> : null}
                 <View style={styles.rowBody}>
                   {typeof row.title === 'string' ? (
-                    <Text role="rowTitle" numberOfLines={1} style={{ color: theme.colors.text }}>{row.title}</Text>
+                    <Text role="rowTitle" style={{ color: theme.colors.text }}>{renderHappierWorkTitle(row.title, props.host)}</Text>
                   ) : row.title}
                   <View style={styles.rowFacts}>
                     {fact(row.severityLabel)}

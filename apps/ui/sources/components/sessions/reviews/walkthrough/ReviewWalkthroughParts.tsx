@@ -14,6 +14,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
 import { StatusPill } from '@/components/ui/status/StatusPill';
+import { withInlineCode } from '@/components/ui/text/InlineCode';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -87,7 +88,7 @@ export const WalkthroughFindingCard = React.memo(function WalkthroughFindingCard
                     <View style={styles.grow} />
                     {tagLabel ? <StatusPill variant="neutral" label={tagLabel} labelVariant="phrase" hideDot /> : null}
                 </View>
-                <Text selectable style={styles.cardTitle}>{view.finding.title}</Text>
+                <Text selectable style={styles.cardTitle}>{withInlineCode(view.finding.title)}</Text>
                 {props.tag === 'outdated'
                     ? <Text style={styles.cardSummary}>{t('reviewWalkthrough.outdatedSummary')}</Text>
                     : <MarkdownView markdown={view.finding.summary} textStyle={styles.cardSummary} renderCacheKey={`walkthrough-finding:${view.key}`} />}

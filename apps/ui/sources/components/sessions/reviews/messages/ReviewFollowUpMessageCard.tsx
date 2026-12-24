@@ -36,7 +36,7 @@ export function ReviewFollowUpMessageCard(props: Readonly<{ payload: ReviewFollo
                 <View style={styles.findingsBlock}>
                     {display.findings.map((finding) => (
                         <View key={finding.id} style={styles.findingRow}>
-                            <StructuredFindText blockId={finding.title.id} text={finding.title.text} style={styles.findingTitle} />
+                            <StructuredFindText blockId={finding.title.id} text={finding.title.text} inlineCode style={styles.findingTitle} />
                             <StructuredFindText blockId={finding.summary.id} text={finding.summary.text} style={styles.findingSummary} />
                         </View>
                     ))}

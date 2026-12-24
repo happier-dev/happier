@@ -133,6 +133,23 @@ describe('Structured transcript Find', () => {
         expect(screen.findAllHostsByTestId('find-match-current').map((node) => node.children.join(''))).toEqual(['needle']);
     });
 
+    it('draws the code words of a title as code and marks a match that runs through them', async () => {
+        const { StructuredFindMessageProvider, StructuredFindText } = await import('./structuredFindText');
+        const text = 'Move `may_edit` first';
+        const store = createTranscriptFindRowStore();
+        const title = <TranscriptFindProvider store={store}><StructuredFindMessageProvider messageId="m1">
+            <StructuredFindText blockId="title" text={text} inlineCode />
+        </StructuredFindMessageProvider></TranscriptFindProvider>;
+        const screen = await renderScreen(title);
+        expect(screen.getTextContent()).not.toContain('`');
+        const start = text.indexOf('`may');
+        await act(async () => store.publish(new Map([['m1', { blocks: [{ id: 'title',
+            sourceRanges: [{ start: start - 3, end: start + 4, current: true }] }] }]])));
+        // The testkit puts a space between text nodes.
+        expect(screen.getTextContent().replaceAll(' ', '')).toBe('Movemay_editfirst');
+        expect(screen.findAllHostsByTestId('find-match-current').map((node) => node.children.join(''))).toEqual(['ve ', 'may']);
+    });
+
     it('renders and searches retained review comments while rejecting malformed known anchors', async () => {
         const comment = {
             id: 'comment-1', filePath: 'src/a.ts', source: 'file',

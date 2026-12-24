@@ -784,6 +784,7 @@ export {
   HappierInlineCode,
   type HappierInlineCodeProps,
   type HappierInlineCodeTextProps,
+  renderHappierInlineCodeText,
 } from './text/InlineCode.js';
 export {
   HappierWidgetGlanceRow,

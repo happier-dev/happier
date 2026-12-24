@@ -5,6 +5,7 @@ import type { HappierWorkHost, HappierWorkTextProps, HappierWorkTheme, HappierWo
 
 import { projectPluginUiHostPalette, projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
+import { InlineCode } from '@/components/ui/text/InlineCode';
 import { Text } from '@/components/ui/text/Text';
 import { projectWorkColors } from '@/components/work/status/workStatusTreatment';
 import { workTextStyle } from '@/components/work/workTextStyle';
@@ -40,8 +41,8 @@ function WorkText(props: HappierWorkTextProps) {
     }, props.children);
 }
 
-/** Core's host primitives for the shared Work primitives: the app's own text owner. */
-export const WORK_HOST: HappierWorkHost = Object.freeze({ Text: WorkText });
+/** Core's host primitives for the shared Work primitives: the app's own text owner and code chip. */
+export const WORK_HOST: HappierWorkHost = Object.freeze({ Text: WorkText, InlineCode });
 
 /** Every Work update card stands on core's inset card material; the frame hands it the tone's ring and tint. */
 export function renderWorkUpdateCardSurface(surface: HappierWorkUpdateCardSurface) {
