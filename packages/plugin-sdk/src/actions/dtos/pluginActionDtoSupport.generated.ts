@@ -160,13 +160,13 @@ export type SessionServerStartSpawnDraftV1 = {
     teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
     recordAssociationKey?: string | undefined;
     managedCreation?: ActionDtoShape_abab25127a501f0b;
+    managedTargetPlacement?: ActionDtoShape_574900dd7ab957d9;
     discussionParticipant?: ActionDtoShape_5e01244afb866c77;
     initialVoiceConversation?: ActionDtoShape_dc2bede32550c990;
     crewRowId?: string | undefined;
     keepRunningAsBot?: boolean | undefined;
     profileRevision?: ActionDtoShape_8d772d247f79ccb9;
     machineSetupPlanInput?: ActionDtoShape_da87e382a1e1c912;
-    managedTargetPlacement?: ActionDtoShape_574900dd7ab957d9;
     isolationOverride?: 'directly' | undefined;
     agentInstallConsent?: undefined | {
         vendorRecipe: boolean;

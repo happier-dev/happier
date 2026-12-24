@@ -787,10 +787,16 @@ export const ELEVENLABS_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManif
             "value": "byo"
           },
           "slot": {
-            "description": "Used only for BYO conversation authentication, voice catalogs, and explicit agent settings actions.",
+            "description": {
+              "fallback": "Used only for BYO conversation authentication, voice catalogs, and explicit agent settings actions.",
+              "key": "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice"
+            },
             "id": "api_key",
             "purpose": "voice.client-auth.elevenlabs",
-            "title": "ElevenLabs API key"
+            "title": {
+              "fallback": "ElevenLabs API key",
+              "key": "plugins.elevenlabs.text.elevenlabsApiKey"
+            }
           },
           "sources": [
             {
@@ -895,9 +901,15 @@ export const ELEVENLABS_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManif
             {
               "confirmation": {
                 "confirmLabel": "Create agent",
-                "description": "Creates a Happier Voice agent and its client tools in the selected ElevenLabs account.",
+                "description": {
+                  "fallback": "Creates a Happier Voice agent and its client tools in the selected ElevenLabs account.",
+                  "key": "plugins.elevenlabs.text.createsAHappierVoiceAgentAndIts"
+                },
                 "kind": "required",
-                "title": "Create ElevenLabs agent?"
+                "title": {
+                  "fallback": "Create ElevenLabs agent?",
+                  "key": "plugins.elevenlabs.text.createElevenlabsAgentQuestion"
+                }
               },
               "id": "create-agent",
               "patchFieldIds": [
@@ -907,14 +919,23 @@ export const ELEVENLABS_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManif
                 "fieldId": "agentId",
                 "kind": "afterField"
               },
-              "title": "Create Happier Voice agent"
+              "title": {
+                "fallback": "Create Happier Voice agent",
+                "key": "plugins.elevenlabs.text.createHappierVoiceAgent"
+              }
             },
             {
               "confirmation": {
                 "confirmLabel": "Update agent",
-                "description": "Reconciles the configured Happier Voice agent and its client tools in the selected ElevenLabs account.",
+                "description": {
+                  "fallback": "Reconciles the configured Happier Voice agent and its client tools in the selected ElevenLabs account.",
+                  "key": "plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd"
+                },
                 "kind": "required",
-                "title": "Update ElevenLabs agent?"
+                "title": {
+                  "fallback": "Update ElevenLabs agent?",
+                  "key": "plugins.elevenlabs.text.updateElevenlabsAgentQuestion"
+                }
               },
               "enabledWhen": {
                 "kind": "setting_nonempty",
@@ -928,7 +949,10 @@ export const ELEVENLABS_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManif
                 "fieldId": "agentId",
                 "kind": "afterField"
               },
-              "title": "Update Happier Voice agent"
+              "title": {
+                "fallback": "Update Happier Voice agent",
+                "key": "plugins.elevenlabs.text.updateHappierVoiceAgent"
+              }
             }
           ],
           "fields": [
@@ -939,11 +963,17 @@ export const ELEVENLABS_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManif
                 "control": "select",
                 "options": [
                   {
-                    "title": "Legacy Happier hosted",
+                    "title": {
+                      "fallback": "Legacy Happier hosted",
+                      "key": "plugins.elevenlabs.text.legacyHappierHosted"
+                    },
                     "value": "happier"
                   },
                   {
-                    "title": "Bring your own ElevenLabs account",
+                    "title": {
+                      "fallback": "Bring your own ElevenLabs account",
+                      "key": "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount"
+                    },
                     "value": "byo"
                   }
                 ]
@@ -955,7 +985,10 @@ export const ELEVENLABS_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManif
                 ],
                 "type": "string"
               },
-              "title": "Billing mode"
+              "title": {
+                "fallback": "Billing mode",
+                "key": "bundledPlugins.shared.billingMode"
+              }
             },
             {
               "default": {
@@ -1046,7 +1079,10 @@ export const ELEVENLABS_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManif
                 ],
                 "type": "object"
               },
-              "title": "Text-to-speech configuration"
+              "title": {
+                "fallback": "Text-to-speech configuration",
+                "key": "plugins.elevenlabs.text.textToSpeechConfiguration"
+              }
             },
             {
               "default": "",
@@ -1060,7 +1096,10 @@ export const ELEVENLABS_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManif
                 "pattern": "^[A-Za-z0-9_-]*$",
                 "type": "string"
               },
-              "title": "ElevenLabs Agent ID"
+              "title": {
+                "fallback": "ElevenLabs Agent ID",
+                "key": "plugins.elevenlabs.text.elevenlabsAgentId"
+              }
             }
           ],
           "presentation": {
@@ -1277,7 +1316,10 @@ export const ELEVENLABS_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManif
           ],
           "schemaVersion": 2
         },
-        "title": "ElevenLabs Voice"
+        "title": {
+          "fallback": "ElevenLabs Voice",
+          "key": "plugins.elevenlabs.text.elevenlabsVoice"
+        }
       }
     ]
   },
@@ -2661,10 +2703,16 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
             "kind": "always"
           },
           "slot": {
-            "description": "Used only for short-lived client authentication and the xAI voice catalog.",
+            "description": {
+              "fallback": "Used only for short-lived client authentication and the xAI voice catalog.",
+              "key": "plugins.xai.text.usedOnlyForShortLivedClientAuthentication"
+            },
             "id": "api_key",
             "purpose": "voice.client-auth",
-            "title": "xAI API key"
+            "title": {
+              "fallback": "xAI API key",
+              "key": "bundledPlugins.shared.xaiApiKey"
+            }
           },
           "sources": [
             {
@@ -2760,7 +2808,10 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
                 ],
                 "type": "object"
               },
-              "title": "Model"
+              "title": {
+                "fallback": "Model",
+                "key": "bundledPlugins.shared.model"
+              }
             },
             {
               "default": {
@@ -2812,7 +2863,10 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
                 ],
                 "type": "object"
               },
-              "title": "Voice"
+              "title": {
+                "fallback": "Voice",
+                "key": "bundledPlugins.shared.voice"
+              }
             },
             {
               "default": "",
@@ -2825,7 +2879,10 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
                 "minLength": 0,
                 "type": "string"
               },
-              "title": "Instructions"
+              "title": {
+                "fallback": "Instructions",
+                "key": "bundledPlugins.shared.instructions"
+              }
             },
             {
               "default": "high",
@@ -2834,11 +2891,17 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
                 "control": "select",
                 "options": [
                   {
-                    "title": "High",
+                    "title": {
+                      "fallback": "High",
+                      "key": "plugins.xai.text.high"
+                    },
                     "value": "high"
                   },
                   {
-                    "title": "None",
+                    "title": {
+                      "fallback": "None",
+                      "key": "plugins.xai.text.none"
+                    },
                     "value": "none"
                   }
                 ]
@@ -2850,7 +2913,10 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
                 ],
                 "type": "string"
               },
-              "title": "Reasoning effort"
+              "title": {
+                "fallback": "Reasoning effort",
+                "key": "bundledPlugins.shared.reasoningEffort"
+              }
             },
             {
               "default": 1,
@@ -2864,7 +2930,10 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
                 "minimum": 0.7,
                 "type": "number"
               },
-              "title": "Output speed"
+              "title": {
+                "fallback": "Output speed",
+                "key": "plugins.xai.text.outputSpeed"
+              }
             },
             {
               "default": {
@@ -2926,7 +2995,10 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
                 ],
                 "type": "object"
               },
-              "title": "Transcription"
+              "title": {
+                "fallback": "Transcription",
+                "key": "plugins.xai.text.transcription"
+              }
             },
             {
               "default": {
@@ -3004,7 +3076,10 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
                 ],
                 "type": "object"
               },
-              "title": "Turn detection"
+              "title": {
+                "fallback": "Turn detection",
+                "key": "bundledPlugins.shared.turnDetection"
+              }
             },
             {
               "default": false,
@@ -3015,7 +3090,10 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
               "schema": {
                 "type": "boolean"
               },
-              "title": "Resume recent xAI conversation"
+              "title": {
+                "fallback": "Resume recent xAI conversation",
+                "key": "plugins.xai.text.resumeRecentXaiConversation"
+              }
             }
           ],
           "presentation": {
@@ -3242,7 +3320,10 @@ export const XAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestProj
           },
           "schemaVersion": 1
         },
-        "title": "xAI Grok Voice"
+        "title": {
+          "fallback": "xAI Grok Voice",
+          "key": "plugins.xai.text.xaiGrokVoice"
+        }
       }
     ]
   },

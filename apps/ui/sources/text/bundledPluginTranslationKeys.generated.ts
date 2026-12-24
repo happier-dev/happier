@@ -3169,6 +3169,19 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.word'
     | 'plugins.documentPreviews.workbook'
     | 'plugins.droid.text.factoryApiKey'
+    | 'plugins.elevenlabs.text.bringYourOwnElevenlabsAccount'
+    | 'plugins.elevenlabs.text.createElevenlabsAgentQuestion'
+    | 'plugins.elevenlabs.text.createHappierVoiceAgent'
+    | 'plugins.elevenlabs.text.createsAHappierVoiceAgentAndIts'
+    | 'plugins.elevenlabs.text.elevenlabsAgentId'
+    | 'plugins.elevenlabs.text.elevenlabsApiKey'
+    | 'plugins.elevenlabs.text.elevenlabsVoice'
+    | 'plugins.elevenlabs.text.legacyHappierHosted'
+    | 'plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd'
+    | 'plugins.elevenlabs.text.textToSpeechConfiguration'
+    | 'plugins.elevenlabs.text.updateElevenlabsAgentQuestion'
+    | 'plugins.elevenlabs.text.updateHappierVoiceAgent'
+    | 'plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice'
     | 'plugins.gemini.text.geminiApiKey'
     | 'plugins.gemini.text.googleServiceAccount'
     | 'plugins.gemini.text.pasteTheJsonOrDropTheFile'
@@ -4582,12 +4595,20 @@ export type BundledPluginTranslationKey =
     | 'plugins.inspector.surface.showActions'
     | 'plugins.inspector.surface.showActionsContext'
     | 'plugins.inspector.surface.surfaceHealth'
+    | 'plugins.inspector.text.localPresentationPreferencesForThePluginInspector'
     | 'plugins.inspector.title'
     | 'plugins.jira.actions.issues.comment'
     | 'plugins.jira.actions.issues.create'
     | 'plugins.jira.actions.issues.edit'
     | 'plugins.jira.actions.issues.list-subjects'
     | 'plugins.jira.actions.issues.transition'
+    | 'plugins.jira.create.field.assigneeIds'
+    | 'plugins.jira.create.field.body'
+    | 'plugins.jira.create.field.dueDate'
+    | 'plugins.jira.create.field.labelIds'
+    | 'plugins.jira.create.field.parent'
+    | 'plugins.jira.create.field.priority'
+    | 'plugins.jira.create.field.title'
     | 'plugins.jira.detail.loading'
     | 'plugins.jira.detail.noDescription'
     | 'plugins.jira.detail.retry'
@@ -4611,6 +4632,28 @@ export type BundledPluginTranslationKey =
     | 'plugins.jira.settings.typeNone'
     | 'plugins.jira.settings.typesLoading'
     | 'plugins.jira.settings.typesUnavailable'
+    | 'plugins.jira.text.aJiraCloudSiteAndAPersonal'
+    | 'plugins.jira.text.applyTheseChangesToTheSelectedJiraQuestion'
+    | 'plugins.jira.text.applyThisNativeWorkflowTransitionToTheQuestion'
+    | 'plugins.jira.text.chooseWhichJiraCloudProjectsAppearIn'
+    | 'plugins.jira.text.commentOnJiraIssue'
+    | 'plugins.jira.text.createAnApiTokenWithoutScopesIn'
+    | 'plugins.jira.text.createJiraIssue'
+    | 'plugins.jira.text.createThisIssueOnTheSelectedJiraQuestion'
+    | 'plugins.jira.text.discoverJiraSites'
+    | 'plugins.jira.text.editJiraIssue'
+    | 'plugins.jira.text.enterTheJiraCloudSiteThatAccount'
+    | 'plugins.jira.text.jiraCloudAccount'
+    | 'plugins.jira.text.jiraCloudSite'
+    | 'plugins.jira.text.jiraIssue'
+    | 'plugins.jira.text.listJiraProjects'
+    | 'plugins.jira.text.listJiraTaskCreationPlaces'
+    | 'plugins.jira.text.personalApiTokenWithoutScopes'
+    | 'plugins.jira.text.publishThisCommentOnTheSelectedJiraQuestion'
+    | 'plugins.jira.text.readAJiraIssue'
+    | 'plugins.jira.text.readJiraIssueDetails'
+    | 'plugins.jira.text.readJiraIssueTypes'
+    | 'plugins.jira.text.transitionJiraIssue'
     | 'plugins.kimi.text.importKimiLogin'
     | 'plugins.kimi.text.kimiRegion'
     | 'plugins.kimi.text.signInWithKimi'
@@ -4621,6 +4664,16 @@ export type BundledPluginTranslationKey =
     | 'plugins.linear.activity.label'
     | 'plugins.linear.activity.more'
     | 'plugins.linear.activity.refresh'
+    | 'plugins.linear.create.field.assigneeIds'
+    | 'plugins.linear.create.field.body'
+    | 'plugins.linear.create.field.dueDate'
+    | 'plugins.linear.create.field.estimate'
+    | 'plugins.linear.create.field.labelIds'
+    | 'plugins.linear.create.field.parent'
+    | 'plugins.linear.create.field.priority'
+    | 'plugins.linear.create.field.projectId'
+    | 'plugins.linear.create.field.scopeId'
+    | 'plugins.linear.create.field.title'
     | 'plugins.linear.detail.blockedBy'
     | 'plugins.linear.detail.blocks'
     | 'plugins.linear.detail.children'
@@ -4642,6 +4695,34 @@ export type BundledPluginTranslationKey =
     | 'plugins.linear.settings.mine'
     | 'plugins.linear.settings.save'
     | 'plugins.linear.settings.subscribed'
+    | 'plugins.linear.text.aCommentContainsTheConfiguredMentionPhrase'
+    | 'plugins.linear.text.aKeyWithReadAccessAndThe'
+    | 'plugins.linear.text.anIssueWasAssignedToTheConfigured'
+    | 'plugins.linear.text.changeALinearIssueState'
+    | 'plugins.linear.text.changeThisLinearIssuesStateQuestion'
+    | 'plugins.linear.text.chooseWhichLinearTeamsAppearInPrs'
+    | 'plugins.linear.text.commentOnALinearIssue'
+    | 'plugins.linear.text.createALinearIssue'
+    | 'plugins.linear.text.createThisLinearIssueQuestion'
+    | 'plugins.linear.text.discoverLinearWorkspaces'
+    | 'plugins.linear.text.editALinearIssue'
+    | 'plugins.linear.text.editThisLinearIssueQuestion'
+    | 'plugins.linear.text.estimate'
+    | 'plugins.linear.text.giveItReadAccessTheTeamsYou'
+    | 'plugins.linear.text.inLinearOpenSettingsAccountSecurityAccess'
+    | 'plugins.linear.text.linearAccount'
+    | 'plugins.linear.text.linearCommentMentioned'
+    | 'plugins.linear.text.linearIssue'
+    | 'plugins.linear.text.linearIssueAssigned'
+    | 'plugins.linear.text.linearPersonalApiKey'
+    | 'plugins.linear.text.listLinearTaskCreationPlaces'
+    | 'plugins.linear.text.listLinearTeams'
+    | 'plugins.linear.text.openLinear'
+    | 'plugins.linear.text.personalApiKeyForTheLinearTeams'
+    | 'plugins.linear.text.publishThisCommentInLinearQuestion'
+    | 'plugins.linear.text.readALinearIssue'
+    | 'plugins.linear.text.readLinearIssueDetails'
+    | 'plugins.linear.text.watchALinearTeam'
     | 'plugins.machine.agent37.actions.acquire'
     | 'plugins.machine.agent37.actions.bootstrap'
     | 'plugins.machine.agent37.actions.check'
@@ -5219,6 +5300,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.machineVercel.text.buildThisVercelSnapshotQuestion'
     | 'plugins.machineVercel.text.providerChargesApplyForRuntimeAndSnapshot'
     | 'plugins.machineVercel.text.savedToYourHappierAccountForDeploys'
+    | 'plugins.muse.text.copyItNowMetaShowsItOnly'
+    | 'plugins.muse.text.metaApiKey'
+    | 'plugins.muse.text.museLogin'
+    | 'plugins.muse.text.signInAtDevMetaAiAnd'
+    | 'plugins.muse.text.signInWithMeta'
     | 'plugins.openai.text.credentialUsedToMintShortLivedOpenai'
     | 'plugins.openai.text.customEndpoint'
     | 'plugins.openai.text.myOpenaiAccount'
@@ -5715,6 +5801,49 @@ export type BundledPluginTranslationKey =
     | 'plugins.scmGithub.text.watchAGithubRepository'
     | 'plugins.scmGithub.text.withdrawReviewRequests'
     | 'plugins.scmGithub.text.writeTheSelectedAssetToTheReceiving'
+    | 'plugins.scmGitlab.text.aBranchReceivedAPush'
+    | 'plugins.scmGitlab.text.aGitlabPersonalAccessTokenReadingNeeds'
+    | 'plugins.scmGitlab.text.aMergeRequestWasMerged'
+    | 'plugins.scmGitlab.text.aMergeRequestWasOpenedReopenedOr'
+    | 'plugins.scmGitlab.text.acknowledgedDrafts'
+    | 'plugins.scmGitlab.text.changeGitlabIssueAssignees'
+    | 'plugins.scmGitlab.text.changeGitlabIssueLabels'
+    | 'plugins.scmGitlab.text.changeGitlabMergeRequestReviewers'
+    | 'plugins.scmGitlab.text.closeAGitlabIssue'
+    | 'plugins.scmGitlab.text.closeAGitlabMergeRequest'
+    | 'plugins.scmGitlab.text.commentOnAGitlabIssue'
+    | 'plugins.scmGitlab.text.connectToGitlabCom'
+    | 'plugins.scmGitlab.text.createALegacyPersonalAccessTokenIn'
+    | 'plugins.scmGitlab.text.discussion'
+    | 'plugins.scmGitlab.text.gitlabAccount'
+    | 'plugins.scmGitlab.text.gitlabComPersonalAccessToken'
+    | 'plugins.scmGitlab.text.gitlabDeployment'
+    | 'plugins.scmGitlab.text.gitlabDeploymentAndPersonalAccessTokenUsed'
+    | 'plugins.scmGitlab.text.gitlabMergeRequestChanged'
+    | 'plugins.scmGitlab.text.gitlabMergeRequestMerged'
+    | 'plugins.scmGitlab.text.gitlabRepositoryPushed'
+    | 'plugins.scmGitlab.text.markAGitlabMergeRequestReadyFor'
+    | 'plugins.scmGitlab.text.mergeAGitlabMergeRequest'
+    | 'plugins.scmGitlab.text.observedRevision'
+    | 'plugins.scmGitlab.text.onYourOwnGitlabDeploymentOpenYour'
+    | 'plugins.scmGitlab.text.openGitlabComAccessTokens'
+    | 'plugins.scmGitlab.text.pasteTheTokenHereAndEnterThe'
+    | 'plugins.scmGitlab.text.prepareGitlabReviewWorkspace'
+    | 'plugins.scmGitlab.text.publishAGitlabMergeRequestReview'
+    | 'plugins.scmGitlab.text.publishAGitlabReviewComment'
+    | 'plugins.scmGitlab.text.readGitlabAccessTokenInstructions'
+    | 'plugins.scmGitlab.text.readGitlabBranchHead'
+    | 'plugins.scmGitlab.text.reopenAGitlabIssue'
+    | 'plugins.scmGitlab.text.reopenAGitlabMergeRequest'
+    | 'plugins.scmGitlab.text.replyToAGitlabReviewThread'
+    | 'plugins.scmGitlab.text.resolveAGitlabMergeRequestLink'
+    | 'plugins.scmGitlab.text.resolveOrReopenAGitlabDiscussion'
+    | 'plugins.scmGitlab.text.reviewDiscussion'
+    | 'plugins.scmGitlab.text.selectReadApiForReadsOrApi'
+    | 'plugins.scmGitlab.text.selfManagedGitlabPersonalAccessToken'
+    | 'plugins.scmGitlab.text.selfManagedGitlabUrl'
+    | 'plugins.scmGitlab.text.setUpGitlabRepositoryEventSource'
+    | 'plugins.scmGitlab.text.theExactHttpsBaseUrlOfYour'
     | 'plugins.sentry.account.description'
     | 'plugins.sentry.account.title'
     | 'plugins.sentry.auth.cloud.title'
@@ -7713,6 +7842,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.widget.retry'
     | 'plugins.triage.widget.summary.needYou'
     | 'plugins.triage.widget.summary.needsYou'
+    | 'plugins.xai.text.high'
+    | 'plugins.xai.text.none'
+    | 'plugins.xai.text.outputSpeed'
+    | 'plugins.xai.text.resumeRecentXaiConversation'
+    | 'plugins.xai.text.transcription'
+    | 'plugins.xai.text.usedOnlyForShortLivedClientAuthentication'
+    | 'plugins.xai.text.xaiGrokVoice'
     | 'profiles.aiBackend.codebuddySubtitleExperimental'
     | 'profiles.aiBackend.devinSubtitleExperimental'
     | 'profiles.aiBackend.droidSubtitleExperimental'
@@ -11019,6 +11155,19 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.word",
   "plugins.documentPreviews.workbook",
   "plugins.droid.text.factoryApiKey",
+  "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount",
+  "plugins.elevenlabs.text.createElevenlabsAgentQuestion",
+  "plugins.elevenlabs.text.createHappierVoiceAgent",
+  "plugins.elevenlabs.text.createsAHappierVoiceAgentAndIts",
+  "plugins.elevenlabs.text.elevenlabsAgentId",
+  "plugins.elevenlabs.text.elevenlabsApiKey",
+  "plugins.elevenlabs.text.elevenlabsVoice",
+  "plugins.elevenlabs.text.legacyHappierHosted",
+  "plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd",
+  "plugins.elevenlabs.text.textToSpeechConfiguration",
+  "plugins.elevenlabs.text.updateElevenlabsAgentQuestion",
+  "plugins.elevenlabs.text.updateHappierVoiceAgent",
+  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice",
   "plugins.gemini.text.geminiApiKey",
   "plugins.gemini.text.googleServiceAccount",
   "plugins.gemini.text.pasteTheJsonOrDropTheFile",
@@ -12432,12 +12581,20 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.inspector.surface.showActions",
   "plugins.inspector.surface.showActionsContext",
   "plugins.inspector.surface.surfaceHealth",
+  "plugins.inspector.text.localPresentationPreferencesForThePluginInspector",
   "plugins.inspector.title",
   "plugins.jira.actions.issues.comment",
   "plugins.jira.actions.issues.create",
   "plugins.jira.actions.issues.edit",
   "plugins.jira.actions.issues.list-subjects",
   "plugins.jira.actions.issues.transition",
+  "plugins.jira.create.field.assigneeIds",
+  "plugins.jira.create.field.body",
+  "plugins.jira.create.field.dueDate",
+  "plugins.jira.create.field.labelIds",
+  "plugins.jira.create.field.parent",
+  "plugins.jira.create.field.priority",
+  "plugins.jira.create.field.title",
   "plugins.jira.detail.loading",
   "plugins.jira.detail.noDescription",
   "plugins.jira.detail.retry",
@@ -12461,6 +12618,28 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.jira.settings.typeNone",
   "plugins.jira.settings.typesLoading",
   "plugins.jira.settings.typesUnavailable",
+  "plugins.jira.text.aJiraCloudSiteAndAPersonal",
+  "plugins.jira.text.applyTheseChangesToTheSelectedJiraQuestion",
+  "plugins.jira.text.applyThisNativeWorkflowTransitionToTheQuestion",
+  "plugins.jira.text.chooseWhichJiraCloudProjectsAppearIn",
+  "plugins.jira.text.commentOnJiraIssue",
+  "plugins.jira.text.createAnApiTokenWithoutScopesIn",
+  "plugins.jira.text.createJiraIssue",
+  "plugins.jira.text.createThisIssueOnTheSelectedJiraQuestion",
+  "plugins.jira.text.discoverJiraSites",
+  "plugins.jira.text.editJiraIssue",
+  "plugins.jira.text.enterTheJiraCloudSiteThatAccount",
+  "plugins.jira.text.jiraCloudAccount",
+  "plugins.jira.text.jiraCloudSite",
+  "plugins.jira.text.jiraIssue",
+  "plugins.jira.text.listJiraProjects",
+  "plugins.jira.text.listJiraTaskCreationPlaces",
+  "plugins.jira.text.personalApiTokenWithoutScopes",
+  "plugins.jira.text.publishThisCommentOnTheSelectedJiraQuestion",
+  "plugins.jira.text.readAJiraIssue",
+  "plugins.jira.text.readJiraIssueDetails",
+  "plugins.jira.text.readJiraIssueTypes",
+  "plugins.jira.text.transitionJiraIssue",
   "plugins.kimi.text.importKimiLogin",
   "plugins.kimi.text.kimiRegion",
   "plugins.kimi.text.signInWithKimi",
@@ -12471,6 +12650,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.linear.activity.label",
   "plugins.linear.activity.more",
   "plugins.linear.activity.refresh",
+  "plugins.linear.create.field.assigneeIds",
+  "plugins.linear.create.field.body",
+  "plugins.linear.create.field.dueDate",
+  "plugins.linear.create.field.estimate",
+  "plugins.linear.create.field.labelIds",
+  "plugins.linear.create.field.parent",
+  "plugins.linear.create.field.priority",
+  "plugins.linear.create.field.projectId",
+  "plugins.linear.create.field.scopeId",
+  "plugins.linear.create.field.title",
   "plugins.linear.detail.blockedBy",
   "plugins.linear.detail.blocks",
   "plugins.linear.detail.children",
@@ -12492,6 +12681,34 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.linear.settings.mine",
   "plugins.linear.settings.save",
   "plugins.linear.settings.subscribed",
+  "plugins.linear.text.aCommentContainsTheConfiguredMentionPhrase",
+  "plugins.linear.text.aKeyWithReadAccessAndThe",
+  "plugins.linear.text.anIssueWasAssignedToTheConfigured",
+  "plugins.linear.text.changeALinearIssueState",
+  "plugins.linear.text.changeThisLinearIssuesStateQuestion",
+  "plugins.linear.text.chooseWhichLinearTeamsAppearInPrs",
+  "plugins.linear.text.commentOnALinearIssue",
+  "plugins.linear.text.createALinearIssue",
+  "plugins.linear.text.createThisLinearIssueQuestion",
+  "plugins.linear.text.discoverLinearWorkspaces",
+  "plugins.linear.text.editALinearIssue",
+  "plugins.linear.text.editThisLinearIssueQuestion",
+  "plugins.linear.text.estimate",
+  "plugins.linear.text.giveItReadAccessTheTeamsYou",
+  "plugins.linear.text.inLinearOpenSettingsAccountSecurityAccess",
+  "plugins.linear.text.linearAccount",
+  "plugins.linear.text.linearCommentMentioned",
+  "plugins.linear.text.linearIssue",
+  "plugins.linear.text.linearIssueAssigned",
+  "plugins.linear.text.linearPersonalApiKey",
+  "plugins.linear.text.listLinearTaskCreationPlaces",
+  "plugins.linear.text.listLinearTeams",
+  "plugins.linear.text.openLinear",
+  "plugins.linear.text.personalApiKeyForTheLinearTeams",
+  "plugins.linear.text.publishThisCommentInLinearQuestion",
+  "plugins.linear.text.readALinearIssue",
+  "plugins.linear.text.readLinearIssueDetails",
+  "plugins.linear.text.watchALinearTeam",
   "plugins.machine.agent37.actions.acquire",
   "plugins.machine.agent37.actions.bootstrap",
   "plugins.machine.agent37.actions.check",
@@ -13069,6 +13286,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.machineVercel.text.buildThisVercelSnapshotQuestion",
   "plugins.machineVercel.text.providerChargesApplyForRuntimeAndSnapshot",
   "plugins.machineVercel.text.savedToYourHappierAccountForDeploys",
+  "plugins.muse.text.copyItNowMetaShowsItOnly",
+  "plugins.muse.text.metaApiKey",
+  "plugins.muse.text.museLogin",
+  "plugins.muse.text.signInAtDevMetaAiAnd",
+  "plugins.muse.text.signInWithMeta",
   "plugins.openai.text.credentialUsedToMintShortLivedOpenai",
   "plugins.openai.text.customEndpoint",
   "plugins.openai.text.myOpenaiAccount",
@@ -13565,6 +13787,49 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.scmGithub.text.watchAGithubRepository",
   "plugins.scmGithub.text.withdrawReviewRequests",
   "plugins.scmGithub.text.writeTheSelectedAssetToTheReceiving",
+  "plugins.scmGitlab.text.aBranchReceivedAPush",
+  "plugins.scmGitlab.text.aGitlabPersonalAccessTokenReadingNeeds",
+  "plugins.scmGitlab.text.aMergeRequestWasMerged",
+  "plugins.scmGitlab.text.aMergeRequestWasOpenedReopenedOr",
+  "plugins.scmGitlab.text.acknowledgedDrafts",
+  "plugins.scmGitlab.text.changeGitlabIssueAssignees",
+  "plugins.scmGitlab.text.changeGitlabIssueLabels",
+  "plugins.scmGitlab.text.changeGitlabMergeRequestReviewers",
+  "plugins.scmGitlab.text.closeAGitlabIssue",
+  "plugins.scmGitlab.text.closeAGitlabMergeRequest",
+  "plugins.scmGitlab.text.commentOnAGitlabIssue",
+  "plugins.scmGitlab.text.connectToGitlabCom",
+  "plugins.scmGitlab.text.createALegacyPersonalAccessTokenIn",
+  "plugins.scmGitlab.text.discussion",
+  "plugins.scmGitlab.text.gitlabAccount",
+  "plugins.scmGitlab.text.gitlabComPersonalAccessToken",
+  "plugins.scmGitlab.text.gitlabDeployment",
+  "plugins.scmGitlab.text.gitlabDeploymentAndPersonalAccessTokenUsed",
+  "plugins.scmGitlab.text.gitlabMergeRequestChanged",
+  "plugins.scmGitlab.text.gitlabMergeRequestMerged",
+  "plugins.scmGitlab.text.gitlabRepositoryPushed",
+  "plugins.scmGitlab.text.markAGitlabMergeRequestReadyFor",
+  "plugins.scmGitlab.text.mergeAGitlabMergeRequest",
+  "plugins.scmGitlab.text.observedRevision",
+  "plugins.scmGitlab.text.onYourOwnGitlabDeploymentOpenYour",
+  "plugins.scmGitlab.text.openGitlabComAccessTokens",
+  "plugins.scmGitlab.text.pasteTheTokenHereAndEnterThe",
+  "plugins.scmGitlab.text.prepareGitlabReviewWorkspace",
+  "plugins.scmGitlab.text.publishAGitlabMergeRequestReview",
+  "plugins.scmGitlab.text.publishAGitlabReviewComment",
+  "plugins.scmGitlab.text.readGitlabAccessTokenInstructions",
+  "plugins.scmGitlab.text.readGitlabBranchHead",
+  "plugins.scmGitlab.text.reopenAGitlabIssue",
+  "plugins.scmGitlab.text.reopenAGitlabMergeRequest",
+  "plugins.scmGitlab.text.replyToAGitlabReviewThread",
+  "plugins.scmGitlab.text.resolveAGitlabMergeRequestLink",
+  "plugins.scmGitlab.text.resolveOrReopenAGitlabDiscussion",
+  "plugins.scmGitlab.text.reviewDiscussion",
+  "plugins.scmGitlab.text.selectReadApiForReadsOrApi",
+  "plugins.scmGitlab.text.selfManagedGitlabPersonalAccessToken",
+  "plugins.scmGitlab.text.selfManagedGitlabUrl",
+  "plugins.scmGitlab.text.setUpGitlabRepositoryEventSource",
+  "plugins.scmGitlab.text.theExactHttpsBaseUrlOfYour",
   "plugins.sentry.account.description",
   "plugins.sentry.account.title",
   "plugins.sentry.auth.cloud.title",
@@ -15563,6 +15828,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.widget.retry",
   "plugins.triage.widget.summary.needYou",
   "plugins.triage.widget.summary.needsYou",
+  "plugins.xai.text.high",
+  "plugins.xai.text.none",
+  "plugins.xai.text.outputSpeed",
+  "plugins.xai.text.resumeRecentXaiConversation",
+  "plugins.xai.text.transcription",
+  "plugins.xai.text.usedOnlyForShortLivedClientAuthentication",
+  "plugins.xai.text.xaiGrokVoice",
   "profiles.aiBackend.codebuddySubtitleExperimental",
   "profiles.aiBackend.devinSubtitleExperimental",
   "profiles.aiBackend.droidSubtitleExperimental",

@@ -247,13 +247,13 @@ export type DeploymentsActionInputById = {
             teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
             recordAssociationKey?: string | undefined;
             managedCreation?: ActionDtoShape_abab25127a501f0b;
+            managedTargetPlacement?: ActionDtoShape_574900dd7ab957d9;
             discussionParticipant?: ActionDtoShape_5e01244afb866c77;
             initialVoiceConversation?: ActionDtoShape_dc2bede32550c990;
             crewRowId?: string | undefined;
             keepRunningAsBot?: boolean | undefined;
             profileRevision?: ActionDtoShape_8d772d247f79ccb9;
             machineSetupPlanInput?: ActionDtoShape_d62ae25875fcd603;
-            managedTargetPlacement?: ActionDtoShape_574900dd7ab957d9;
             isolationOverride?: 'directly' | undefined;
             agentInstallConsent?: ActionDtoShape_28f5caca79d022c7;
             initialTriggers?: ActionDtoShape_4e793c4c1f6c1c08;

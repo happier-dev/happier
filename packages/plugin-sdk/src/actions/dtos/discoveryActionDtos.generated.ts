@@ -157,6 +157,7 @@ export type DiscoveryActionResultById = {
             intent: 'agent' | 'delegate' | 'memory_hints' | 'plan' | 'review' | 'scm_commit_message' | 'scm_diff_summary' | 'side_question' | 'task' | 'voice_agent';
             status: 'cancelled' | 'failed' | 'running' | 'succeeded' | 'timeout';
             startedAtMs: number;
+            sessionId?: string | undefined;
             title?: string | undefined;
             machineLabel?: string | undefined;
         }[] | undefined;

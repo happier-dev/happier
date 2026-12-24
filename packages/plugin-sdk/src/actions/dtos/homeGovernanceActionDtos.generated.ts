@@ -669,7 +669,7 @@ export type HomeGovernanceActionResultById = {
         identity: {
             displayName: null | string;
         };
-        eligibility: 'existing' | 'invitation_required' | 'would_provision';
+        eligibility: 'existing' | 'invitation_required' | 'not_connected' | 'restore_required' | 'would_provision';
     } | {
         status: 'unavailable';
         reason: 'certificate_required' | 'connection_required' | 'not_eligible' | 'restart_required' | 'setup_required';
