@@ -14151,6 +14151,8 @@ settingsSession: {
         certificateLastLoginMethod: "中斷此憑證的連結前，請先新增另一種可用的登入方式。",
         disconnectCertificateConfirm: "你將無法在任何裝置上使用此憑證登入此帳戶。此憑證仍可讓你連線到此 Home。再次用它登入可能會建立一個單獨的帳戶。",
         certificateElsewhereSummary: "已連接到另一個帳戶。未做任何變更。",
+        certificateWindowClosed: "憑證視窗在傳回結果前已關閉。未做任何變更。請重試。",
+        certificateCheckExpired: "耗時過長，憑證檢查已過期。未做任何變更。請重試。",
         certificateElsewhereStepSignIn: "登入憑證所屬的帳戶，如有需要，在那裡新增另一種登入方式。",
         certificateElsewhereStepDisconnect: "從該帳戶中斷憑證連接。",
         certificateElsewhereStepReturn: "用另一種登入方式回到此帳戶。",

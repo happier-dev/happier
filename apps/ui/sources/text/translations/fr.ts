@@ -16992,6 +16992,8 @@ settingsSession: {
     certificateLastLoginMethod: "Ajoute une autre méthode de connexion utilisable avant de dissocier ce certificat.",
     disconnectCertificateConfirm: "Tu ne pourras plus te connecter à ce compte avec ce certificat, sur aucun appareil. Le certificat te relie toujours à ce Home. Te reconnecter avec lui peut créer un compte séparé.",
     certificateElsewhereSummary: "Déjà connecté à un autre compte. Rien n’a été modifié.",
+    certificateWindowClosed: "La fenêtre du certificat s’est fermée avant de répondre. Rien n’a été modifié. Réessaie.",
+    certificateCheckExpired: "Cela a pris trop de temps et la vérification du certificat a expiré. Rien n’a été modifié. Réessaie.",
     certificateElsewhereStepSignIn: "Connecte-toi au compte auquel il appartient et ajoute-y une autre façon de te connecter si besoin.",
     certificateElsewhereStepDisconnect: "Déconnecte le certificat de ce compte.",
     certificateElsewhereStepReturn: "Reviens sur ce compte avec une autre façon de te connecter.",

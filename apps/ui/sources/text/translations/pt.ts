@@ -17242,6 +17242,8 @@ settingsSession: {
     certificateLastLoginMethod: "Adiciona outro método de início de sessão utilizável antes de desassociares este certificado.",
     disconnectCertificateConfirm: "Você não poderá mais entrar nesta conta com este certificado, em nenhum dispositivo. O certificado ainda conecta você a este Home. Entrar com ele de novo pode criar uma conta separada.",
     certificateElsewhereSummary: "Já está conectado a outra conta. Nada foi alterado.",
+    certificateWindowClosed: "A janela do certificado fechou-se antes de responder. Nada foi alterado. Tenta novamente.",
+    certificateCheckExpired: "Demorou demasiado e a verificação do certificado expirou. Nada foi alterado. Tenta novamente.",
     certificateElsewhereStepSignIn: "Entre na conta à qual ele pertence e, se precisar, adicione lá outra forma de entrar.",
     certificateElsewhereStepDisconnect: "Desconecte o certificado dessa conta.",
     certificateElsewhereStepReturn: "Volte a esta conta com outra forma de entrar.",

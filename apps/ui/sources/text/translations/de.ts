@@ -17236,6 +17236,8 @@ settingsSession: {
         certificateLastLoginMethod: "Füge eine weitere nutzbare Anmeldemethode hinzu, bevor du dieses Zertifikat trennst.",
         disconnectCertificateConfirm: "Du kannst dich dann auf keinem Gerät mehr mit diesem Zertifikat bei diesem Konto anmelden. Das Zertifikat verbindet dich weiterhin mit diesem Home. Meldest du dich erneut damit an, kann ein eigenes neues Konto entstehen.",
         certificateElsewhereSummary: "Bereits mit einem anderen Konto verbunden. Es wurde nichts geändert.",
+        certificateWindowClosed: "Das Zertifikatsfenster wurde geschlossen, bevor es geantwortet hat. Es wurde nichts geändert. Versuch es noch einmal.",
+        certificateCheckExpired: "Das hat zu lange gedauert, daher ist die Zertifikatsprüfung abgelaufen. Es wurde nichts geändert. Versuch es noch einmal.",
         certificateElsewhereStepSignIn: "Melde dich bei dem Konto an, zu dem es gehört, und füge dort bei Bedarf eine weitere Anmeldemöglichkeit hinzu.",
         certificateElsewhereStepDisconnect: "Trenne das Zertifikat von diesem Konto.",
         certificateElsewhereStepReturn: "Kehre mit einer anderen Anmeldemöglichkeit zu diesem Konto zurück.",

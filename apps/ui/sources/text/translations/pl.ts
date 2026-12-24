@@ -16968,6 +16968,8 @@ settingsSession: {
     certificateLastLoginMethod: "Dodaj inną dostępną metodę logowania, zanim odłączysz ten certyfikat.",
     disconnectCertificateConfirm: "Na żadnym urządzeniu nie zalogujesz się już na to konto tym certyfikatem. Certyfikat nadal łączy Cię z tym Home. Ponowne zalogowanie się nim może utworzyć osobne konto.",
     certificateElsewhereSummary: "Już połączony z innym kontem. Nic nie zostało zmienione.",
+    certificateWindowClosed: "Okno certyfikatu zamknęło się, zanim odpowiedziało. Nic nie zostało zmienione. Spróbuj ponownie.",
+    certificateCheckExpired: "Trwało to zbyt długo i sprawdzenie certyfikatu wygasło. Nic nie zostało zmienione. Spróbuj ponownie.",
     certificateElsewhereStepSignIn: "Zaloguj się na konto, do którego należy, i w razie potrzeby dodaj tam inny sposób logowania.",
     certificateElsewhereStepDisconnect: "Odłącz certyfikat od tamtego konta.",
     certificateElsewhereStepReturn: "Wróć na to konto innym sposobem logowania.",

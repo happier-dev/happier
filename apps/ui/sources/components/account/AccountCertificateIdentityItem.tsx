@@ -35,6 +35,8 @@ export type AccountCertificateIdentityItemProps = AccountCertificateIdentityInpu
 function failureMessage(code: string): string {
     switch (code) {
         case 'identity_unavailable': return t('settingsAccount.certificateElsewhereSummary');
+        case 'window_closed': return t('settingsAccount.certificateWindowClosed');
+        case 'check_expired': return t('settingsAccount.certificateCheckExpired');
         case 'last_login_method': return t('settingsAccount.certificateLastLoginMethod');
         case 'destination_unavailable': return t('settingsAccount.connectionNotOffered');
         case 'certificate_required': return t('welcome.certificateRequiredBody');

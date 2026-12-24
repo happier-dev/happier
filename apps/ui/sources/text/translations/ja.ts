@@ -17423,6 +17423,8 @@ settingsSession: {
     certificateLastLoginMethod: "この証明書の連携を解除する前に、別の利用可能なサインイン方法を追加してください。",
     disconnectCertificateConfirm: "どのデバイスでも、この証明書でこのアカウントにサインインできなくなります。証明書でこの Home には引き続き接続できます。もう一度この証明書でサインインすると、別のアカウントが作成されることがあります。",
     certificateElsewhereSummary: "すでに別のアカウントに接続されています。変更は行われていません。",
+    certificateWindowClosed: "証明書のウィンドウが応答する前に閉じられました。変更は行われていません。もう一度お試しください。",
+    certificateCheckExpired: "時間がかかりすぎたため、証明書の確認の有効期限が切れました。変更は行われていません。もう一度お試しください。",
     certificateElsewhereStepSignIn: "証明書が属するアカウントにサインインし、必要ならそこに別のサインイン方法を追加します。",
     certificateElsewhereStepDisconnect: "そのアカウントから証明書の接続を解除します。",
     certificateElsewhereStepReturn: "別のサインイン方法でこのアカウントに戻ります。",

@@ -17138,6 +17138,8 @@ settingsSession: {
     certificateLastLoginMethod: "Añade otro método de inicio de sesión que puedas usar antes de desconectar este certificado.",
     disconnectCertificateConfirm: "Ya no podrás iniciar sesión en esta cuenta con este certificado, en ningún dispositivo. El certificado te sigue conectando a este Home. Volver a iniciar sesión con él puede crear una cuenta aparte.",
     certificateElsewhereSummary: "Ya está conectado a otra cuenta. No se ha cambiado nada.",
+    certificateWindowClosed: "La ventana del certificado se cerró antes de responder. No se ha cambiado nada. Inténtalo de nuevo.",
+    certificateCheckExpired: "Ha tardado demasiado y la comprobación del certificado ha caducado. No se ha cambiado nada. Inténtalo de nuevo.",
     certificateElsewhereStepSignIn: "Inicia sesión en la cuenta a la que pertenece y, si hace falta, añade allí otra forma de iniciar sesión.",
     certificateElsewhereStepDisconnect: "Desconecta el certificado de esa cuenta.",
     certificateElsewhereStepReturn: "Vuelve a esta cuenta con otra forma de iniciar sesión.",

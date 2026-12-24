@@ -19,7 +19,7 @@ import { resolveMtlsBrowserStartUrl } from './resolveMtlsBrowserStartUrl';
 export type MtlsIdentityConnectionOutcome = Readonly<{
     kind: 'failed';
     reason: 'destination_unavailable' | 'authentication_required' | 'certificate_required' | 'identity_unavailable'
-        | 'identity_changed' | 'request_failed' | 'outcome_unknown';
+        | 'identity_changed' | 'window_closed' | 'check_expired' | 'request_failed' | 'outcome_unknown';
 }> | Readonly<{ kind: 'cancelled' }>;
 
 export type MtlsIdentityConnectionPreview = Readonly<{
@@ -73,6 +73,8 @@ export async function beginMtlsIdentityConnection(input: MtlsIdentityConnectionI
         if (error === 'mtls-required') return { kind: 'failed', reason: 'certificate_required' };
         if (error === 'identity-changed') return { kind: 'failed', reason: 'identity_changed' };
         if (error === 'identity-unavailable') return { kind: 'failed', reason: 'identity_unavailable' };
+        if (error === 'invalid-code') return { kind: 'failed', reason: 'check_expired' };
+        if (error === 'method-off') return { kind: 'failed', reason: 'destination_unavailable' };
         if (status === 401) return { kind: 'failed', reason: 'authentication_required' };
         return { kind: 'failed', reason: 'request_failed' };
     };
@@ -111,6 +113,7 @@ export async function beginMtlsIdentityConnection(input: MtlsIdentityConnectionI
                 startUrl: start.startUrl, callback, isCurrent: currentTarget, signal: input.signal,
             });
             if (returned.kind === 'cancelled') return cancelled;
+            if (returned.kind === 'closed') return { kind: 'failed', reason: 'window_closed' } as const;
             if (!currentTarget()) return { kind: 'failed', reason: 'destination_unavailable' } as const;
             if (returned.kind !== 'returned') return failure(403, { error: returned.error });
             return await input.request('/v1/auth/mtls',

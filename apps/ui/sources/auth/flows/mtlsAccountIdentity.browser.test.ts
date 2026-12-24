@@ -42,6 +42,9 @@ describe('cross-origin certificate Account review', () => {
             const calls: string[] = [];
             let proofHash: string | undefined;
             vi.mocked(openAuthSessionAsync).mockResolvedValueOnce({ type: 'success', url: `${callback}&error=mtls-required` });
+            vi.mocked(openAuthSessionAsync).mockResolvedValueOnce({ type: 'dismiss' as never });
+            vi.mocked(openAuthSessionAsync).mockResolvedValueOnce({ type: 'success', url: `${callback}&error=invalid-code` });
+            vi.mocked(openAuthSessionAsync).mockResolvedValueOnce({ type: 'success', url: `${callback}&error=method-off` });
             vi.mocked(openAuthSessionAsync).mockImplementationOnce(async (url, returnTo) => {
                 expect(url).toBe(browserStart);
                 expect(returnTo).toBe(callback);
@@ -89,6 +92,11 @@ describe('cross-origin certificate Account review', () => {
             // The browser came back without a certificate: the person hears that, and nothing was read or claimed.
             await expect(beginMtlsIdentityConnection(input)).resolves.toEqual({ kind: 'failed', reason: 'certificate_required' });
             expect(calls.splice(0)).toEqual(['prepare browser']);
+            // Closing the window, an expired check and certificates turned off are three different answers.
+            for (const reason of ['window_closed', 'check_expired', 'destination_unavailable']) {
+                await expect(beginMtlsIdentityConnection(input)).resolves.toEqual({ kind: 'failed', reason });
+                expect(calls.splice(0)).toEqual(['prepare browser']);
+            }
 
             const outcome = await beginMtlsIdentityConnection(input);
             expect(outcome).toMatchObject({ kind: 'confirm', intent, displayName: verifiedName });

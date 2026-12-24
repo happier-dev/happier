@@ -9,9 +9,12 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import type { AuthCredentials } from '@/auth/storage/authCredentials';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS } from '@/dev/testkit/fixtures/accountToken';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { AuthEntryProjectionV1Schema, type AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
@@ -65,6 +68,9 @@ vi.mock('socket.io-client', async (importOriginal) =>
 vi.mock('expo-image', () => ({
     Image: 'Image',
 }));
+
+// The second browser window is the boundary: what it hands back when it answers or closes.
+vi.mock('expo-web-browser', () => ({ openAuthSessionAsync: vi.fn(), dismissAuthSession: vi.fn(), maybeCompleteAuthSession: vi.fn() }));
 
 let mountedScreen: Awaited<ReturnType<typeof renderTestkitScreen>> | undefined;
 
@@ -133,10 +139,11 @@ async function runCertificateMcpAction(serverId: string, action: Readonly<{
 function restoreHome(serverUrl: string, additionalRequestOrigins: readonly string[] = [], certificate?: Readonly<{
     settings: ReturnType<typeof setActionApprovalOverride>;
     request: (path: string, init?: RequestInit) => Response | undefined;
+    credentials?: AuthCredentials;
 }>) {
     return restoreServerAccountForTest({
         serverUrl,
-        credentials,
+        credentials: certificate?.credentials ?? credentials,
         additionalRequestOrigins,
         ...(certificate ? { serverIdentityId: 'srv_certificate_identity_test' } : {}),
         request: async (input, init) => {
@@ -307,6 +314,59 @@ describe('ProviderIdentityItems', () => {
             vi.unstubAllGlobals();
             confirm.mockRestore();
             show.mockRestore();
+            disposeExecutor();
+        }
+    });
+
+    it.each([
+        // The Home answers a code that is too old with 401, and the App renews its sign-in on the way.
+        { ending: 'answers with an expired check', message: 'settingsAccount.certificateCheckExpired' },
+        { ending: 'closes without an answer', message: 'settingsAccount.certificateWindowClosed' },
+    ])('stops Connect and says what happened when the second window $ending', async ({ ending, message }) => {
+        const { openAuthSessionAsync } = await import('expo-web-browser');
+        const disposeExecutor = await installRealActionExecutorModuleLoader();
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(async (_title, _message, options) => {
+            await options?.beforeConfirm?.();
+            return true;
+        });
+        const home = 'https://certificate-home.example.test';
+        const callback = 'https://app.example.test/mtls?accountIdentity=1';
+        vi.stubGlobal('location', new URL('https://app.example.test/settings/account'));
+        vi.mocked(openAuthSessionAsync).mockResolvedValueOnce(ending === 'closes without an answer'
+            ? { type: 'dismiss' as never } : { type: 'success', url: `${callback}&code=code-older-than-a-minute` });
+        try {
+            shared.authEntryReply.current = { status: 200, body: {
+                v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+                actions: [{
+                    kind: 'authenticate', methodId: 'mtls', action: 'connect', mode: 'either', origin: 'home',
+                    presentation: { displayName: 'Company certificate' },
+                }],
+            } };
+            // One sign-in, whose token the Home renews.
+            const signIn = { currentAccount: true, signInId: 'certificate-sign-in' } as const;
+            const renewedToken = createAccountTokenForTests(accountId, { ...signIn, expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 1 });
+            connections.push(await restoreHome(home, [], {
+                settings: setActionApprovalOverride({ settings: { v: 1, actions: {} }, actionId: 'account.identity.connect', surface: 'ui', approvalRequired: true }),
+                credentials: { token: createAccountTokenForTests(accountId, signIn), refreshCredential: 'refresh-credential-before' },
+                request: path => {
+                    if (path === '/v1/auth/mtls/start') return Response.json({ startUrl: `${home}/v1/auth/mtls/start?handoffReference=reference` });
+                    if (path === '/v1/auth/mtls') return Response.json({ error: 'invalid-code' }, { status: 401 });
+                    if (path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1) {
+                        return Response.json({ token: renewedToken, refreshCredential: 'refresh-credential-after' });
+                    }
+                },
+            }));
+            await renderScreen(<ProviderIdentityItems profile={profileDefaults} credentials={credentials} applyProfile={() => {}} returnTo="/settings/account" />);
+            const connectButton = () => mountedScreen?.root.findAllByProps({ testID: 'settings-account-identity-mtls-connect' })
+                .find(node => typeof node.props.onPress === 'function')?.props;
+            await vi.waitFor(() => expect(connectButton()).toMatchObject({ disabled: false }));
+            await act(async () => { connectButton()?.onPress?.(); });
+            await vi.waitFor(() => expect(mountedScreen?.getTextContent()).toContain(message));
+            await vi.waitFor(() => expect(connectButton()).toMatchObject({ disabled: false, loading: false }));
+        } finally {
+            vi.unstubAllGlobals();
+            confirm.mockRestore();
             disposeExecutor();
         }
     });

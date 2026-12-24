@@ -19238,6 +19238,8 @@ const enSettingsAccount = {
   certificateLastLoginMethod: "Add another usable sign-in method before disconnecting this certificate.",
   disconnectCertificateConfirm: "You can no longer sign in to this account with this certificate, on any device. The certificate still connects you to this Home. Signing in with it again may create a separate account.",
   certificateElsewhereSummary: "Already connected to another account. Nothing was changed.",
+  certificateWindowClosed: "The certificate window closed before it answered. Nothing was changed. Try again.",
+  certificateCheckExpired: "That took too long, so the certificate check expired. Nothing was changed. Try again.",
   certificateElsewhereStepSignIn: "Sign in to the account it belongs to, and add another way to sign in there if it needs one.",
   certificateElsewhereStepDisconnect: "Disconnect the certificate from that account.",
   certificateElsewhereStepReturn: "Come back to this account with another way to sign in.",

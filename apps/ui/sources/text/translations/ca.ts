@@ -16222,6 +16222,8 @@ settingsSession: {
         certificateLastLoginMethod: "Afegeix un altre mètode d’inici de sessió que puguis utilitzar abans de desconnectar aquest certificat.",
         disconnectCertificateConfirm: "Ja no podràs iniciar la sessió en aquest compte amb aquest certificat, en cap dispositiu. El certificat encara et connecta a aquest Home. Tornar a iniciar la sessió amb el certificat pot crear un compte a part.",
         certificateElsewhereSummary: "Ja està connectat a un altre compte. No s’ha canviat res.",
+        certificateWindowClosed: "La finestra del certificat s’ha tancat abans de respondre. No s’ha canviat res. Torna-ho a provar.",
+        certificateCheckExpired: "Ha trigat massa i la comprovació del certificat ha caducat. No s’ha canviat res. Torna-ho a provar.",
         certificateElsewhereStepSignIn: "Inicia la sessió al compte al qual pertany i, si cal, afegeix-hi una altra manera d’iniciar la sessió.",
         certificateElsewhereStepDisconnect: "Desconnecta el certificat d’aquell compte.",
         certificateElsewhereStepReturn: "Torna a aquest compte amb una altra manera d’iniciar la sessió.",

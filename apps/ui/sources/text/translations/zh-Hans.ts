@@ -16658,6 +16658,8 @@ settingsSession: {
     certificateLastLoginMethod: "断开此证书之前，请先添加另一种可用的登录方式。",
     disconnectCertificateConfirm: "你将无法在任何设备上使用此证书登录此帐户。此证书仍可让你连接到此 Home。再次用它登录可能会创建一个单独的帐户。",
     certificateElsewhereSummary: "已连接到另一个账户。未做任何更改。",
+    certificateWindowClosed: "证书窗口在返回结果前已关闭。未做任何更改。请重试。",
+    certificateCheckExpired: "耗时过长，证书检查已过期。未做任何更改。请重试。",
     certificateElsewhereStepSignIn: "登录证书所属的账户，如有需要，在那里添加另一种登录方式。",
     certificateElsewhereStepDisconnect: "从该账户断开证书。",
     certificateElsewhereStepReturn: "用另一种登录方式回到此账户。",

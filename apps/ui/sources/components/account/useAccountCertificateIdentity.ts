@@ -53,7 +53,8 @@ export function useAccountCertificateIdentity(input: AccountCertificateIdentityI
             const result = operation === 'disconnect'
                 ? await executeForPresentation(ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, { provider: 'mtls' })
                 : await executeForPresentation(ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, { provider: 'mtls', intent: operation });
-            if (!isCurrent() || !result) return;
+            // Null when this screen no longer shows the Account. A renewed sign-in on the way still gets its answer.
+            if (!result) return;
             if (result.ok) {
                 await sync.refreshProfile();
                 return;
@@ -62,7 +63,7 @@ export function useAccountCertificateIdentity(input: AccountCertificateIdentityI
                 setFailure({ operation, code: result.errorCode });
             }
         } finally {
-            if (isCurrent()) setPending(null);
+            setPending(null);
         }
     }, [canConnect, canDisconnect, canReplace, clearFailure, executeForPresentation, isCurrent]);
     const [, run] = useHappyAction(executeOperation);
