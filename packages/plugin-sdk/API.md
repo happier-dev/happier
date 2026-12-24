@@ -1917,6 +1917,7 @@
 | `./connected-accounts` | `connectedAccountActionFormSelectionV1JsonSchema` | value | any |
 | `./connected-accounts` | `createManualTokenConnectedAccount` | value | any |
 | `./connected-accounts` | `defineAuthMaterialization` | value | daemon |
+| `./connected-accounts` | `findConflictingConnectedAccountAlternative` | value | any |
 | `./connected-accounts` | `isConnectedServiceQuotaCreditMeter` | value | any |
 | `./connected-accounts` | `normalizeClaudeOauthProfileEntitlement` | value | any |
 | `./connected-accounts` | `normalizeConnectedAccountAccessTokenFingerprint` | value | any |
@@ -4426,6 +4427,7 @@
 | `./sessions/subagents` | `SubagentStatusV1` | type | any |
 | `./sessions/subagents` | `SubagentSummary` | type | daemon |
 | `./sessions/subagents` | `SubagentsService` | type | daemon |
+| `./sessions/subagents` | `isAsyncSubagentLaunchToolResult` | value | any |
 | `./sessions/subagents` | `isGenericSubagentToolName` | value | any |
 | `./sessions/subagents` | `parseParticipantMessageV1` | value | any |
 | `./sessions/subagents` | `parseSubagentCommandV1` | value | any |

@@ -1792,7 +1792,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.access.setByEnvironment'
     | 'plugins.database.access.title'
     | 'plugins.database.access.unavailable'
-    | 'plugins.database.actions.connections.migrate'
     | 'plugins.database.actions.connections.read-personal-secret'
     | 'plugins.database.actions.connections.save-for-team'
     | 'plugins.database.actions.connections.share-read-only'
@@ -1903,7 +1902,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.capture.queries'
     | 'plugins.database.capture.readFailed'
     | 'plugins.database.capture.reading'
-    | 'plugins.database.capture.repeatDistinct'
     | 'plugins.database.capture.restartRequired'
     | 'plugins.database.capture.retry'
     | 'plugins.database.capture.statement'
@@ -1916,7 +1914,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.catalogue.description'
     | 'plugins.database.catalogue.empty'
     | 'plugins.database.catalogue.emptyDetail'
-    | 'plugins.database.catalogue.migrate'
     | 'plugins.database.catalogue.next'
     | 'plugins.database.catalogue.nextSchemas'
     | 'plugins.database.catalogue.nextTables'
@@ -1947,7 +1944,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.footnote'
     | 'plugins.database.connect.forget'
     | 'plugins.database.connect.keepSecret'
+    | 'plugins.database.connect.machineDescription'
     | 'plugins.database.connect.name'
+    | 'plugins.database.connect.namePlaceholder'
     | 'plugins.database.connect.once'
     | 'plugins.database.connect.onceFootnote'
     | 'plugins.database.connect.oncePlaceholder'
@@ -5112,6 +5111,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.request.kind.app'
     | 'plugins.telemetry.request.kind.external'
     | 'plugins.telemetry.request.kind.failed'
+    | 'plugins.telemetry.request.kind.likelyNPlusOne'
     | 'plugins.telemetry.request.kind.query'
     | 'plugins.telemetry.request.shareOfRequest'
     | 'plugins.telemetry.request.slowest'
@@ -8327,7 +8327,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.access.setByEnvironment",
   "plugins.database.access.title",
   "plugins.database.access.unavailable",
-  "plugins.database.actions.connections.migrate",
   "plugins.database.actions.connections.read-personal-secret",
   "plugins.database.actions.connections.save-for-team",
   "plugins.database.actions.connections.share-read-only",
@@ -8438,7 +8437,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.capture.queries",
   "plugins.database.capture.readFailed",
   "plugins.database.capture.reading",
-  "plugins.database.capture.repeatDistinct",
   "plugins.database.capture.restartRequired",
   "plugins.database.capture.retry",
   "plugins.database.capture.statement",
@@ -8451,7 +8449,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.catalogue.description",
   "plugins.database.catalogue.empty",
   "plugins.database.catalogue.emptyDetail",
-  "plugins.database.catalogue.migrate",
   "plugins.database.catalogue.next",
   "plugins.database.catalogue.nextSchemas",
   "plugins.database.catalogue.nextTables",
@@ -8482,7 +8479,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.footnote",
   "plugins.database.connect.forget",
   "plugins.database.connect.keepSecret",
+  "plugins.database.connect.machineDescription",
   "plugins.database.connect.name",
+  "plugins.database.connect.namePlaceholder",
   "plugins.database.connect.once",
   "plugins.database.connect.onceFootnote",
   "plugins.database.connect.oncePlaceholder",
@@ -11647,6 +11646,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.request.kind.app",
   "plugins.telemetry.request.kind.external",
   "plugins.telemetry.request.kind.failed",
+  "plugins.telemetry.request.kind.likelyNPlusOne",
   "plugins.telemetry.request.kind.query",
   "plugins.telemetry.request.shareOfRequest",
   "plugins.telemetry.request.slowest",

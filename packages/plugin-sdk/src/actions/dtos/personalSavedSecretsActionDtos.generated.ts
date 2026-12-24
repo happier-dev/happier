@@ -109,6 +109,9 @@ export type PersonalSavedSecretsActionResultById = {
     readonly "secrets.update": {
         secretId: string;
         updatedAt: number;
+        preparation?: undefined | {
+            status: 'pending';
+        };
     };
     readonly "secrets.delete": {
         deleted: true;
@@ -125,6 +128,9 @@ export type PersonalSavedSecretsActionResultById = {
             updatedAt: number;
             secretId: string;
             secretRef: string;
+            preparation?: undefined | {
+                status: 'pending';
+            };
         } | {
             status: 'failed';
             code: string;
