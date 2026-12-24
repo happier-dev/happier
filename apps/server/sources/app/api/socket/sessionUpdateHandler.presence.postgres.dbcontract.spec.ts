@@ -4,7 +4,7 @@ import { createAuthenticatedFakeSocket } from '@/app/api/testkit/socketHarness';
 import { eventRouter } from '@/app/events/eventRouter';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
-import { assertKeepaliveRealtimeFreshness } from './sessionUpdateHandler.presence.testkit';
+import { assertKeepaliveQuietUntilTransition } from './sessionUpdateHandler.presence.testkit';
 
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('Retained legacy Session keepalive durability on PostgreSQL', () => {
     beforeAll(async () => {
@@ -16,8 +16,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('R
         await db.$connect();
     });
     afterAll(async () => { eventRouter.clearIo(); await shutdownDbClient(); });
-    it('delivers two minute-spaced realtime heartbeats to owner and shared viewer with no Account cursor',
-        assertKeepaliveRealtimeFreshness);
+    it('keeps minute-spaced heartbeats silent and tells owner and shared viewer when the Session goes offline or online',
+        assertKeepaliveQuietUntilTransition);
 
     it('retains committed content while a legacy durable heartbeat waits behind its writer', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });

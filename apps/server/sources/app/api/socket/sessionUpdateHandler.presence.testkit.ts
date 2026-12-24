@@ -42,10 +42,10 @@ function observeSocket(accountId: string, sessionId: string, scope: 'user-scoped
 
 /**
  * Released keepalive contract: an active heartbeat persists only the liveness
- * fence and reaches every UI socket of the publication audience (owner and
- * shared viewer) as a realtime `activity` heartbeat, with no Account cursor.
+ * deadline. It tells nobody and moves no Account cursor; going offline and
+ * coming back online reach the owner and a shared viewer.
  */
-export async function assertKeepaliveRealtimeFreshness(): Promise<void> {
+export async function assertKeepaliveQuietUntilTransition(): Promise<void> {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
@@ -84,9 +84,9 @@ export async function assertKeepaliveRealtimeFreshness(): Promise<void> {
         }, select: { cursor: true } })).cursor,
     })));
     const heartbeat = () => getSocketHandler(publisher, 'session-alive')({ sid: session.id, time: clockMs, thinking: false });
-    const waitForPresence = async (active: boolean, activeAt: number, scopes: readonly string[] = ['user-scoped', 'session-scoped']) => {
+    const waitForPresence = async (active: boolean, activeAt: number) => {
         await vi.waitFor(() => {
-            for (const observer of observers.filter(candidate => scopes.includes(candidate.scope))) {
+            for (const observer of observers) {
                 expect(observer.presence(), `${observer.accountId}/${observer.scope}`)
                     .toEqual(expect.arrayContaining([expect.objectContaining({ active, activeAt })]));
             }
@@ -107,7 +107,6 @@ export async function assertKeepaliveRealtimeFreshness(): Promise<void> {
         for (const elapsed of [60_000, 120_000]) {
             clockMs = startedAt + elapsed;
             await heartbeat();
-            await waitForPresence(true, clockMs, ['user-scoped']);
             const row = await readSession();
             heartbeatRows.push(row);
             expect(row).toMatchObject({ active: true, lastActiveAt: new Date(clockMs),
@@ -115,34 +114,22 @@ export async function assertKeepaliveRealtimeFreshness(): Promise<void> {
                 runtimeActivityRevision: baseline.runtimeActivityRevision, latestTurnStatus: 'completed' });
             const previous = heartbeatRows.length > 1 ? heartbeatRows[heartbeatRows.length - 2]! : baseline;
             expect(row.updatedAt.getTime()).toBeGreaterThanOrEqual(previous.updatedAt.getTime());
-            for (const observer of observers.filter(candidate => candidate.scope === 'user-scoped')) {
-                expect(observer.activities().at(-1), `${observer.accountId}`).toEqual(
-                    { type: 'activity', id: session.id, active: true, activeAt: clockMs,
-                        ...(observer.accountId === owner.id ? { thinking: false } : {}) });
-            }
         }
         const afterCursors = await readCursors();
         const cursorDeltas = afterCursors.map((row, index) => ({ accountId: row.accountId,
             accountSeq: row.accountSeq - baselineCursors[index]!.accountSeq,
             sessionCursor: row.sessionCursor - baselineCursors[index]!.sessionCursor }));
-        const deliveryCounts = observers.map(observer => ({ accountId: observer.accountId, scope: observer.scope,
-            content: observer.contentUpdates().length, presence: observer.activities().length }));
-        console.info('SESSION_KEEPALIVE_REALTIME_COST', JSON.stringify({ heartbeats: 2,
-            updatedAtChanges: heartbeatRows.filter(row => row.updatedAt.getTime() !== baseline.updatedAt.getTime()).length,
-            cursorDeltas, deliveryCounts }));
         // Idle liveness writes no Account cursor: no catch-up read follows it.
         expect(cursorDeltas.map(row => ({ accountSeq: row.accountSeq, sessionCursor: row.sessionCursor })))
             .toEqual([{ accountSeq: 0, sessionCursor: 0 }, { accountSeq: 0, sessionCursor: 0 }]);
         for (const observer of observers) {
             expect(observer.contentUpdates(), `content/${observer.accountId}/${observer.scope}`).toHaveLength(0);
-            const ephemeralCount = observer.scope === 'user-scoped' ? 2 : 0;
-            expect(observer.activities(), `presence/${observer.accountId}/${observer.scope}`).toHaveLength(ephemeralCount);
+            expect(observer.activities(), `presence/${observer.accountId}/${observer.scope}`).toHaveLength(0);
         }
         // A heartbeat is not content: it does not reorder content recency.
         expect(await recencyOrder()).toEqual([laterSession.id, session.id]);
 
-        // Realtime heartbeats keep owner and shared viewers fresh without
-        // extending expiry or hiding genuine offline/online changes.
+        // Heartbeats neither extend expiry nor hide genuine offline/online changes.
         const timeouts = resolvePresenceTimeoutConfig({});
         const latestHeartbeat = clockMs;
         clockMs = latestHeartbeat + timeouts.sessionTimeoutMs - 1;
@@ -170,7 +157,6 @@ export async function assertKeepaliveRealtimeFreshness(): Promise<void> {
         const semanticCursors = await readCursors();
         clockMs += 60_000;
         await heartbeat();
-        await waitForPresence(true, clockMs, ['user-scoped']);
         expect(await readSession()).toMatchObject({ metadata: JSON.stringify({ path: '/semantic-change' }),
             metadataVersion: 1, publisherGeneration: semantic.publisherGeneration,
             publisherGenerationLastActiveAt: new Date(clockMs), latestTurnStatus: 'completed' });
