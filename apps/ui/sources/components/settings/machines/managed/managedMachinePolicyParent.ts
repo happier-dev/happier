@@ -121,20 +121,24 @@ export async function readManagedMachineRebuildReview(input: ManagedMachineNativ
 }
 
 /** Reset reads today's parent; the creation receipt is deliberately not an input to policy resolution. */
-export async function readManagedMachinePolicyParent(input: ManagedMachineNativeReadInput): Promise<Readonly<{
+export async function readManagedMachinePolicyParent(input: ManagedMachineNativeReadInput & Readonly<{
+    /** What the App already knows of the provider, for a computer whose provider account isn't this person's. */
+    descriptor?: ManagedConfiguratorDraft['provisioner']['descriptor'];
+}>): Promise<Readonly<{
     kind: 'ready'; parent: ManagedMachinePolicyParent;
 }> | ManagedProvisionerFailure> {
     const { machine, binding, signal } = input;
     const current = () => !signal.aborted && binding.isCurrent();
     const options = { signal, onApprovalPending: input.onApprovalPending };
-    // The Home made it with a provider account of its own, so this person has none to ask: the reviewed facts say what it can do.
-    const reviewed = readManagedMachineIncludedHours(machine) ? machine.reviewedFacts : undefined;
-    const native = reviewed ? null : await readManagedMachineNativeReview(input);
+    // The Home made it with a provider account of its own, so this person has none to ask: the provider's description says what it can do.
+    const provided = readManagedMachineIncludedHours(machine) !== null;
+    if (provided && !input.descriptor) return { kind: 'failed', code: 'managed_parent_unavailable' };
+    const native = provided ? null : await readManagedMachineNativeReview(input);
     if (native?.kind === 'failed') return native;
     if (native?.provisioner.descriptor.actions.options && !native.selected) return { kind: 'failed', code: 'managed_parent_unavailable' };
     const facts = native ? managedConfiguratorCapabilities(native) : null;
-    const billing = facts?.billing ?? reviewed!.billing;
-    const capabilities = facts?.retention ?? reviewed!.retentionCapabilities;
+    const billing = facts?.billing ?? input.descriptor!.billing;
+    const capabilities = facts?.retention ?? input.descriptor!.retention;
     const preset = machine.preset ? await createMachinePresetCollectionClient(binding.scope, machine.homeId)
         .read('machines.presets.get', { homeId: machine.homeId, id: machine.preset.id }, options) : null;
     if (!current()) return { kind: 'failed', code: 'action_account_scope_changed' };

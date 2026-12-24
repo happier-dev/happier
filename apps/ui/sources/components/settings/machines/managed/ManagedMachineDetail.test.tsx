@@ -1850,9 +1850,7 @@ describe('managed Machine detail', () => {
                 observation: { observedAt: 20, availability: 'present', power: 'stopped' },
                 hostedLifecycle: { state: 'stopped', stoppedAt: 20, deleteAt } },
             presetContent: { content: { t: 'plain', v: { v: 1, name: 'Team sandbox', launch, funding: { kind: 'home', size: 'small', ...payer },
-                nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'native-id' } } },
-                reviewedFacts: { launch, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'not-billed' }, prerequisites: [],
-                    retentionCapabilities: { supportedIntents: ['start', 'stop', 'rebuild', 'delete'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true } } },
+                nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'native-id' } } } } },
                 recipientEnvelope: null } });
         setRuntimeFetch(async input => {
             const url = new URL(String(input));

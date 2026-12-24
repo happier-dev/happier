@@ -339,6 +339,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         const abort = new AbortController();
         const retirement = binding.onRetire(() => { abort.abort(); setPolicyRead(null); });
         void readManagedMachinePolicyParent({ machine, controller: policyController ?? undefined, binding, signal: abort.signal,
+            descriptor: provisionerPresentation.descriptor,
             onApprovalPending: registration => approvalRequestRef.current(registration) }).then(result => {
             if (abort.signal.aborted || !binding.isCurrent()) return;
             // An equal re-read keeps the settled parent, so nothing that reads it re-renders.
@@ -348,7 +349,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             if (!abort.signal.aborted) setPolicyRead({ kind: 'failed', code: 'managed_parent_unavailable' });
         });
         return () => { abort.abort(); retirement.dispose(); };
-    }, [props.binding, parentControllerAvailable, parentReadKey, parentReadRevision]);
+    }, [props.binding, parentControllerAvailable, parentReadKey, parentReadRevision, provisionerPresentation.descriptor]);
     const policy = proposedPolicy ?? machine;
     // Happier only works on a computer made elsewhere: its Home refuses to delete or rebuild it, whatever its provider can do.
     const attached = machine.workspaceAttachment !== undefined;
@@ -725,6 +726,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         let dispatched = false;
         try {
             const result = await readManagedMachinePolicyParent({ machine, binding, signal: interest.signal,
+                descriptor: provisionerPresentation.descriptor,
                 onApprovalPending: registration => approvalRequestRef.current(registration) });
             if (!binding.isCurrent() || interest.signal.aborted) return false;
             setPolicyRead(result);
@@ -867,10 +869,12 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // Asleep with its disk kept, Start is the next step: it moves to the state row that opens the page, the same action
     // and the same offer, so it is one press from where the person looks on every width.
     const canStart = canStartAsleepManagedMachine(creationContext.asleepWake);
-    const startAction = canStart ? allReceiptActions.find(action => action.testID === 'managed-machine.start' && !action.disabled) : undefined;
+    // Some providers call it Resume; for the person it is the same Start.
+    const starts = (action: Readonly<{ testID: string }>) => action.testID === 'managed-machine.start' || action.testID === 'managed-machine.resume';
+    const startAction = canStart ? allReceiptActions.find(action => starts(action) && !action.disabled) : undefined;
     const asleepWithStorage = managedCreationState(machine, creationContext).kind === 'stoppedStorage';
     const offerStartOnRow = startAction !== undefined && asleepWithStorage;
-    const receiptActions = offerStartOnRow || !canStart ? allReceiptActions.filter(action => action.testID !== 'managed-machine.start') : allReceiptActions;
+    const receiptActions = offerStartOnRow || !canStart ? allReceiptActions.filter(action => !starts(action)) : allReceiptActions;
     const pageReceipt: ManagedReceiptModel = receiptActions === allReceiptActions ? receipt : { ...receipt, secondary: receiptActions };
     const policyFailurePresentation = policyFailure ? presentManagedReadFailure(policyFailure, machine.launch.provider.pluginId, provisionerPresentation.localized) : null;
     const keep: ManagedKeepProps = { policy, inherited: false, defaultPolicy: policyParent?.policy,
