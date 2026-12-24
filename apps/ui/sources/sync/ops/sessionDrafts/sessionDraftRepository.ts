@@ -1341,9 +1341,24 @@ export class SessionDraftRepository {
         }
     }
 
+    /**
+     * Around a save to the Home, another tab's stored copy is no reason to stop: the Home compares the
+     * two texts and keeps both for a choice, where stopping would leave this one in memory only.
+     */
+    private async flushStorageForHomeSave(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): Promise<void> {
+        try {
+            await this.flushStorage(scope, address);
+        } catch (error) {
+            if (!(error instanceof SessionDraftChangedInAnotherTabError)) throw error;
+        }
+    }
+
     private isUnsaved(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): boolean {
         const failure = this.getScopeState(scope).persistenceError;
-        return failure === true || failure?.has(this.recordKey(scope, address)) === true;
+        if (failure === true) return true;
+        // Once the Home has every edit, the copy another tab keeps of this draft hides nothing.
+        return failure?.has(this.recordKey(scope, address)) === true
+            && this.readReplica(scope, address)?.pendingFieldMutations.length !== 0;
     }
 
     private recordKey(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): string {
@@ -2365,7 +2380,8 @@ export class SessionDraftRepository {
         if (existing) { this.flushRequestedDuringFlight.add(key); return existing; }
         const promise = this.flushLoop(params).then(async (result) => {
             await this.awaitDraftRemovalCleanup(params.scope, params.address);
-            if (this.storage.flush) await this.flushStorage(params.scope, params.address);
+            if (this.storage.flush) await (result.status === 'local-only'
+                ? this.flushStorage(params.scope, params.address) : this.flushStorageForHomeSave(params.scope, params.address));
             return result;
         }).finally(() => { this.flushInFlight.delete(key); this.flushRequestedDuringFlight.delete(key); });
         this.flushInFlight.set(key, promise);
@@ -2413,7 +2429,7 @@ export class SessionDraftRepository {
         if (existing) { this.flushRequestedDuringFlight.add(key); return existing; }
         const promise = this.flushLoop(params, { runtime: params.runtime, isCurrent: params.isCurrent, onTransportError: params.onTransportError }).then(async (result) => {
             await this.awaitDraftRemovalCleanup(params.scope, params.address);
-            if (this.storage.flush) await this.flushStorage(params.scope, params.address);
+            if (this.storage.flush) await this.flushStorageForHomeSave(params.scope, params.address);
             return result;
         }).finally(() => { this.flushInFlight.delete(key); this.flushRequestedDuringFlight.delete(key); });
         this.flushInFlight.set(key, promise);
@@ -2458,7 +2474,7 @@ export class SessionDraftRepository {
             });
             this.persist(params.scope);
             // Preserve the pending recovery document before sending or clearing it.
-            if (this.storage.flush) await this.flushStorage(params.scope, params.address);
+            if (this.storage.flush) await this.flushStorageForHomeSave(params.scope, params.address);
             let content: SessionDraftStoredContentEnvelopeV2 | null;
             try {
                 content = shouldTombstone ? null : await runtime.cipher.seal(params.address, submittedDocument!);

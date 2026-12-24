@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSessionDraftPrivatePayloadV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { createSessionDraftPrivatePayloadV2, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { createBrowserRecordStorageModuleMock } from '@/dev/testkit/mocks/browserRecordStorage';
 import { createSessionDraftPersistenceStorage } from './sessionDraftPersistenceStorage';
 import { createSessionDraftRepository, type SessionDraftRepositoryCipher, type SessionDraftRepositoryTransport } from './sessionDraftRepository';
@@ -157,6 +157,56 @@ describe('Sessions sharing browser draft storage', () => {
         expect(tab.repository.getSessionDraftSnapshot(scope, b)?.status).toBe('clean');
         expect(tab.repository.getSessionDraftSnapshot(scope, a)?.status).toBe('error');
         expect(atHome).toEqual(saving === 'with the Home' ? ['b'] : []);
+    });
+
+    it('keeps both texts and the choice when a page is reloaded before the person decided', async () => {
+        let held: SessionDraftRecordV2 | null = null;
+        const home: SessionDraftRepositoryTransport = {
+            read: async () => held ? { status: 'present', record: held } : { status: 'absent' },
+            list: async () => ({ records: held ? [held] : [], nextCursor: null }),
+            mutate: async ({ address, content, expectedRevision }) => {
+                if (expectedRevision !== (held?.revision ?? 'absent')) return { status: 'conflict', current: held ?? { status: 'absent' } };
+                held = { address, content, createdAt: 1, updatedAt: 1, revision: (held?.revision ?? 0) + 1 };
+                return { status: 'updated', record: held };
+            },
+        };
+        const address = { kind: 'session', sessionId: 'main' } as const;
+        type Tab = Awaited<ReturnType<typeof openTab>>;
+        const type = async (tab: Tab, text: string) => {
+            tab.repository.writeExistingSessionDraft({ scope, sessionId: 'main', patch: { text } });
+            await tab.repository.flushSessionDraft({ scope, address });
+        };
+        const shown = (tab: Tab) => {
+            const draft = tab.repository.getSessionDraftSnapshot(scope, address);
+            return { status: draft?.status, choice: draft?.conflict?.fields.map(({ mine, synced }) => ({ mine, synced })) };
+        };
+        const reload = async () => {
+            const tab = await openTab(home);
+            await tab.repository.materializeExact(scope, address);
+            return tab;
+        };
+        const first = await openTab(home);
+        await type(first, 'Shared');
+        const second = await reload();
+        await type(second, 'Typed in the second tab');
+        await type(first, 'Typed in the first tab');
+        const undecided = { status: 'conflict', choice: [{ mine: 'Typed in the first tab', synced: 'Typed in the second tab' }] };
+        expect(shown(first)).toEqual(undecided);
+
+        expect(shown(await reload())).toEqual(undecided);
+
+        // The second tab keeps saving meanwhile; reloading it loses neither its newest text nor the undecided one.
+        await type(second, 'Typed later in the second tab');
+        expect(shown(second)).toEqual({ status: 'clean', choice: undefined });
+        const reloaded = await reload();
+        expect(shown(reloaded)).toEqual({ status: 'conflict',
+            choice: [{ mine: 'Typed in the first tab', synced: 'Typed later in the second tab' }] });
+
+        const [field] = reloaded.repository.getSessionDraftSnapshot(scope, address)!.conflict!.fields;
+        await reloaded.repository.resolveSessionDraftConflict({ scope, address, fieldId: field!.fieldId, action: 'keepDevice' });
+        const decided = await reload();
+        expect(shown(decided)).toEqual({ status: 'clean', choice: undefined });
+        expect(decided.repository.getSessionComposerDraftSnapshot(scope, address)?.composer.text.value).toBe('Typed in the first tab');
     });
 
     it('removes exactly the deleted draft record and restores the rest after reload', async () => {

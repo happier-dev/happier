@@ -116,6 +116,29 @@ export function sessionDraftStoredRecordsEqual(left: string | undefined, right: 
 }
 
 /**
+ * Whether `next` can take the place of another tab's `stored` copy of the same draft without losing
+ * anything: every edit in that copy is already in the Home's version `next` started from, and it keeps
+ * nothing else that only this device has.
+ */
+export function sessionDraftRecordReplaces(next: string | undefined, stored: string | undefined): boolean {
+    if (next === undefined || stored === undefined) return false;
+    try {
+        const mine = expandReplica(JSON.parse(next), 2);
+        const other = expandReplica(JSON.parse(stored), 2);
+        if (!isRecord(mine) || !isRecord(other) || !Array.isArray(other.pendingFieldMutations)) return false;
+        const localOnly = other.localSupplement ?? {};
+        if (!sessionDraftJsonValuesEqual(localOnly, {}) && !sessionDraftJsonValuesEqual(localOnly, mine.localSupplement)) return false;
+        return other.pendingFieldMutations.every((mutation: unknown) => {
+            if (!isRecord(mutation)) return false;
+            const atHome = getSessionDraftDocumentField(mine.baseRawDocument, mutation.path);
+            return isRecord(atHome) && atHome.mutationId === mutation.mutationId;
+        });
+    } catch {
+        return false;
+    }
+}
+
+/**
  * The one migration from the whole-scope layout into per-draft rows. Returns the record changes
  * (undefined = delete), or null when it refuses: an existing row holds a different draft, a row
  * could not be read in the same snapshot (`read` returns `unread`), or the scope record is in an

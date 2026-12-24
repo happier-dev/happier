@@ -7,6 +7,7 @@ import {
     migrateLegacySessionDraftScope,
     parseSessionDraftScopeEnvelope,
     SESSION_DRAFT_RECORD_UNREAD,
+    sessionDraftRecordReplaces,
     sessionDraftStoredRecordsEqual,
 } from './sessionDraftSerializedScope';
 
@@ -148,10 +149,11 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
                     for (const [key, value] of batch) {
                         const stored = current.get(key);
                         if (stored === value) continue;
-                        // Another tab may have written the same value, but never a different
-                        // draft over the one this tab last saw.
+                        // Another tab may have written the same value or one this draft already
+                        // builds on, but its own unsent edits are never written over.
                         if (!sessionDraftStoredRecordsEqual(stored, previousRequested.get(key))
-                            && !sessionDraftStoredRecordsEqual(stored, value)) {
+                            && !sessionDraftStoredRecordsEqual(stored, value)
+                            && !sessionDraftRecordReplaces(value, stored)) {
                             withheld.add(key);
                             continue;
                         }
