@@ -53,3 +53,17 @@ export function openEmbeddedTerminalInDockLocation(params: Readonly<{
     params.pane.openRight({ tabId: 'terminal' });
     params.pane.setRightTab('terminal');
 }
+
+/**
+ * Browsers save local settings asynchronously. A pane opened before the new location is saved
+ * sees the terminal docked elsewhere and falls back to another tab.
+ */
+export async function moveEmbeddedTerminalToDockLocation(params: Readonly<{
+    pane: AppPaneScopeApi;
+    dockLocation: EmbeddedTerminalDockLocation;
+    saveDockLocation: (dockLocation: EmbeddedTerminalDockLocation) => void | Promise<void>;
+}>): Promise<void> {
+    await params.saveDockLocation(params.dockLocation);
+    closeEmbeddedTerminalOutsideDockLocation(params);
+    openEmbeddedTerminalInDockLocation(params);
+}
