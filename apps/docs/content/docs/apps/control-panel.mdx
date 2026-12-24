@@ -160,6 +160,43 @@ To change access for a machine you already have, pair it again.
 
 Hetzner, DigitalOcean Droplets, Fly Machines, and Cua BYOC require a selected cloud account. In the 0.3 development build, you can create a Hetzner server or DigitalOcean Droplet from the browser when your Happier account uses Plain storage and your Home supports hosted SSH setup. Use the native app for SSH setup with an encrypted account.
 
+#### Make one, or save a preset
+
+Under **Settings → Machines**, choose **Add a machine** and pick a provider, its account, the size and the place. If the provider reports a price, you see it before anything is created. **Save as a preset** keeps those choices for the next one. A preset can also hold setup steps, a limit under **At most**, and **Keep an image ready**, which makes new machines start faster and may cost storage at the provider.
+
+A preset runs from one of your computers or from your Home. With your Home, none of your computers has to be on. See [Run while your computers are off](/extras/automations#run-while-your-computers-are-off) for what to turn on.
+
+#### Who pays
+
+**Paid by** on the machine's page names the payer: your account at the provider, which bills you directly, or the hours included in your Happier plan. A stopped machine can still cost money. Most providers keep charging for its storage, and some for the whole server.
+
+#### When it sleeps and what wakes it
+
+**When unused** on the machine's page says what happens once nothing runs there: no sessions, scripts, terminals, services, setup, workflow runs or triggers waiting on it. A machine your Home runs stops after one unused hour unless you choose something else. For other machines, the default follows how the provider bills. Changing a preset changes new machines only.
+
+A stopped machine that your Home runs starts again, also with your own devices off, when:
+
+- you send a message to one of its Sessions, or start a new Session on it;
+- a Workflow is due on it, you press **Run now**, or a failed check starts one;
+- a message arrives from a connected chat that [can wake a computer](/extending/channels);
+- you press **Start** or **Resume** on its page.
+
+Opening a machine or a Session never starts it, and an incoming email waits until the machine is on. Your own laptop is never woken.
+
+An E2B plan can limit how long a sandbox runs at once, for example to one hour. A machine still in use then pauses for about 20 seconds shortly before that limit and goes on where it was; a connection open at that moment can break. Pause an E2B machine from its page in the app. If you pause it in E2B's dashboard while Happier keeps it on, Happier starts it again.
+
+#### Reach it over SSH
+
+When a machine is on one of your saved [remote hosts](/apps/remote-hosts), its page shows **Reach it over SSH** with the command to copy. For other cloud machines, use Happier's terminal.
+
+#### Delete it
+
+**Delete** removes the machine and its disk and ends the sessions running there. Their history stays. The page says when the machine was deleted. If the hours in your plan pay for a machine and your Home is going to delete it after a stop, the page shows the date.
+
+If Happier can't confirm that the machine is gone, the page asks you to delete it at the provider. This can happen after you replace the account's key with one from another team: the provider then no longer finds the machine. On an end-to-end encrypted account, your Home can't delete a machine it made.
+
+#### Provider notes
+
 - **Hetzner and DigitalOcean**: stopped [Hetzner servers](https://docs.hetzner.com/cloud/billing/faq/) and [DigitalOcean Droplets](https://docs.digitalocean.com/products/droplets/details/pricing/) continue to incur compute charges; native prices keep their original currency and billing unit.
 - **Fly Machines**: uses the selected image (defaulting to Ubuntu) with Happier and the workspace in a volume-backed home. Stopping resets the root filesystem while keeping the volume, and resuming may cold-start. Deleting a machine never deletes an existing app or pre-existing volume.
 - **Cua BYOC**: Cua Cloud and Fleets ended on 2026-10-18, so remote Cua compute is BYOC on your own cloud account. Cua BYOC selects a cloud-account reference and a Cua login separately. The native lifetime follows the connection's TTL (8 hours by default on AWS/GCP unless changed, and always finite on Modal). **Keep** is available for a connection without a TTL. Machines with a finite TTL expire, and Happier offers a delete retention option. Avoid running `cua agents setup` directly if you want every computer action to stay under Happier's approvals and transcript.

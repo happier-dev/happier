@@ -154,15 +154,55 @@ cannot bypass this confirmation. A denied request leaves the Workflow
 unchanged. If the reviewed revision has changed, review it again before
 requesting conversion. Automatic recovery does not confirm conversion for you.
 
-### Agents on a new cloud computer
+### Run while your computers are off
 
-In unreleased 0.3 development, a Workflow can run on a cloud computer your
-Happier server creates for you. When the Agent chosen for a step isn't on
-that computer yet, the Run installs it before the first step starts. If the install
-fails, the Run fails with the reason. You still sign in to the Agent as usual.
+In unreleased 0.3 development, a Workflow can run on a cloud machine that your
+Home makes and starts, so none of your computers has to be on. You don't need a
+computer of your own at all.
 
-Happier installs nothing this way on your own computers, on computers shared
-with you, or for another person's Run.
+1. Save a [machine preset](/apps/control-panel#cloud-machines) for a provider your
+   Home can start by itself, such as E2B, Vercel, Daytona, Hetzner or DigitalOcean.
+   Hetzner and DigitalOcean need an Account without end-to-end encryption.
+2. On the preset, turn on **Allow cloud runs**. It lets your Home read and use the
+   connected account the preset already names, so you don't enter its key again.
+   The switch appears on your own presets that no machine or Pool manages. While it
+   is off, scheduled work, messages and checks can't start the preset's machines.
+3. Choose the preset as the Workflow's machine under **Defaults**, or under **Runs
+   on** for its triggers only. If you change **Allow cloud runs** later, save the
+   trigger again.
+
+Without end-to-end encryption, a new preset for one of these providers starts with
+your Home under **Managed from**, also while one of your computers is online. For a
+preset that a computer manages, choose the Home there first. You can switch back at
+any time; the rest of the preset stays as it is.
+
+A run first looks for one of your machines from this preset that has nothing to do,
+and starts it again if it's stopped. It only makes a new one when all of them are
+busy. A machine where one of your Sessions is still working counts as busy. With
+**At most** set, a run waits until one is free. **Run now** works the same way.
+
+While the run waits, its page and the Workflows and Runs lists say what its machine
+is doing, such as the step of a new machine or that a stopped one is starting.
+
+If the preset has setup steps, such as scripts or software to install, a new
+machine finishes them before its first run starts work. You can follow them on the
+machine's page. If a step fails, that page says so and offers **Retry setup**,
+**Continue without setup** and **Delete**. Creating the machine
+from the preset approves its setup, so you aren't asked again. If your Account
+uses end-to-end encryption, a machine started this way skips the setup steps for
+now.
+
+When the Agent chosen for a step isn't on that machine yet, the run installs it
+before the first step starts. If the install fails, the run fails with the reason.
+You still sign in to the Agent as usual. Happier installs nothing this way on your
+own computers, on computers shared with you, or for another person's run.
+
+If a new machine can't be made, or the provider key was removed, the run ends, and
+its page and its row say why. Fix the cause and run the Workflow again.
+
+The machine stops by itself when it has nothing to do. For when it sleeps, what
+wakes it, who pays and how to delete it, see
+[Cloud machines](/apps/control-panel#cloud-machines).
 
 ### Unattended encrypted Workflows
 
@@ -194,45 +234,6 @@ private Broker. Save those triggers again afterwards. Only you can change this s
 in the app. Your choice is also kept in your encrypted settings, so a Home can't
 turn it on for you. The Workflow still needs your consent for the resources it
 uses.
-
-To start a new cloud machine in your own provider account while your devices are
-off, open the machine preset or its editor and turn on **Allow cloud runs**. It
-lets your Home read and use the connected account the preset already names, so
-you don't enter its key again. The switch appears on your own presets that no
-machine or Pool manages, for providers your Home can start by itself, such as
-E2B, Vercel, Daytona, Hetzner and DigitalOcean. Hetzner and DigitalOcean need an
-Account without end-to-end encryption. Save the trigger again after you change it.
-
-Without end-to-end encryption, a new preset for one of these providers starts with
-your Home under **Managed from**, also while one of your computers is online. For a
-preset that a computer manages, choose the Home there first. You can switch back at
-any time; the rest of the preset stays as it is. While **Allow cloud runs** is off,
-scheduled work, messages and checks can't start its machines.
-
-A run first looks for one of your machines from this preset that has nothing to do,
-and starts it again if it's stopped. It only makes a new one when all of them are
-busy. A machine where one of your Sessions is still working counts as busy. With
-**At most** set, a run waits until one is free.
-
-If the preset has setup steps, such as scripts or software to install, a new
-machine finishes them before its first run starts work. You can follow them on the
-machine's page. If a step fails, the run ends with that error, and the page offers
-**Retry setup**, **Continue without setup** and **Delete**. Creating the machine
-from the preset approves its setup, so you aren't asked again. If your Account
-uses end-to-end encryption, a machine started this way skips the setup steps for
-now.
-
-A machine started this way pauses when it has nothing to do. A message to one of
-its Sessions, or a message from a connected chat, starts it again while your
-devices are off. You can also stop and start it yourself from its page in the
-app; your Home does that too. A Hetzner or DigitalOcean server is turned off
-instead of paused, and the provider keeps charging for it until you delete it.
-On an E2B plan that limits how long a sandbox may run at once, such as one hour,
-a machine that is still in use pauses for about 20 seconds shortly before that
-limit and then goes on where it was; a connection that was open at that moment can
-break. To pause an E2B machine yourself, use its page in the app: if you pause it
-in E2B's dashboard while Happier keeps it on, Happier starts it again. Deleting it still goes through your own provider account. An incoming email waits
-until the machine is on, because the mail service can't confirm who sent it.
 
 After you save, the Workflow editor shows who keeps that access under
 **Unattended access**.

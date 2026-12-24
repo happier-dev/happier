@@ -195,6 +195,8 @@ Choose **1 h**, **24 h** or **7 d** of history. The machine retains seven days l
 
 On the machine's **Security** tab, **Maintenance window** sets the days, start, end and time zone in which the machine may look after itself. For **Security updates**, **Happier updates** and **Reboots**, choose **Automatic**, **Ask** or **Off**. Only **Automatic** runs without you, and only inside the window: security updates first, then a restart if the system asks for one, then Happier itself. Each runs once per window and waits while sessions or other work are running. Security updates and restarts need Happier to have administrator access without a password. You get one notification when an update fails. An authorized agent can read and change these choices too.
 
+To have your Home watch a server, open the server's **Services** tab and choose your Home under **Who looks after it**. Your Home checks the server from outside, also while your own computers are off. On a Home with plans this needs Always-On; on your own Home it has no price. The updates above are still done by the server itself, inside its window.
+
 When your Home looks after a server, it also turns on **Tell me when &lt;machine&gt; goes offline** for it, so you hear about a server that doesn't come back.
 
 **Settings → Notifications → Types → Machines** controls phone push for machine vitals, Memory Guard and service health. The Inbox and each machine's alert rules and offline enrollment are managed separately. An authorized agent can change this push topic without an open app.
