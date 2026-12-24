@@ -955,7 +955,7 @@ describe('createActionExecutor (approvals)', () => {
     expect(approvalsUpdate).not.toHaveBeenCalled();
   });
 
-  it.each(['policy', 'explicit', 'missing-admitted-scope', 'other-person'] as const)(
+  it.each(['policy', 'explicit', 'missing-admitted-scope', 'guest-policy', 'guest-explicit'] as const)(
     'replays the built-in Environment Ask with its admitted scope (%s)', async scenario => {
       const actionId = 'deployments.cancel';
       const scope = { kind: 'environment' as const, environmentId: 'preview', inheritedEnvironmentId: 'template' };
@@ -990,19 +990,26 @@ describe('createActionExecutor (approvals)', () => {
           return { ok: true };
         },
       });
-      const source = { ...sharedRequesterContext(actionId, input),
+      const guest = scenario === 'guest-policy' || scenario === 'guest-explicit';
+      const shared = sharedRequesterContext(actionId, input);
+      const source = { ...guest ? shared : sharedRequesterContext(actionId, input, { actionRequestAttributionV1: {
+        ...shared.actionRequestAttributionV1!, requestRef: 'alice-input', requester: { serverId: 'server-1', accountId: 'alice' } } }),
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }) };
-      const created = scenario === 'explicit'
+      const created = scenario === 'explicit' || scenario === 'guest-explicit'
         ? await executor.execute('approval.request.create', { actionId, actionArgs: input,
             summary: 'Stop the preview deployment', createdBy: { surface: 'agent' } }, source)
         : await executor.execute(actionId, input, source);
-      expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { artifactId } });
-      expect(stored).toMatchObject({ status: 'open', requesterConfirmation: {
-        requesterAccountId: 'bob', executionAccountId: 'alice',
-      } });
-      if (scenario === 'policy' || scenario === 'explicit') {
-        expect(stored?.environmentApprovalScope).toEqual(scope);
+      if (scenario === 'guest-policy') {
+        // Whatever runs the Environment is the Session owner's, so another person's turn is refused before anybody is asked.
+        expect(created).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+        expect(stored).toBeUndefined();
+        expect(effects).toEqual([]);
+        return;
       }
+      expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { artifactId } });
+      expect(stored).toMatchObject({ status: 'open', environmentApprovalScope: scope });
+      if (guest) expect(stored).toMatchObject({ requesterConfirmation: { requesterAccountId: 'bob', executionAccountId: 'alice' } });
+      else expect(stored).not.toHaveProperty('requesterConfirmation');
       if (!stored) throw new Error('Missing Environment Ask');
       expect(projectApprovalRequestForPublicRead(stored)).not.toHaveProperty('environmentApprovalScope');
       expect(scopeReads).toEqual(['alice']);
@@ -1012,15 +1019,15 @@ describe('createActionExecutor (approvals)', () => {
         stored = ApprovalRequestV2Schema.parse(earlierRequest);
       }
       const result = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
-        surface: 'rpc', authority: 'present_user', runtimeAccountId: 'alice', serverId: 'server-1',
+        surface: guest ? 'rpc' : 'ui', authority: 'present_user', runtimeAccountId: 'alice', serverId: 'server-1',
         serverIdentityId: 'stable-home', actionCaller: { kind: 'host' },
-        requesterApprovalDecision: { sessionId: 's1', actor: { kind: 'accountUser',
-          accountId: scenario === 'other-person' ? 'carol' : 'bob', relationship: 'sharedApprover' },
-          isCurrent: async () => true },
+        ...(guest ? { requesterApprovalDecision: { sessionId: 's1', actor: { kind: 'accountUser' as const,
+          accountId: 'bob', relationship: 'sharedApprover' as const }, isCurrent: async () => true } } : {}),
       });
-      if (scenario === 'other-person') {
-        expect(result).toMatchObject({ ok: false, errorCode: 'present_user_required' });
-        expect(stored).toMatchObject({ status: 'open' });
+      if (guest) {
+        // Their own yes doesn't open the owner's Environment.
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'failed',
+          execution: { ok: false, errorCode: 'machine_reach_denied' } } });
       } else if (scenario === 'missing-admitted-scope') {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'failed',
           execution: { ok: false, errorCode: 'approval_stale', effectAttempted: false } } });
@@ -1028,10 +1035,10 @@ describe('createActionExecutor (approvals)', () => {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
         expect(effects).toHaveLength(1);
         expect(effects[0]).toMatchObject({ runtimeAccountId: 'alice', actionCaller: { kind: 'session', sessionId: 's1' },
-          actionRequestAttributionV1: { requester: { accountId: 'bob' } },
-          presentUserApproval: { decidingAccountId: 'bob' } });
+          actionRequestAttributionV1: { requester: { accountId: 'alice' } },
+          presentUserApproval: { decidingAccountId: 'alice' } });
       }
-      if (scenario === 'other-person' || scenario === 'missing-admitted-scope') expect(effects).toEqual([]);
+      if (guest || scenario === 'missing-admitted-scope') expect(effects).toEqual([]);
       expect(scopeReads).toEqual(['alice']);
     },
   );
