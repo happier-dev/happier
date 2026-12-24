@@ -1,6 +1,7 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { PluginInvocationCaller, PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowAcceptedSnapshotV1, WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { projectWorkflowTriggerConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema,
   type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -125,8 +126,33 @@ export function projectWorkflowTriggerEventInvocationBinding(
   return { readAcceptedWorkflowTriggerEventValue: path => readWorkflowTriggerEventValueV1(values, { kind: 'trigger_event', event, path: [...path] }) };
 }
 
+/** The steps as this Workflow writes them. A Workflow inside it names no author here, so its steps still ask. */
+export function readWrittenWorkflowSteps(accepted: Pick<WorkflowAcceptedSnapshotV1,
+  'authoredDefinition' | 'frozenChildren' | 'materializedLeaves' | 'origin'>): WorkflowApprovedOperationV1['steps'] {
+  return projectWorkflowTriggerConsentSteps({ definition: accepted.authoredDefinition, children: accepted.frozenChildren,
+    materializedLeaves: accepted.materializedLeaves.filter(leaf => leaf.sourceKey === '$root'), deployment: false,
+    // Somebody else's event can fill a Workflow input, an event value and an earlier result with their words.
+    unreviewedValues: accepted.origin?.outsideStartSourceKind === undefined ? 'own' : 'fixed' });
+}
+
+/**
+ * What this Run's owner already said yes to: the review stored with the Run, or their own press on Start.
+ * The press covers a version they or their own Agent saved. One that another person saved asks at its steps.
+ */
+export function readWorkflowRunConsent(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): WorkflowApprovedOperationV1 | undefined {
+  if (accepted.approvedOperation) return accepted.approvedOperation;
+  const { source, origin } = accepted;
+  if (run.origin.kind !== 'direct' || origin?.authenticatedStarterV1?.requester.accountId !== run.ownerAccountId) return undefined;
+  const savedBy = source.kind === 'saved' || source.kind === 'automation' && source.definitionId !== undefined ? source.savedBy ?? null
+    : source.kind === 'inline' && source.sourceArtifactId !== undefined ? source.sourceSavedBy ?? null : undefined;
+  if (savedBy !== undefined && savedBy?.accountId !== run.ownerAccountId) return undefined;
+  const steps = readWrittenWorkflowSteps(accepted);
+  return steps.length === 0 ? undefined
+    : { parent: { actionId: 'workflow.run.start', input: {} }, approvedBy: { accountId: run.ownerAccountId }, steps };
+}
+
 export function workflowActionUsesStepAdmissionWitness(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): boolean {
-  return accepted.approvedOperation !== undefined || ((accepted.triggerEventValues?.length ?? 0) > 0
+  return readWorkflowRunConsent(run, accepted) !== undefined || ((accepted.triggerEventValues?.length ?? 0) > 0
     && readWorkflowPluginTriggerEvent(run) !== undefined);
 }
 

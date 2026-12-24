@@ -12096,6 +12096,16 @@ entire concrete semantic input before normal Action preparation. A missing resul
 different Run or changed operand supplies no approval; the stored reference alone
 never authorizes a variable input.
 
+A Run without a review covers its steps exactly as they are written in two cases.
+When a trigger starts a version the Account owner saved, the trigger's admission
+stores those steps as `approvedOperation`, unless the person set the trigger to
+Ask (`actionAsks` in its private context). When the owner presses Start,
+`readWorkflowRunConsent` derives them from the accepted snapshot; that press also
+covers a version the owner's own Agent saved, but not one another person saved.
+Workflows inside the Workflow are not covered, and an Agent-started Run derives
+nothing. After an outside event only steps whose operands are all fixed are
+covered. Neither case answers an explicit Ask setting.
+
 Host-reviewed children in unreleased 0.3 use one in-process issuer at the Action
 executor. Host-local declarations may be static or select demanded children from
 the parent's already-normalized input; only their closed resolved plan enters

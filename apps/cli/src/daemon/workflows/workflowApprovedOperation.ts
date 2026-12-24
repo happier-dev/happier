@@ -11,27 +11,36 @@ export { prepareWorkflowApprovedOperationSnapshot } from '@happier-dev/protocol/
 import { bindWorkflowApprovedOperationSteps, matchesApprovedOperationStepV1,
   projectWorkflowTriggerConsentSteps } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowAcceptedSnapshotV1, WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowTriggerContextV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
 import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowInvocationMembersV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import type { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
 import { resolveWorkflowActionFieldBinding, resolveWorkflowValueReference, WorkflowInputResolutionError } from './input';
-import { createWorkflowActionAdmissionReader, readWorkflowStepAdmissionWitness } from './workflowActionAdmission';
+import { createWorkflowActionAdmissionReader, readWorkflowRunConsent, readWorkflowStepAdmissionWitness, readWrittenWorkflowSteps } from './workflowActionAdmission';
 import { readDeploymentBackupOccurrenceV1 } from '@happier-dev/protocol/workflows/builtins/backupExamples';
 import { DeploymentBackupPolicyV1Schema, DeploymentBackupRunInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 const StrictJsonRecordSchema = z.record(z.string(), StrictJsonValueSchema);
 
+/** The review saved with this trigger. Without one, a Workflow version the owner saved is their yes, unless they set the trigger to Ask. */
 export function readTriggerApprovedOperationForRun(
-  approvals: readonly Readonly<{ triggerId: string; operation: WorkflowApprovedOperationV1 }>[] | undefined,
+  trigger: Pick<WorkflowTriggerContextV1, 'actionApprovals' | 'actionAsks'>,
   triggerId: string,
   accountId: string,
+  accepted: Parameters<typeof readWrittenWorkflowSteps>[0] & Pick<WorkflowAcceptedSnapshotV1, 'source'>,
 ): WorkflowApprovedOperationV1 | undefined {
-  const operation = approvals?.find(approval => approval.triggerId === triggerId)?.operation;
-  return operation?.approvedBy.accountId === accountId ? structuredClone(operation) : undefined;
+  const operation = trigger.actionApprovals?.find(approval => approval.triggerId === triggerId)?.operation;
+  if (operation) return operation.approvedBy.accountId === accountId ? structuredClone(operation) : undefined;
+  const { source } = accepted;
+  if (trigger.actionAsks?.some(id => id === triggerId) || source.kind !== 'automation'
+    || source.savedBy?.kind !== 'person' || source.savedBy.accountId !== accountId) return undefined;
+  const steps = readWrittenWorkflowSteps(accepted);
+  return steps.length === 0 ? undefined
+    : { parent: { actionId: 'workflow.trigger.add', input: {} }, approvedBy: { accountId }, steps };
 }
 
 function record(value: unknown): Readonly<Record<string, unknown>> {
@@ -86,11 +95,13 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
         ? witness
         : undefined;
       const admission = matchedWitness ? matchedWitness.admission : await readAdmission({ runId, context });
-      if (!admission?.accepted.approvedOperation) return null;
+      const consent = admission ? readWorkflowRunConsent(admission.run, admission.accepted) : undefined;
+      if (!admission || !consent) return null;
       const { logicalInvocationId, accepted } = admission;
       const requestId = context.actionRequestId!;
       const options = context.signal ? { signal: context.signal } : {};
-      let operation = admission.accepted.approvedOperation;
+      let operation = consent;
+      const reviewedStart = admission.accepted.approvedOperation !== undefined;
       const savedTrigger = operation.parent.actionId === 'workflow.trigger.add' || operation.parent.actionId === 'workflow.trigger.update'
         || operation.parent.actionId === 'approval.request.decide';
       const origin = admission.run.origin;
@@ -98,7 +109,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
       // The native Automation coordinator runs under its credentialed Account.
       // A signed or attributed requester must keep its own authenticated identity.
       const caller = context.actionCaller;
-      const nativeOwner = savedTrigger && !context.externalActionExecutionAuthorization && !context.machineAdmission
+      const nativeOwner = (savedTrigger || !reviewedStart) && !context.externalActionExecutionAuthorization && !context.machineAdmission
         && (context.requesterWorkAttributionV1 === undefined
           || context.requesterWorkAttributionV1.accountId === params.nativeAccountId)
         && caller?.kind === 'workflowRun' && caller.authorization?.principal.kind === 'host'
@@ -129,7 +140,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
         const child = { action: parseQualifiedPluginActionId(childAction) ?? ActionIdSchema.parse(childAction),
           role: logicalInvocationId, input: structuredClone(childInput) };
         return { ...bound, invokeReviewedChild: execute => invokeHostReviewedChildV1({
-          parent, child, context, approvedBy: operation.approvedBy, workflowOnceScheduleConsent, ...(!savedTrigger ? {
+          parent, child, context, approvedBy: operation.approvedBy, workflowOnceScheduleConsent, ...(reviewedStart && !savedTrigger ? {
             admittedReview: { action: child.action, role: logicalInvocationId, surface: surface.surface },
           } : {}),
           execute: (_input, issuedContext) => execute(issuedContext),

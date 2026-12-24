@@ -4444,7 +4444,8 @@ definition:
     } }), definitions: { get: async ({ definitionId }) => {
       expect(definitionId).toBe('def-1');
       if (!sourceAvailable) throw new Error('must_not_read_mutable_source_on_rejoin');
-      return { definitionId, revision: { headerVersion: 2, bodyVersion: 2 }, definition, metadata: { title: 'Old saved content' } };
+      return { definitionId, revision: { headerVersion: 2, bodyVersion: 2 }, definition, metadata: { title: 'Old saved content' },
+        savedBy: { kind: 'person', accountId: 'colleague' } };
     } }, prepareWorkspace: async () => ({ ok: true, workspaceTarget: {
       project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
     resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
@@ -4458,7 +4459,8 @@ definition:
     expect(admitted).toMatchObject({ sourceArtifactId: 'def-1', visibleTeamId: 'team-a', recipientKeyEnvelopes: [], managedCreation });
     const opened = await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context });
     expect(opened).toMatchObject({ definition: reviewed, authoredDefinition: reviewed,
-      acceptedContext: { metadata, source: { kind: 'inline', sourceArtifactId: 'def-1' } } });
+      acceptedContext: { metadata, source: { kind: 'inline', sourceArtifactId: 'def-1',
+        sourceSavedBy: { kind: 'person', accountId: 'colleague' } } } });
     sourceAvailable = false;
     await expect(owner.execute({ actionId: 'workflow.run.start', input, context })).resolves.toMatchObject({ admission: 'existing' });
     await expect(owner.execute({ actionId: 'workflow.run.start', input: { ...input,

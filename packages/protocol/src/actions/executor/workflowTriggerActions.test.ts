@@ -2326,9 +2326,12 @@ describe('person-saved exact-input trigger consent', () => {
     const ask = await actions.update(Object.assign({ automationId: saved.set.automationId, triggerId: saved.triggerId,
       expectedRevision: saved.set.revision }, { patch: { actionApproval: 'ask' } }), caller);
     expect(ask.set.context).not.toHaveProperty('actionApprovals');
+    // Ask is the person's choice: the Run must read it, and an unrelated edit must keep it.
+    expect(ask.set.context).toMatchObject({ actionAsks: [saved.triggerId] });
     const again = await actions.update(Object.assign({ automationId: saved.set.automationId, triggerId: saved.triggerId,
       expectedRevision: ask.set.revision }, { patch: { actionApproval: 'automatic' } }), caller);
     expect(again.set.context).toHaveProperty('actionApprovals');
+    expect(again.set.context).not.toHaveProperty('actionAsks');
     const disabled = await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
       expectedRevision: again.set.revision, patch: { enabled: false } }, caller);
     expect(disabled.set.context).not.toHaveProperty('actionApprovals');

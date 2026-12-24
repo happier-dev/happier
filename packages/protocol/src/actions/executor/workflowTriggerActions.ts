@@ -1101,6 +1101,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const retained = input.context.actionApprovals?.filter(row => row.triggerId !== input.triggerId) ?? [];
     if (retained.length) input.context.actionApprovals = retained;
     else delete input.context.actionApprovals;
+    if (input.mode !== undefined) {
+      const asks = input.context.actionAsks?.filter(id => id !== input.triggerId) ?? [];
+      if (input.mode === 'ask') asks.push(AutomationTriggerIdSchema.parse(input.triggerId));
+      if (asks.length) input.context.actionAsks = asks;
+      else delete input.context.actionAsks;
+    }
     if (!input.enabled || input.mode === 'ask') return;
     if (!input.project) refuse('invalid_input');
     const reviewed = reviewProject(input.project);

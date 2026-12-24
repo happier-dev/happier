@@ -1379,11 +1379,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       source = replaySource.accepted.source;
     } else if (inputSource.kind === 'inline') {
       definition = normalizedInline!;
+      let sourceSavedBy: WorkflowDefinitionSavedByV1 | undefined;
       if (inputSource.sourceArtifactId !== undefined) {
         try {
           // The authorized Artifact read binds grants; the reviewed content remains authoritative for this Run.
-          await (deps.definitions.read ?? deps.definitions.get)({ definitionId: inputSource.sourceArtifactId,
-            ...(args.context.signal ? { signal: args.context.signal } : {}) });
+          ({ savedBy: sourceSavedBy } = await (deps.definitions.read ?? deps.definitions.get)({ definitionId: inputSource.sourceArtifactId,
+            ...(args.context.signal ? { signal: args.context.signal } : {}) }));
         } catch (sourceError) {
           args.context.signal?.throwIfAborted();
           try {
@@ -1394,7 +1395,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       }
       source = { kind: 'inline', ...(inputSource.sourceArtifactId !== undefined
-        ? { sourceArtifactId: inputSource.sourceArtifactId } : {}) };
+        ? { sourceArtifactId: inputSource.sourceArtifactId, sourceSavedBy: sourceSavedBy ?? null } : {}) };
     } else if (inputSource.kind === 'saved') {
       let saved: Awaited<ReturnType<DefinitionReader['get']>>;
       try {

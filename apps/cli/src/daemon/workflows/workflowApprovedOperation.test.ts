@@ -282,7 +282,7 @@ describe('Workflow approved operation private custody', () => {
         effects: materializer.effects,
         admission: { kind: 'trigger', workDepth: 0, admitLeaf: unavailable, ...(eventOccurrence ? { eventOccurrence } : {}) } });
       if (!materialized.ok) throw new Error(materialized.error.code);
-      const approvedOperation = readTriggerApprovedOperationForRun(recipe.workflow.v.actionApprovals, cause.triggerId, accountId);
+      const approvedOperation = readTriggerApprovedOperationForRun(recipe.workflow.v, cause.triggerId, accountId, materialized.snapshot);
       const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...snapshot(), ...materialized.snapshot, approvedOperation });
       const storage = createWorkflowRunStorageTestkit({ runId: id, accountId, machineId: 'host', state: 'running',
         origin: { kind: 'automation', automationId: row.id, cause }, keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId: id, accountId }),
@@ -1072,6 +1072,73 @@ describe('Workflow approved operation private custody', () => {
     await h.admit();
     expect(await h.reader({ runId, context: h.context, phase: 'prepare' })).toBeNull();
     expect(await h.reader({ runId, context: h.context, phase: 'dispatch' })).toBeNull();
+  });
+
+  const ownStepRows: readonly (readonly [string, boolean, Readonly<{ trigger?: true; ask?: true; author?: Readonly<{ kind: 'person' | 'agent'; accountId: string }>;
+    draft?: true; saved?: false; person?: false; outside?: true; fromEvent?: true }>])[] = [
+    ['pressed Start, own version', true, {}],
+    ['pressed Start, unsaved draft', true, { saved: false }],
+    ['pressed Start, version their Agent saved', true, { author: { kind: 'agent', accountId } }],
+    ["pressed Start, a colleague's version", false, { author: { kind: 'person', accountId: 'colleague' } }],
+    ["pressed Start in the editor, a colleague's version", false, { author: { kind: 'person', accountId: 'colleague' }, draft: true }],
+    ['pressed Start in the editor, own version', true, { draft: true }],
+    ['started without a person', false, { person: false }],
+    ['trigger, own version', true, { trigger: true }],
+    ['trigger set to Ask, own version', false, { trigger: true, ask: true }],
+    ['trigger, version their Agent saved', false, { trigger: true, author: { kind: 'agent', accountId } }],
+    ["trigger, a colleague's version", false, { trigger: true, author: { kind: 'person', accountId: 'colleague' } }],
+    ["trigger, a fixed command after somebody else's event", true, { trigger: true, outside: true }],
+    ["trigger, a command with somebody else's text", false, { trigger: true, outside: true, fromEvent: true }],
+  ];
+  it.each(ownStepRows)('runs a step of the own Workflow without a second question: %s, %s', async (_row, covered, start) => {
+    const actionId = 'machines.command.run';
+    const input = { command: 'pnpm test', ...(start.fromEvent ? { cwd: '/from-event' } : {}) };
+    const currentDefinition = WorkflowDefinitionV1Schema.parse({ ...definition,
+      ...(start.fromEvent ? { inputs: [{ name: 'folder', valueType: 'string', required: true }] } : {}),
+      blocks: [{ kind: 'action', id: 'apply', actionId, input: { command: { kind: 'literal', value: input.command },
+        ...(start.fromEvent ? { cwd: { kind: 'input', name: 'folder' } } : {}) } }] });
+    const base = snapshot();
+    const savedBy = start.author ?? { kind: 'person' as const, accountId };
+    const definitionId = 'bd7ee83d-32c2-4eb1-9d35-efcf5212ef98';
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const triggerId = 'every-night';
+    const written = WorkflowAcceptedSnapshotV1Schema.parse({ ...base,
+      definition: currentDefinition, authoredDefinition: currentDefinition,
+      materializedLeaves: base.materializedLeaves.map(leaf => ({ ...leaf, actionId, actionInput: input })),
+      source: start.trigger ? { kind: 'automation', automationId: 'nightly', definitionId, revision, savedBy }
+        : start.saved === false ? { kind: 'inline' }
+          : start.draft ? { kind: 'inline', sourceArtifactId: definitionId, sourceSavedBy: savedBy }
+            : { kind: 'saved', definitionId, revision, savedBy },
+      origin: { kind: 'direct', ...(start.person === false ? {}
+        : { authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'home', accountId } } }),
+      ...(start.outside ? { outsideStartSourceKind: 'plugin_event' } : {}) },
+    });
+    const approvedOperation = start.trigger ? readTriggerApprovedOperationForRun(
+      start.ask ? { actionAsks: [AutomationTriggerIdSchema.parse(triggerId)] } : {}, triggerId, accountId, written) : undefined;
+    const h = await fixture(false, false, { ...written, ...(approvedOperation ? { approvedOperation } : {}) });
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
+      occurredAt: 1, evidence: { scheduledFor: 1 } });
+    // Run storage is the boundary; it returns the Run's own admitted origin.
+    const reader = createWorkflowApprovedOperationReader({ nativeAccountId: accountId, storage: { execute: async (request, options) => {
+      const result = await h.storage.execute(request, options);
+      return start.trigger && request.operation === 'get' && result && typeof result === 'object' && 'run' in result ? { ...result,
+        run: { ...WorkflowRunSummaryV1Schema.parse(result.run), origin: { kind: 'automation', automationId: 'nightly', cause } } } : result;
+    } }, resolveEncryption: async () => h.encryption });
+    await h.admit(input);
+    const effects: unknown[] = [];
+    const executor = createActionExecutor({
+      readApprovedOperation: request => request.runId ? reader({ ...request, runId: request.runId }) : Promise.resolve(null),
+      machineCommandRun: async actual => { effects.push(actual); return { exitCode: 0, stdout: 'passed', stderr: '' }; },
+    });
+    const context: ActionExecutorContext = { ...h.context, serverId: 'home', surface: 'agent', authority: 'account_automation' };
+    // The person's own Ask for this Action stays in force, and only the written command is covered.
+    await executor.execute(actionId, input, { ...context,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }) });
+    await executor.execute(actionId, { ...input, command: 'rm -rf .' }, context);
+    expect(effects).toEqual([]);
+    await executor.execute(actionId, input, context);
+    expect(effects).toEqual(covered ? [input] : []);
   });
 
   it('does not spend copied trigger Save proof without its live selected private trigger', async () => {

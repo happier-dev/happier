@@ -195,6 +195,8 @@ export function projectWorkflowTriggerConsentSteps(input: Readonly<{
   materializedLeaves: readonly WorkflowMaterializedLeafV1[];
   deployment: boolean;
   workflowRef?: string;
+  /** Without a review of the resolved values: `fixed` leaves out every step that reads a value somebody else can fill. */
+  unreviewedValues?: 'own' | 'fixed';
 }>): WorkflowApprovedOperationV1['steps'] {
   return projectWorkflowTriggerConsentActionSteps(input).map(row => row.step);
 }
@@ -228,6 +230,8 @@ ReadonlyArray<Readonly<{ ref: Readonly<{ sourceKey: string; blockId: string }>; 
     const authored = source?.blocks.get(leaf.blockId);
     const occurrence = source && authored?.kind === 'action' ? readDeploymentBackupOccurrenceV1(source.definition, authored) : null;
     const ref = { sourceKey: leaf.sourceKey, blockId: leaf.blockId };
+    if (input.unreviewedValues === 'fixed' && (authored?.kind !== 'action' || Object.values(authored.input)
+      .some(binding => listWorkflowActionFieldReferencesV1(binding).some(reference => reference.kind !== 'literal')))) return [];
     if (authored?.kind === 'action') {
       if (input.workflowRef !== undefined && leaf.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
         && authored.input.trigger?.kind === 'result') {
@@ -249,7 +253,7 @@ ReadonlyArray<Readonly<{ ref: Readonly<{ sourceKey: string; blockId: string }>; 
           binding: { kind: 'trigger_event', references } });
         if (step.success) return [{ ref, step: step.data }];
       }
-      if (input.workflowRef !== undefined && parseQualifiedPluginActionId(leaf.actionId)) {
+      if (input.unreviewedValues || input.workflowRef !== undefined && parseQualifiedPluginActionId(leaf.actionId)) {
         const step = projectWorkflowProducerResultApprovalStep(authored, { actionId: leaf.actionId, input: leaf.actionInput });
         if (step) return [{ ref, step }];
       }

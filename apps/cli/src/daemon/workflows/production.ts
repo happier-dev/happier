@@ -136,7 +136,7 @@ import { createWorkflowDiscussionResultPublisher, WorkflowDiscussionPublicationU
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
 import { buildWorkflowActionContext } from './workflowActionContext';
-import { createWorkflowStepAdmissionWitness, workflowActionUsesStepAdmissionWitness } from './workflowActionAdmission';
+import { createWorkflowStepAdmissionWitness, readWorkflowRunConsent, workflowActionUsesStepAdmissionWitness } from './workflowActionAdmission';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import {
@@ -3091,7 +3091,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (!prepared) return refuse('run_key', 'content_unavailable');
       const triggerCause = claim.automationCause;
       const approvedOperation = triggerCause.kind === 'trigger'
-        ? readTriggerApprovedOperationForRun(storedDefinition.data.actionApprovals, triggerCause.triggerId, params.accountId)
+        ? readTriggerApprovedOperationForRun(storedDefinition.data, triggerCause.triggerId, params.accountId, created.snapshot)
         : undefined;
       if (approvedOperation) created = { ...created, snapshot: { ...created.snapshot, approvedOperation } };
       const { acceptedEnvelope: candidate, displayEnvelope, hasCleanup } = sealWorkflowRunAcceptedEnvelopesV1({
@@ -3566,6 +3566,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...(settlementSignal ? { signal: settlementSignal } : {}) }),
       ...(settlementSignal ? { signal: settlementSignal } : {}),
     });
+    const hasRunConsent = readWorkflowRunConsent(currentRun, accepted) !== undefined;
     const coordinator = createWorkflowCoordinator({
       ...(settleActionObservation ? {
         reconcileRetainedUsage: createdAcceptedSnapshot === undefined && workflowMayHaveRetainedPaidWork(accepted),
@@ -3591,7 +3592,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           const actionInvocation = durableStore.readCommittedBindingRow(recordId);
           if (!actionInvocation) return undefined;
           const ancestorRowsById = new Map<string, WorkflowInvocationBindingRow>();
-          let parentId = accepted.approvedOperation === undefined ? undefined : actionInvocation.index.parentRecordId;
+          let parentId = !hasRunConsent ? undefined : actionInvocation.index.parentRecordId;
           while (parentId && !ancestorRowsById.has(parentId)) {
             const parentRow = durableStore.readCommittedBindingRow(parentId);
             if (!parentRow) break;
@@ -3838,7 +3839,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           workDepth: accepted.workDepth,
           authorization: accepted.authorization,
           source: accepted.source,
-          hasApprovedOperation: accepted.approvedOperation !== undefined,
+          hasApprovedOperation: hasRunConsent,
           ...(accepted.origin ? { origin: accepted.origin } : {}),
           ...(initial.run.origin.kind === 'automation' && initial.run.origin.cause
             ? { automationCause: initial.run.origin.cause } : {}),

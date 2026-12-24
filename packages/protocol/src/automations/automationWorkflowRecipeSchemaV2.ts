@@ -172,6 +172,8 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
     triggerId: AutomationTriggerIdSchema,
     operation: WorkflowApprovedOperationV1Schema,
   }))),
+  /** Triggers a person set to Ask: their Runs ask at each step, also in a Workflow the person saved. */
+  actionAsks: z.optional(z.array(AutomationTriggerIdSchema)),
   /** Actor-reviewed shared trigger facts; private content never enters summaries. */
   actorConsent: z.optional(WorkflowTriggerActorConsentV1Schema),
 }));
