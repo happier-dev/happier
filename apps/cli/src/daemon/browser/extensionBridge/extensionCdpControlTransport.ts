@@ -179,8 +179,9 @@ export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTra
   subscribeCaptures(listener: ExtensionBridgeCaptureListener): () => void;
   /** Internal ingress called by the authenticated controlServer.ts route. */
   attachBridgeWriter(writer: BridgeConnection['write'], stream?: BridgeEventStream): () => void;
-  ownsBridgeConnection(id: unknown): boolean;
-  handleIncomingBridgeMessage(message: unknown): void;
+  /** Whether this connection may send `kind`: one beside the controlling browser may only introduce itself and capture. */
+  admitsBridgeMessage(id: unknown, kind: unknown): boolean;
+  handleIncomingBridgeMessage(message: unknown, connectionId?: string): void;
   handleCaptureSubmit(message: unknown): Promise<ExtensionBridgeCaptureDeliveryResult>;
   setTabHandoff(handoff: TabHandoff): () => void;
   handleTabHandoff(message: Record<string, unknown>): ReturnType<TabHandoff>;
@@ -221,6 +222,9 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
   }
 
   let activeConnection: BridgeConnection | null = null;
+  // Browsers connected while another one is under control. A hello that offers control takes over; a capture-only
+  // browser (Firefox) stays here, so sending from it never interrupts the Agent's tab.
+  const besideConnections = new Map<string, BridgeConnection>();
   let dragInAuthorizer: DragInAuthorizer | null = null;
   let tabHandoff: TabHandoff | null = null;
   let disposed = false;
@@ -364,11 +368,18 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
   }
 
-  function handleIncomingBridgeMessage(message: unknown): void {
+  function handleIncomingBridgeMessage(message: unknown, connectionId?: string): void {
     if (disposed || !isRecord(message)) return;
     const kind = message.kind;
 
     if (kind === 'hello') {
+      const beside = connectionId === undefined ? undefined : besideConnections.get(connectionId);
+      if (beside) {
+        if (!(isRecord(message.capabilities) && message.capabilities.cdpAutomation === true)) return;
+        besideConnections.delete(connectionId!);
+        if (activeConnection) retireConnection(activeConnection);
+        activeConnection = beside;
+      }
       if (activeConnection) {
         activeConnection.browserName = message.browser === 'chromium' ? 'Chromium'
           : message.browser === 'firefox' ? 'Firefox' : undefined;
@@ -650,12 +661,20 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       };
     },
     attachBridgeWriter(write, stream) {
-      if (activeConnection) retireConnection(activeConnection);
       const connection: BridgeConnection = { write, stream, attachedTabs: new Set(), tabGroups: [] };
-      activeConnection = connection;
-      return () => retireConnection(connection);
+      if (stream && activeConnection?.supportsCdpAutomation) {
+        besideConnections.set(stream.id, connection);
+      } else {
+        if (activeConnection) retireConnection(activeConnection);
+        activeConnection = connection;
+      }
+      return () => {
+        if (stream) besideConnections.delete(stream.id);
+        retireConnection(connection);
+      };
     },
-    ownsBridgeConnection: (id) => !disposed && typeof id === 'string' && activeConnection?.stream?.id === id,
+    admitsBridgeMessage: (id, kind) => !disposed && typeof id === 'string'
+      && (activeConnection?.stream?.id === id || (besideConnections.has(id) && (kind === 'hello' || kind === 'capture_submit'))),
     handleIncomingBridgeMessage,
     handleCaptureSubmit,
     setDragInAuthorizer(authorizer) {
@@ -691,6 +710,8 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       if (disposed) return;
       disposed = true;
       if (activeConnection) retireConnection(activeConnection);
+      for (const connection of besideConnections.values()) connection.stream?.close();
+      besideConnections.clear();
       dragInAuthorizer = null;
       tabHandoff = null;
       const err = new BrowserSidecarCdpTransportError(
@@ -744,7 +765,8 @@ export function registerExtensionBridgeControlRoutes(
     EXTENSION_BRIDGE_REPLY_PATH,
     { preHandler: options.requireAuth },
     async (request, reply) => {
-      if (!options.bridge.ownsBridgeConnection(request.headers[EXTENSION_BRIDGE_CONNECTION_HEADER])) {
+      const connectionId = request.headers[EXTENSION_BRIDGE_CONNECTION_HEADER];
+      if (!options.bridge.admitsBridgeMessage(connectionId, isRecord(request.body) ? request.body.kind : undefined)) {
         return reply.code(409).send({ ok: false, errorCode: 'adapter_unavailable', error: 'Browser extension disconnected.' });
       }
       if (isRecord(request.body) && request.body.kind === 'drag_in_authorize') {
@@ -771,7 +793,7 @@ export function registerExtensionBridgeControlRoutes(
         const outcome = await options.bridge.handleTabHandoff(request.body);
         return reply.code(200).send(outcome.ok ? { ok: true, handedOff: true } : outcome);
       }
-      options.bridge.handleIncomingBridgeMessage(request.body);
+      options.bridge.handleIncomingBridgeMessage(request.body, String(connectionId));
       return reply.code(200).send({ ok: true });
     },
   );

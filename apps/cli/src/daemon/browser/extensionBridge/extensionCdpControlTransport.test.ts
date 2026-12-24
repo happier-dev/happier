@@ -48,6 +48,47 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     return { app, port, controlToken, bridge };
   }
 
+  async function connectBrowser({ port, controlToken }: Readonly<{ port: number; controlToken: string }>) {
+    const baseUrl = `http://127.0.0.1:${port}/browser/extension-bridge`;
+    const response = await fetch(`${baseUrl}/events`, { headers: { 'x-happier-daemon-token': controlToken } });
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    cleanups.push(() => reader.cancel());
+    await reader.read(); // bridge_ready
+    let buffered = '';
+    /** The next frame of this kind of work, past those the daemon sends on its own when it admits a tab. */
+    async function readCommand(method: string): Promise<Record<string, unknown>> {
+      for (;;) {
+        const end = buffered.indexOf('\n');
+        if (end < 0) {
+          const { value, done } = await reader.read();
+          if (done) throw new Error(`The stream ended before ${method}`);
+          buffered += new TextDecoder().decode(value);
+          continue;
+        }
+        const frame = JSON.parse(buffered.slice(0, end)) as Record<string, unknown>;
+        buffered = buffered.slice(end + 1);
+        if (frame.method === method) return frame;
+      }
+    }
+    return {
+      reader,
+      readCommand,
+      async readToEnd() { while (!(await reader.read()).done); },
+      async post(body: Record<string, unknown>) {
+        return await fetch(`${baseUrl}/reply`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-happier-daemon-token': controlToken,
+            [EXTENSION_BRIDGE_CONNECTION_HEADER]: response.headers.get(EXTENSION_BRIDGE_CONNECTION_HEADER) ?? '',
+          },
+          body: JSON.stringify(body),
+        });
+      },
+    };
+  }
+
   it.each([undefined, false, 'true'])('BR1 capability admission excludes inventory and lifecycle without positive hello (%s)', async (cdpAutomation) => {
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
     const broker = createBrowserDaemonControlBroker();
@@ -81,7 +122,8 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     bridge.handleIncomingBridgeMessage({ kind: 'hello', capabilities: { cdpAutomation: false } });
     expect(broker.ownsView(view)).toBe(false);
     expect(bridge.readTabGroups()).toEqual([]);
-    expect(frames).toEqual([]);
+    // Only the positive hello reached the tab: admitting it asks Chrome for its file chooser events.
+    expect(frames).toMatchObject([{ kind: 'cdp_command', method: 'Page.enable' }]);
   });
 
   it('rejects unauthenticated or wrong-token bridge connections with 401', async () => {
@@ -102,34 +144,11 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
   });
 
   it('retires the previous native stream and isolates replies and lifecycle when browsers reuse tab IDs', async () => {
-    const { port, controlToken, bridge } = await startControlServer();
+    const server = await startControlServer();
+    const { bridge } = server;
     const broker = createBrowserDaemonControlBroker();
     const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: 'acct-alice' });
     cleanups.push(() => adapter.dispose(), broker.registerAdapter(adapter));
-    const baseUrl = `http://127.0.0.1:${port}/browser/extension-bridge`;
-
-    async function connectBrowser() {
-      const response = await fetch(`${baseUrl}/events`, { headers: { 'x-happier-daemon-token': controlToken } });
-      expect(response.status).toBe(200);
-      const reader = response.body!.getReader();
-      cleanups.push(() => reader.cancel());
-      await reader.read(); // bridge_ready
-      return {
-        reader,
-        async post(body: Record<string, unknown>) {
-          return await fetch(`${baseUrl}/reply`, {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              'x-happier-daemon-token': controlToken,
-              [EXTENSION_BRIDGE_CONNECTION_HEADER]: response.headers.get(EXTENSION_BRIDGE_CONNECTION_HEADER) ?? '',
-            },
-            body: JSON.stringify(body),
-          });
-        },
-      };
-    }
-
     const scope = { requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' } };
     const firstView = { browserSessionId: 'browser-first', viewId: 'view-first' };
     const secondView = { browserSessionId: 'browser-second', viewId: 'view-second' };
@@ -137,7 +156,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     const navigate = (view: typeof firstView) => broker.dispatchCommand({
       ...view, kind: 'navigate', commandId: `navigate-${view.viewId}`, url: 'https://example.test/',
     }, scope);
-    const first = await connectBrowser();
+    const first = await connectBrowser(server);
     expect((await first.post({ kind: 'hello', capabilities: { cdpAutomation: true }, attachedTabs: [{ ...tab, ...firstView }] })).status).toBe(200);
     expect(broker.ownsView(firstView)).toBe(true);
     expect(broker.listViews(firstView.browserSessionId, scope)).toMatchObject([{
@@ -146,14 +165,13 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     expect(broker.listViews(firstView.browserSessionId, scope)[0].events[0]).not.toHaveProperty('currentUrl');
     const firstHandle = adapter.contextCapture.resolvePageHandle(firstView)!;
     const pending = navigate(firstView);
-    const firstFrame = await first.reader.read();
-    expect(firstFrame.done).toBe(false);
+    await first.readCommand('Page.navigate');
 
-    const second = await connectBrowser();
+    const second = await connectBrowser(server);
+    expect((await second.post({ kind: 'hello', capabilities: { cdpAutomation: true }, attachedTabs: [{ ...tab, ...secondView, url: 'https://example.test/' }] })).status).toBe(200);
     expect(broker.ownsView(firstView)).toBe(false);
     await expect(pending).resolves.toMatchObject({ status: 'failed', error: { code: 'adapter_unavailable' } });
-    expect((await first.reader.read()).done).toBe(true);
-    expect((await second.post({ kind: 'hello', capabilities: { cdpAutomation: true }, attachedTabs: [{ ...tab, ...secondView, url: 'https://example.test/' }] })).status).toBe(200);
+    await first.readToEnd();
     expect(broker.ownsView(secondView)).toBe(true);
     expect(broker.listViews(secondView.browserSessionId, scope)).toMatchObject([{
       ...secondView, events: [{ kind: 'viewOpened', target: { kind: 'externalUrl' }, currentUrl: 'https://example.test/' }],
@@ -164,8 +182,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     })).rejects.toMatchObject({ code: 'adapter_unavailable' });
 
     const command = navigate(secondView);
-    const outgoing = await second.reader.read();
-    const frame = JSON.parse(new TextDecoder().decode(outgoing.value)) as Record<string, unknown>;
+    const frame = await second.readCommand('Page.navigate');
     expect(frame).toMatchObject({ kind: 'cdp_command', method: 'Page.navigate', ...tab });
     expect((await first.post({ kind: 'hello', capabilities: { cdpAutomation: true }, attachedTabs: [{ ...tab, ...firstView }] })).status).toBe(409);
     expect((await first.post({ kind: 'tab_lifecycle', event: 'detached', ...tab, reason: 'user_revoked' })).status).toBe(409);
@@ -173,6 +190,41 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     expect(broker.ownsView(firstView)).toBe(false);
     expect(broker.ownsView(secondView)).toBe(true);
     expect((await second.post({ kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: {} })).status).toBe(200);
+    await expect(command).resolves.toMatchObject({ status: 'dispatched' });
+  });
+
+  it('takes a capture from Firefox without interrupting the Chromium tab an Agent is using', async () => {
+    const server = await startControlServer();
+    const { bridge } = server;
+    const broker = createBrowserDaemonControlBroker();
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: 'acct-alice' });
+    const captures: unknown[] = [];
+    cleanups.push(() => adapter.dispose(), broker.registerAdapter(adapter),
+      bridge.subscribeCaptures(async capture => { captures.push(capture); }));
+    const scope = { requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' } };
+    const view = { browserSessionId: 'agent-session', viewId: 'agent-view' };
+    const tab = { targetId: 'tab-7', sessionId: 'ext-tab-7', ...view };
+    const chromium = await connectBrowser(server);
+    await chromium.post({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [tab] });
+    const command = broker.dispatchCommand({ ...view, kind: 'navigate', commandId: 'nav', url: 'https://example.test/' }, scope);
+    const frame = await chromium.readCommand('Page.navigate');
+
+    // The person opens the Firefox toolbar menu twice while the Agent's command is still running.
+    for (const url of ['https://first.test/', 'https://second.test/']) {
+      const firefox = await connectBrowser(server);
+      expect((await firefox.post({ kind: 'hello', browser: 'firefox', capabilities: { cdpAutomation: false } })).status).toBe(200);
+      const sent = await firefox.post({ kind: 'capture_submit', mode: 'tab', destination: 'active_session', url, payload: {} });
+      expect(await sent.json()).toMatchObject({ captured: true });
+      // It can only send: it neither speaks for the Agent's tab nor answers for it.
+      expect((await firefox.post({ kind: 'tab_lifecycle', event: 'detached', ...tab, reason: 'user_revoked' })).status).toBe(409);
+      expect((await firefox.post({ kind: 'bridge_reply', requestId: frame.requestId, ok: false, errorCode: 'user_revoked' })).status).toBe(409);
+      await firefox.reader.cancel();
+    }
+
+    expect(captures).toMatchObject([{ url: 'https://first.test/' }, { url: 'https://second.test/' }]);
+    expect(bridge.readBrowserName()).toBe('Chromium');
+    expect(broker.ownsView(view)).toBe(true);
+    expect((await chromium.post({ kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: {} })).status).toBe(200);
     await expect(command).resolves.toMatchObject({ status: 'dispatched' });
   });
 
