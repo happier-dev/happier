@@ -2552,6 +2552,9 @@ describe('/session/[id]/info', () => {
         expect(mockSession.metadata).toMatchObject({ transcriptStorage: 'direct',
             backendTarget: { kind: 'backend', backendId: 'codex' } });
 
+        // The App loads saved drafts before it opens any page.
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
         const screen = await renderInfoScreen({ publishMachineCensus: true });
         await screen.pressByTestIdAsync('session-info-new-session-same-setup');
         expect(modalAlertSpy.mock.calls).toEqual([]);
