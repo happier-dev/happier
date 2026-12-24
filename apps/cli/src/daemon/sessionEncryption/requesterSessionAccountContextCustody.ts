@@ -85,8 +85,12 @@ export function readTrackedRequester(tracked: TrackedSession | null | undefined,
  * and the credentials of its owner are never a substitute.
  */
 export function runsWithoutRequesterSignIn(tracked: TrackedSession | null | undefined, custodianAccountId: string | null | undefined): boolean {
-  const scoped = tracked?.scopedSessionRequester;
-  return scoped !== undefined && !tracked?.requesterSessionRuntimeContext && scoped.attribution.accountId !== custodianAccountId;
+  return startsOnlyByItsPerson(tracked) && tracked?.scopedSessionRequester?.attribution.accountId !== custodianAccountId;
+}
+
+/** A Session on one signed start: this Machine can neither open its content nor start it again by itself. */
+export function startsOnlyByItsPerson(tracked: TrackedSession | null | undefined): boolean {
+  return tracked?.scopedSessionRequester !== undefined && !tracked.requesterSessionRuntimeContext;
 }
 
 /**

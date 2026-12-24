@@ -51,6 +51,20 @@ describe('startup stale-runner refresh', () => {
     expect(await restartStaleRunnersAfterDaemonStart({ ...input, readSettings: async () => ({ restartSessionRunnersOnUpdate: enabled }) })).toEqual({ status: 'disabled' });
     expect(kill).not.toHaveBeenCalled();
   });
+  it('still moves a Session only its person can start, and no other runner, while the setting is off', async () => {
+    const { input, runners, kill } = fixture();
+    const asked: string[] = [];
+    runners.push({ ...runners[0]!, trackingKey: legacyPidSessionTrackingKey(405), pid: 405, happySessionId: 'guest', scopedSessionRequester: {
+      homeServerIdentityId: 'home', attribution: { accountId: 'guest', serverId: 'home', machineId: 'machine', installationId: 'installation' } } });
+    const outcome = await restartStaleRunnersAfterDaemonStart({ ...input, readSettings: async () => ({ restartSessionRunnersOnUpdate: false }),
+      restart: () => ({ ...input.restart(), requestRestart: async ({ sessionId }) => {
+        asked.push(sessionId);
+        return { signaled: true, completion: { ok: true } };
+      } }) });
+    expect(outcome).toMatchObject({ status: 'completed', result: { requestedCount: 1, restartedCount: 1 } });
+    expect(asked).toEqual(['guest']);
+    expect(kill).not.toHaveBeenCalled();
+  });
   it('contains a settings failure and leaves the daemon running with an observable warning', async () => {
     const { input, kill, logWarn } = fixture();
     expect(await restartStaleRunnersAfterDaemonStart({ ...input, readSettings: async () => { throw new Error('settings unavailable'); } })).toEqual({ status: 'failed' });

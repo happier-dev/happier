@@ -9325,6 +9325,17 @@ return its existing receipt by byte coverage. A Session can adopt an exited
 local Agent to deliver retained stdout and record the terminal turn before
 acknowledging the exit. This adoption refuses new Agent requests.
 
+A Session that runs on one signed start (`scopedSessionRequester` without a retained
+sign-in: a guest's, or the owner's own on a computer that asks for each start) has its
+own runner outside this host, and the daemon can neither open its content nor start it
+again. `startsOnlyByItsPerson` is that fact. The same startup pass renews such a runner
+whatever `restartSessionRunnersOnUpdate` says, and so does the person's own restart:
+`endRunnerForItsPerson` ends it once its runner reports settled work, and the next
+message or Resume starts it on the current version. The daemon reads that work on the
+owner-only local Session channel (`/v1/session-rpc/live-work`), which answers only the
+daemon that owns the runner. Busy or unreadable work keeps the runner and the notice.
+A message sent while the runner is ending can stay visibly queued until it is sent again.
+
 Not yet built: per-Session memory ceilings and stderr inside the host. Session MCP
 needs no per-Session bridge process: Agents launch the holder's `mcp-relay` mode and
 the host serves the MCP session in-process (see the Session MCP paragraph). A host

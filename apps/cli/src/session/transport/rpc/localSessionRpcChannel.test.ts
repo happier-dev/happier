@@ -74,7 +74,7 @@ vi.mock('socket.io-client', () => ({
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { callSessionRpc } from './sessionRpc';
-import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget, registerLocalSessionTranscriptSecrets, retireGoneLocalSessionRpcHost } from './localSessionRpcChannel';
+import { enableLocalSessionRpcCalls, readLocalSessionLiveWork, registerLocalSessionRpcTarget, registerLocalSessionTranscriptSecrets, retireGoneLocalSessionRpcHost } from './localSessionRpcChannel';
 import { bindToHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { redactTranscriptSecrets, registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
@@ -143,7 +143,8 @@ async function host(sessionId = SESSION, credentialToken = OWNER) {
   const retire = await registerLocalSessionRpcTarget({ sessionId, credentialToken,
     handleRequest: (request, localActionContext) => created.manager.handleRequest(request, undefined, 'local_session_channel', localActionContext),
     cancelRequest: requestId => created.manager.cancelTransportRequest(requestId),
-    readTrustedCaller: async () => { trusted.reads += 1; return trusted.birth; } });
+    readTrustedCaller: async () => { trusted.reads += 1; return trusted.birth; },
+    readLiveWork: async () => ({ session: 'settled', input: 'settled' }) });
   return { ...created, retire };
 }
 
@@ -259,14 +260,16 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       const body = JSON.stringify({ packet: { method: `${SESSION}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`, params: {} },
         callerAuthority: 'present_user', localActionContext: { authority: 'present_user', callerPermissionMode: 'read_only' } });
       // A separate same-uid process (e.g. a sandboxed agent shell) posting straight to the socket.
-      const script = `const r=require('node:http').request({socketPath:process.argv[1],path:'/v1/session-rpc/call',method:'POST',
+      const script = `const r=require('node:http').request({socketPath:process.argv[1],path:process.argv[3],method:'POST',
         headers:{'content-type':'application/json'}},res=>{let b='';res.on('data',c=>b+=c);res.on('end',()=>{process.stdout.write(res.statusCode+' '+b)})});
         r.end(process.argv[2]);`;
-      const child = spawn(process.execPath, ['-e', script, socketPath, body], { stdio: ['ignore', 'pipe', 'inherit'] });
-      let output = '';
-      child.stdout.on('data', chunk => { output += chunk; });
-      await new Promise(resolve => child.once('close', resolve));
-      expect(output).toMatch(/^403 .*local_session_peer_refused/);
+      for (const [path, posted] of [['/v1/session-rpc/call', body], ['/v1/session-rpc/live-work', JSON.stringify({ sessionId: SESSION })]]) {
+        const child = spawn(process.execPath, ['-e', script, socketPath, posted!, path!], { stdio: ['ignore', 'pipe', 'inherit'] });
+        let output = '';
+        child.stdout.on('data', chunk => { output += chunk; });
+        await new Promise(resolve => child.once('close', resolve));
+        expect(output).toMatch(/^403 .*local_session_peer_refused/);
+      }
       expect(live.seen).toHaveLength(0);
       // The daemon itself (this process) is admitted on the same socket.
       await expect(call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST)).resolves.toMatchObject({ runs: [] });
@@ -616,6 +619,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
         handleRequest: (request, localActionContext) => created.manager.handleRequest(request, undefined, 'local_session_channel', localActionContext),
         cancelRequest: requestId => created.manager.cancelTransportRequest(requestId),
         readTrustedCaller: async () => trusted.birth,
+        readLiveWork: async () => ({ session: 'settled', input: 'active' }),
         registerTranscriptSecrets: bindToHostedSessionScope((values: readonly string[]) => {
           for (const value of values) registerSessionTranscriptSecret(value);
         }) });
@@ -623,6 +627,9 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
     try {
       await registerLocalSessionTranscriptSecrets({ sessionId: SESSION, values: [servedCredential] });
       expect(sameTurnLine()).toEqual({ text: 'turn output [redacted]' });
+      // Its daemon reads whether it is working, without that Session's sign-in; only from that exact process.
+      expect(await readLocalSessionLiveWork({ sessionId: SESSION, expectedHostPid: process.pid })).toEqual({ session: 'settled', input: 'active' });
+      expect(await readLocalSessionLiveWork({ sessionId: SESSION, expectedHostPid: process.pid + 1 })).toBeNull();
       // Its ordinary Session RPC stays on the server admission.
       await call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST);
       expect(relay.calls).toBe(1);

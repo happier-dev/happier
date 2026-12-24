@@ -1,5 +1,6 @@
 import type { Settings } from '@/persistence';
 
+import { startsOnlyByItsPerson } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { restartAllSessionRunnersOnCurrentRuntime } from './restartSessionRunnerOnCurrentRuntime';
 
 type RestartAllInput = Parameters<typeof restartAllSessionRunnersOnCurrentRuntime>[0];
@@ -16,10 +17,16 @@ export async function restartStaleRunnersAfterDaemonStart(input: Readonly<{
 }>): Promise<RestartStaleRunnersAfterDaemonStartOutcome> {
   try {
     const settings = await input.readSettings();
-    if (settings.restartSessionRunnersOnUpdate !== true) return { status: 'disabled' } as const;
     if (input.isShuttingDown()) return { status: 'shutting_down' } as const;
+    const restart = input.restart();
+    // The setting covers runners outside the Session host, whose Sessions move to a new version by themselves.
+    // A Session only its person can start never runs in that host, so it moves here.
+    const trackedSessions = settings.restartSessionRunnersOnUpdate === true ? restart.trackedSessions
+      : restart.trackedSessions.filter(startsOnlyByItsPerson);
+    if (settings.restartSessionRunnersOnUpdate !== true && trackedSessions.length === 0) return { status: 'disabled' } as const;
     const result = await restartAllSessionRunnersOnCurrentRuntime({
-      ...input.restart(),
+      ...restart,
+      trackedSessions,
       mode: 'if_stale',
       reason: 'restart_session_runners_on_update_config',
       shouldContinue: () => !input.isShuttingDown(),

@@ -32,6 +32,8 @@ import type { ProcessBirthWitness } from '@/daemon/processIdentity';
 import type { RpcLocalActionContext } from '@/api/rpc/types';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { AgentRuntimeRunnerBootstrapV1 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
+import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
+import { SessionInputLiveWorkSchema } from '@/agent/runtime/session/input/sessionInputLiveWorkSchema';
 import { createLocalSessionRpcAgent, LOCAL_SESSION_RPC_SERVER_KEEP_ALIVE_TIMEOUT_MS } from './localSessionRpcAgent';
 
 /**
@@ -60,6 +62,8 @@ const CANCEL_PATH = '/v1/session-rpc/cancel';
 /** The daemon hands a hosted Session a secret before serving it to that Session's Agent. */
 const TRANSCRIPT_SECRETS_PATH = '/v1/session-rpc/transcript-secrets';
 const CAPABILITY_NOTICE_PATH = '/v1/session-rpc/capability-notice';
+/** The daemon reads the live work a Session's own runner already reports to it, without any sign-in for that Session. */
+const LIVE_WORK_PATH = '/v1/session-rpc/live-work';
 /** Ordinary Session RPC fields, including Home request diagnostics discarded on this hop. */
 const LOCAL_PACKET_FIELDS: ReadonlySet<string> = new Set([
   'method', 'params', 'requestId', 'traceId', 'requestOrigin', 'timeoutMs', 'waitForResultOnCancel', 'authorization',
@@ -105,6 +109,8 @@ export type LocalSessionRpcTarget = Readonly<{
    */
   registerTranscriptSecrets?: (values: readonly string[]) => void;
   publishCapabilityNotice?: (notice: SessionCapabilityNoticeV1) => Promise<boolean>;
+  /** This Session's current live work: the same non-content facts its runner pushes to the daemon. */
+  readLiveWork?: () => Promise<SessionInputLiveWork | null>;
   /**
    * False when this runtime writes the Session's transcript but its Session RPC must keep the
    * server admission (another person's runtime of a shared Session). Restricted credential kinds
@@ -307,7 +313,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     return;
   }
   if (request.method !== 'POST' || (request.url !== CALL_PATH && request.url !== CANCEL_PATH
-    && request.url !== TRANSCRIPT_SECRETS_PATH && request.url !== CAPABILITY_NOTICE_PATH)) {
+    && request.url !== TRANSCRIPT_SECRETS_PATH && request.url !== CAPABILITY_NOTICE_PATH && request.url !== LIVE_WORK_PATH)) {
     reply(response, 404, { error: 'Not found', errorCode: 'local_session_unavailable' });
     return;
   }
@@ -357,6 +363,20 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     }
     const persisted = await registered.target.publishCapabilityNotice(parsed.data);
     reply(response, persisted ? 200 : 503, { ok: persisted });
+    return;
+  }
+  if (request.url === LIVE_WORK_PATH) {
+    const sessionId = body && typeof body === 'object' ? (body as { sessionId?: unknown }).sessionId : undefined;
+    const registered = typeof sessionId === 'string' ? current.targets.get(sessionId) : undefined;
+    if (!registered?.target.readLiveWork) {
+      reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
+      return;
+    }
+    if (!await isTrustedCaller(registered.target, request)) {
+      reply(response, 403, { error: 'Only the daemon of this host may call it', errorCode: LOCAL_SESSION_PEER_REFUSED });
+      return;
+    }
+    reply(response, 200, { liveWork: await registered.target.readLiveWork().catch(() => null) });
     return;
   }
   if (request.url === CANCEL_PATH) {
@@ -737,6 +757,19 @@ export async function publishLocalSessionCapabilityNotice(input: Readonly<{
   const response = await postJson(descriptor, CAPABILITY_NOTICE_PATH,
     { sessionId: input.sessionId, notice: input.notice }, input.signal);
   if (response.status !== 200) throw new SessionTranscriptRuntimeUnavailableError();
+}
+
+/** One read of a Session's current live work from its own runner; null when that runner has none or is unreachable. */
+export async function readLocalSessionLiveWork(input: Readonly<{
+  sessionId: string;
+  expectedHostPid: number;
+  signal?: AbortSignal;
+}>): Promise<SessionInputLiveWork | null> {
+  const descriptor = readDescriptor(input.sessionId);
+  if (!descriptor || descriptor.pid !== input.expectedHostPid) return null;
+  const response = await postJson(descriptor, LIVE_WORK_PATH, { sessionId: input.sessionId }, input.signal).catch(() => null);
+  const parsed = SessionInputLiveWorkSchema.safeParse((response?.body as { liveWork?: unknown } | null | undefined)?.liveWork);
+  return response?.status === 200 && parsed.success ? parsed.data : null;
 }
 
 let localSessionRpcCallerEnabled = false;

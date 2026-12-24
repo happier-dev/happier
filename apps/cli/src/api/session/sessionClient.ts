@@ -2097,6 +2097,7 @@ export class ApiSessionClient extends EventEmitter {
                 this.servedSecretReleases.push(() => diagnostic.close());
                 for (const value of values) this.servedSecretReleases.push(registerSessionTranscriptSecret(value));
             }),
+            readLiveWork: bindToHostedSessionScope(async () => await readHostedSessionScope()?.readLiveWork?.() ?? null),
             publishCapabilityNotice: bindToHostedSessionScope(async notice => {
                 if (this.closed) return false;
                 const result = await this.enqueueSessionEventCommitted({

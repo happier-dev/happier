@@ -108,6 +108,7 @@ import { createObservedAccountRunFollowRoutes } from '@/agent/runtime/session/fo
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import { readTrackedSessionInputLiveWorkRequired } from '../lifecycle/readTrackedSessionInputLiveWork';
+import { endRunnerForItsPerson } from '../plannedRunnerRestart/endRunnerForItsPerson';
 import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
 import { prepareSessionRunnerRestartAdmission, SessionRunnerRestartAdmissionUnsupportedError } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { ExecutionRunListResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -115,7 +116,7 @@ import { readTrackedSessionMaterializedStateObservationBinding } from '../sessio
 import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, readScopedRequesterSessionCustody, readTrackedRequester, runsWithoutRequesterSignIn, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
+import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, readScopedRequesterSessionCustody, readTrackedRequester, runsWithoutRequesterSignIn, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { readGuestBrowserActionAdmission } from '../sessionRuntimeActionAdmission';
 
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
@@ -6300,6 +6301,9 @@ export async function startDaemonSessionControlRuntime(
         routedThroughGatedPrimitive: true,
       },
     );
+    // A changed Provider can only reach a runner this Machine starts itself.
+    if (startsOnlyByItsPerson(input.tracked) && !input.transientSpawnOptions && !input.preparedProviderRestart) return await endRunnerForItsPerson({ ...input, stopSession,
+      readLiveWork: () => readSessionRunnerLiveWork(input.tracked, shutdownCancellationDomains.daemonWorkSignal) });
     const completionTarget = {
       sessionId: input.sessionId,
       previousPid: input.tracked.pid,
