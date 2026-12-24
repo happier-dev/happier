@@ -57,6 +57,55 @@ it('names widget options from each frame title and updates the name without remo
     }
 });
 
+it('shows a plain widget\'s options button while keyboard focus is on it', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<WidgetFrame testID="plain" frameStyle="plain" placement="board" title="Costs"
+            body={{ kind: 'content', children: 'Rows' }}
+            menu={<ItemRowActions title="Costs" overflowOnly overflowTriggerTestID="plain-options"
+                actions={[{ id: 'rename', title: 'Rename', icon: 'pencil', onPress: () => {} }]} />} />));
+        const controls = () => getComputedStyle(container.querySelector('[data-testid="plain.controls"]')!).opacity;
+        const trigger = container.querySelector<HTMLElement>('[data-testid="plain-options"]')!;
+        expect(controls()).toBe('0');
+        await act(async () => trigger.focus());
+        expect(controls()).not.toBe('0');
+        await act(async () => trigger.blur());
+        expect(controls()).toBe('0');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+it('moves through the options menu with the arrow keys, and to its last row with End', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<ItemRowActions title="Costs" overflowOnly overflowTriggerTestID="options"
+            renderOverflowSurface={({ children }) => <div data-testid="open-menu">{children}</div>}
+            actions={['rename', 'duplicate', 'remove'].map(id => ({ id, title: id, icon: 'pencil', onPress: () => {} }))} />));
+        await act(async () => container.querySelector<HTMLElement>('[data-testid="options"]')!.click());
+        const rows = [...container.querySelectorAll<HTMLElement>('[data-testid="open-menu"] [role="button"], [data-testid="open-menu"] button')];
+        expect(rows.map(row => row.textContent)).toEqual(['rename', 'duplicate', 'remove']);
+        const press = (key: string) => act(async () => {
+            document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        });
+        await act(async () => rows[0]!.focus());
+        await press('ArrowDown');
+        expect(document.activeElement).toBe(rows[1]);
+        await press('End');
+        expect(document.activeElement).toBe(rows[2]);
+        await press('Home');
+        expect(document.activeElement).toBe(rows[0]);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 it('distinguishes a named group from its same-titled widget and preserves the group bar name', async () => {
     const container = document.createElement('div');
     document.body.append(container);

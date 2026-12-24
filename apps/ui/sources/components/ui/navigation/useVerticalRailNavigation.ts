@@ -4,10 +4,10 @@ import { isEligibleFocusTarget, resolveHappierTabKeySelection } from '@happier-d
 
 // Include the real controls in destination, pin, footer and More compositions.
 // Eligibility stays with the shared focus owner; tabindex=-1 is how roving
-// controls leave the page's Tab order, not a reason to omit them from arrows.
-const RAIL_CONTROLS = 'button, a[href], [role="button"], [role="link"]';
+// controls leave the page's Tab order, not a reason to omit them from arrows. A menu's rows include its choices.
+const RAIL_CONTROLS = 'button, a[href], [role="button"], [role="link"], [role="checkbox"], [role="radio"]';
 
-/** Manual activation: arrows move focus; activation runs the control's existing press action. */
+/** A vertical list of controls (a rail, a ⋯ menu) as one Tab stop. Manual activation: arrows move focus; activation runs the control's existing press action. */
 export function useVerticalRailNavigation(forwardedRef?: React.Ref<View>): React.RefCallback<View> {
     const detach = React.useRef<(() => void) | null>(null);
     const attach = React.useCallback((node: View | null) => {

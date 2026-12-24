@@ -671,8 +671,8 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
         <WidgetFrameResourceActivityContext.Provider value={reportResourceActivity}>
         <View testID={`${props.testID}.hover`} style={props.fill && !contentSized ? styles.hoverFill : styles.hover}
             onPointerEnter={engagement.engage} onPointerLeave={engagement.release}
-            // Focus within (a keyboard reaching the ⋯) reveals the controls too; only web has focus capture.
-            {...(Platform.OS === 'web' ? { onFocusCapture: engagement.engage, onBlurCapture: engagement.release } : null)}>
+            // Focus within (a keyboard reaching the ⋯) reveals the controls too. A web View forwards only the bubbling pair.
+            {...(Platform.OS === 'web' ? { onFocus: engagement.engage, onBlur: engagement.release } : null)}>
             {frame}
         </View>
         </WidgetFrameResourceActivityContext.Provider>

@@ -852,7 +852,7 @@ describe('WidgetFrame', () => {
         expect(resting(plain)).toBe(false);
         act(() => { plain.findByTestId('frame.hover')!.props.onPointerLeave(); });
         expect(resting(plain)).toBe(true);
-        act(() => { plain.findByTestId('frame.hover')!.props.onFocusCapture(); });
+        act(() => { plain.findByTestId('frame.hover')!.props.onFocus(); });
         expect(resting(plain)).toBe(false);
         standardCleanup();
         const card = await renderFrame({ frameStyle: 'card', placement: 'board', menu });

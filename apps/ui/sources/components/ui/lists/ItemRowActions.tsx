@@ -13,6 +13,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import type { FocusReturnTarget } from '@/keyboard/focusReturn';
 import { HappierPressable, type HappierPressableProps, useHappierItemOverflowState } from '@happier-dev/plugin-ui/presentation';
 import { useActionTooltip, WebActionTooltip } from '@/components/ui/buttons/ActionTooltip';
+import { useVerticalRailNavigation } from '@/components/ui/navigation/useVerticalRailNavigation';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
@@ -162,6 +163,7 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps & Readonly<{ co
     const { compact } = props;
     const { open: showOverflow, setOpen: setShowOverflow } = props.overflow;
     const overflowAnchorRef = React.useRef<View>(null);
+    const overflowRowsRef = useVerticalRailNavigation();
     const requestPopoverCloseRef = React.useRef<PopoverRenderProps['requestClose']>(() => setShowOverflow(false));
     const handleOverflowTriggerKey = React.useCallback((key: string, event: unknown) => {
         const { target, currentTarget } = event as OverflowTriggerKeyEvent;
@@ -345,13 +347,13 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps & Readonly<{ co
         const accessibilityHint = t('common.moreActionsHint');
         const toggleOverflow = () => setShowOverflow((v) => !v);
         const onRequestClose = () => setShowOverflow(false);
-        const content = showOverflow ? overflowActionSections.map((section, index) => {
+        const content = showOverflow ? <View ref={overflowRowsRef}>{overflowActionSections.map((section, index) => {
             const custom = props.renderOverflowSection?.(section);
             const separated = index > 0 && section.title.length === 0;
             return <React.Fragment key={section.id}>{custom === undefined
                 ? <ActionListSection title={section.title} actions={section.actions} separatorAbove={separated} />
                 : custom}</React.Fragment>;
-        }) : null;
+        })}</View> : null;
 
         return (
             <View key="overflow" style={{ position: 'relative' }}>
@@ -429,7 +431,7 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps & Readonly<{ co
                 ) : null}
             </View>
         );
-    }, [actionControlFrame, gap, handleOverflowTriggerKey, iconSize, nameFrameOptions, overflowActionSections, overflowPlacement, overflowPortal, props, showOverflow, theme.colors.border.focus, theme.colors.button.secondary.tint]);
+    }, [actionControlFrame, gap, handleOverflowTriggerKey, iconSize, nameFrameOptions, overflowActionSections, overflowPlacement, overflowPortal, overflowRowsRef, props, showOverflow, theme.colors.border.focus, theme.colors.button.secondary.tint]);
 
     return (
         <View style={[styles.container, { gap }]}>
