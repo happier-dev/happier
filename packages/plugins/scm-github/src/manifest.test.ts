@@ -65,16 +65,16 @@ it('advertises finite GitHub actions to Account hosts and keeps local transfers 
   expect([...localActions].filter(id => actions.get(id) !== 'daemon')).toEqual([]);
 });
 
-it('requires approval before an agent or MCP caller starts a new repository Event baseline', () => {
+it('starts a new repository Event baseline with one press or call, without a second question', () => {
   const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
   if (!admitted.ok) throw new Error('Expected the GitHub manifest to be admitted');
   const action = admitted.manifest.contributes.actions?.find(
     candidate => candidate.id === GITHUB_AUTOMATION_REPOSITORY_BASELINE_RESET_ACTION_ID,
   );
   if (!action) throw new Error('Expected the Event baseline recovery Action');
-  for (const surface of ['agent', 'mcp'] as const) {
+  for (const surface of ['ui', 'agent', 'mcp'] as const) {
     expect(action.surfaces).toContain(surface);
-    expect(pluginActionRequiresPresentUserIntent(action, surface)).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(action, surface)).toBe(false);
   }
 });
 
