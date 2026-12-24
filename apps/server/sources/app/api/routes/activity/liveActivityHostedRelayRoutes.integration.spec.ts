@@ -1,10 +1,11 @@
 import Fastify from "fastify";
 import { generateKeyPairSync } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 const sendApnsRequest = vi.fn();
 
@@ -106,6 +107,10 @@ function createRelayPayload(extra: Record<string, unknown> = {}) {
 }
 
 describe("liveActivityHostedRelayRoutes (integration)", () => {
+    // The route reads the Home's settings, so it needs a real Home database.
+    let harness: LightSqliteHarness;
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: "hosted-relay-routes-", initAuth: false }); }, 120_000);
+    afterAll(async () => { await harness?.close(); });
     afterEach(async () => {
         await closeTrackedApps();
         vi.unstubAllEnvs();

@@ -3,14 +3,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
-import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
-import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import * as privateFiles from "@/storage/blob/files";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
+import { sealEnrolledRecipientKey } from "@/app/deployments/deploymentAccountRecipient.testkit";
 import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { createArtifact } from "@/app/artifacts/artifactWriteService";
@@ -206,40 +205,14 @@ describe("Discussion Wave 5 performance cost contracts (W5-LOCAL-2, W5-LOCAL-5, 
     });
 
     it("W5-LOCAL-5: batches P=5 initial participant validations and R=5 E2EE envelope inserts", async () => {
-        const ownerKeys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({
-            data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(ownerKeys.publicKey) },
-        });
+        const owner = await createEnrolledE2eeFixtureAccount();
         const participantCount = 5;
         const dataKey = tweetnacl.randomBytes(32);
-        const participants: Array<{ id: string; publicKey: Uint8Array }> = [];
-        for (let i = 0; i < participantCount; i += 1) {
-            const keys = tweetnacl.box.keyPair();
-            const account = await db.account.create({
-                data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(keys.publicKey) },
-            });
-            participants.push({ id: account.id, publicKey: keys.publicKey });
-        }
+        const participants = await Promise.all(Array.from({ length: participantCount }, () => createEnrolledE2eeFixtureAccount()));
         await makeShareEligibleForTest(owner.id, participants.map(p => p.id));
 
-        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'discussion',
-            suite: 'legacy',
-            dataKey,
-            recipientPublicKey: ownerKeys.publicKey,
-            randomBytes: tweetnacl.randomBytes,
-        });
-        const recipientKeyEnvelopes = participants.map(p => ({
-            recipientAccountId: p.id,
-            encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-                purpose: 'discussion',
-                suite: 'legacy',
-                dataKey,
-                recipientPublicKey: p.publicKey,
-                randomBytes: tweetnacl.randomBytes,
-            })),
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(p.publicKey),
-        }));
+        const ownerKey = await sealEnrolledRecipientKey(owner.id, dataKey, "discussion");
+        const recipientKeyEnvelopes = await Promise.all(participants.map(p => sealEnrolledRecipientKey(p.id, dataKey, "discussion")));
 
         const discussionId = randomUUID();
         const { result, statements } = await measureTx(() =>
@@ -249,8 +222,8 @@ describe("Discussion Wave 5 performance cost contracts (W5-LOCAL-2, W5-LOCAL-5, 
                     authentication,
                     request: {
                         participants: participants.map(p => ({ kind: "account" as const, accountId: p.id })),
-                        dataEncryptionKey: privacyKit.encodeBase64(ownerEnvelope),
-                        expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(ownerKeys.publicKey),
+                        dataEncryptionKey: ownerKey.encryptedDataKey,
+                        expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint,
                         recipientKeyEnvelopes,
                     },
                 });

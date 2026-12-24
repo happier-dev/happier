@@ -145,7 +145,7 @@ describe('Approved Discussion publication settlement (SQLite)', () => {
                 serverIdentityId: 'srv_home', runtimeAccountId: owner.id };
             const post = () => executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, person);
             const result = await post();
-            expect(result).toMatchObject(scenario === 'settlement_ack_lost' || scenario === 'settlement_unavailable' ? { ok: false } : { ok: true,
+            expect(result, JSON.stringify(result)).toMatchObject(scenario === 'settlement_ack_lost' || scenario === 'settlement_unavailable' ? { ok: false } : { ok: true,
                 result: { status: 'failed', execution: { ok: false,
                     errorCode: scenario === 'transient' ? 'discussions_unavailable' : 'discussion_answer_policy_denied' } } });
             if (scenario === 'settlement_unavailable') {

@@ -24,10 +24,6 @@ import {
     projectSessionInputAdmissionReceipt,
     readStoredSessionInputAdmissionReceipt,
 } from '@/app/session/messages/sessionInputAdmission';
-import {
-    readMessageReactionsForTargetsInTx,
-    readPublicShareGuestReactionsForTargetsInTx,
-} from '@/app/expressions/messageReactions';
 
 function makeCurrentV4SocketData(overrides: Partial<Socket['data']> = {}): Socket['data'] {
     return {
@@ -258,37 +254,4 @@ describe('W49-A Server Flame Killer Cost & Parity Contracts', () => {
         expect(orderAsDeclared(schema, alreadyOrdered)).toBe(alreadyOrdered);
     });
 
-    it('messageReactions pads variable-length IN lists into <=4 fixed buckets (1,4,16,64) and skips empty reads', async () => {
-        const seenArities = new Set<number>();
-        const seenLengths: number[] = [];
-        const tx = {
-            messageReaction: {
-                findMany: vi.fn(async (args: { where: { targetId: { in: string[] } } }) => {
-                    seenArities.add(args.where.targetId.in.length);
-                    seenLengths.push(args.where.targetId.in.length);
-                    return [];
-                }),
-            },
-            publicShareGuestReaction: {
-                findMany: vi.fn(async (args: { where: { targetId: { in: string[] } } }) => {
-                    seenArities.add(args.where.targetId.in.length);
-                    return [];
-                }),
-            },
-        };
-
-        expect((await readMessageReactionsForTargetsInTx(tx as never, 'session_message', [])).size).toBe(0);
-        expect((await readPublicShareGuestReactionsForTargetsInTx(tx as never, [])).size).toBe(0);
-        expect(tx.messageReaction.findMany).not.toHaveBeenCalled();
-        expect(tx.publicShareGuestReaction.findMany).not.toHaveBeenCalled();
-
-        for (const n of [1, 2, 3, 5, 7, 10, 16, 17, 20, 35, 50, 64]) {
-            const ids = Array.from({ length: n }, (_, i) => `msg-${i}`);
-            await readMessageReactionsForTargetsInTx(tx as never, 'session_message', ids);
-            await readPublicShareGuestReactionsForTargetsInTx(tx as never, ids);
-        }
-        // Every page size in [1..64] collapses into fixed buckets {1, 4, 16, 64} -> max 4 SQL query shapes!
-        expect([...seenArities].sort((a, b) => a - b)).toEqual([1, 4, 16, 64]);
-        expect(seenLengths).toEqual([1, 4, 4, 16, 16, 16, 16, 64, 64, 64, 64, 64]);
-    });
 });

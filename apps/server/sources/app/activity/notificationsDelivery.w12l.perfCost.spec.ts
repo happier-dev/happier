@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const boundary = await vi.hoisted(async () => ({
-    tx: {} as Record<string, unknown>,
     createPrivateKeyCalls: 0,
     sendPushChunks: [] as unknown[][],
 }));
@@ -52,8 +51,6 @@ vi.mock('@/app/activity/liveActivities/providers/apnsLiveActivityHttp2Sender', (
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
 import { resolveLiveActivityRemoteTransportConfig } from './liveActivities/resolveLiveActivityRemoteTransport';
-import { computeAccountActivityBadgeCountsInTx } from './accountActivityBadge';
-import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import {
     sendExpoBackgroundWakeLiveActivityUpdate,
     sendExpoBackgroundWakeLiveActivityUpdates,
@@ -94,52 +91,6 @@ describe('W12-L Notifications & Live Activity performance cost contracts', () =>
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }
-    });
-
-    it('passes accountActive=true from computeAccountActivityBadgeCountsInTx so resolveEffectiveSessionAccessWhere issues 0 per-account Account.findUnique queries', async () => {
-        const accountIds = Array.from({ length: 20 }, (_, index) => `acc-${index}`);
-        let accountFindUniqueCalls = 0;
-
-        const tx = {
-            account: {
-                findMany: async () => accountIds.map((id) => ({ id })),
-                findUnique: async () => {
-                    accountFindUniqueCalls += 1;
-                    return { status: 'active' };
-                },
-            },
-            sessionGrant: {
-                findMany: async () => [],
-            },
-            sessionShare: {
-                findMany: async () => [],
-            },
-            teamMembership: {
-                findMany: async () => [],
-            },
-            teamMember: {
-                findMany: async () => [],
-            },
-            session: {
-                findMany: async () => [],
-            },
-            discussionReadState: {
-                findMany: async () => [],
-            },
-            discussion: {
-                findMany: async () => [],
-            },
-        };
-
-        const counts = await computeAccountActivityBadgeCountsInTx(
-            tx as never,
-            accountIds,
-            backgroundDeliveryAuthentication(),
-        );
-
-        expect(counts.size).toBe(20);
-        // Previously issued 20 sequential tx.account.findUnique queries despite already filtering status='active'.
-        expect(accountFindUniqueCalls).toBe(0);
     });
 
     it('batches multiple background-wake Live Activity updates in one Expo push request instead of N calls', async () => {

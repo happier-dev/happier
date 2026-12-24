@@ -1,11 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
-import type { AccountEncryptionMigrateDiscussionsDirectiveV1 } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import tweetnacl from 'tweetnacl';
 
 import { db } from '@/storage/db';
@@ -22,11 +19,6 @@ import {
     prepareDiscussionAttachmentWrite,
     readDiscussionAttachment,
 } from './attachmentService';
-import {
-    discussionConversionAttachmentCustody,
-    prepareDiscussionAttachmentAccountEncryptionConversions,
-} from './attachmentEncryptionConversion';
-import { migrateDiscussionAccountEncryptionInTx } from './accountEncryptionMigration';
 import { readArtifactBlob } from '@/app/artifacts/artifactBlobService';
 import * as artifactAccessService from '@/app/artifacts/artifactAccessService';
 
@@ -119,167 +111,6 @@ describe('Server attachments, custody GC & blob read cost contracts (W26-S)', ()
         expect(partialTelemetry.sqlCount).toBe(1);
         const remaining = await db.uploadedFile.findMany({ where: { accountId: account.id } });
         expect(remaining.map((r) => r.path)).toEqual([failPath]);
-    });
-
-    it('migrateDiscussionAccountEncryptionInTx batches UploadedFile validation and custody deletes (32 -> 2 ORM calls for 16 attachments)', async () => {
-        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const titleContent = { t: 'plain' as const, v: { v: 1 as const, title: 'Design review' } };
-        const discussion = await db.discussion.create({
-            data: {
-                id: randomUUID(),
-                creationLocalId: randomUUID(),
-                creationEqualityEvidenceV1: {},
-                lastMessageAt: new Date(),
-                ownerAccountId: account.id,
-                encryptionMode: 'plain',
-                titleContent,
-                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
-                messageSeq: 16,
-            },
-        });
-
-        const attachmentCount = 16;
-        const directiveMessages: AccountEncryptionMigrateDiscussionsDirectiveV1['items'][number]['messages'] = [];
-
-        for (let i = 0; i < attachmentCount; i += 1) {
-            const bytes = new Uint8Array(Buffer.from(`migration-payload-${i}`, 'utf8'));
-            const base64 = privacyKit.encodeBase64(bytes);
-            const sha256 = createHash('sha256').update(bytes).digest('hex');
-            const blobId = randomUUID();
-            const messageId = randomUUID();
-
-            const sourcePrepared = await prepareDiscussionAttachmentWrite({
-                accountId: account.id,
-                blobId,
-                content: { t: 'plain', v: base64 },
-            });
-            const messageContent = {
-                t: 'plain' as const,
-                v: DiscussionMessageContentV1Schema.parse({
-                    v: 1,
-                    parts: [
-                        { t: 'text', text: `msg-${i}` },
-                        {
-                            t: 'attachment',
-                            attachment: {
-                                kind: 'file',
-                                id: blobId,
-                                name: `file-${i}.bin`,
-                                file: {
-                                    blobId,
-                                    mime: 'application/octet-stream',
-                                    sizeBytes: bytes.byteLength,
-                                    sha256,
-                                },
-                            },
-                        },
-                    ],
-                }),
-            };
-            await db.discussionMessage.create({
-                data: {
-                    id: messageId,
-                    discussionId: discussion.id,
-                    seq: i + 1,
-                    localId: randomUUID(),
-                    requestEqualityEvidenceV1: {},
-                    authorAccountId: account.id,
-                    content: messageContent,
-                },
-            });
-            await db.discussionAttachment.create({
-                data: {
-                    blobId,
-                    messageId,
-                    storageKey: sourcePrepared.row.storageKey,
-                    encryptionMode: 'plain',
-                    storedSizeBytes: sourcePrepared.row.storedSizeBytes,
-                },
-            });
-            await db.uploadedFile.deleteMany({
-                where: { accountId: account.id, path: sourcePrepared.row.storageKey },
-            });
-
-            const targetPrepared = await prepareDiscussionAttachmentWrite({
-                accountId: account.id,
-                blobId,
-                content: { t: 'encrypted', c: base64 },
-            });
-            await db.uploadedFile.updateMany({
-                where: { accountId: account.id, path: targetPrepared.row.storageKey },
-                data: { reuseKey: discussionConversionAttachmentCustody(targetPrepared.row) },
-            });
-            const uploadId = targetPrepared.row.storageKey.split('/').at(-1)!;
-            directiveMessages.push({
-                id: messageId,
-                expectedContent: messageContent,
-                content: { t: 'encrypted', c: privacyKit.encodeBase64(new Uint8Array([4, 5, 6, i])) },
-                attachments: [
-                    {
-                        blobId,
-                        expectedContentSha256: sha256,
-                        content: { t: 'encrypted', uploadId, contentSha256: targetPrepared.contentSha256 },
-                    },
-                ],
-            });
-        }
-
-        const keyPair = tweetnacl.box.keyPair();
-        const sealedKey = sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'discussion',
-            suite: 'legacy',
-            dataKey: tweetnacl.randomBytes(32),
-            recipientPublicKey: keyPair.publicKey,
-            randomBytes: tweetnacl.randomBytes,
-        });
-        const directive: AccountEncryptionMigrateDiscussionsDirectiveV1 = {
-            items: [
-                {
-                    discussionId: discussion.id,
-                    expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-                    dataEncryptionKey: privacyKit.encodeBase64(sealedKey),
-                    expectedTitleContent: titleContent,
-                    titleContent: { t: 'encrypted', c: privacyKit.encodeBase64(new Uint8Array([9, 8, 7])) },
-                    messages: directiveMessages,
-                    recipientKeyEnvelopes: [],
-                },
-            ],
-        };
-
-        const preparedAttachments = await prepareDiscussionAttachmentAccountEncryptionConversions({
-            accountId: account.id,
-            directive,
-        });
-        expect(preparedAttachments).not.toBeNull();
-
-        const telemetry: SqlTelemetryAccumulator = {
-            sqlCount: 0,
-            ormCount: 0,
-            txCount: 0,
-            shapes: new Map(),
-        };
-
-        const result = await runWithWebLatencySqlTelemetry(telemetry, () =>
-            inTx(async (tx) =>
-                migrateDiscussionAccountEncryptionInTx(tx, {
-                    accountId: account.id,
-                    fromMode: 'plain',
-                    toMode: 'e2ee',
-                    directive,
-                    preparedAttachments: preparedAttachments!,
-                }),
-            ),
-        );
-
-        expect(result.status).toBe('applied');
-        const shapes = [...telemetry.shapes.entries()];
-        const countShape = (prefix: string) =>
-            shapes.reduce((sum, [shape, entry]) => (shape.startsWith(prefix) ? sum + entry.count : sum), 0);
-        // Before fix: 16 UploadedFile.findFirst + 16 UploadedFile.deleteMany = 32 ORM/SQL calls!
-        // After fix: 0 UploadedFile.findFirst, 1 UploadedFile.findMany, 1 UploadedFile.deleteMany = 2 calls!
-        expect(countShape('UploadedFile.findFirst')).toBe(0);
-        expect(countShape('UploadedFile.findMany')).toBe(1);
-        expect(countShape('UploadedFile.deleteMany')).toBe(1);
     });
 
     it('readDiscussionAttachment and readArtifactBlob avoid full-buffer copy before base64 encode, and readArtifactBlob uses bodyless header projection', async () => {

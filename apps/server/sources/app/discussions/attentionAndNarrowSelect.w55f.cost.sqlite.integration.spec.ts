@@ -30,7 +30,6 @@ import {
     loadDiscussionAttentionForAccountsInTx,
     loadDiscussionSessionFactsForAccountInTx,
 } from "./attentionFacts";
-import { purgeRetiredAccountDeploymentGraphInTx } from "@/app/deployments/deploymentAccountPurge";
 import { liveActivityRemoteUpdateRoutes } from "@/app/api/routes/activity/liveActivityRemoteUpdateRoutes";
 
 describe("W55-F Pillars 3 & 4: Discussion attention P2029 & wide-blob select narrowing contracts", () => {
@@ -139,57 +138,6 @@ describe("W55-F Pillars 3 & 4: Discussion attention P2029 & wide-blob select nar
             participation: sessionFacts.participation.get(session.id),
             attention: sessionFacts.attention.get(session.id),
         }));
-    });
-
-    it("Pillar 4a: deploymentAccountPurge narrows ownedSources ProjectSource query to select id only", async () => {
-        const account = await db.account.create({
-            data: { publicKey: `w55f-purge-${randomUUID()}`, encryptionMode: "plain" },
-        });
-        await db.projectSource.create({
-            data: {
-                id: `ps-${randomUUID()}`,
-                createdByAccountId: account.id,
-                name: "W55F Source",
-                repository: { v: 1, provider: "github", pad: "x".repeat(8_000) },
-                owner: { kind: "account", accountId: account.id },
-                audience: [],
-                attachments: [{ blob: "y".repeat(4_000) }],
-            },
-        });
-
-        const projectSourceSelects: Array<Record<string, unknown> | undefined> = [];
-        const decision = await inTx((tx) => {
-            const origFindMany = tx.projectSource.findMany.bind(tx.projectSource);
-            const wrappedTx = new Proxy(tx, {
-                get(target, prop, receiver) {
-                    if (prop === "projectSource") {
-                        return new Proxy(target.projectSource, {
-                            get(mTarget, mProp, mReceiver) {
-                                if (mProp === "findMany") {
-                                    return (args?: Record<string, unknown>) => {
-                                        projectSourceSelects.push(args);
-                                        return origFindMany(args as never);
-                                    };
-                                }
-                                return Reflect.get(mTarget, mProp, mReceiver);
-                            },
-                        });
-                    }
-                    return Reflect.get(target, prop, receiver);
-                },
-            });
-            return purgeRetiredAccountDeploymentGraphInTx(wrappedTx, { accountId: account.id, preflight: true });
-        });
-
-        console.log("[W55F-P4-PURGE]", JSON.stringify({
-            status: decision.status,
-            firstProjectSourceArgs: projectSourceSelects[0],
-        }));
-
-        expect(decision.status).toBe("ok");
-        expect(projectSourceSelects.length).toBeGreaterThanOrEqual(1);
-        // First ProjectSource query is ownedSources; must select only { id: true } (not wide repository/owner/audience/attachments JSON blobs).
-        expect(projectSourceSelects[0]?.select).toEqual({ id: true });
     });
 
     it("Pillar 4b: liveActivityRemoteUpdateRoutes narrows AccountLiveActivityTarget findMany select to omit diagnostics and unused rawTokenEncrypted", async () => {

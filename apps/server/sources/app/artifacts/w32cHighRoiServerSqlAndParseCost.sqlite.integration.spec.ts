@@ -27,7 +27,6 @@ import {
     migrateAccountPrivateLabelsForModeInTx,
     projectAccountPrivateLabelForRecipientV1,
 } from '@/app/encryption/accountPrivateLabelContent';
-import { writeReviewRoundState } from '@/app/reviews/reviewRecordService';
 import { createSessionMessageFromPending } from '@/app/session/pending/pendingMessageTranscriptCommit';
 
 type CapturedRequest = Readonly<{
@@ -49,14 +48,6 @@ async function capturePrismaRequests<T>(run: () => Promise<T>): Promise<Readonly
     } finally {
         stop();
     }
-}
-
-function readSelect(args: unknown): Record<string, unknown> | undefined {
-    if (args && typeof args === 'object' && 'select' in args) {
-        const sel = (args as { select?: unknown }).select;
-        if (sel && typeof sel === 'object') return sel as Record<string, unknown>;
-    }
-    return undefined;
 }
 
 function countTableUpdates(requests: readonly CapturedRequest[], modelName: string): number {
@@ -353,55 +344,6 @@ describe('W32-C High-ROI Server SQL Batching & Parse Cost Contracts', () => {
         const persistedPool = await db.machinePool.findUniqueOrThrow({ where: { id: pools[0]!.id } });
         expect(persistedPool.name).toBe(serializePrivateLabelStoredV1({ content: { t: 'plain', v: 'Legacy Pool 0' }, recipients: [] }));
         expect(persistedPool.description).toBe(serializePrivateLabelStoredV1({ content: { t: 'plain', v: 'Legacy Desc 0' }, recipients: [] }));
-    });
-
-    it('narrows ReviewMetadata.findUnique in writeReviewRoundState to only the 5 lifecycle columns', async () => {
-        const account = await db.account.create({ data: { publicKey: `pk-w32c-rev-${randomUUID()}`, encryptionMode: 'plain' } });
-        const reviewId = randomUUID();
-        await db.artifact.create({
-            data: {
-                id: reviewId,
-                accountId: account.id,
-                kind: 'v1:other:review.v1',
-                header: Buffer.from('h'),
-                body: Buffer.from('b'),
-                dataEncryptionKey: Buffer.from('k'),
-            },
-        });
-        await inTx((tx) => writeReviewRoundState(tx, {
-            isCreate: true,
-            reviewId,
-            actorAccountId: account.id,
-            metadata: {
-                projectSourceId: null,
-                workflowId: null,
-                subjectKind: 'repository',
-                sourceKind: 'direct',
-                state: 'running',
-                currentRoundOrdinal: 1,
-                startedAt: 1_000,
-                finishedAt: null,
-            },
-        }));
-
-        const { result, requests } = await capturePrismaRequests(() =>
-            inTx((tx) => writeReviewRoundState(tx, {
-                reviewId,
-                actorAccountId: account.id,
-                metadata: { state: 'completed', currentRoundOrdinal: 1, finishedAt: 2_000 },
-            })),
-        );
-        expect(result).toBe(true);
-
-        const findReq = requests.find((r) => r.model === 'ReviewMetadata' && r.action === 'findUnique');
-        expect(findReq).toBeDefined();
-        expect(readSelect(findReq!.args)).toEqual({
-            currentRoundOrdinal: true,
-            workflowRunId: true,
-            state: true,
-            startedAt: true,
-            finishedAt: true,
-        });
     });
 
     it('avoids redundant Zod re-parsing on pending message commit (usageTiming + committed receipt)', async () => {

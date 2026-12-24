@@ -190,17 +190,17 @@ describe('Server attachment migration SQL & zero-copy blob IO cost contracts (W2
         const storedChunk = Buffer.from([10, 20, 30, 40, 50]);
 
         vi.doMock('minio', () => ({
-            Client: vi.fn().mockImplementation(() => ({
-                bucketExists: vi.fn().mockResolvedValue(true),
-                getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
-                putObject: vi.fn(async (_bucket: string, key: string, body: Buffer) => {
+            Client: class {
+                bucketExists = async () => true;
+                getBucketPolicy = async () => '{"Statement":[]}';
+                putObject = async (_bucket: string, key: string, body: Buffer) => {
                     if (!key.startsWith('.happier-privacy-probe/')) {
                         capturedPutBuffer = body;
                     }
-                }),
-                getObject: vi.fn(async () => Readable.from([storedChunk])),
-                removeObject: vi.fn().mockResolvedValue(undefined),
-            })),
+                };
+                getObject = async () => Readable.from([storedChunk]);
+                removeObject = async () => {};
+            },
         }));
 
         const files = await import('@/storage/blob/files');

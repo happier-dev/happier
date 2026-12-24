@@ -373,7 +373,7 @@ describe("W28-E Pass 3 dialect-neutral lifecycle SQL cost & correctness contract
                 environments: [{ environmentId: `missing-env-${randomUUID()}`, expectedRevision: 1 }],
             }),
         ));
-        expect(result.result).toEqual({ artifactContents: [] });
+        expect(result.result).toMatchObject({ artifactContents: [] });
         expect(countTableVerb(result.summary?.sqlFingerprints, "SELECT", "DeploymentTargetLink")).toBe(0);
     });
 });

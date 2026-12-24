@@ -11,13 +11,12 @@ import tweetnacl from 'tweetnacl';
 import { encodeBase64, decodeBase64 } from 'privacy-kit';
 import { sealAesGcmPayloadWebCrypto, openAesGcmPayloadWebCrypto, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { frameSessionDataKeyBundleV0, readSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { buildDiscussionMutationRequestBodyV1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_HTTP_PATHS_V1 } from '@happier-dev/protocol/discussions/api';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { DiscussionAttachmentReadResponseV1Schema } from '@happier-dev/protocol/discussions/attachments';
 import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { signDiscussionAttachmentAgentUploadV1, DiscussionAttachmentUploadRequestV1Schema, type DiscussionAttachmentUploadRequestV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
@@ -618,7 +617,7 @@ export function discussionAttachmentContracts(): void {
                 payload: { participant: { kind: 'account', accountId: reader.id } } })).statusCode).toBe(200);
             const retained = await db.discussionAttachment.findUniqueOrThrow({ where: { blobId } });
             expect((await app.inject({ method: 'PUT', url: `/v1/discussions/${discussionId}/owner`,
-                payload: { accountId: reader.id } })).statusCode).toBe(200);
+                payload: { accountId: reader.id, e2ee: null } })).statusCode).toBe(200);
             expect(await db.discussionAttachment.findUniqueOrThrow({ where: { blobId } })).toEqual(retained);
             expect(await db.discussionAttachment.count({ where: { message: { discussion: { ownerAccountId: owner.id } } } })).toBe(0);
             expect(await db.discussionAttachment.count({ where: { message: { discussion: { ownerAccountId: reader.id } } } })).toBe(1);
@@ -639,12 +638,11 @@ export function discussionAttachmentContracts(): void {
     });
 
     it('stores only sealed bytes under the real Discussion key and refuses an invited reader without recipient material', async () => {
-        const recipient = tweetnacl.box.keyPair();
-        const binding = createSignedAccountContentBinding(recipient.publicKey);
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...binding } });
-        const reader = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const reader = await createEnrolledE2eeFixtureAccount();
         await makeShareEligibleForTest(owner.id, reader.id);
         const dataKey = tweetnacl.randomBytes(32);
+        const ownerKey = await sealEnrolledRecipientKey(owner.id, dataKey, 'discussion');
         const plaintext = new TextEncoder().encode('sealed private evidence');
         const sealed = frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(plaintext, dataKey));
         const blobId = randomUUID();
@@ -660,9 +658,8 @@ export function discussionAttachmentContracts(): void {
         const input = buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId: randomUUID(), participants,
             creationEqualityEvidenceV1: evidence(serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title, participants, firstMessage: first })),
             titleContent: { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(title, dataKey)) },
-            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey, recipientPublicKey: recipient.publicKey,
-                randomBytes: tweetnacl.randomBytes })),
-            expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(binding.contentPublicKey),
+            dataEncryptionKey: ownerKey.encryptedDataKey,
+            expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint,
             firstMessage: { localId: first.localId, authoredContent: authored, mentionedAccountIds: [],
                 requestEqualityEvidenceV1: evidence(serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...first })),
                 content: { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(authored, dataKey)) } },

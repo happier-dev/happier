@@ -57,7 +57,11 @@ describe("createServerRpcForwarder", () => {
 
     it.each([false, true])("joins HTTP-originated forwards without enabling timing or cancellation (failed ACK=%s)", async failed => {
         vi.stubEnv("HAPPIER_WEB_LATENCY_TRACE", "0");
-        const info = vi.spyOn(logger, "info").mockImplementation(() => undefined);
+        const entries: unknown[] = [];
+        // A failed acknowledgement is logged as a warning, the rest as info.
+        for (const level of ["info", "warn"] as const) {
+            vi.spyOn(logger, level).mockImplementation((entry: unknown) => { entries.push(entry); });
+        }
         const method = "agent.run";
         const io = new Server();
         const sent: SocketRpcRequestPayload[] = [];
@@ -89,7 +93,7 @@ describe("createServerRpcForwarder", () => {
             expect(sent).toHaveLength(2);
             expect(sent.map(payload => payload.traceId).sort()).toEqual([...roots].sort());
             for (const payload of sent) expect(payload).not.toHaveProperty("requestId");
-            const events = info.mock.calls.map(([entry]) => entry).filter(
+            const events = entries.filter(
                 (entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && "event" in entry,
             );
             for (const root of roots) {

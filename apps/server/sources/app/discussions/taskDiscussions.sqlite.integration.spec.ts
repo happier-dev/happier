@@ -14,7 +14,8 @@ import { deleteTaskResource } from '@/app/todos/taskResourceService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { migrateDiscussionAccountEncryptionInTx, readDiscussionAccountEncryptionInventoryInTx } from './accountEncryptionMigration';
 import { createDiscussion, postDiscussionMessage } from './mutations';
 import { getDiscussion, listDiscussions, readAdmittedTaskDiscussionIdForAnchorInTx, readDiscussionMessages } from './queries';
@@ -236,28 +237,9 @@ describe('Task Discussion first comment', () => {
 
     it('shares an external Internal thread with a Team via canonical DiscussionGrant and DiscussionKeyEnvelope while isolating outsiders', async () => {
         const tagFor = (label: string) => createHash('sha256').update(label).digest('base64url');
-        const keyPairFor = () => {
-            const pair = tweetnacl.box.keyPair();
-            const binding = createSignedAccountContentBinding(pair.publicKey);
-            const fingerprint = `content-public-key-sha256:${createHash('sha256').update(pair.publicKey).digest('hex')}`;
-            return { pair, binding, fingerprint };
-        };
-        const ownerKeys = keyPairFor();
-        const teammateKeys = keyPairFor();
-        const outsiderKeys = keyPairFor();
-
-        const owner = await db.account.create({ data: {
-            encryptionMode: 'e2ee',
-            ...ownerKeys.binding,
-        } });
-        const teammate = await db.account.create({ data: {
-            encryptionMode: 'e2ee',
-            ...teammateKeys.binding,
-        } });
-        const outsider = await db.account.create({ data: {
-            encryptionMode: 'e2ee',
-            ...outsiderKeys.binding,
-        } });
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const teammate = await createEnrolledE2eeFixtureAccount();
+        const outsider = await createEnrolledE2eeFixtureAccount();
 
         const team = await db.team.create({ data: { name: 'External Internal Team' } });
         await inTx(async tx => {
@@ -275,18 +257,15 @@ describe('Task Discussion first comment', () => {
         };
         const anchor = { kind: 'task' as const, entry };
         const dek = tweetnacl.randomBytes(32);
-        const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'discussion',
-            suite: 'legacy',
-            dataKey: dek, recipientPublicKey: ownerKeys.pair.publicKey, randomBytes: tweetnacl.randomBytes,
-        }));
+        const ownerKey = await sealEnrolledRecipientKey(owner.id, dek, 'discussion');
+        const ownerEnvelope = ownerKey.encryptedDataKey;
         const createRequest = buildDiscussionMutationRequestBodyV1({
             kind: 'create',
             creationLocalId: crypto.randomUUID(),
             titleContent: { t: 'encrypted', c: 'opaque-title' },
             anchor,
             dataEncryptionKey: ownerEnvelope,
-            expectedOwnerContentPublicKeyFingerprint: ownerKeys.fingerprint,
+            expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint,
             creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: tagFor('create-tag-1') },
             firstMessage: {
                 localId: crypto.randomUUID(),
@@ -333,22 +312,14 @@ describe('Task Discussion first comment', () => {
         const census = await readDiscussionRecipientCensus({ discussionId, actorAccountId: owner.id, authentication });
         expect(census).toMatchObject({ ok: true });
         if (!census.ok) throw new Error(census.error);
-        const teammateEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'discussion',
-            suite: 'legacy',
-            dataKey: dek, recipientPublicKey: teammateKeys.pair.publicKey, randomBytes: tweetnacl.randomBytes,
-        }));
+        const teammateKey = await sealEnrolledRecipientKey(teammate.id, dek, 'discussion');
         const committed = await commitDiscussionRecipientKeyEnvelopes({
             discussionId,
             actorAccountId: owner.id,
             authentication,
             request: {
                 expectedDataEncryptionKey: census.value.dataEncryptionKey!,
-                recipientKeyEnvelopes: [{
-                    recipientAccountId: teammate.id,
-                    encryptedDataKey: teammateEnvelope,
-                    recipientContentPublicKeyFingerprint: teammateKeys.fingerprint,
-                }],
+                recipientKeyEnvelopes: [teammateKey],
             },
         });
         expect(committed).toMatchObject({ ok: true });
@@ -362,7 +333,7 @@ describe('Task Discussion first comment', () => {
                     id: discussionId,
                     ownerAccountId: owner.id,
                     keyReadiness: true,
-                    dataEncryptionKey: teammateEnvelope,
+                    dataEncryptionKey: teammateKey.encryptedDataKey,
                     capabilities: { postMessages: true, manageAccess: false, leave: true },
                 }],
                 nextCursor: null,
@@ -386,6 +357,7 @@ describe('Task Discussion first comment', () => {
         expect(reply).toMatchObject({ ok: true, value: { messageSeq: 2 } });
 
         // Teammate attempting to create a duplicate thread on the same external ref gets discussion_task_thread_exists.
+        const duplicateKey = await sealEnrolledRecipientKey(teammate.id, tweetnacl.randomBytes(32), 'discussion');
         const duplicateCreate = await createDiscussion({
             actorAccountId: teammate.id,
             authentication,
@@ -394,12 +366,8 @@ describe('Task Discussion first comment', () => {
                 creationLocalId: crypto.randomUUID(),
                 titleContent: { t: 'encrypted', c: 'dup-title' },
                 anchor,
-                dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-                    purpose: 'discussion',
-                    suite: 'legacy',
-                    dataKey: tweetnacl.randomBytes(32), recipientPublicKey: teammateKeys.pair.publicKey, randomBytes: tweetnacl.randomBytes,
-                })),
-                expectedOwnerContentPublicKeyFingerprint: teammateKeys.fingerprint,
+                dataEncryptionKey: duplicateKey.encryptedDataKey,
+                expectedOwnerContentPublicKeyFingerprint: duplicateKey.recipientContentPublicKeyFingerprint,
                 creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: tagFor('dup-create-tag') },
                 firstMessage: {
                     localId: crypto.randomUUID(),

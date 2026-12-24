@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
-import { withSqliteReadSnapshot } from '@/storage/prisma';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { readArtifactForCaller } from './artifactAccessService';
 
@@ -25,13 +25,10 @@ describe('exact Artifact content capture and request admission', () => {
                 : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                     recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })),
             headerVersion: 3, bodyVersion: 7, seq: 1 } });
-        const reader = await withSqliteReadSnapshot(async tx => tx);
-        // Observe the real DB boundary; content and access stay real.
-        const delegate = reader.artifact;
-        const original = delegate.findFirst.bind(delegate);
         let reads = 0;
-        Object.defineProperty(delegate, 'findFirst', { configurable: true, writable: true,
-            value: (...args: Parameters<typeof original>) => { reads += 1; return original(...args); } });
+        const stopCounting = observeSqliteRequests({ before: request => {
+            if (request.model === 'Artifact' && request.action === 'findFirst') reads += 1;
+        } });
         try {
             const result = await readArtifactForCaller({ actorAccountId: owner.id, artifactId: id });
             expect(result.ok, result.ok ? 'read' : result.error).toBe(true);
@@ -39,22 +36,17 @@ describe('exact Artifact content capture and request admission', () => {
                 dataEncryptionKey: new Uint8Array(stored.dataEncryptionKey),
                 headerVersion: 3, bodyVersion: 7, encryptionMode: mode, access: 'owner', publicAudience: 'none' } });
             expect.soft(reads).toBe(1);
-        } finally { Object.defineProperty(delegate, 'findFirst', { configurable: true, writable: true, value: original }); }
+        } finally { stopCounting(); }
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         expect(await readArtifactForCaller({ actorAccountId: outsider.id, artifactId: id }))
             .toEqual({ ok: false, error: 'artifact_not_found' });
-        const endSnapshot = reader.$executeRawUnsafe.bind(reader);
         let changed = false;
-        // Change the real writer only after the captured snapshot closes.
-        Object.defineProperty(reader, '$executeRawUnsafe', { configurable: true, writable: true,
-            value: async (...args: Parameters<typeof endSnapshot>) => {
-                const result = await endSnapshot(...args);
-                if (args[0] === 'ROLLBACK;' && !changed) {
-                    changed = true;
-                    await db.account.update({ where: { id: owner.id }, data: { encryptionMode: mode === 'plain' ? 'e2ee' : 'plain' } });
-                }
-                return result;
-            } });
+        // The Account changes in another connection while this read still runs.
+        const stopChanging = observeSqliteRequests({ after: async request => {
+            if (changed || request.model !== 'Artifact' || request.action !== 'findFirst') return;
+            changed = true;
+            await db.account.update({ where: { id: owner.id }, data: { encryptionMode: mode === 'plain' ? 'e2ee' : 'plain' } });
+        } });
         try {
             expect(await readArtifactForCaller({ actorAccountId: owner.id, artifactId: id }))
                 .toMatchObject({ ok: true, artifact: { id, header: new Uint8Array(header), body: new Uint8Array(body),
@@ -62,6 +54,6 @@ describe('exact Artifact content capture and request admission', () => {
             expect(changed).toBe(true);
             expect(await readArtifactForCaller({ actorAccountId: owner.id, artifactId: id }))
                 .toMatchObject({ ok: false, error: 'artifact_content_unavailable' });
-        } finally { Object.defineProperty(reader, '$executeRawUnsafe', { configurable: true, writable: true, value: endSnapshot }); }
+        } finally { stopChanging(); }
     });
 });

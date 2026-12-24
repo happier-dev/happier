@@ -70,8 +70,11 @@ it('returns typed storage unavailability when an under-cap private upload hits a
         bucketExists = async () => true;
         getBucketPolicy = async () => '{"Statement":[]}';
         putObject = putObject;
+        calculatePartSize = () => 64 * 1024 * 1024;
         removeObject = async () => {};
     } }));
+    // The bucket proves itself private by refusing an anonymous read.
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 403 }));
     vi.stubEnv('HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES', '1024');
     vi.stubEnv('HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES', '4096');
     try {
@@ -105,6 +108,7 @@ it('returns typed storage unavailability when an under-cap private upload hits a
         expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
     } finally {
         vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
         vi.doUnmock('minio');
         initFilesLocalFromEnv();
         await loadFiles();
@@ -125,6 +129,8 @@ it('skips private IO for a full Artifact budget and removes the candidate that l
     const deletes: string[] = [];
     const s3 = createServer(async (request, response) => {
         const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+        // Starting up writes, reads anonymously and removes one probe object; only uploads are counted.
+        const isPrivacyProbe = url.pathname.includes('/.happier-privacy-probe/');
         if (url.searchParams.has('location')) {
             response.end('<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">us-east-1</LocationConstraint>');
         } else if (url.searchParams.has('policy')) {
@@ -133,8 +139,10 @@ it('skips private IO for a full Artifact budget and removes the candidate that l
             response.end();
         } else if (request.method === 'PUT') {
             for await (const _chunk of request) { /* Drain the real object upload. */ }
-            objects.add(url.pathname);
-            writes.push(url.pathname);
+            if (!isPrivacyProbe) {
+                objects.add(url.pathname);
+                writes.push(url.pathname);
+            }
             if (url.pathname.includes(pendingBlobId)) {
                 started();
                 await releasePromise;
@@ -142,8 +150,10 @@ it('skips private IO for a full Artifact budget and removes the candidate that l
             response.setHeader('ETag', '"test-etag"').end();
         } else if (request.method === 'DELETE') {
             objects.delete(url.pathname);
-            deletes.push(url.pathname);
+            if (!isPrivacyProbe) deletes.push(url.pathname);
             response.writeHead(204).end();
+        } else if (!request.headers.authorization) {
+            response.writeHead(403).end();
         } else {
             response.writeHead(405).end();
         }

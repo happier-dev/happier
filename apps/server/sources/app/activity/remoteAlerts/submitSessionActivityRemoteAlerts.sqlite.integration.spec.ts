@@ -321,7 +321,7 @@ describe("Home remote alert submission (SQLite)", () => {
             await db.session.update({ where: { id: session.id }, data: { latestTurnId: turnId, latestTurnStatus: 'in_progress' } });
             const occurredAt = Date.now();
             expect(await updateSessionAgentState({ actorUserId: owner.id, sessionId: session.id,
-                expectedVersion, agentStateCiphertext: '{}', pendingPermissionRequestCount: 1,
+                expectedVersion, agentStateCiphertext: JSON.stringify({ turnId }), pendingPermissionRequestCount: 1,
                 pendingRequestNewestCreatedAt: occurredAt,
                 userActionRequiredOccurrences: [{ requestId: 'reused-request', sourceTurnId: turnId,
                     requestKind: 'permission', occurredAt }],
@@ -432,7 +432,7 @@ describe("Home remote alert submission (SQLite)", () => {
             to: () => ({ emit() {}, disconnectSockets() {} }),
             in: () => ({ fetchSockets: async () => {
                 if (focus === 'unavailable') throw new Error('adapter unavailable');
-                return [{ id: 'focus-socket', data: { clientType: 'user-scoped', clientPurpose: 'sync', uiFocus: { computer: true, focused: focus } } }];
+                return [{ id: 'focus-socket', data: { userId: follower.id, clientType: 'user-scoped', clientPurpose: 'sync', uiFocus: { computer: true, focused: focus } } }];
             } }),
         });
         const submit = () => submitSessionActivityRemoteAlerts({
@@ -520,7 +520,7 @@ describe("Home remote alert submission (SQLite)", () => {
             type: "activity_alert", v: 2,
             serverId: "srv_home_a", sessionId: session.id, accountId: follower.id,
             event: { type: "ready", sequenceDomain: "session_transcript", messageSeq: 12 },
-            previewBehavior: "title_only",
+            previewBehavior: "status_only",
         });
         expect(JSON.stringify(payload)).not.toContain(session.tag);
         expect(payload?.title).toBe("Happier");

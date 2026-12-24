@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
-import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1, sealResourceRecipientKeyEnvelopesV1, summarizeResourceRecipientReadinessV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { DiscussionAccessGrantMutationResponseV1Schema, DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionLeaveResponseV1Schema } from "@happier-dev/protocol/discussions/access";
@@ -17,7 +16,8 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerDiscussionRoutes } from "@/app/api/routes/discussions/registerDiscussionRoutes";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { publishTeamChangedInTx } from "@/app/teams/teamChanges";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { sealEnrolledRecipientKey } from "@/app/deployments/deploymentAccountRecipient.testkit";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { readAccountPqModeConversionBindingInTx, readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { readAccountSealRecipientInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
@@ -235,18 +235,17 @@ describe("Discussion grant service (SQLite)", () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('admits the owning Account automation publisher without granting Session authorship (%s)', async mode => {
-        const keys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(keys.publicKey) : {}) } });
+        const owner = mode === 'e2ee' ? await createEnrolledE2eeFixtureAccount()
+            : await db.account.create({ data: { encryptionMode: mode } });
+        const ownerKey = mode === 'e2ee' ? await sealEnrolledRecipientKey(owner.id, tweetnacl.randomBytes(32), 'discussion') : null;
         const request = mode === 'plain' ? {
             creationLocalId: crypto.randomUUID(), titleContent: { t: 'plain' as const, v: { v: 1 as const, title: 'Account delivery' } },
             firstMessage: { localId: crypto.randomUUID(), content: { t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'text' as const, text: 'Start' }] } }, mentionedAccountIds: [] },
         } : {
             creationLocalId: crypto.randomUUID(), titleContent: { t: 'encrypted' as const, c: 'opaque-title' },
             creationEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag: 'A'.repeat(43) },
-            dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
-                recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes })),
-            expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
+            dataEncryptionKey: ownerKey!.encryptedDataKey,
+            expectedOwnerContentPublicKeyFingerprint: ownerKey!.recipientContentPublicKeyFingerprint,
             firstMessage: { localId: crypto.randomUUID(), content: { t: 'encrypted' as const, c: 'opaque-message' },
                 requestEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag: 'B'.repeat(43) }, mentionedAccountIds: [] },
         };
@@ -287,24 +286,18 @@ describe("Discussion grant service (SQLite)", () => {
     });
 
     it('keeps atomic encrypted initial Session bindings subject to actual runtime recipient readiness', async () => {
-        const ownerKeys = tweetnacl.box.keyPair();
-        const colleagueKeys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
-        const colleague = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(colleagueKeys.publicKey) } });
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const colleague = await createEnrolledE2eeFixtureAccount();
         await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: colleague.id, status: 'friend' } });
         const own = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'e2ee' } });
         const foreign = await db.session.create({ data: { accountId: colleague.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: foreign.id, createdByAccountId: colleague.id, accountId: owner.id, accessLevel: 'edit' } });
         const dataKey = tweetnacl.randomBytes(32);
-        const envelope = (recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'discussion',
-            suite: 'legacy',
-            dataKey, recipientPublicKey, randomBytes: tweetnacl.randomBytes,
-        }));
+        const ownerKey = await sealEnrolledRecipientKey(owner.id, dataKey, 'discussion');
         const request = {
             creationLocalId: crypto.randomUUID(), titleContent: { t: 'encrypted' as const, c: 'opaque-title' },
             creationEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag: 'A'.repeat(43) },
-            dataEncryptionKey: envelope(ownerKeys.publicKey), expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(ownerKeys.publicKey),
+            dataEncryptionKey: ownerKey.encryptedDataKey, expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint,
             participants: [{ kind: 'session' as const, sessionId: own.id }],
             firstMessage: { localId: crypto.randomUUID(), content: { t: 'encrypted' as const, c: 'opaque-message' },
                 requestEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag: 'B'.repeat(43) }, mentionedAccountIds: [] },
@@ -321,8 +314,7 @@ describe("Discussion grant service (SQLite)", () => {
         expect(await db.discussionParticipant.count({ where: { discussion: { createdByAccountId: owner.id } } })).toBe(1);
         expect(await db.discussionMessage.count({ where: { discussion: { createdByAccountId: owner.id } } })).toBe(1);
         const prepared = await createDiscussion({ actorAccountId: owner.id, authentication, request: { ...sharedRequest,
-            recipientKeyEnvelopes: [{ recipientAccountId: colleague.id, encryptedDataKey: envelope(colleagueKeys.publicKey),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(colleagueKeys.publicKey) }],
+            recipientKeyEnvelopes: [await sealEnrolledRecipientKey(colleague.id, dataKey, 'discussion')],
         } });
         expect(prepared).toMatchObject({ ok: true, value: { discussion: { participantSessionIds: expect.arrayContaining([own.id, foreign.id]) } } });
         if (!prepared.ok) throw new Error(prepared.error);
@@ -553,26 +545,19 @@ describe("Discussion grant service (SQLite)", () => {
     });
 
     it("keeps a Team-derived recipient envelope inert across leave and restores it on rejoin", async () => {
-        const ownerKeys = tweetnacl.box.keyPair();
-        const memberKeys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
-        const member = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(memberKeys.publicKey) } });
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const member = await createEnrolledE2eeFixtureAccount();
         const team = await db.team.create({ data: { name: "Rejoin envelope" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "admin", status: "active" } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: "member", status: "active" } });
         const dataKey = tweetnacl.randomBytes(32);
-        const seal = (publicKey: Uint8Array) => privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'discussion',
-            suite: 'legacy',
-            dataKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
-        }));
-        const ownerEnvelope = seal(ownerKeys.publicKey);
-        const memberEnvelope = { recipientAccountId: member.id, encryptedDataKey: seal(memberKeys.publicKey),
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(memberKeys.publicKey) };
+        const ownerKey = await sealEnrolledRecipientKey(owner.id, dataKey, 'discussion');
+        const ownerEnvelope = ownerKey.encryptedDataKey;
+        const memberEnvelope = await sealEnrolledRecipientKey(member.id, dataKey, 'discussion');
         const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: {
             creationLocalId: crypto.randomUUID(), titleContent: { t: "encrypted", c: "opaque-title" },
             creationEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) },
-            dataEncryptionKey: ownerEnvelope, expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(ownerKeys.publicKey),
+            dataEncryptionKey: ownerEnvelope, expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint,
             firstMessage: { localId: crypto.randomUUID(), content: { t: "encrypted", c: "opaque-message" },
                 requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "B".repeat(43) }, mentionedAccountIds: [] },
         } });
@@ -609,8 +594,7 @@ describe("Discussion grant service (SQLite)", () => {
             .toMatchObject({ access: { level: "edit" }, keyReadiness: true, dataEncryptionKey: memberEnvelope.encryptedDataKey });
         expect(await getDiscussion({ actorAccountId: owner.id, discussionId, authentication }))
             .toMatchObject({ ok: true, value: { discussion: { recipientKeyPreparationRequired: false } } });
-        const lateMemberKeys = tweetnacl.box.keyPair();
-        const lateMember = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(lateMemberKeys.publicKey) } });
+        const lateMember = await createEnrolledE2eeFixtureAccount();
         await inTx(async tx => {
             await tx.teamMembership.create({ data: { teamId: team.id, accountId: lateMember.id, role: "member", status: "active" } });
             await publishTeamChangedInTx(tx, { teamId: team.id, additionalAccountIds: [lateMember.id] });
@@ -628,23 +612,20 @@ describe("Discussion grant service (SQLite)", () => {
     });
 
     it.each([false, true])("keeps grants separate from current recipient envelopes and fences encrypted key commits (Agent create: %s)", async agent => {
-        const ownerKeys = tweetnacl.box.keyPair();
-        const inviteeKeys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
-        const invitee = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(inviteeKeys.publicKey) } });
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const invitee = await createEnrolledE2eeFixtureAccount();
         await makeShareEligibleForTest(owner.id, invitee.id);
         const dataKey = tweetnacl.randomBytes(32);
-        const ownerEnvelope = privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
-        const recipientEnvelope = { recipientAccountId: invitee.id,
-            encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey, recipientPublicKey: inviteeKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(inviteeKeys.publicKey) };
+        const ownerKey = await sealEnrolledRecipientKey(owner.id, dataKey, 'discussion');
+        const ownerEnvelope = ownerKey.encryptedDataKey;
+        const recipientEnvelope = await sealEnrolledRecipientKey(invitee.id, dataKey, 'discussion');
         const creationLocalId = crypto.randomUUID();
         const session = agent ? await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'e2ee' } }) : null;
         const producer = session ? { v: 1 as const, kind: 'agent' as const, sessionId: session.id, toolCallId: 'encrypted-create' } : undefined;
         const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: {
             creationLocalId, titleContent: { t: "encrypted", c: "opaque-title" },
             creationEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) },
-            dataEncryptionKey: ownerEnvelope, expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(ownerKeys.publicKey),
+            dataEncryptionKey: ownerEnvelope, expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint,
             participants: [{ kind: "account", accountId: invitee.id }],
             firstMessage: { localId: crypto.randomUUID(), content: { t: "encrypted", c: "opaque-message" },
                 requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "B".repeat(43) }, mentionedAccountIds: [] },

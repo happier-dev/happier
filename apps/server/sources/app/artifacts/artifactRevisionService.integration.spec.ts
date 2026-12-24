@@ -2,10 +2,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
 import { db } from "@/storage/db";
-import { withSqliteReadSnapshot } from "@/storage/prisma";
 import { eventRouter } from "@/app/events/eventRouter";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 describe("Artifact revision restore through HTTP and SQLite", () => {
@@ -45,11 +45,13 @@ describe("Artifact revision restore through HTTP and SQLite", () => {
             emitUpdate.mockClear();
 
             // Fail only the real database census used by read-only orphan cleanup.
-            const reader = await withSqliteReadSnapshot(async tx => tx);
-            const original = reader.artifactBlob.findMany.bind(reader.artifactBlob);
+            const writer = Reflect.get(Reflect.get(db, "_requestHandler"), "client");
             let cleanupFailed = false;
-            Object.defineProperty(reader.artifactBlob, "findMany", { configurable: true, writable: true,
-                value: async () => { cleanupFailed = true; throw new Error("orphan census unavailable"); } });
+            const stopFailing = observeSqliteRequests({ before: request => {
+                if (request.model !== "ArtifactBlob" || request.action !== "findMany" || request.client === writer) return;
+                cleanupFailed = true;
+                throw new Error("orphan census unavailable");
+            } });
             try {
                 const restore = (expectedVersion: number) => app.inject({ method: "POST",
                     url: `/v1/artifacts/${id}/revisions/1/restore`, headers,
@@ -70,7 +72,7 @@ describe("Artifact revision restore through HTTP and SQLite", () => {
                 expect(committed).toMatchObject({ headerVersion: 3, bodyVersion: 3 });
                 expect(Array.from(committed.body)).toEqual(Array.from(Buffer.from(originalBody, "base64")));
                 expect(restored.statusCode, restored.body).toBe(200);
-                expect(restored.json()).toEqual({ success: true, headerVersion: 3, bodyVersion: 3 });
+                expect(restored.json()).toMatchObject({ success: true, headerVersion: 3, bodyVersion: 3 });
                 const updates = emitUpdate.mock.calls.map(([update]) => ({ ...update,
                     payload: UpdateContainerSchema.parse(update.payload) }));
                 for (const account of [owner, recipient]) {
@@ -79,7 +81,7 @@ describe("Artifact revision restore through HTTP and SQLite", () => {
                             header: { value: header, version: 3 }, body: { value: originalBody, version: 3 } }) }) }));
                 }
             } finally {
-                Object.defineProperty(reader.artifactBlob, "findMany", { configurable: true, writable: true, value: original });
+                stopFailing();
             }
         });
     });

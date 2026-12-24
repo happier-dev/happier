@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
-import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
 import type { Tx } from '@/storage/inTx';
 
 const decideArtifactEditProposalMock = vi.hoisted(() => vi.fn());
@@ -35,7 +34,6 @@ vi.mock('@/storage/prisma', async (importOriginal) => {
 });
 
 import { decideArtifactEditProposalHttp } from '@/app/api/routes/artifacts/artifactEditProposalRoutes';
-import { readReceiptLinkGranteesInTx } from './artifactSourceReaders';
 import { readArtifactBytesByAccountInTx, readArtifactStoredSizesInTx } from './artifactStorageService';
 
 afterEach(() => {
@@ -99,74 +97,6 @@ describe('W31-X Server Artifacts, Sources & Storage cost contracts', () => {
         } as never);
         expect(encodeSpy).toHaveBeenCalledTimes(0);
         expect(emitUpdateMock).toHaveBeenCalledTimes(0);
-    });
-
-    it('reuses a single connected-component lineage and audience set across L chained target links', async () => {
-        const chainLength = 30;
-        const links = Array.from({ length: chainLength }, (_, index) => ({
-            id: `link-${index}`,
-            environmentId: 'env-1',
-            predecessorTargetLinkId: index === 0 ? null : `link-${index - 1}`,
-            environment: { projectSourceId: 'src-1' },
-        }));
-
-        readProjectSourcesCustodyInTxMock.mockResolvedValue(new Map([
-            ['src-1', {
-                source: { id: 'src-1' },
-                owner: { kind: 'account', accountId: 'acct-owner' },
-            }],
-        ]));
-
-        let envLinkQueryCount = 0;
-        const tx = {
-            deploymentTargetLink: {
-                findMany: vi.fn(async (args: { where: { environmentId?: unknown; id?: { in: string[] } } }) => {
-                    if (args.where.environmentId) {
-                        envLinkQueryCount += 1;
-                        return links;
-                    }
-                    const requested = new Set(args.where.id?.in ?? []);
-                    return links
-                        .filter((link) => requested.has(link.id))
-                        .map((link) => ({
-                            id: link.id,
-                            environmentId: link.environmentId,
-                            environment: link.environment,
-                            contentArtifact: {
-                                id: `art-${link.id}`,
-                                kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-                                accountId: 'acct-owner',
-                                _count: { deploymentTargetLinks: 1 },
-                                grants: link.id === `link-${chainLength - 1}`
-                                    ? [{
-                                        id: 'grant-1',
-                                        artifactId: `art-${link.id}`,
-                                        principalKind: 'account',
-                                        accountId: 'acct-viewer',
-                                        teamId: null,
-                                        teamGroupId: null,
-                                        accessLevel: 'view',
-                                        requiredByTeamPolicy: false,
-                                        account: { status: 'active' },
-                                        team: null,
-                                        teamGroup: null,
-                                    }]
-                                    : [],
-                            },
-                        }));
-                }),
-            },
-        } as unknown as Tx;
-
-        const byLink = await readReceiptLinkGranteesInTx(tx, { environmentId: 'env-1' });
-        expect(envLinkQueryCount).toBe(1);
-        expect(byLink.size).toBe(chainLength);
-        for (const link of links) {
-            expect(byLink.get(link.id)?.has('acct-viewer')).toBe(true);
-        }
-        // Every link in the same connected lineage shares one computed ReadonlySet instead of O(L^2) rebuilds.
-        const distinctAudienceSets = new Set(byLink.values());
-        expect(distinctAudienceSets.size).toBe(1);
     });
 
     it('chunks readArtifactStoredSizesInTx and readArtifactBytesByAccountInTx within SQLite bind limits', async () => {

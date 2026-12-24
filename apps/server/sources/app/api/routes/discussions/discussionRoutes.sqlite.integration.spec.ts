@@ -160,11 +160,11 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         expect(await read(owner.id)).toMatchObject({ ok: true, value: { discussions: [], nextCursor: null } });
     });
 
-    it('refuses archived Canvas preparation at the Discussion collection boundary', async () => {
+    it('refuses archived Doc preparation at the Discussion collection boundary', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const { app } = createApp(owner.id);
         try {
-            const response = await app.inject({ method: 'GET', url: '/v1/discussions?anchorCanvasArtifactId=canvas&state=archived' });
+            const response = await app.inject({ method: 'GET', url: '/v1/discussions?anchorDocArtifactId=doc&state=archived' });
             expect(response.statusCode).toBe(400);
             expect(response.json()).toEqual({ error: 'discussion_invalid_content' });
         } finally { await app.close(); }

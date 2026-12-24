@@ -8,12 +8,13 @@ import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/disc
 import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { encrypt, decryptResult } from '../../../../cli/src/api/encryption';
 import { openSessionStoredContent, sealSessionStoredContent } from '../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { artifactKeyFields, sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createDiscussion, postDiscussionMessage } from '@/app/discussions/mutations';
@@ -33,12 +34,10 @@ describe('Doc decision host codec → C3 transaction → Artifact writer', () =>
     afterAll(async () => { await harness?.close(); });
 
     async function fixture(mode: 'plain' | 'e2ee') {
-        const keys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(keys.publicKey) : {}) } });
+        const owner = mode === 'e2ee' ? await createEnrolledE2eeFixtureAccount()
+            : await db.account.create({ data: { encryptionMode: mode } });
         const docKey = tweetnacl.randomBytes(32), discussionKey = tweetnacl.randomBytes(32);
-        const sealKey = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
-            recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
+        const discussionEnvelope = mode === 'e2ee' ? await sealEnrolledRecipientKey(owner.id, discussionKey, 'discussion') : null;
         const encodeArtifact = (value: unknown) => mode === 'plain'
             ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value)) : encrypt(docKey, 'dataKey', value);
         const openArtifact = (bytes: Uint8Array) => {
@@ -49,7 +48,7 @@ describe('Doc decision host codec → C3 transaction → Artifact writer', () =>
         };
         const createdDoc = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
             header: encodeArtifact({ title: 'Private Doc', kind: 'markdown' }), body: encodeArtifact({ body: 'again / again!' }),
-            dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) : sealKey(docKey) });
+            ...await artifactKeyFields(mode, owner.id, docKey) });
         if (!createdDoc.ok) throw new Error(createdDoc.error);
         const doc = { ref: { kind: 'doc' as const, artifactId: createdDoc.artifact.id, serverId: 'home' },
             revision: { headerVersion: 1, bodyVersion: 1 } };
@@ -64,8 +63,8 @@ describe('Doc decision host codec → C3 transaction → Artifact writer', () =>
         const equality = (canonicalIntent: string) => ({ kind: 'e2eeTag' as const, tag: deriveDiscussionMutationEqualityTagV1({ dataKey: discussionKey, canonicalIntent }) });
         const request = buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId: crypto.randomUUID(),
             titleContent: sealSessionStoredContent({ ...cryptoContext, payload: title }),
-            ...(mode === 'e2ee' ? { dataEncryptionKey: privacyKit.encodeBase64(new Uint8Array(sealKey(discussionKey))),
-                expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
+            ...(discussionEnvelope ? { dataEncryptionKey: discussionEnvelope.encryptedDataKey,
+                expectedOwnerContentPublicKeyFingerprint: discussionEnvelope.recipientContentPublicKeyFingerprint,
                 creationEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title,
                     firstMessage: { localId, content, mentionedAccountIds: [], replyTarget } })) } : {}),
             firstMessage: { localId, authoredContent: content, content: sealSessionStoredContent({ ...cryptoContext, payload: content }),

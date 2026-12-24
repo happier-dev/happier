@@ -134,10 +134,10 @@ export function transcriptObservationWriteCostContract(provider: "sqlite" | "pos
         };
         console.info("TRANSCRIPT_LINE_WRITE_COST", JSON.stringify({ provider, lines, ...cost,
             transactionRequests: perLine(inTransaction.length) }));
-        // SQLite: the publisher fence's guarded update is its single-writer lock; PostgreSQL holds
-        // the Session row lock from the audience fence. Either way only the sequence write follows.
+        // SQLite's transaction already owns the single writer slot; PostgreSQL holds the Session row
+        // lock from the audience fence. Either way only the sequence write follows.
         expect(cost).toEqual(provider === "sqlite"
-            ? { sessionRowReads: 2, sessionRowWrites: 2, audienceCensusReads: 0, postCommitRequests: 0 }
+            ? { sessionRowReads: 2, sessionRowWrites: 1, audienceCensusReads: 0, postCommitRequests: 0 }
             : { sessionRowReads: 3, sessionRowWrites: 1, audienceCensusReads: 1, postCommitRequests: 0 });
     });
 
