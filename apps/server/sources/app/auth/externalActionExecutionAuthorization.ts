@@ -7725,6 +7725,16 @@ function matchesWorkspaceSyncWriterTargetOperands(
     return true;
 }
 
+/** Compares the admission a computer sends back with the Home's own current reading of it. */
+export function isStampedMachineAdmissionCurrent(stamped: SocketRpcMachineAdmissionContextV1,
+    current: Extract<MachineAdmission, { kind: 'admitted' }> & Readonly<{ accessClass?: MachineAccessClassV1 }>): boolean {
+    // The metadata version only says how fresh the daemon's copy is; saving a computer's details doesn't change who was admitted.
+    // The installation's class is the reader's own fact, no part of the strict context the computer sends back.
+    const { kind: _kind, metadataVersion: _currentVersion, accessClass: _accessClass, ...currentAdmission } = current;
+    const { metadataVersion: _stampedVersion, ...stampedAdmission } = stamped;
+    return sameManagedInput(stampedAdmission, currentAdmission);
+}
+
 /** One currentness decision for the original handoff's installed source writer and chosen target. */
 export async function readCurrentWorkspaceSyncHandoffWriterTarget(
     authorization: ExternalActionExecutionAuthorizationV1,
@@ -7833,12 +7843,7 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
     let targetRoute: NonNullable<Awaited<ReturnType<typeof readMachineDevcontainerWorkspaceSyncRouteInTx>>> | undefined;
     if (targetReceiver) {
         const { targetContext, ...phase } = targetReceiver.routing;
-        // The metadata version only says how fresh the daemon's copy is; saving a computer's details doesn't change who was admitted.
-        // The installation's class is the reader's own fact, no part of the strict context the computer sends back.
-        const { kind: _kind, metadataVersion: _currentVersion, accessClass: _accessClass, ...targetAdmission }:
-            AdmittedMachine & Readonly<{ accessClass?: MachineAccessClassV1 }> = target;
-        const { metadataVersion: _stampedVersion, ...stampedAdmission } = targetContext.machineAdmission;
-        if (!sameManagedInput(phase, routing.target) || !sameManagedInput(stampedAdmission, targetAdmission)
+        if (!sameManagedInput(phase, routing.target) || !isStampedMachineAdmissionCurrent(targetContext.machineAdmission, target)
             || !sameManagedInput({ ...targetContext, machineAdmission: routing.source.sourceContext.machineAdmission }, routing.source.sourceContext)) return null;
         if (targetReceiver.machineId !== undefined && physicalTarget.machineId !== targetReceiver.machineId) return null;
         if (physicalTarget.machineId !== target.machineId) targetRoute = { custodianAccountId: physicalTarget.custodianAccountId,

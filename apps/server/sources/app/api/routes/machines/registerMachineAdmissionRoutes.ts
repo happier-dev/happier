@@ -11,7 +11,7 @@ import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/a
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema,
     WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSeedRoutingV1Schema,
     isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1, readWorkspaceSyncTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
-import { verifyWorkspaceSyncHandoffSourceAuthorization, readCurrentWorkspaceSyncHandoffWriterTarget,
+import { verifyWorkspaceSyncHandoffSourceAuthorization, isStampedMachineAdmissionCurrent, readCurrentWorkspaceSyncHandoffWriterTarget,
     readCurrentWorkspaceSyncCopyRetirementAuthorization,
     resolveWorkspaceSyncSourceWriterCleanupDestination,
     verifyWorkspaceSyncProjectSourceAuthorization, readCurrentWorkspaceSyncProjectSourceAuthorization,
@@ -372,9 +372,8 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 destinationInstallationId = route.parentInstallationId;
             } else if (signedHandoffRelease
                 && receiver.id === target.machineId && receiver.installationId === target.installationId) {
-                const { kind: _kind, ...targetAdmission } = target;
                 if (method !== `${target.machineId}:${readWorkspaceSyncTargetMethodV1(writerRouting.target.phase)}`
-                    || !isDeepStrictEqual(context, targetAdmission)) {
+                    || !isStampedMachineAdmissionCurrent(context, target)) {
                     return reply.code(403).send({ error: 'access_denied' });
                 }
                 return reply.send({ v: 1, ok: true });
