@@ -62,6 +62,7 @@ import { readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBin
 import { readProviderOwnedEnvironmentKeys } from '@/plugins/runtime/providerBindings/invocationAccess';
 import { createExecutionRunNativeOperationOwner, type ExecutionRunLaunchInput, type ExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
 import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { noConnectedAccountsOwner } from '@/daemon/connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import { readSessionAccountId, readTrackedRequester, keepsAccountContentClosed } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
@@ -210,7 +211,9 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           connectedServiceRuntimeRegistry,
           requester: tracked.requesterSessionRuntimeContext,
           requesterWorkAttribution: requesterAttribution,
-          lentConnectedAccountsOwner: tracked.lentConnectedAccountsOwner,
+          // Where the person's settings stay closed, an account the start didn't lend is none, not a failed read of those settings.
+          lentConnectedAccountsOwner: tracked.lentConnectedAccountsOwner
+            ?? (keepsAccountContentClosed(tracked, params.externalActionAccountId) ? noConnectedAccountsOwner : undefined),
           sessionAccountId: readSessionAccountId(tracked) ?? params.externalActionAccountId ?? undefined,
           ...(runSnapshot?.nativeRequester !== undefined ? { runAccountId: runSnapshot.nativeRequester?.requester.accountId ?? null } : {}),
           installedAccountId: params.externalActionAccountId ?? undefined,
