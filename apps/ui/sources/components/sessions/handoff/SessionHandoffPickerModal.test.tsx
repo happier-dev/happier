@@ -1,3 +1,5 @@
+import { createWritableScmSnapshot } from '@/scm/operations/scmOperationsTestHelpers';
+import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 import { createWorkspaceSyncRelationshipsListFixture } from '@/dev/testkit/harness/workspaceSyncHarness';
 import * as React from 'react';
 import { act, ReactTestRenderer } from 'react-test-renderer';
@@ -189,6 +191,7 @@ afterEach(async () => {
     standardCleanup();
     await connection?.dispose();
     connection = undefined;
+    projectManager.clear();
     storage.setState(initialStorage, true);
 });
 afterAll(() => { refreshMachinesThrottledMock.mockRestore(); listWorkspaceSyncStatusesMock.mockRestore(); });
@@ -815,6 +818,42 @@ describe('SessionHandoffPickerModal', () => {
                 kind: 'copy_once',
                 contentPolicy: expect.objectContaining({ selection: 'all_files' }),
             }),
+        }));
+    });
+
+    it.each([
+        { isRepo: true, selection: 'git_worktree' },
+        { isRepo: false, selection: 'all_files' },
+    ])('starts with $selection when the source folder is a Git repository: $isRepo', async ({ isRepo, selection }) => {
+        const onResolve = vi.fn();
+        let chrome: CustomModalChromeConfig | null = null;
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const snapshot = createWritableScmSnapshot();
+        await applyFixtureState();
+        storage.getState().updateSessionProjectScmSnapshot('sess_1', { ...snapshot, repo: { ...snapshot.repo, isRepo } }, homeA.id);
+        const screen = await renderScreenBase(<SessionHandoffPickerModal
+            onClose={vi.fn()}
+            setChrome={(next) => { chrome = next; }}
+            onResolve={onResolve}
+            sessionId="sess_1"
+            sourceMachineId="machine_source"
+            serverId={homeA.id}
+        />);
+        await act(async () => {
+            invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', {
+                id: 'machine_target',
+                metadata: { displayName: 'Target machine' },
+            });
+            screen.changeTextByTestId('path-selection-list:header:input', '/home/target/existing');
+        });
+
+        const startButton = findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start');
+        await act(async () => {
+            await (startButton!.props as { onPress: () => unknown }).onPress();
+        });
+
+        expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({
+            workspaceAction: expect.objectContaining({ contentPolicy: expect.objectContaining({ selection }) }),
         }));
     });
 

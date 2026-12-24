@@ -55,6 +55,7 @@ import {
     useScopedSessionHandoffRecency,
     useSession,
     useSessionListRenderable,
+    useSessionProjectScmIsRepo,
     useSetting,
 } from '@/sync/domains/state/storage';
 import { orderMachinesByRecentIds } from '@/utils/sessions/recentMachines';
@@ -344,7 +345,10 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const [advancedExpanded, setAdvancedExpanded] = React.useState(
         sessionHandoffDefaults.workspaceSyncMode === 'mirror_exactly' || sessionHandoffDefaults.workspaceSyncMode === 'keep_both_in_sync',
     );
-    const [contentSelection, setContentSelection] = React.useState<'git_worktree' | 'all_files'>('git_worktree');
+    // Version-controlled files need a Git repository; the choice stays the person's.
+    const sourceIsRepo = useSessionProjectScmIsRepo(sessionId, serverId);
+    const [contentSelectionOverride, setContentSelection] = React.useState<'git_worktree' | 'all_files' | null>(null);
+    const contentSelection = contentSelectionOverride ?? (sourceIsRepo === false ? 'all_files' : 'git_worktree');
     const [includeIgnoredMode, setIncludeIgnoredMode] = React.useState<'exclude' | 'include_selected'>(sessionHandoffDefaults.includeIgnoredMode);
     const [ignoredIncludeGlobsDraft, setIgnoredIncludeGlobsDraft] = React.useState(
         () => sessionHandoffDefaults.ignoredIncludeGlobs.join(', '),
