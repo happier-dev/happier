@@ -213,6 +213,9 @@ export function deriveSessionFollowOriginalOccurrenceKeyV1(original: SessionFoll
   return identity === null ? null : encodeBase64(sha256(new TextEncoder().encode(JSON.stringify(identity))), 'base64url');
 }
 
+/** Marks a Pending input the Home created for a followed Session's event. */
+export const SESSION_FOLLOW_INPUT_LOCAL_ID_PREFIX_V1 = 'follow-original:';
+
 /** Retry identity on the existing destination-scoped Pending input, not another occurrence identity. */
 export function deriveSessionFollowInputLocalIdV1(input: Readonly<{
   destinationSessionId: string; original: SessionFollowInputV1['original'];
@@ -220,5 +223,5 @@ export function deriveSessionFollowInputLocalIdV1(input: Readonly<{
   const key = deriveSessionFollowOriginalOccurrenceKeyV1(input.original);
   if (key === null) throw new TypeError('A Follow input must represent one original occurrence');
   // Pending localId is already scoped by destination Session in its unique key.
-  return `follow-original:${key}`;
+  return `${SESSION_FOLLOW_INPUT_LOCAL_ID_PREFIX_V1}${key}`;
 }

@@ -10,7 +10,7 @@ import { RawRecordSchema, type RawRecord } from "@happier-dev/session-core/raw";
 import { HappierStructuredInputV1Schema, RawIngressStructuredInputV1Schema, readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
 import { resolveSessionDeliveryFailure } from '@/components/sessions/pending/pendingMessageVisualState';
-import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isHostAuthoredInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 
@@ -730,6 +730,22 @@ describe('pendingQueueV2 decrypt mapping', () => {
         const pendingState = storage.getState().sessionPending[sessionId];
         expect(pendingState?.messages.map((message) => message.localId)).toEqual(['replacement']);
         expect(pendingState?.discarded).toEqual([]);
+    });
+
+    it('leaves a withdrawn Session notice out of Discarded messages and keeps a message its author withdrew', async () => {
+        const sessionId = 's_withdrawn_follow_notice';
+        const row = (localId: string, text: string) => ({ localId, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+            status: 'discarded', position: 0, createdAt: 1, updatedAt: 2, discardedAt: 2, discardedReason: 'session_input_cancelled' });
+        const noticeId = deriveSessionFollowInputLocalIdV1({ destinationSessionId: sessionId, original: {
+            sourceSessionId: 's_member', sourceTurn: { id: 'turn-1', status: 'completed' } } });
+
+        await fetchAndApplyPendingMessagesV2({
+            sessionId,
+            encryption: await createPendingQueueEncryption({ sessionId }),
+            request: async () => Response.json({ pending: [row(noticeId, 'Needs your answer'), row('own-message', 'My own words')] }),
+        });
+
+        expect(storage.getState().sessionPending[sessionId]?.discarded.map((message) => message.localId)).toEqual(['own-message']);
     });
 
     it('retains encrypted pending rows as loading when session encryption is unavailable', async () => {
