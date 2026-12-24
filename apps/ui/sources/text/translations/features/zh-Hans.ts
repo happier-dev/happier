@@ -21623,7 +21623,7 @@ const voiceReadinessTranslations = { 'zh-Hans': defineVoiceReadinessTranslation(
     server_feature_installing: '服务器正在准备语音支持。',
     server_feature_incompatible: '服务器与此语音提供商不兼容。',
     server_feature_unknown: '无法检查服务器是否支持此语音提供商。',
-    execution_machine_missing: '请选择一台可以运行此语音提供商的机器。',
+    execution_machine_missing: '此服务在你的其中一台机器上运行。请选择一台机器，或改用此设备的语音功能或 Happier Voice。',
     execution_machine_installing: '所选语音执行机器仍在准备中。',
     execution_machine_incompatible: '目前无法连接到所选机器。',
     execution_machine_offline: ({ machine }) => `${machine} 已离线。`,

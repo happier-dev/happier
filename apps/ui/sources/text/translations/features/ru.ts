@@ -21786,7 +21786,7 @@ const voiceReadinessTranslations = { ru: defineVoiceReadinessTranslation({
     server_feature_installing: 'Сервер подготавливает поддержку голосового режима.',
     server_feature_incompatible: 'Сервер несовместим с этим голосовым провайдером.',
     server_feature_unknown: 'Не удалось проверить поддержку этого голосового провайдера сервером.',
-    execution_machine_missing: 'Выберите машину, на которой может работать этот голосовой провайдер.',
+    execution_machine_missing: 'Этот сервис работает на одной из ваших машин. Выберите машину или используйте речь этого устройства либо Happier Voice.',
     execution_machine_installing: 'Выбранная машина для голосового режима ещё подготавливается.',
     execution_machine_incompatible: 'Выбранная машина сейчас недоступна.',
     execution_machine_offline: ({ machine }) => `${machine} не в сети.`,

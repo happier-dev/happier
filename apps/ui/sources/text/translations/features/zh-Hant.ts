@@ -21643,7 +21643,7 @@ const voiceReadinessTranslations = { 'zh-Hant': defineVoiceReadinessTranslation(
     server_feature_installing: '伺服器正在準備語音支援。',
     server_feature_incompatible: '伺服器與此語音提供者不相容。',
     server_feature_unknown: '無法檢查伺服器是否支援此語音提供者。',
-    execution_machine_missing: '請選擇一台可以執行此語音提供者的機器。',
+    execution_machine_missing: '此服務在你的其中一台機器上執行。請選擇一台機器，或改用此裝置的語音功能或 Happier Voice。',
     execution_machine_installing: '所選語音執行機器仍在準備中。',
     execution_machine_incompatible: '目前無法連線到所選機器。',
     execution_machine_offline: ({ machine }) => `${machine} 已離線。`,

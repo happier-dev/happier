@@ -21683,7 +21683,7 @@ const voiceReadinessTranslations = { ja: defineVoiceReadinessTranslation({
     server_feature_installing: 'サーバーで音声機能のサポートを準備しています。',
     server_feature_incompatible: 'サーバーはこの音声プロバイダーに対応していません。',
     server_feature_unknown: 'サーバーがこの音声プロバイダーに対応しているか確認できませんでした。',
-    execution_machine_missing: 'この音声プロバイダーを実行できるマシンを選択してください。',
+    execution_machine_missing: 'このサービスはあなたのマシン上で動作します。マシンを選択するか、このデバイスの音声機能または Happier Voice を使ってください。',
     execution_machine_installing: '選択した音声実行マシンはまだ準備中です。',
     execution_machine_incompatible: '選択したマシンに現在接続できません。',
     execution_machine_offline: ({ machine }) => `${machine} はオフラインです。`,

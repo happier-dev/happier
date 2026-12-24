@@ -21820,7 +21820,7 @@ const voiceReadinessTranslations = { fr: defineVoiceReadinessTranslation({
     server_feature_installing: 'La prise en charge de Voice est en cours de préparation par le serveur.',
     server_feature_incompatible: 'Le serveur est incompatible avec ce provider Voice.',
     server_feature_unknown: 'La prise en charge de ce provider Voice par le serveur n’a pas pu être vérifiée.',
-    execution_machine_missing: 'Choisis une machine capable d’exécuter ce provider Voice.',
+    execution_machine_missing: 'Ce service fonctionne sur l’une de tes machines. Choisis-en une, ou utilise la voix de cet appareil ou Happier Voice.',
     execution_machine_installing: 'La machine d’exécution Voice sélectionnée est encore en préparation.',
     execution_machine_incompatible: 'La machine sélectionnée est injoignable pour le moment.',
     execution_machine_offline: ({ machine }) => `${machine} est hors ligne.`,

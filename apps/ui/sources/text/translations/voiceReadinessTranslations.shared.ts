@@ -130,7 +130,7 @@ export const voiceReadinessTranslationsEnglish = { en: defineVoiceReadinessTrans
     server_feature_installing: 'Voice support is being prepared by the server.',
     server_feature_incompatible: 'The server is incompatible with this Voice provider.',
     server_feature_unknown: 'Server support for this Voice provider could not be checked.',
-    execution_machine_missing: 'Choose a machine that can run this service.',
+    execution_machine_missing: 'This service runs on one of your machines. Choose one, or use this device’s speech or Happier Voice instead.',
     execution_machine_installing: 'The selected Voice execution machine is still being prepared.',
     execution_machine_incompatible: 'The selected machine isn’t reachable right now.',
     execution_machine_offline: ({ machine }) => `${machine} is offline.`,

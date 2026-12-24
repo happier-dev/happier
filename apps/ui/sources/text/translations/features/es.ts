@@ -21682,7 +21682,7 @@ const voiceReadinessTranslations = { es: defineVoiceReadinessTranslation({
     server_feature_installing: 'El servidor está preparando la compatibilidad con la función de voz.',
     server_feature_incompatible: 'El servidor no es compatible con este proveedor de voz.',
     server_feature_unknown: 'No se ha podido comprobar si el servidor admite este proveedor de voz.',
-    execution_machine_missing: 'Elige una máquina que pueda ejecutar este proveedor de voz.',
+    execution_machine_missing: 'Este servicio funciona en una de tus máquinas. Elige una, o usa la voz de este dispositivo o Happier Voice.',
     execution_machine_installing: 'La máquina de ejecución de voz seleccionada aún se está preparando.',
     execution_machine_incompatible: 'La máquina seleccionada no está disponible en este momento.',
     execution_machine_offline: ({ machine }) => `${machine} está sin conexión.`,
