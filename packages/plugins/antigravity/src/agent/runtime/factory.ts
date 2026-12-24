@@ -175,7 +175,7 @@ async function prepareAntigravityConversation(
     onTurnErrorRecordUnreadable: reason => context.services.logger.warn('[antigravity] Turn error record unreadable', { reason }),
   });
   const launched = { request: { launchEnvironment: launch.launchEnvironment }, options: launch.options };
-  // The rest writes into a Session or looks for older conversations in this computer's own home.
+  // The rest writes into a Session, or needs the conversation id that only a Session resumes with.
   if ('runId' in request || !context.session) return launched;
   if (request.kind === 'resume') {
     await adoptAntigravityLegacyConversation({ geminiDir: launch.geminiDir, conversationId: request.providerSessionId });

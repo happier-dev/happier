@@ -3166,9 +3166,10 @@ through `session/set_config_option`.
 
 Conversations written by the retired 1.3.0 server (`antigravity-acp/conversations/<id>.db`,
 `.meta`, `brain/<id>`) remain readable. Before a native resume, the factory copies one that is
-absent from the launch profile's native store from the launch profile's or the machine
-profile's legacy store, without overwriting or removing anything; agy then loads it under the
-same id. The legacy directories stay declared state entries so resume reachability and
+absent from the launch profile's native store from the same profile's legacy store, without
+overwriting or removing anything; agy then loads it under the same id. A connected account's
+profile reaches the machine's legacy store only through the host's state-sharing links, and
+another person's profile has none. The legacy directories stay declared state entries so resume reachability and
 cross-home import still see them.
 
 The native Session's provider-turn source interprets live ACP tool and usage updates.
