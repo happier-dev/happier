@@ -52,7 +52,7 @@ describe('backgroundTaskStreaming SSE framing cost contract', () => {
 
     const deltas: string[] = [];
     const sliceSpy = vi.spyOn(String.prototype, 'slice');
-    let sliceCalls = 0;
+    let accumulatedSlices = 0;
     let result: Awaited<ReturnType<typeof streamTurn>>;
     try {
       result = await streamTurn({
@@ -60,7 +60,7 @@ describe('backgroundTaskStreaming SSE framing cost contract', () => {
         signal,
         onTextDelta: (delta) => deltas.push(delta),
       });
-      sliceCalls = sliceSpy.mock.calls.length;
+      accumulatedSlices = sliceSpy.mock.contexts.filter(value => String(value).length > 1024).length;
     } finally {
       sliceSpy.mockRestore();
     }
@@ -74,10 +74,9 @@ describe('backgroundTaskStreaming SSE framing cost contract', () => {
       args: { content: 'a'.repeat(512 * 1024) },
     });
 
-    // BEFORE: buffer.slice(lineStart) ran on every single one of the 512+ chunks while
-    // accumulating the 512KB line (530+ String.prototype.slice calls + O(K^2) ConsString flattens;
-    // observed 280 slices even at 256 chunks).
-    // AFTER: O(lines) — stays constant (~21 slices) regardless of chunk count (<= 30).
-    expect(sliceCalls).toBeLessThanOrEqual(30);
+    // The accumulated line may be sliced once per line, never once per arriving chunk (that was
+    // 530+ slices and O(K^2) flattening). Only such long receivers count: the runtime and the
+    // test loader slice short paths of their own while this turn runs.
+    expect(accumulatedSlices).toBeLessThanOrEqual(5);
   });
 });
