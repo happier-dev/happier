@@ -197,7 +197,7 @@ export async function link(input: Input & { projectId: string; branchId: string 
   if (foundProject.providerProjectId !== input.projectId || foundBranch.branchId !== input.branchId) throw new PluginError({ code: 'deployment_conflict' });
   return { status: 'configured' as const, providerProjectId: input.projectId, branchId: input.branchId,
     providerIdentity: { providerAccountId: account(input), providerResourceId: input.projectId, providerEnvironment: input.branchId },
-    providerEnvironment: { kind: 'native' as const, selection: { branchId: input.branchId } }, engine: foundProject.engine,
+    providerEnvironment: { kind: 'native' as const, selection: { branchId: input.branchId } }, serviceName: foundProject.name, engine: foundProject.engine,
     ...(foundProject.engineVersion === undefined ? {} : { engineVersion: foundProject.engineVersion }),
     providerConsole: foundProject.providerConsole, ready: foundBranch.ready };
 }
@@ -769,7 +769,7 @@ export async function provision(input: Input & CreatedSaveIntent & { name: strin
     captured = await captureCreated(body, projectId, branchId, input, context);
     return { ...mutationResponse(() => {
       const created = project(body.project, account(input));
-      return { ...configured(input, projectId, branchId, body.branch, operations(body)),
+      return { ...configured(input, projectId, branchId, body.branch, operations(body)), serviceName: created.name,
         ...(created.engineVersion === undefined ? {} : { engineVersion: created.engineVersion }), providerConsole: created.providerConsole };
     }), ...captured, providerResourceOrigin: 'created' as const };
   } catch (error) {

@@ -328,10 +328,10 @@ export function DeploymentDatabasePage(
       : database.link.content.data ? databaseEngineTitle(database.link.content.data)
       : managedPlatform ?? t('projects.deployments.services.columnDatabase');
   // The removal owner decides which choices exist and where the review starts (created: Delete; linked: Unlink).
-  const openRemoval = dataLink && managedTarget && disposition.canDelete ? () => {
+  const removal = dataLink && managedTarget ? selectDeploymentTargetRemovalChoicesV1(dataLink.targetLink.source, [managedTarget],
+    dataLink.content.providerResourceOrigin) : null;
+  const openRemoval = dataLink && managedTarget && removal && disposition.canDelete ? () => {
     const link = dataLink;
-    const removal = selectDeploymentTargetRemovalChoicesV1(link.targetLink.source, [managedTarget],
-      link.content.providerResourceOrigin);
     showDeploymentDispositionSheet({
       subject: { kind: 'target', targetLinkId: link.targetLink.id },
       name: detail.content?.name ?? title, machine: null, provider: managedTarget.title, running: false,
@@ -347,8 +347,9 @@ export function DeploymentDatabasePage(
       onDone: () => {},
     });
   } : null;
-  const removalRow = openRemoval ? <Item testID={`${id}.remove`} title={t('projects.deployments.platformLink.removalTitle',
-    { resource: managedResource ?? title })} onPress={openRemoval} /> : null;
+  const removalRow = openRemoval ? <Item testID={`${id}.remove`} title={removal?.choices.includes('delete')
+    ? t('projects.deployments.platformLink.removalTitle', { resource: managedResource ?? title })
+    : t('projects.deployments.unlinkTitle', { machine: managedResource ?? title })} onPress={openRemoval} /> : null;
   if (database.kind === 'detached') {
     return <NavigationBackChromeProvider control={backControl}>
       <View style={styles.page}>
@@ -832,7 +833,8 @@ type AddSheetProps = DeploymentAddSheetInput & CustomModalInjectedProps & Readon
 }>;
 export function showManagedDataSheet(input: DeploymentManagedDataInput): void {
   showDeploymentSheet({ component: DeploymentManagedDataSheet, props: input,
-    title: t('projects.deployments.managedData.title'), testID: 'project-deployments.managed.modal' });
+    title: t(input.linked ? 'projects.deployments.managedData.manage' : 'projects.deployments.managedData.title'),
+    testID: 'project-deployments.managed.modal' });
 }
 
 function DeploymentAddSheet(props: AddSheetProps) {

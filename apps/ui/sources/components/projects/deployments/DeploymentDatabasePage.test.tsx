@@ -1471,6 +1471,12 @@ describe('Environment → Database → Workbench', () => {
     try {
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(screen.findByTestId(`${page}.remove`)?.props.onPress).toBeTypeOf('function'); });
+      const { t } = await import('@/text');
+      const { Item } = await import('@/components/ui/lists/Item');
+      // Only what the review offers is named: a project Happier linked can only be unlinked.
+      expect(screen.findAllByType(Item).find(row => row.props.testID === `${page}.remove`)?.props.title).toBe(starts === 'detach'
+        ? t('projects.deployments.unlinkTitle', { machine: resourceName })
+        : t('projects.deployments.platformLink.removalTitle', { resource: resourceName }));
       if (detached) {
         expect(screen.findByTestId(`${page}.cleanup`)).not.toBeNull();
         expect(screen.findByTestId(`${page}.manage`)).toBeNull();
@@ -1489,7 +1495,6 @@ describe('Environment → Database → Workbench', () => {
       }
       const resourceConfirmation = screen.findByTestId('project-deployments.disposition.resourceConfirmation');
       expect(resourceConfirmation).not.toBeNull();
-      const { t } = await import('@/text');
       const prompt = t('projects.deployments.platformLink.typeToDelete', { resource: resourceName });
       expect(screen.getTextContent()).toContain(prompt);
       expect(resourceConfirmation?.props.accessibilityLabel).toBe(prompt);

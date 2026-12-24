@@ -49,7 +49,7 @@ export const optionsResult = object({ providerAccountId: identifier, plan: ident
   regions: array(object({ id: identifier, title: identifier }, closed)), price: literal('unknown') }, closed);
 export const linkInput = object({ projectId: identifier, branchId: identifier }, closed);
 export const linkResult = object({ status: literal('configured'),
-  providerProjectId: identifier, branchId: identifier, providerIdentity, providerEnvironment: linkedEnvironment,
+  providerProjectId: identifier, branchId: identifier, providerIdentity, providerEnvironment: linkedEnvironment, serviceName: identifier,
   engine: literal('postgres'), engineVersion: number({ integer: true }).optional(),
   providerConsole: object({ url: identifier, label: identifier }, closed), ready: flag }, closed);
 export const branchListInput = object({ cursor: identifier.optional(), search: identifier.optional(), branchId: identifier.optional(),
@@ -74,7 +74,7 @@ export const mutationResult = object({ status: union([literal('provisioned'), li
   providerIdentity: providerIdentity.optional(), providerEnvironment: linkedEnvironment.optional(),
   providerResourceOrigin: union([literal('created'), literal('createdBranch')]).optional(),
   ready: flag.optional(), operationIds: array(identifier).optional(), recovered: flag.optional(),
-  engine: literal('postgres').optional(), engineVersion: number({ integer: true }).optional(),
+  serviceName: identifier.optional(), engine: literal('postgres').optional(), engineVersion: number({ integer: true }).optional(),
   providerConsole: object({ url: identifier, label: identifier }, closed).optional(),
   connectionSave: connectionResult.optional(), rolePassword: object({ role: identifier, ref: identifier,
     resourceRevision: number() }, closed).optional(),

@@ -7,6 +7,7 @@ import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plu
 import { seedInputByFieldHints } from '@happier-dev/protocol/inputs';
 import { plugin as neonPlugin } from '../../../../../../packages/plugins/deployment-neon/src/manifest';
 import { plugin as supabasePlugin } from '../../../../../../packages/plugins/deployment-supabase/src/manifest';
+import { plugin as railwayPlugin } from '../../../../../../packages/plugins/deployment-railway/src/manifest';
 
 const principal: DeploymentTargetCredentialPrincipalV1 = { kind: 'account', accountId: 'owner',
   purpose: { consumer: { pluginId: 'com.example.data', localId: 'link' }, purpose: 'manage' },
@@ -93,6 +94,13 @@ it('keeps the linked service name so an opaque provider id never becomes the dat
   const unnamed = managedDataLinkContent(principal, { ...linked, serviceName: undefined });
   expect(unnamed).not.toHaveProperty('preparedNative');
   expect(readPlatformResourceName(unnamed ?? undefined)).toBeNull();
+});
+
+it('leaves what the removal review runs itself out of the choices for a managed database', () => {
+  const roles = managedDataTargets([{ manifest: PluginPortableReleaseManifestV1Schema.parse(railwayPlugin.manifest) }])
+    .flatMap(target => target.operations.map(operation => operation.role));
+  expect(roles).toContain('projects.provision');
+  expect(roles.filter(role => role.startsWith('projects.') && /delete|observe|teardown/iu.test(role))).toEqual([]);
 });
 
 it.each([

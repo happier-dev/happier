@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { DeploymentDataServiceReadItemV1, DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { readPlatformResourceName, type DeploymentDataServiceReadItemV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { Item } from '@/components/ui/lists/Item';
@@ -66,6 +66,8 @@ export function DeploymentDataCard(props: Readonly<{
         const providerConsole = data?.providerConsole;
         return <React.Fragment key={link.targetLink.id}>
           <Item title={data ? databaseEngineTitle(data) : link.targetLink.targetKind}
+            // Two linked databases of one engine differ by the name their provider gave them.
+            subtitle={readPlatformResourceName(opened?.content ?? link.content ?? undefined) ?? undefined}
             {...(props.onOpen ? { testID: `${id}.database.${link.targetLink.id}`, onPress: () => props.onOpen?.(link.targetLink.id) } : { mode: 'info' as const })} />
           {providerConsole ? <Item testID={`${id}.providerConsole.${link.targetLink.id}`} title={providerConsole.label}
             onPress={() => requestOpenExternalUrl(providerConsole.url, { serverId: props.scope.serverId, expectedAccountId: props.scope.accountId })} /> : null}
