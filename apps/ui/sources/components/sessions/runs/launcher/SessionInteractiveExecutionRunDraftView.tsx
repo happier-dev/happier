@@ -1418,6 +1418,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             branch: props.sessionId !== null || workspace ? { head: branchFacts.head, defaultBase: branchFacts.defaultBase, renderBase: renderBranchBase } : null };
     }, [branchFacts.changes, branchFacts.defaultBase, branchFacts.head, capturedScopeLabel, capturedScopeDetail,
         intent, props.sessionId, renderBranchBase, renderOptions, reviewScopeField, workspace]);
+    // The sheet's Start and the pane composer's send are the same start, so they say the same words.
+    const submitLabel = selectingReviewInput && props.sessionId === null ? t('common.continue')
+        : intent === 'review' ? t('runPage.launcher.start.review', { count: 1 })
+        : intent ? t(`runPage.launcher.start.${intent}` as const) : t('common.send');
     // The sheet draws no composer input: step Focus is its one focus input. The composer stays the submission owner,
     // and a step without its own Focus gets the start's default instructions (U8 R2 E1).
     const startFromFooter = useEventCallback(() => {
@@ -1463,11 +1467,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 label={t('workflows.run.saveAsWorkflow')} disabled={!editable} onPress={saveMountedReviewAsWorkflow} /></View>}
             {/* A host selection settles through the same composer submission; it returns the input and starts nothing. */}
             <RoundButton testID={selectingReviewInput ? 'review-start-footer-use-selection' : 'review-start-footer-start'}
-                title={selectingReviewInput && props.sessionId === null ? t('common.continue') : t('runPage.launcher.start.review', { count: 1 })}
+                title={submitLabel}
                 disabled={footerStartDisabled} loading={phase === 'starting'} onPress={startFromFooter} />
         </ModalCardFooterActions>);
     }, [sheetFooterChange, sheetCancel, footerMachine, phoneSheet, selectingReviewInput, editable,
-        saveMountedReviewAsWorkflow, footerStartDisabled, phase, props.sessionId, startFromFooter]);
+        saveMountedReviewAsWorkflow, footerStartDisabled, phase, submitLabel, startFromFooter]);
     React.useEffect(() => () => sheetFooterChange?.(null), [sheetFooterChange]);
 
     const startQuestion = <View style={sheetHosted ? undefined : styles.composerHang}><SessionParticipantComposer
@@ -1482,6 +1486,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 serverId={serverId}
                 canSendMessages={canSendMessages}
                 placeholder={intent === 'review' ? t('agentStart.placeholders.review') : undefined}
+                submitAccessibilityLabel={submitLabel}
+                emptyInputText={intent === 'review' ? t('reviewWalkthrough.dialog.defaultInstructions') : undefined}
                 disabled={!editable}
                 isSendDisabled={unavailable || !editable}
                 recipient={null}
@@ -1555,7 +1561,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 onChange={setActionInput} source={contextualSource} choices={options.backendChoices} costConsents={reviewCostConsents}
                 inheritedModel={reviewInheritedModel} inventory={reviewEngineInventory}
                 consumerSessionId={props.sessionId} session={session} stepControls={reviewStepControls}
-                transcriptAvailable={props.sessionId !== null} walkthrough={comparisonReview.fields.walkthrough}
+                transcriptAvailable={props.sessionId !== null} focusInComposer={!sheetHosted} walkthrough={comparisonReview.fields.walkthrough}
                 disabled={!editable} details={agentDetails}
                 credentials={reviewOptions.controls}
                 onSaveAsWorkflow={sheetHosted && (!phoneSheet || selectingReviewInput) ? undefined : saveMountedReviewAsWorkflow}

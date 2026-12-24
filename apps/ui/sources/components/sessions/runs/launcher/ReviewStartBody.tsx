@@ -40,6 +40,7 @@ type Props = Readonly<{
     costConsents?: ReturnType<typeof readReviewLauncherCostConsents>;
     inheritedModel?: ReviewLauncherInheritedModel;
     transcriptAvailable: boolean;
+    focusInComposer?: ReviewStartStepsProps['focusInComposer'];
     inventory?: ReviewEngineInventory;
     walkthrough: boolean;
     disabled: boolean;
@@ -229,7 +230,7 @@ export function ReviewStartBody(props: Props) {
             {commit && baseCommit !== null ? commit.renderBase() : null}
         </ReviewStartSubject> : null}
         <ReviewStartSteps steps={steps} onStepsChange={update} disabled={props.disabled} onWhoDemandChange={setWhoDemanded}
-            transcriptAvailable={props.transcriptAvailable}
+            transcriptAvailable={props.transcriptAvailable} focusInComposer={props.focusInComposer}
             presentReviewer={presentReviewer} renderWho={renderWho} />
         {props.children}
         <ReviewStartOptions then={props.input.then === 'fix' ? 'fix' : 'report'}

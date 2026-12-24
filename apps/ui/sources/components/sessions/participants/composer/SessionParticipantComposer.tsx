@@ -209,6 +209,8 @@ type SessionParticipantComposerProps = Readonly<{
     /** What the empty input says ("Reply to GPT-6 Sol…"); the generic prompt otherwise. */
     placeholder?: string;
     submitAccessibilityLabel?: string;
+    /** What an empty box sends, for a host that can start without words (a Review). An attachment alone still sends without text. */
+    emptyInputText?: string;
     /** Who answers, named and not chosen (a walkthrough's model); exclusive with `engine`. */
     fixedEngine?: Readonly<{ label: string; agentId: string | undefined }> | null;
     /**
@@ -697,7 +699,10 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
 
         const preserveDraft = sendOptions?.preserveDraft === true;
         const currentDocument = readParticipantDocument();
-        const liveComposerText = sendOptions?.inputTextOverride ?? currentDocument.text;
+        const typedText = sendOptions?.inputTextOverride ?? currentDocument.text;
+        const liveComposerText = props.emptyInputText && !preserveDraft && !typedText.trim()
+            && currentDocument.attachments.length === 0 && !transferDraftManager.hasSendableAttachments
+            ? props.emptyInputText : typedText;
         if (!preserveDraft && liveComposerText !== currentDocument.text) {
             updateParticipantComposerDocument({
                 ...currentDocument,
@@ -970,6 +975,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         props.browserContextState,
         props.canSendMessages,
         props.disabled,
+        props.emptyInputText,
         props.isSendDisabled,
         props.lockSendWhilePending,
         props.executionRunRequestedAction,
@@ -987,6 +993,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         readParticipantComposerSnapshot,
         transferDraftManager.applyDraftPatch,
         transferDraftManager.getDraftsSnapshot,
+        transferDraftManager.hasSendableAttachments,
         transferDraftManager.replaceDrafts,
         transferDraftScope,
         updateParticipantComposerDocument,
@@ -1094,6 +1101,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                         attachments: [...current.attachments, attachment],
                     }, true);
                 }}
+                hasSendableChanges={Boolean(props.emptyInputText)}
                 hasSendableAttachments={
                     composerAttachmentViews.some((attachment) => attachment.availability.status === 'ready')
                     || transferDraftManager.hasSendableAttachments

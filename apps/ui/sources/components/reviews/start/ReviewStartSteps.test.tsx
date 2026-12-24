@@ -58,6 +58,7 @@ function Harness(
   props: Readonly<{
     initial: readonly ReviewStepV1[];
     transcriptAvailable?: boolean;
+    focusInComposer?: boolean;
     onSteps?: (steps: readonly ReviewStepV1[]) => void;
     onWhoDemandChange?: (demanded: boolean) => void;
   }>,
@@ -78,6 +79,7 @@ function Harness(
         <Text testID={`who:${stepIndex}`}>{`who list ${stepIndex + 1}`}</Text>
       )}
       transcriptAvailable={props.transcriptAvailable ?? false}
+      focusInComposer={props.focusInComposer}
     />
   );
 }
@@ -118,6 +120,23 @@ describe('ReviewStartSteps', () => {
       await screen.unmount();
       dimensions.mockRestore();
     }
+  });
+
+  it('leaves a lone step’s Focus to the composer that asks it, and asks each step once there are several', async () => {
+    const lone = [TWO_STEPS[0]!];
+    const alone = await renderScreen(<Harness initial={lone} />);
+    expect(alone.findHostByTestId('review-start-step:0:focus')).not.toBeNull();
+    await alone.unmount();
+    const screen = await renderScreen(<Harness initial={lone} focusInComposer />);
+    expect(screen.findHostByTestId('review-start-step:0:focus')).toBeNull();
+    await screen.pressByTestIdAsync('review-start-add-step');
+    expect(screen.findHostByTestId('review-start-step:0:focus')).not.toBeNull();
+    expect(screen.findHostByTestId('review-start-step:1:focus')).not.toBeNull();
+    await screen.unmount();
+    // A Focus already written stays in sight: it outranks the composer's words.
+    const written = await renderScreen(<Harness initial={[{ ...lone[0]!, instructions: 'Check sign-in' }]} focusInComposer />);
+    expect(written.findHostByTestId('review-start-step:0:focus')?.props.value).toBe('Check sign-in');
+    await written.unmount();
   });
 
   it('opens the first step and folds later ones to their reviewers, instruction and chevron', async () => {

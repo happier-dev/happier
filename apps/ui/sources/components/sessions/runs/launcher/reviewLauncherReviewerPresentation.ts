@@ -1,6 +1,7 @@
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { normalizeConnectedServiceSelectionInput } from '@happier-dev/protocol/connect/normalizeConnectedServiceSelectionInput';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
 import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -95,9 +96,9 @@ export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSele
         && backendTargetKeysMatch(inheritedModel.selection.agentTargetKey, target) ? inheritedModel : null;
     const modelSelection = reviewer.modelSelection ?? inherited?.selection;
     const modelId = reviewer.teamCredentialModel?.modelId ?? modelSelection?.modelId ?? reviewer.modelId;
-    const model = modelId ? inherited?.label ?? resolveRunNativeModelLabel(target, undefined, {
+    const model = modelId ? inherited?.label ?? resolveModelDisplayName({ id: modelId, name: resolveRunNativeModelLabel(target, undefined, {
             modelSelection: modelSelection ?? null, teamCredentialModel: reviewer.teamCredentialModel ?? null,
-        })(modelId) ?? modelId : t('agentInput.model.useCliSettings');
+        })(modelId) ?? undefined }, []) : t('agentInput.model.useCliSettings');
     // A missing sign-in still leaves the chosen model in force, so the row keeps naming it after the reason.
     return { label, subtitle: choice.unavailableReason ?? [reason ?? runnerTitle, model].filter(Boolean).join(' · ') };
 }

@@ -54,6 +54,8 @@ export type ReviewStartStepsProps = Readonly<{
   onWhoDemandChange?: (demanded: boolean) => void;
   /** The subject is a Session, so the step's reviewers may read its transcript as ordinary input. */
   transcriptAvailable: boolean;
+  /** The host's composer asks the focus and fills every step without its own, so a lone step asks nothing twice. */
+  focusInComposer?: boolean;
   disabled?: boolean;
 }>;
 
@@ -178,6 +180,7 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
           expanded={open.has(index)}
           isNew={added.has(index)}
           compact={compact}
+          asksFocus={!props.focusInComposer || steps.length > 1 || step.instructions !== ''}
           focusExpanded={openFocus.has(index)}
           onToggleFocus={toggleFocus}
           onToggle={toggle}
@@ -211,6 +214,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
     expanded: boolean;
     isNew: boolean;
     compact: boolean;
+    asksFocus: boolean;
     focusExpanded: boolean;
     onToggleFocus: (index: number) => void;
     onToggle: (index: number, expanded: boolean) => void;
@@ -451,7 +455,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
     >
       {/* The Who list's menu rows hang their own inset onto the sheet's edge; they are not body-edge rows. */}
       <HappierBodyEdgeContext.Provider value={false}>{props.renderWho(index, step)}</HappierBodyEdgeContext.Provider>
-      <View style={styles.field}>
+      {props.asksFocus ? <View style={styles.field}>
         {props.compact ? (
           <RoundButton
             testID={`${testID}:focus-toggle`}
@@ -476,7 +480,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
           accessibilityLabel={t('reviewWalkthrough.start.focus')}
           editable={!props.disabled}
         />}
-      </View>
+      </View> : null}
       {transcriptReaders.map(({ reviewerIndex, name, enabled }) => {
         const setIncluded = (value: boolean) => {
           void commands.invoke(`${commandPrefix}.reviewer.${reviewerIndex}.transcript`, { value });

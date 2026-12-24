@@ -1221,13 +1221,14 @@ describe('SessionParticipantComposer', () => {
         }));
     });
 
-    it('projects a separate participant composer and submits its contentless attachments', async () => {
+    it.each([undefined, 'Default focus'])('projects a separate participant composer and submits its contentless attachments (emptyInputText=%s)', async emptyInputText => {
         const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
 
         await renderScreen(<SessionParticipantComposer
             sessionId="s1"
             canSendMessages
             recipient={null}
+            emptyInputText={emptyInputText}
         />);
 
         const ref = {

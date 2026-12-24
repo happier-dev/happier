@@ -1779,6 +1779,17 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         }
     });
 
+    it.each(['', '   '])('starts a Review from a box holding %j with the default instructions, on a button that says so', async text => {
+        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        if (text) await type(text);
+        expect(sendButton().props.accessibilityLabel).toBe(t('runPage.launcher.start.review', { count: 1 }));
+        expect(sendButton().props.disabled).toBe(false);
+        await act(async () => { await sendButton().props.onPress(); });
+        await waitFor(() => expect(relayedReviewStarts).toHaveLength(1));
+        expect(relayedReviewStarts[0]?.instructions).toBe(t('reviewWalkthrough.dialog.defaultInstructions'));
+    });
+
     it('authors a global Review by choosing its Machine and folder through the shared placement control', async () => {
         const accepted = vi.fn();
         await mount({ sessionId: null, intent: 'review', onStartAccepted: accepted, initialActionInput: {

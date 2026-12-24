@@ -81,7 +81,9 @@ export function SelectionListTile(
     >
       {props.renderPressable(body)}
       {props.factControl === undefined ? null : (
-        <View style={styles.factControl}>{props.factControl}</View>
+        <View style={styles.factControl}>
+          <View style={styles.factControlFit}>{props.factControl}</View>
+        </View>
       )}
       {/* A choice keeps its box in place; it shows when chosen, or under the pointer or the cursor. */}
       {props.checkbox ? (
@@ -229,6 +231,8 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: -theme.space.s10,
     flexDirection: 'row',
   },
+  // The host's own anchor view around the control doesn't shrink by itself; a long fact would leave the tile.
+  factControlFit: { flexShrink: 1, minWidth: 0 },
   factButton: {
     flexDirection: 'row',
     alignItems: 'center',

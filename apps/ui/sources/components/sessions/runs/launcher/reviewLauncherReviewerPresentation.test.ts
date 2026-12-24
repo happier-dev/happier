@@ -35,6 +35,10 @@ it('names the unset runner model with the grid owner’s CLI settings choice', (
     const reviewer = { kind: 'engine' as const, engineId: 'codex' };
     expect(presentReviewLauncherReviewer(reviewer, 0, [reviewer], choices[0]!).subtitle)
         .toBe(`Codex · ${t('agentInput.model.useCliSettings')}`);
+    // A model the Agent's own list doesn't name reads as every Run label does, without its source prefix.
+    const chosen = { ...reviewer, modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null,
+        modelId: 'deepseek/deepseek-v4.1-flash' } };
+    expect(presentReviewLauncherReviewer(chosen, 0, [chosen], choices[0]!).subtitle).toBe('Codex · deepseek-v4.1-flash');
 });
 
 it('says the Machine sign-in is missing only while the reviewer starts on the engine’s own sign-in', () => {
