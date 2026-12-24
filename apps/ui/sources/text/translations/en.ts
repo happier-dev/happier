@@ -11591,7 +11591,7 @@ const enSession = {
       terminalHostUnreachable: 'Terminal host is unreachable',
       runtimeDisposedBeforeDelivery: 'Not sent: the session stopped',
       targetUnavailable:
-        'The selected agent conversation is no longer available. Nothing was sent.',
+        'Not sent: the agent conversation isn’t available. If the session has stopped, resume it.',
       authorMustResend: 'Not sent after an update. The person who wrote it can send it again, or the session owner can remove it.',
       runtimeConfigBlocked: 'Runtime configuration is blocking delivery',
       invalidPromptText: 'Message text cannot be delivered',

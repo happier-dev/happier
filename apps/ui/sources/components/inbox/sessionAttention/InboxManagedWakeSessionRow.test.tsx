@@ -106,7 +106,7 @@ describe('Inbox row for a failed managed wake', () => {
     it('shows a cold blocked input cause and retries that exact retained input through the existing send confirmation', async () => {
         const screen = await renderRow(null, false, true);
         expect(hasInboxSessionRecovery(storage.getState().sessions.s1!)).toBe(true);
-        expect(screen.getTextContent()).toContain('The selected agent conversation is no longer available. Nothing was sent.');
+        expect(screen.getTextContent()).toContain('Not sent: the agent conversation isn’t available. If the session has stopped, resume it.');
         const button = screen.tree.root.findAll(node => node.props.testID === 'inbox.session.s1.wake_retry'
             && typeof node.props.action === 'function')[0]!;
         expect(button).toBeTruthy();

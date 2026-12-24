@@ -11096,7 +11096,7 @@ localTailscale: {
           ambiguousTerminalDelivery: '配信状態が不明確です',
           terminalHostUnreachable: 'ターミナルホストに到達できません',
           runtimeDisposedBeforeDelivery: '未送信：セッション停止',
-          targetUnavailable: '選択したエージェント会話は利用できなくなりました。何も送信されていません。',
+          targetUnavailable: '未送信：エージェントとの会話を利用できません。セッションが停止している場合は再開してください。',
           authorMustResend: 'アップデート後に送信されませんでした。書いた本人がもう一度送信するか、セッションの所有者が削除できます。',
           runtimeConfigBlocked: 'ランタイム設定が配信をブロックしています',
           invalidPromptText: 'メッセージ本文を配信できません',
