@@ -175,7 +175,7 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
         if (effectiveMode === null) throw Object.assign(new Error('permission_mode_not_granted'), { code: 'permission_mode_not_granted' });
         mergedMeta.permissionMode = effectiveMode;
     }
-    const meta = {
+    const meta: Record<string, unknown> = {
         ...stripOutgoingUserMessageProtectedMeta(mergedMeta),
         ...readOutgoingSessionChoices(params),
         ...buildHostAdmissionMeta(params.hostAdmissionOrigin),

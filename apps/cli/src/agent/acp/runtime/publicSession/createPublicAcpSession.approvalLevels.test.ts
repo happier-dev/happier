@@ -168,7 +168,7 @@ describe('the Mode and options a message carries', () => {
       let receive: SessionProviderInputConsumer | undefined;
       let ran = false;
       const params = createLifecycleParams({ runPermissionModePromptLoopFn: async loop => {
-        const sync = loop.createOverrideSynchronizer(() => true, () => true);
+        const sync = loop.createOverrideSynchronizer(() => true, () => true, () => {});
         await steps({ send: async message => {
           if (!receive) throw new Error('missing transport');
           receive(message);
