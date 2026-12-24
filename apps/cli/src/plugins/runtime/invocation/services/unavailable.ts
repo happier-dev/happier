@@ -17,6 +17,7 @@ import {
 import { createManifestTargetedContributionsService } from '@happier-dev/cli-common/plugins/registration';
 import { createDeploymentSourceMaterializationPort } from '@/deployments/targets/ownServer/exactCommitRelease';
 import type { ManagedExecutableRef } from '@happier-dev/protocol';
+import { readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type {
     ActionsService } from '@happier-dev/plugin-sdk/actions';
 import type {
@@ -580,9 +581,13 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
             if (params.sessions === undefined) {
                 return null;
             }
+            // Another person's turn reaches its own Session and the ones its Action was admitted to; the Account's other Sessions are its owner's.
+            const refusal = readAccountChangeRefusalV1(seed.approvalContext);
+            const reachable = [...(seed.session ? [seed.session.id] : []), ...(seed.approvalContext?.sessionTargetsV1?.targets.map(target => target.sessionId) ?? [])];
             const sessions = params.sessions.bind(
                 seed,
-                binding,
+                refusal ? { ...binding, sessionScopes: binding.sessionScopes?.map(scope => ({ ...scope,
+                    sessionIds: reachable.filter(id => scope.sessionIds?.includes(id) !== false) })) } : binding,
                 interactions,
                 params.filesystemRoots,
             );
@@ -596,7 +601,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                 get: sessions.get,
                 watch: sessions.watch,
                 subagents: sessions.subagents,
-                external: sessions.external,
+                external: refusal ? PLUGIN_SERVICE_DEFAULTS.sessions(refusal.errorCode).external : sessions.external,
             });
         },
     },

@@ -31,6 +31,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import type { SessionWatchEvent } from '@happier-dev/plugin-sdk/sessions';
 import type { Disposable, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ChangeEntry } from '@happier-dev/protocol/changes';
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import * as sessionSockets from '@/api/session/sockets';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -177,6 +178,37 @@ it('the daemon plugin invocation decodes an inline raster without a Session read
   await expect(decode({ mimeType: 'image/png', base64: png.subarray(0, 12).toString('base64') }))
     .rejects.toMatchObject({ code: 'plugin_session_media_unavailable' });
   expect(readCredentials).not.toHaveBeenCalled();
+});
+
+it.each([
+  { turn: 'a guest', requester: { serverId: 'home', accountId: 'guest' } },
+  { turn: 'a turn that starts by itself after a guest', requester: null, fromAnotherPerson: true as const },
+])('keeps a plugin Action in $turn to its own Session', async ({ requester, fromAnotherPerson }) => {
+  const rows = ['shared', 'private'].map(id => rawSession({ id }));
+  const createServices = createPluginInvocationServicesFactory({ sessions: { bind: (seed, binding) => createTestPluginSessionsInventory({
+    credentials, currentSessionId: seed.session?.id ?? null, isCurrent: () => true, readStoragePolicy: async () => 'optional',
+    ...(binding.sessionScopes ? { sessionScopes: binding.sessionScopes } : {}),
+    fetchPage: async ({ archivedOnly }) => ({ sessions: archivedOnly ? [] : rows, nextCursor: null, hasNext: false }),
+    fetchById: async ({ sessionId }) => rows.find(row => row.id === sessionId) ?? null,
+  }) } });
+  const sessionsFor = (cause: Pick<ActionRequestAttributionV1, 'requester' | 'fromAnotherPerson'>) => createServices({
+    plugin: { id: 'acme.sessions', version: '1.0.0' }, contribution: { id: 'read', qualifiedId: 'acme.sessions/actions/read' },
+    occurrenceId: 'read', correlationId: 'read', surface: 'agent', session: { id: 'shared' },
+    signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+    approvalContext: { surface: 'agent', runtimeAccountId: 'owner', actionCaller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 },
+      actionRequestAttributionV1: { requestRef: 'turn', persona: { serverId: 'home', sessionId: 'shared' }, origin: null, ...cause } },
+  }, { ...createPluginInvocationServiceBinding('read', 'read-binding'), sessionScopes: [{ access: ['read'] }] }).sessions;
+
+  const guest = sessionsFor({ requester, ...(fromAnotherPerson ? { fromAnotherPerson } : {}) });
+  expect((await guest.list()).items.map(item => item.id)).toEqual(['shared']);
+  expect(await guest.get('private')).toBeNull();
+  expect(await guest.get('shared')).not.toBeNull();
+  await expect((async () => await guest.external.list({ agentId: 'acme/agent' }))()).rejects.toMatchObject({ code: 'permission_denied' });
+
+  const owner = sessionsFor({ requester: { serverId: 'home', accountId: 'owner' } });
+  expect((await owner.list()).items.map(item => item.id)).toEqual(['shared', 'private']);
+  expect(await owner.get('private')).not.toBeNull();
+  await expect((async () => await owner.external.list({ agentId: 'acme/agent' }))()).resolves.toMatchObject({ items: [] });
 });
 
 describe('Plugin Sessions External Sessions binding', () => {
