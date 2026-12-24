@@ -20,6 +20,9 @@ export type ResolvedCustomHappierToolWarning = Readonly<{
 }>;
 
 export type CustomMcpDiscoverySettings = Readonly<{
+  /** The person's own names for the server; plugin settings carry none. */
+  name?: string;
+  title?: string;
   tools?: McpServerToolPolicyV1;
   toolsSnapshot?: McpServerToolsSnapshotV1;
 }>;

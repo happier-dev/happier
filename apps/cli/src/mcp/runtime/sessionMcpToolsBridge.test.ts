@@ -35,20 +35,22 @@ it('preserves the revoked Request Auth refusal in the Session tool result withou
   const auth = await startBridgeRequestAuth(root, remote.url);
   try {
     setDefaultCACertificates([...defaultCAs, await readFile(tls.caCertificatePath, 'utf8')]);
-    const server: SessionCustomMcpServer = { id: 'fixture', source: 'fixture', connection: { kind: 'remote', config: {
+    let server: SessionCustomMcpServer = { id: 'fixture', source: 'fixture', connection: { kind: 'remote', config: {
       transport: 'http', url: remote.url, headers: {}, redactionValues: [],
       auth: { capabilityFile: auth.capabilityFile, resource: remote.url },
-    } } };
+    } }, settings: { name: 'my-tracker' } };
     const bridge = createSessionMcpCustomToolsBridge({ pool, readServers: () => new Map([[server.id, server]]),
       authorize: async () => ({ ok: true }), isConfined: () => false });
     const call = { source: server.source, toolName: 'echo', args: { text: 'controlled' } };
     expect(await bridge.call(call)).toMatchObject({ ok: true, result: { structuredContent: { echoed: 'controlled' } } });
     const afterSuccessfulCall = upstreamRequests;
 
-    // The Agent repeats this to the person: it names the server and says where to sign in, never only a code.
+    // The Agent repeats this to the person: it names the server as the MCP servers list does, never by its tool prefix.
     auth.signOut();
     expect(await bridge.call(call)).toEqual({ ok: false, errorCode: 'request_auth_not_active',
-      error: expect.stringMatching(new RegExp(`${server.source}.*sign in`, 'i')) });
+      error: expect.stringMatching(/ my-tracker\..*sign in/i) });
+    server = { ...server, settings: { name: 'my-tracker', title: 'My tracker' } };
+    expect(await bridge.call(call)).toMatchObject({ error: expect.stringMatching(/ My tracker\./) });
 
     auth.revoke();
     const issuer = await createConnectedAccountRequestAuthClient({ capabilityFile: auth.capabilityFile });

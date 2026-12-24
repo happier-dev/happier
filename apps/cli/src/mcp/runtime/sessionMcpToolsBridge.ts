@@ -63,13 +63,13 @@ function isModelVisible(tool: Readonly<{ visibility?: McpToolVisibilityV1 }>): b
 
 const permissionDenied = { ok: false, errorCode: 'permission_denied', error: 'Tool execution was not approved.' } as const;
 const unavailableApp = { ok: false, errorCode: MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, error: 'The originating app connection is unavailable.' } as const;
-function projectToolCallFailure(error: unknown, source: string): Extract<CustomCallResult, { ok: false }> {
+function projectToolCallFailure(error: unknown, server: SessionCustomMcpServer): Extract<CustomCallResult, { ok: false }> {
   if (error instanceof PluginError) throw error;
-  // The Agent repeats this to the person, so a missing sign-in names the server and where to sign in.
+  // The Agent repeats this to the person, so a missing sign-in names the server as the MCP servers list does.
   const signInCode = error instanceof RemoteMcpAuthenticationRequiredError ? error.data.code
     : isRemoteMcpRequestAuthFailure(error) && error.code === 'request_auth_not_active' ? error.code : null;
   if (signInCode) return { ok: false, errorCode: signInCode,
-    error: `Happier is not signed in to ${source}. Sign in to it in Happier under Settings > MCP servers, then try again.` };
+    error: `Happier is not signed in to ${server.settings?.title ?? server.settings?.name ?? server.source}. Sign in to it in Happier under Settings > MCP servers, then try again.` };
   if (isRemoteMcpRequestAuthFailure(error)) return { ok: false, errorCode: error.code, error: error.code };
   const errorCode = error instanceof CredentialRequestRedirectError ? error.code
     : error instanceof Error && 'code' in error && error.code === 'mcp_resource_mismatch' ? error.code
@@ -217,7 +217,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
       entry = await connection;
     } catch (error) {
       active.throwIfAborted();
-      return projectToolCallFailure(error, server.source);
+      return projectToolCallFailure(error, server);
     }
     const selectedTool = tool;
     const execute = async (admission?: Extract<CustomCallAdmission, { ok: true }>): Promise<ManagedCallResult> => {
@@ -242,7 +242,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
       } catch (error) {
         active.throwIfAborted();
         if (error instanceof PluginError) throw error;
-        return projectToolCallFailure(entry.redactError(error), server.source);
+        return projectToolCallFailure(entry.redactError(error), server);
       }
     };
     const admission = await input.authorize({ ...request, source: server.source, requesterAccountId,
@@ -341,7 +341,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
             return resource.success ? { ok: true, result: resource.data } as const : unavailableApp;
           } catch (error) {
             active.throwIfAborted();
-            return projectToolCallFailure(entry.redactError(error), origin.server.source);
+            return projectToolCallFailure(entry.redactError(error), origin.server);
           }
         });
       },
