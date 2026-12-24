@@ -180,6 +180,11 @@ details; this list is the overview.
   itself, with the owner's Account proof on that request, and the message needs
   none. Workflows and Automations start the Session themselves, so their
   messages are normally not held.
+
+  A computer that comes from 0.2 receives the Account key once the person opens
+  a 0.3 App. Until then it starts none of the owner's stopped Sessions for a
+  waiting message, also with a proof: the message keeps waiting, and the
+  computer looks again as soon as it has the key.
 - **Follow starts a stopped Session by the same rule.** On an encrypted Account
   nobody presses anything for a Follow wake, and it carries no Account proof. So
   only the first and the third point above can start the Session, and a Plain

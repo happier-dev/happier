@@ -89,6 +89,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     { name: 'wakes a migrated Session under an older key kind via the sender Account proof', source: 'proof' },
     { name: 'keeps a proved message waiting until this computer has received the Account key', source: 'proof-before-key' },
     { name: 'wakes a not yet migrated Session via the sender Account proof without a local conversation', source: 'proof-layout-0' },
+    { name: 'keeps a proved message for a not yet migrated Session waiting until this computer has the Account key, then starts it once', source: 'proof-layout-0-before-key' },
+    { name: 'keeps a released App message waiting until this computer has the Account key, then starts it once', source: 'released-before-key' },
     { name: 'holds a proved message when the sealed owner metadata names another Session', source: 'other-session' },
     { name: 'holds a message under a replaced Session key although the real local conversation exists', source: 'swapped-key' },
     { name: 'wakes the first input still waiting after a start that stopped before taking it', source: 'first' },
@@ -176,9 +178,10 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       const plain = source.startsWith('plain-');
       const pressed = source === 'pressed' || source === 'pressed-renamed';
       const agentId = pressed ? 'opencode' as const : 'codex' as const;
-      const layout0 = source === 'released' || source === 'released-dead-runner' || source === 'starting' || source === 'other-folder' || source === 'proof-layout-0' || source === 'own-key-layout-0' || source === 'pressed'
+      const beforeKey = source === 'proof-before-key' || source === 'proof-layout-0-before-key' || source === 'released-before-key';
+      const layout0 = beforeKey && source !== 'proof-before-key' || source === 'released' || source === 'released-dead-runner' || source === 'starting' || source === 'other-folder' || source === 'proof-layout-0' || source === 'own-key-layout-0' || source === 'pressed'
         || plain && source !== 'plain-proof-migrated';
-      const localConversation = source === 'plain-unproved' || source === 'released' || source === 'released-dead-runner' || source === 'starting' || source === 'other-folder' || source === 'swapped-key';
+      const localConversation = source === 'released-before-key' || source === 'plain-unproved' || source === 'released' || source === 'released-dead-runner' || source === 'starting' || source === 'other-folder' || source === 'swapped-key';
       const migratedOwner = source === 'pressed-renamed' || source === 'proof' || source === 'proof-before-key' || source === 'plain-proof-migrated' || source === 'unnamed' || source === 'unnamed-proof';
       const olderKey = layout0 && source !== 'own-key-layout-0' || source === 'plain-proof-migrated' || source === 'pressed-renamed' || source === 'proof' || source === 'proof-before-key' || source === 'other-session';
       const key = await createResourceDataKey({ credentials: { encryption: authoringEncryption }, mode: 'e2ee', purpose: 'session',
@@ -332,7 +335,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
           return result;
         });
       // A computer upgraded from 0.2 holds only the content key until the Account key is delivered and it starts anew.
-      let ownKeys: StoredCredentials = source === 'proof-before-key' ? { token: daemonToken, encryption: { type: 'dataKey',
+      let ownKeys: StoredCredentials = beforeKey ? { token: daemonToken, encryption: { type: 'dataKey',
         machineKey: resolveAccountContentSecretKey(oldEncryption), publicKey: contentPublicKey } } : credentials;
       const recovery = createPendingSessionActivationRecovery({ token: daemonToken,
         activate: async hint => { outcomes.push(await activatePendingInactiveSession({ ...hint, credentials: ownKeys, machineId,
@@ -349,9 +352,10 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         expect(outcomes.splice(0)).toEqual([{ status: 'not-needed', reason: 'spawn-retryable' }]);
         spawn.mockClear();
       }
-      if (source === 'proof-before-key') {
+      if (beforeKey) {
         await runWithServerHttpBaseUrl(serverUrl, () => recovery.recoverAfterConnect());
         expect(outcomes.splice(0)).toEqual([{ status: 'not-needed', reason: 'account-key-pending' }]);
+        expect(spawn).not.toHaveBeenCalled();
         expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { pendingActivationStatus: true } }))
           .toEqual({ pendingActivationStatus: 'waiting' });
         ownKeys = { token: daemonToken, encryption: { type: 'dataKey', machineKey: resolveAccountContentSecretKey(oldEncryption),
@@ -385,7 +389,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
           expect(encodeBase64(refreshed.encryptedDataKey, 'base64') !== key.dataEncryptionKey).toBe(true);
         }
         expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ existingSessionId: sessionId, directory,
-          ...(source === 'released' || source === 'released-dead-runner' ? { resume: vendorResumeId } : {}),
+          ...(source === 'released' || source === 'released-dead-runner' || source === 'released-before-key' ? { resume: vendorResumeId } : {}),
           ...(guest || olderKey || migratedOwner ? { permissionMode: 'read-only' } : {}),
           ...(creation ? { permissionMode: 'read-only', sessionCreationTag: creation.sessionCreationTag } : {}) }),
           expect.objectContaining({ requestId: localId }));

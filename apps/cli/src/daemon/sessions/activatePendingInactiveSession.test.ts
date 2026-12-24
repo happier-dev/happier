@@ -797,7 +797,7 @@ describe('activatePendingInactiveSession', () => {
 
   it('leaves an encrypted message for the computer that holds the Session', async () => {
     const recipient = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(5),
-      publicKey: libsodiumPublicKeyFromSecretKey(new Uint8Array(32).fill(5)) };
+      publicKey: libsodiumPublicKeyFromSecretKey(new Uint8Array(32).fill(5)), contentRoot: new Uint8Array(32).fill(6) };
     const key = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials: { encryption: recipient }, mode: 'e2ee' });
     if (key.mode !== 'e2ee') throw new Error('Expected encrypted Session');
     const seal = (value: unknown) => encodeBase64(encrypt(key.dataKey, 'dataKey', value));

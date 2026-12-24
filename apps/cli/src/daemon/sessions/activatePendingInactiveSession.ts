@@ -2,7 +2,7 @@ import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1T
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
-import type { StoredCredentials } from '@/persistence';
+import { startedWithoutAccountKey, type StoredCredentials } from '@/persistence';
 import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readPendingQueueV2ActivationEligibilityFromServer, readPendingQueueV2ActivationCandidateFromServer } from '@/api/session/pendingQueueV2Transport';
@@ -235,7 +235,6 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   const accountEncryptionMode = observedMode ?? (await fetchAccountEncryptionCurrentness(accountModeRead)).mode;
   if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
 
-  const awaitsAccountKey = params.credentials.encryption?.type === 'dataKey' && !params.credentials.encryption.contentRoot;
   const readAuthorizedActivationSnapshot = async (mode: 'plain' | 'e2ee') => {
     // Linearize against Pending mutation transactions without introducing a
     // second claim owner: read the exact row first, then the Session authorization
@@ -275,7 +274,9 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
       return { ok: false as const, reason: 'pending-resolved' as const };
     }
 
-    if (ownSelfTarget && awaitsAccountKey) {
+    // This daemon is replaced as soon as the Account key arrives, and a Session started before then loses its
+    // sign-in. The next daemon looks again and starts it with the key.
+    if (ownEncrypted && startedWithoutAccountKey(params.credentials)) {
       return { ok: false as const, reason: 'account-key-pending' as const };
     }
     const openedSession = ownEncrypted
@@ -316,8 +317,6 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   // A start moves the Session to the new metadata layout, which ends the proof that admitted it. The running Session takes its message itself.
   const rejectUnproved = async (): Promise<PendingInactiveSessionActivationResult> => {
     if (await params.isSessionStartedHere?.(params.sessionId)) return { status: 'not-needed', reason: 'already-running' };
-    // The Account key is still on its way to this computer. It starts anew with that key and looks again.
-    if (awaitsAccountKey) return { status: 'not-needed', reason: 'account-key-pending' };
     return await rejectTerminal('identity-unavailable', undefined, undefined, 'encryption_material_unavailable');
   };
   if (!metadata) return ownEncrypted ? await rejectUnproved() : await rejectTerminal('identity-unavailable');
