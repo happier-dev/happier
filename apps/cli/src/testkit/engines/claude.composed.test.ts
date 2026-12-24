@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
 import { CLAUDE_CODE_STATIC_MODELS } from '../../../../../packages/plugins/claude/src/provider/catalog';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { openSession, startRun } from './host';
 import { withClaudeEngine } from './claude';
 import recording from './recordings/claude.json';
@@ -55,3 +56,40 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)('does
     }
   });
 });
+
+it('shows a question as one row with its answer, live and after reopening', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'First message');
+  const live = createReducer();
+  let read = 0;
+  /** The question's rows as the open App has them, and as one that opens this Session now. */
+  const questionRows = () => {
+    const { rows, agentState } = conversation.readTranscriptSources();
+    reducer(live, rows.slice(read), agentState);
+    read = rows.length;
+    const reopened = createReducer();
+    reducer(reopened, rows, agentState, [], { mainHistoryStartLoaded: true });
+    return [live, reopened].map(({ messages }) => [...messages.values()].flatMap(({ tool }) => tool ? [tool] : []));
+  };
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    const told = vendor.askQuestions([{ header: 'Target', question: 'Where should it go?', multiSelect: false, options: [
+      { label: 'Preview', description: 'For the team' }, { label: 'Production', description: 'For everybody' }] }]);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1), { timeout: 5_000 });
+    for (const tools of questionRows()) {
+      expect(tools).toMatchObject([{ name: 'AskUserQuestion', state: 'running', permission: { status: 'pending' },
+        input: { questions: [{ question: 'Where should it go?', options: [{ label: 'Preview' }, { label: 'Production' }] }] } }]);
+    }
+    await conversation.answerQuestions(['Production']);
+    expect(await told).toEqual({ 'Where should it go?': 'Production' });
+    await vendor.say('On its way');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    for (const tools of questionRows()) {
+      expect(tools).toMatchObject([{ name: 'AskUserQuestion', state: 'completed', permission: { status: 'approved' } }]);
+      expect(JSON.stringify(tools[0]!.result)).toContain('Production');
+    }
+  } finally {
+    await conversation.dispose();
+  }
+}));

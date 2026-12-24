@@ -8,10 +8,16 @@ import type { NativeAgentSessionHostServiceOwners } from '@/agent/runtime/regist
 import { createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { fillRecording } from './recordings/fill';
-import type { VendorPrompt, WithSimulatedEngine } from './types';
+import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
+
+export type ClaudeQuestion = Readonly<{ question: string; header: string; multiSelect: boolean; options: readonly Readonly<{ label: string; description: string }>[] }>;
+export type ClaudeVendor = SimulatedVendor & {
+  /** The model asks the person; resolves with the answers Claude was given, or null for a refusal. */
+  askQuestions(questions: readonly ClaudeQuestion[]): Promise<Readonly<Record<string, string>> | null>;
+};
 
 type WireRecord = Readonly<{ type?: string; request_id?: string; uuid?: string; message?: { content?: unknown };
-  request?: { subtype?: string; cancel_queued?: boolean }; response?: { request_id?: string; response?: { behavior?: string; updatedPermissions?: readonly unknown[] } } }>;
+  request?: { subtype?: string; cancel_queued?: boolean }; response?: { request_id?: string; response?: { behavior?: string; updatedPermissions?: readonly unknown[]; updatedInput?: { answers?: Readonly<Record<string, string>> } } } }>;
 
 const flag = (args: readonly string[], name: string) => {
   const at = args.findIndex(arg => arg === name || arg.startsWith(`${name}=`));
@@ -22,7 +28,7 @@ const readText = (content: unknown): string => typeof content === 'string' ? con
   : Array.isArray(content) ? content.flatMap((part: { type?: string; text?: string }) => part.type === 'text' ? [part.text ?? ''] : []).join('') : '';
 
 /** Claude Code's stream-json process. */
-export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier-engine-claude-', async cwd => {
+export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: ClaudeVendor }) => Promise<void>) => withTempDir('happier-engine-claude-', async cwd => {
   const sdk = createSdkExecFixture();
   let args: readonly string[] = [];
   let sessionId = '';
@@ -85,6 +91,16 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
       }
     }
   });
+  const askPermission = async (name: string, input: unknown, toolUseId?: string) => {
+    const id = randomUUID();
+    await sdk.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: toolUseId ?? `tool-${id}`, input } });
+    const answer = await vi.waitFor(() => {
+      const found = (sdk.written as WireRecord[]).find(record => record.type === 'control_response' && record.response?.request_id === id);
+      if (!found) throw new Error(`Claude is still waiting for an answer to ${name}`);
+      return found;
+    });
+    return answer.response?.response ?? {};
+  };
   const exec = { ...base, clients: { ...base.clients, spawn: (async (request: { launch: { args?: readonly string[] } }) => {
     args = request.launch.args ?? [];
     sessionId = flag(args, '--resume') ?? flag(args, '--session-id') ?? randomUUID();
@@ -107,15 +123,21 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
       message: { id: randomUUID(), role: 'assistant', type: 'message', model: flag(args, '--model'), content: [{ type: 'text', text }] } }),
     finishTurn: () => result({}),
     async askForTool({ name, input }) {
-      const id = randomUUID();
-      await sdk.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: `tool-${id}`, input } });
-      const answer = await vi.waitFor(() => {
-        const found = (sdk.written as WireRecord[]).find(record => record.type === 'control_response' && record.response?.request_id === id);
-        if (!found) throw new Error(`Claude is still waiting for an answer to ${name}`);
-        return found;
-      });
-      const { behavior, updatedPermissions } = answer.response?.response ?? {};
+      const { behavior, updatedPermissions } = await askPermission(name, input);
       return behavior !== 'allow' ? 'refused' : updatedPermissions?.length ? 'allowed from now on' : 'allowed';
+    },
+    async askQuestions(questions) {
+      const toolUseId = `toolu-${randomUUID()}`;
+      const message = (content: object) => sdk.emit({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
+        message: { id: randomUUID(), role: 'assistant', type: 'message', model: flag(args, '--model'), content: [content] } });
+      await message({ type: 'tool_use', id: toolUseId, name: 'AskUserQuestion', input: { questions } });
+      const { behavior, updatedInput } = await askPermission('AskUserQuestion', { questions }, toolUseId);
+      const answers = behavior === 'allow' ? updatedInput?.answers ?? {} : null;
+      await sdk.emit({ type: 'user', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, ...(answers ? {} : { is_error: true }),
+          content: answers ? `Your questions have been answered: ${Object.entries(answers).map(([asked, label]) => `"${asked}"="${label}"`).join(', ')}.` : 'Permission denied' }] },
+        ...(answers ? { tool_use_result: { questions, answers } } : {}) });
+      return answers;
     },
     refuseStart(reason) { refusal = reason; },
     loseNextAnswer() { answerLost = true; },

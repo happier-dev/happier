@@ -103,7 +103,7 @@ function selectedLabels(
 async function answerClaudeQuestions(
   context: AgentRuntimeContext,
   input: unknown,
-  signal?: AbortSignal,
+  options: Parameters<ClaudePermissionEngine['canCallTool']>[2] = {},
 ): Promise<PermissionResult> {
   const questions = readQuestions(input);
   if (!questions) {
@@ -125,13 +125,15 @@ async function answerClaudeQuestions(
   if (!firstQuestion) {
     return { behavior: 'deny', message: 'Claude supplied invalid questions', interrupt: true };
   }
+  // The question and Claude's own tool call share one id, so the transcript shows one row.
+  const toolCallId = readString(options.toolUseId);
   const result = await context.services.interactions.askQuestions({
     kind: 'questions',
     questions: [
       toHostQuestion(firstQuestion),
       ...remainingQuestions.map(toHostQuestion),
     ],
-  }, signal ? { signal } : undefined);
+  }, { ...(options.signal ? { signal: options.signal } : {}), ...(toolCallId ? { toolCallId } : {}) });
   if (result.status !== 'answered') {
     return { behavior: 'deny', message: 'Permission denied', interrupt: true };
   }
@@ -203,7 +205,7 @@ export async function requestClaudeNativePermissionDecision(
 export function createClaudeNativePermissionEngine(context: AgentRuntimeContext): ClaudePermissionEngine {
   return Object.freeze({
     async canCallTool(toolName, input, options = {}) {
-      if (isAskUserQuestionToolName(toolName)) return await answerClaudeQuestions(context, input, options.signal);
+      if (isAskUserQuestionToolName(toolName)) return await answerClaudeQuestions(context, input, options);
       return resolveClaudePermissionResult(toolName, input,
         await requestClaudeNativePermissionDecision(context, toolName, input, options));
     },
