@@ -218,6 +218,7 @@ import {
     type ExternalSessionOperationAccountScope,
 } from '@/session/actions/externalSessions/operationRecordStore';
 import { callExactMachineRpc, callMachineRpc } from '@/session/transport/rpc/machineRpc';
+import { readRpcObservation } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import {
@@ -2744,8 +2745,11 @@ export class ApiMachineClient {
             const preflight = privateBootstrap || input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET;
             // Native preflight bootstrap needs Home-stamped admission even for a local target.
             if (input.machineId === this.machine.id && !input.externalAction && !privateBootstrap) {
-                return await this.rpcHandlerManager.invokeLocal(input.method, input.request,
-                    input.signal ? { signal: input.signal } : undefined);
+                // An observation ends when its reader says so, here as over Home.
+                return await readRpcObservation({ request: input.request, signal: input.signal,
+                    observation: input.reattachOnReconnect === true ? undefined : input.reattachOnReconnect,
+                    read: request => this.rpcHandlerManager.invokeLocal(input.method, request,
+                        input.signal ? { signal: input.signal } : undefined) });
             }
             return preflight ? await callExactMachineRpc(input) : await callMachineRpc(input);
         };
