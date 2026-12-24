@@ -46,6 +46,7 @@ import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { readDeploymentActionError } from './deploymentActionOutcome';
 import { useManagedDataForm } from './useManagedDataForm';
+import { omitBlankSoftwareInputs } from '@/components/store/StoreSoftwareInputs';
 
 export type DeploymentManagedDataInput = Readonly<{
   detail: DeploymentEnvironmentReadDetailV1;
@@ -435,7 +436,8 @@ export function DeploymentManagedDataProvisionEditor(props: Readonly<{
 
 function managedDataOperationOperands(operation: ManagedDataOperation, values: Readonly<Record<string, unknown>>, requestKey: string) {
   const properties = operation.declaration.inputSchema?.properties ?? {};
-  return { ...Object.fromEntries(Object.entries(values).filter(([key]) => Object.hasOwn(properties, key))),
+  const entered = Object.fromEntries(Object.entries(values).filter(([key]) => Object.hasOwn(properties, key)));
+  return { ...omitBlankSoftwareInputs(entered) as Record<string, unknown> | undefined,
     ...(Object.hasOwn(properties, 'requestKey') ? { requestKey } : {}) };
 }
 

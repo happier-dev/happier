@@ -127,6 +127,11 @@ it.each([neonPlugin, supabasePlugin])('dispatches real $manifest.id project and 
     expect(ids.indexOf('projects.provision')).toBeLessThan(ids.indexOf('projects.list'));
     await act(async () => operation()!.props.onChange('projects.list'));
     await act(async () => screen.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({ kind: 'account', account: { service, accountId: 'management-token' } }));
+    // A search somebody typed and emptied again is no search: the provider's schema refuses a blank one.
+    const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+    const search = screen.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'search');
+    if (manifest.id === neonPlugin.manifest.id) expect(search).toBeDefined();
+    if (search) await act(async () => search.props.onPatch({ search: '' }));
     expect(run()!.props.disabled).toBe(false);
     await act(async () => run()!.props.onPress());
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(calls, JSON.stringify({
