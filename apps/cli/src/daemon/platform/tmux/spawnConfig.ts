@@ -103,7 +103,8 @@ export async function buildTmuxSpawnConfig(params: {
   const scopedLaunchSpec = process.platform === 'linux'
     ? await buildSystemdScopedHappyCliLaunchSpec({
       launchSpec: { ...launchSpec, env: initialTmuxEnv },
-      environment: { ...initialTmuxEnv, PATH: process.env.PATH },
+      // The daemon asks systemd. The Session's own environment may withhold the user bus.
+      environment: process.env,
       unit: createHappierLinuxScopeName(initialTmuxEnv.HAPPIER_PROCESS_OWNER),
       memoryHighBytes: params.memoryHighBytes,
     })

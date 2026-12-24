@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { getPriority, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -111,18 +112,26 @@ describe('tmux session resource policy', () => {
     expect(config.unsetEnvKeys).not.toContain('happier_process_owner');
   });
 
-  it('preserves an explicitly unset user bus and uses the existing unsupported-systemd fallback', async () => {
+  it('scopes a Session whose person may not use the user bus, and removes the bus before their work starts', async () => {
     await provisionJobsProbe();
     const config = await buildTmuxSpawnConfig({
-      agent: 'codex', directory: '/tmp', extraEnv: {},
+      agent: 'codex', directory: '/tmp', extraEnv: {}, sessionId: 'session-guest', memoryHighBytes: 1048576,
       unsetEnvKeys: ['DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'],
       launchOptions: { runtimeDecision: {
         runtime: 'node', argvPrefix: ['/test/admitted-runner.mjs'],
       } },
     });
-    expect(config.commandTokens[0]).not.toBe('systemd-run');
-    expect(config.tmuxEnv.DBUS_SESSION_BUS_ADDRESS).toBeUndefined();
-    expect(config.tmuxEnv.XDG_RUNTIME_DIR).toBeUndefined();
+    expect(config.commandTokens[0]).toBe(join(commandDirectory!, 'systemd-run'));
+    expect(config.linuxLaunchUnit).toEqual(expect.any(String));
+    // systemd-run needs the bus itself; run what it would start and read what the runner receives.
+    const runner = config.commandTokens.slice(config.commandTokens.indexOf('/bin/sh'));
+    const runnerShell = runner.findIndex(token => token.includes('exec "$@"'));
+    const received = execFileSync('/bin/sh', ['-c', runner[runnerShell]!, 'sh', '/usr/bin/env'], {
+      env: config.tmuxEnv, encoding: 'utf8',
+    });
+    expect(config.tmuxEnv.DBUS_SESSION_BUS_ADDRESS).toBe('unix:path=/test/session-bus');
+    expect(received).toContain('HAPPIER_PROCESS_OWNER=');
+    expect(received).not.toMatch(/session-bus|\/test\/runtime/);
     expect(config.unsetEnvKeys).toEqual(expect.arrayContaining(['DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']));
   });
 });

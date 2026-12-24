@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { chmod, writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -83,10 +84,19 @@ describe('daemon-hosted executable Agent command', () => {
     vi.stubEnv('HERDR_BIN_PATH', process.execPath);
     vi.stubEnv('HAPPIER_CLI_SUBPROCESS_ENTRYPOINT', fileURLToPath(new URL('../../index.ts', import.meta.url)));
     await withTempDir('happier-hosted-command-', async (home) => {
+      // The user service manager is the OS boundary; scope and environment selection stay real.
+      for (const [name, body] of [['systemctl', 'printf "ControlGroup=/test\\nVersion=259\\n"'], ['systemd-run', '']] as const) {
+        await writeFile(join(home, name), `#!/bin/sh\n${body}\n`);
+        await chmod(join(home, name), 0o700);
+      }
+      vi.stubEnv('PATH', `${home}${delimiter}${process.env.PATH ?? ''}`);
+      vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/test/session-bus');
+      vi.stubEnv('XDG_RUNTIME_DIR', '/test/runtime');
       await withHerdrApi(async (api) => {
         boundary.socketPath = api.socketPath;
         let runnerArgs: string[] | undefined;
         let runnerOwnerTag: string | undefined;
+        let launchBus: unknown[] | undefined;
         api.beforeResponse.set('layout.apply', () => {
           const request = api.requests.at(-1);
           const root = request?.params.root;
@@ -101,6 +111,9 @@ describe('daemon-hosted executable Agent command', () => {
             throw new Error('Invalid terminal launch spec args');
           }
           runnerArgs = spec.args;
+          // Only these two names: a failed assertion must not print the host environment.
+          const env = 'env' in spec && typeof spec.env === 'object' ? spec.env : null;
+          launchBus = ['DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'].map(name => env && Reflect.get(env, name));
           if ('env' in spec && typeof spec.env === 'object' && spec.env !== null
             && 'HAPPIER_PROCESS_OWNER' in spec.env && typeof spec.env.HAPPIER_PROCESS_OWNER === 'string') {
             runnerOwnerTag = spec.env.HAPPIER_PROCESS_OWNER;
@@ -117,7 +130,7 @@ describe('daemon-hosted executable Agent command', () => {
           effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
           sessionControlArgs: [], directoryCreated: false,
           extraEnvForChildWithMessage: { HAPPIER_PROCESS_OWNER: 'forged-host-owner' },
-          unsetEnvKeys: ['HAPPIER_PROCESS_OWNER'], processEnv: process.env, happyHomeDir: home,
+          unsetEnvKeys: ['HAPPIER_PROCESS_OWNER', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'], processEnv: process.env, happyHomeDir: home,
           trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(),
           spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
           onChildExited: () => {},
@@ -136,6 +149,11 @@ describe('daemon-hosted executable Agent command', () => {
         else if (process.platform === 'linux') expect(parseProcessOwnerTag(runnerOwnerTag)?.owner.kind).toBe('happier');
         else expect(parseProcessOwnerTag(runnerOwnerTag)?.owner.kind).not.toBe('session');
         if (!runnerArgs) throw new Error('The real daemon producer did not submit an executable command');
+        if (process.platform === 'linux') {
+          // systemd-run needs the withheld bus to make the scope; the shell inside it removes the bus before the runner.
+          expect(launchBus).toEqual(['unix:path=/test/session-bus', '/test/runtime']);
+          expect(runnerArgs).toContainEqual(expect.stringMatching(/unset DBUS_SESSION_BUS_ADDRESS;.*unset XDG_RUNTIME_DIR;.*exec "\$@"/));
+        }
         const commandIndex = runnerArgs.indexOf('codex');
         expect(commandIndex).toBeGreaterThanOrEqual(0);
         const args = runnerArgs.slice(commandIndex);

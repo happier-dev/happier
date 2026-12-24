@@ -24,7 +24,7 @@ import type { SpawnCommitRevalidation } from './spawnCommitRevalidation';
 import { waitForTerminalHostedSessionWebhook } from './waitForTerminalHostedSessionWebhook';
 import { buildSystemdScopedHappyCliLaunchSpec } from '../platform/linux/linuxProcessLaunchScope';
 import { createHappierLinuxScopeName } from '../platform/linux/systemdUserResourceGovernor';
-import { PROCESS_OWNER_ENV_KEY, readHostProcessOwnerTag, withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
+import { readHostProcessOwnerTag, withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { cleanupUnstartedLaunch } from './cleanupUnstartedLaunch';
 import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -126,6 +126,8 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
       unit: createHappierLinuxScopeName(spawnEnv.HAPPIER_PROCESS_OWNER), memoryHighBytes: params.memoryHighBytes })
     : null;
   const effectiveLaunchSpec = scopedLaunchSpec ?? launchSpec;
+  const effectiveSpawnEnv = { ...spawnEnv, ...effectiveLaunchSpec.env };
+  const setNames = new Set(Object.keys(effectiveSpawnEnv).map(key => key.toUpperCase()));
   const commitRefusal = await params.revalidateBeforeCommit?.() ?? null;
   if (commitRefusal) return commitRefusal;
 
@@ -138,8 +140,9 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
       sessionName,
       workingDirectory: params.directory,
       spawnArgv: [effectiveLaunchSpec.filePath, ...effectiveLaunchSpec.args],
-      spawnEnv: { ...spawnEnv, ...effectiveLaunchSpec.env },
-      unsetEnvKeys: params.unsetEnvKeys?.filter(key => key.toUpperCase() !== PROCESS_OWNER_ENV_KEY),
+      spawnEnv: effectiveSpawnEnv,
+      // Hosts strip these names from the launch too, so a name the launch sets itself can't be listed.
+      unsetEnvKeys: params.unsetEnvKeys?.filter(key => !setNames.has(key.toUpperCase())),
       isolatedEnv: true,
     });
     const createdHandle = { ...handle, attachmentId };
