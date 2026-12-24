@@ -128,7 +128,7 @@ function createReviewActionSpecs(): readonly [
       const placement = resolveReviewNewRoundExecutionPlacementForInput(input);
       return placement === 'session' ? 'own-account' : placement === 'machine';
     },
-    title: 'New Review round', safety: 'safe', sideEffectClass: 'external', changesAccount: false, placements: [],
+    title: 'New Review round', safety: 'safe', sideEffectClass: 'external', changesAccount: containsStartThatChangesAccount, placements: [],
     description: 'Review current code in the same Review, reusing the accepted workflow or retained native reviewer.',
     inputHints: { description: 'Review the current code again in the existing Review using its saved workflow or reviewer.', fields: [], },
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
