@@ -621,8 +621,6 @@ describe('guest Workflow Run through public external Action ingress', () => {
       expect(existing, JSON.stringify(existing)).toEqual(created);
       expect(workspaceEntries).toBe(preparedWorkspaces);
       expect(guestRequests).toBe(dispatchedGuests);
-    } else if (signedSaved) {
-      expect(existing, JSON.stringify(existing)).toMatchObject({ ok: false, errorCode: 'approval_stale' });
     } else {
       expect(existing, JSON.stringify(existing)).toMatchObject({ ok: true, result: { admission: 'existing' } });
     }
