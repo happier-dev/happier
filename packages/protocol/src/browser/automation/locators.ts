@@ -92,10 +92,23 @@ export function readBrowserElementName(element: BrowserLocatorElement): string {
     .find(text => text.length > 0) ?? '';
 }
 
-/** Browser-safe resolution shared by CDP expressions and the installed collector; each serializes `readBrowserElementName` beside it. */
+/** The role a page read reports and a role locator matches. Self-contained, because it is also serialized into the page. */
+export function readBrowserElementRole(element: BrowserLocatorElement): string {
+  const explicit = element.getAttribute('role');
+  if (explicit) return explicit.toLowerCase();
+  const tag = element.tagName.toLowerCase();
+  const type = tag === 'input' ? (element.getAttribute('type') || '').toLowerCase() : '';
+  if (type === 'checkbox' || type === 'radio') return type;
+  if (type === 'submit' || type === 'button' || type === 'reset' || type === 'image') return 'button';
+  const implicit: Readonly<Record<string, string>> = { a: 'link', button: 'button', input: 'textbox', textarea: 'textbox',
+    select: 'combobox', h1: 'heading', h2: 'heading', h3: 'heading', nav: 'navigation' };
+  return implicit[tag] || tag;
+}
+
+/** Browser-safe resolution shared by CDP expressions and the installed collector; each serializes the name and role readers beside it. */
 export function resolveBrowserLocatorElements<E extends BrowserLocatorElement>(locator: ParsedLocator, page: Readonly<{
   querySelectorAll(selector: string): ArrayLike<E>;
-}>, readName: (element: BrowserLocatorElement) => string): E[] {
+}>, readName: (element: BrowserLocatorElement) => string, readRole: (element: BrowserLocatorElement) => string): E[] {
   // Methods keep this function serializable even when a source runner preserves function names.
   const names = { read(element: BrowserLocatorElement) { return (element.getAttribute('aria-label') || element.textContent || '').replace(/\s+/gu, ' ').trim(); } };
   try {
@@ -119,13 +132,8 @@ export function resolveBrowserLocatorElements<E extends BrowserLocatorElement>(l
         return true;
       });
     }
-    const implicit: Readonly<Record<string, string>> = { a: 'link', button: 'button', input: 'textbox', textarea: 'textbox',
-      select: 'combobox', h1: 'heading', h2: 'heading', h3: 'heading', nav: 'navigation' };
-    return elements.filter(element => {
-      const tag = element.tagName.toLowerCase();
-      return (element.getAttribute('role') || implicit[tag] || tag).toLowerCase() === locator.role
-        && (locator.name === undefined || readName(element) === locator.name);
-    });
+    return elements.filter(element => readRole(element) === locator.role
+      && (locator.name === undefined || readName(element) === locator.name));
   } catch {
     return [];
   }

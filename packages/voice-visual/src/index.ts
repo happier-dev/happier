@@ -235,7 +235,6 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             const action = readBrowserVoiceActionBindingV1(actionId);
             if (!action) return refuse('target_unavailable');
             const { kind, access } = action;
-            if (access === 'use' && selection.access !== 'use') return refuse('access_denied');
             if (kind === 'click' && !('reviewedClick' in operands)) return refuse('invalid_tool_call');
             const readIsConcealed = () => access === 'see' && host.hasConcealedBrowserDraft?.(selection);
             if (readIsConcealed()) return refuse('access_denied');
@@ -277,17 +276,31 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             }
             const merged = host.mergeSignals([selection.signal, call.signal]);
             try {
-                const result = await execute(action.id as Parameters<VoiceVisualBrowserActionDispatch<unknown>>[0], request, {
-                    surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client',
-                    ...(selection.access === 'use' ? { shareConsentGranted: true as const } : {}),
-                    serverId: selection.accountScope.serverId, expectedAccountId: selection.accountScope.accountId,
-                    externalActionTarget: { kind: 'machine', machineId: selection.machineId },
-                    defaultSessionId: null, actionRequestId, signal: merged.signal,
-                });
-                // A page that Voice's own step opened is still the tab the person shared.
-                const settled = access === 'use' ? BrowserAutomationActionResultV1Schema.safeParse(readRecord(result).result) : null;
-                if (settled?.success && settled.data.navigationGenerationBefore === selection.target.navigationGeneration) {
-                    Object.assign(selection.target, { navigationGeneration: settled.data.navigationGenerationAfter });
+                const dispatch = (sent: typeof request, requestId: string) =>
+                    execute(action.id as Parameters<VoiceVisualBrowserActionDispatch<unknown>>[0], sent, {
+                        surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client',
+                        ...(selection.access === 'use' ? { shareConsentGranted: true as const } : {}),
+                        serverId: selection.accountScope.serverId, expectedAccountId: selection.accountScope.accountId,
+                        externalActionTarget: { kind: 'machine', machineId: selection.machineId },
+                        defaultSessionId: null, actionRequestId: requestId, signal: merged.signal,
+                    });
+                // The person shares the tab, so its next page is shared too, however late it opened. The target names the page
+                // Voice last saw: a look moves on to the page shown now, a step on the page is refused until Voice looked.
+                const readPage = (settled: unknown) => {
+                    const { result: answer, details } = readRecord(settled);
+                    const parsed = BrowserAutomationActionResultV1Schema.safeParse(answer ?? details);
+                    return parsed.success ? parsed.data : null;
+                };
+                let result = await dispatch(request, actionRequestId);
+                const page = readPage(result);
+                if (access === 'see' && 'automationRequestId' in request && page?.errorCode === 'stale_navigation'
+                    && page.navigationGenerationBefore === page.navigationGenerationAfter && !merged.signal.aborted) {
+                    const { navigationGenerationAfter: navigationGeneration } = page;
+                    const requestId = `${actionRequestId}:${navigationGeneration}`;
+                    result = await dispatch({ ...request, navigationGeneration, automationRequestId: requestId }, requestId);
+                    if (result.ok) Object.assign(selection.target, { navigationGeneration });
+                } else if (access === 'use' && page?.navigationGenerationBefore === selection.target.navigationGeneration) {
+                    Object.assign(selection.target, { navigationGeneration: page.navigationGenerationAfter });
                 }
                 if (merged.signal.aborted && access === 'see' && result.ok) return refuse('tool_cancelled');
                 return readIsConcealed() ? refuse('access_denied') : result;

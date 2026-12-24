@@ -153,7 +153,7 @@ describe('VoiceGlance', () => {
             else expect(browserPickerIsVisible()).toBe(false);
             const review = feature.reviewComputerShare({
                 source: { machineId: 'machine', provider: 'cua', target: { kind: 'display', displayId: 'display' } },
-                access: 'see', processingDestination: 'Voice',
+                access: 'use', processingDestination: 'Voice',
             }, {
                 sourceId: 'shared-display', signal: new AbortController().signal,
                 accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
@@ -165,10 +165,17 @@ describe('VoiceGlance', () => {
             expect(screen.findAll(node => String(node.type) === 'View' && [node.props.children].flat().some(child => typeof child === 'string'))).toEqual([]);
             // A Machine may report an interruption without naming what it was working in.
             const share = feature.readComputerShare()!;
+            expect(screen.findByTestId('voice-glance-computer-stop-work')).not.toBeNull();
             await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
                 status: 'interrupted', completion: 'known', sourceId: share.sourceId, target: share.source.target,
             } }));
             expect(screen.getTextContent()).toContain(t('computerUse.strip.pausedDetail', { target: t('computerUse.presentation.tabFallback') }));
+            // Stopped work has nothing left to stop, until Voice has control again.
+            expect(screen.findByTestId('voice-glance-computer-stop-work')).toBeNull();
+            await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
+                status: 'dispatched', sourceId: share.sourceId, target: share.source.target,
+            } }));
+            expect(screen.findByTestId('voice-glance-computer-stop-work')).not.toBeNull();
             await screen.pressByTestIdAsync('voice-glance-computer-stop');
             expect(feature.readComputerShare()).toBeNull();
             expect(screen.findByTestId('voice-glance-computer-stop')).toBeNull();

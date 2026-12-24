@@ -1207,6 +1207,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       // Only the shared-source updates; the large initial context makes a failing diff too slow to settle.
       const computerUpdates = () => contextUpdates()
         .filter(text => /^(\[Context update\]\n)?(A Computer (window|display) is shared|A Browser tab is shared|Nothing is shared)/.test(text));
+      // A call that starts with nothing shared says so, or a clip that never was is left out of a message without a word.
+      await vi.waitFor(() => expect(computerUpdates()).toEqual([expect.stringMatching(/Nothing is shared.*recording/)]));
       await share('see');
       await vi.waitFor(() => expect(computerUpdates()).toEqual(expect.arrayContaining([
         expect.stringMatching(/Computer window.*see.*computer.capture/i),
@@ -1309,7 +1311,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(marks1080.text).toContain('"x":1800,"y":1000');
 
       raster.encodesWebp = false; // WebKit cannot encode WebP.
+      // While Voice makes a reply or runs a step for it, the call says that it works instead of only "Connected".
+      await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('idle'));
       emit({ type: 'response.created', event_id: 'looking', response: { id: 'look', status: 'in_progress' } });
+      await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('thinking'));
       emit({ type: 'response.done', event_id: 'looked', response: { id: 'look', status: 'completed', output: [{
         type: 'function_call', call_id: 'look-again', name: 'action_execute',
         arguments: JSON.stringify({ actionId: 'computer.capture', input: {} }),
@@ -1318,7 +1323,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await vi.waitFor(() => expect(toolResult()).toBeDefined(), { timeout: 20_000 });
       expect(JSON.parse(toolResult().output)).toMatchObject({ ok: true, result: { captureId: 'full-window' } });
       expectSmallPicture(toolResult().image.image_url, 'image/jpeg');
-      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected' });
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', mode: 'thinking' });
+      emit({ type: 'response.created', event_id: 'saying', response: { id: 'said', status: 'in_progress' } });
+      emit({ type: 'response.done', event_id: 'said_done', response: { id: 'said', status: 'completed', output: [] } });
+      await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', mode: 'idle' }));
       binding.release();
       await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/nothing is shared/i));
 
@@ -1329,7 +1337,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       }, mount.signal)?.disclose({ key: 'form', access })?.share();
       expect(shareTab('see')).toBe(true);
       await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/Browser tab.*see mode.*semanticSnapshot/i));
-      expect(computerUpdates().at(-1)).not.toContain('setValue');
+      expect(computerUpdates().at(-1)).toContain('asks the person before each step');
       expect(shareTab('use')).toBe(true);
       await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/Browser tab.*use mode.*setValue.*reviewedClick/i));
       feature.stopSharing(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!);

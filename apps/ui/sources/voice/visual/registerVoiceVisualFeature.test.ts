@@ -230,7 +230,7 @@ it.runIf(packagePresent)('binds Computer marks and automation to the explicitly 
     expect(updates).toEqual([
         expect.stringMatching(/Computer window.*use.*computer.input/i),
         expect.stringMatching(/Computer window.*see.*computer.capture/i),
-        null,
+        expect.stringMatching(/Nothing is shared.*recording/),
     ]);
     expect(updates[1]).not.toContain('computer.input');
     unsubscribe();
@@ -423,9 +423,6 @@ it('keeps an adopted Voice attempt’s mounted picker and region watch on the sa
                 expect(result).toBe(denial);
                 return denial;
             });
-        await expect(call({ actionId: 'browser.automation.setValue', actionRequestId: 'edit', operands: {} }))
-            .resolves.toMatchObject({ errorCode: 'access_denied' });
-        expect(executeOnMachine).not.toHaveBeenCalled();
         await expect(call({
             actionId: 'browser.automation.snapshot', actionRequestId: 'observe', operands: { timeoutMs: 1000 },
         })).resolves.toBe(denial);

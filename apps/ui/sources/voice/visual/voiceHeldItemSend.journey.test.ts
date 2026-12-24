@@ -397,6 +397,17 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });
 
+    it('tells Voice that the Session answered, but not what, while recent messages are not shared', async () => {
+        storage.setState(state => ({ settings: { ...state.settings, voice: { ...state.settings.voice,
+            privacy: { ...state.settings.voice.privacy, shareRecentMessages: false } } } }));
+        const card = await asks({ kind: 'recording', recordingId: await held.record() });
+        await card.approve();
+        const { text } = await held.ending();
+        expect(text).toContain('"status":"replied"');
+        expect(text).not.toContain('It is the Save button.');
+        expect(text).toContain('Settings, Voice, Privacy & data');
+    });
+
     it('sends the marked picture with covers and marks drawn in, and brings the answer back', async () => {
         const canvas = installImageAnnotationCanvasBoundary();
         held.share.marks.present({ id: 'still', image: { width: 40, height: 30, scale: 1 }, uri: 'data:image/png;base64,AQID' });

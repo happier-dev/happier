@@ -11,7 +11,11 @@ const FAILED: ReadonlySet<string> = new Set(['permission_required', 'error']);
 const CALL_FIRST: ReadonlySet<string> = new Set(['connecting', 'ending', 'reconnecting', 'permission_required', 'error']);
 
 type CaptionFacts = Pick<VoiceAttemptControlProjection, 'live' | 'muted' | 'surfaceState' | 'captionLabel'>
-    & Partial<Pick<VoiceAttemptControlProjection, 'statusCell' | 'canCommitInput' | 'awaitingSend' | 'failureMessage'>>;
+    & Partial<Pick<VoiceAttemptControlProjection, 'statusCell' | 'canCommitInput' | 'capturing' | 'awaitingSend' | 'failureMessage'>>;
+
+/** The call does not hear the person until this reply is done. */
+const waitsForReply = (voice: CaptionFacts): boolean => voice.surfaceState === 'thinking'
+    && voice.canCommitInput === false && voice.capturing !== true;
 
 export function resolveVoiceListeningNotice(voice: CaptionFacts): string | null {
     return voice.live && (voice.surfaceState === 'listening' || voice.surfaceState === 'live') && !voice.muted
@@ -36,7 +40,7 @@ export function resolveVoicePresenceCaption(voice: CaptionFacts, targetName: str
     if (voice.live && voice.statusCell === 'needs_you') return t('voicePresence.captions.needsYou');
     if (voice.awaitingSend) return t('voicePresence.captions.listeningSend');
     if (voice.surfaceState === 'live') return voice.captionLabel.trim() || null;
-    if (voice.live && voice.surfaceState === 'thinking' && voice.canCommitInput === false) return t('voicePresence.captions.thinkingInputUnavailable');
+    if (voice.live && waitsForReply(voice)) return t('voicePresence.captions.thinkingInputUnavailable');
     if (voice.surfaceState === 'connecting' && targetName) return t('sessionVoice.preparing', { name: targetName });
     if (CAPTIONED.has(voice.surfaceState)) return t(`voicePresence.captions.${voice.surfaceState as CaptionedState}`);
     return null;
@@ -59,7 +63,7 @@ export function resolveVoiceCompactLine(
     if (notice) return { kind: 'caption', text: notice };
     const caption = resolveVoicePresenceCaption(voice, targetName);
     const callFirst = (voice.live && (voice.muted || voice.awaitingSend === true || voice.statusCell === 'needs_you'
-        || (voice.surfaceState === 'thinking' && voice.canCommitInput === false))) || CALL_FIRST.has(voice.surfaceState);
+        || waitsForReply(voice))) || CALL_FIRST.has(voice.surfaceState);
     if (callFirst) return caption ? { kind: 'caption', text: caption } : null;
     const line = latestTranscriptText?.trim();
     if (line) return { kind: 'transcript', text: line };

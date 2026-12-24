@@ -410,6 +410,39 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         }
     });
 
+    it('follows a link to its page in the shared tab and works on there, and names an element only the way it is told to', async () => {
+        const { page, tool, heard, work } = draft;
+        const perform = (actionId: string, payload: Readonly<Record<string, unknown>> = {}) => tool('action_execute', { actionId, input: { payload } });
+        document.body.innerHTML = '<a href="https://mail.example.test/new">New request</a>';
+        const look = await perform('browser.automation.semanticSnapshot');
+        expect(look.output.result.resultSummary.elements).toEqual([expect.objectContaining({ role: 'link', name: 'New request' })]);
+
+        // A name in a form no page understands is refused before anybody is asked, and the answer says which form works.
+        const guessed = await perform('browser.automation.tap', { locator: 'a:has-text("New request")' });
+        expect(guessed).toMatchObject({ status: 'error', errorCode: 'invalid_tool_call' });
+        expect(JSON.stringify(guessed.errorDetails)).toContain('role=link[name=');
+        expect(work.read()).toBeNull();
+
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        try {
+            await perform('browser.automation.tap', { locator: 'role=link[name="New request"]' });
+            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-approval-approve')).not.toBeNull());
+            await card.pressByTestIdAsync('voice-browser-work-approval-approve');
+            await vi.waitFor(() => expect(heard).toHaveLength(1));
+            expect(heard[0]!.text).toContain('"status":"succeeded"');
+            // The page is there only after the tap has long been answered.
+            await page.commitPage('https://mail.example.test/new', '<label>Reason <input id="reason"></label>');
+
+            const next = await perform('browser.automation.semanticSnapshot');
+            expect(next).toMatchObject({ status: 'success' });
+            expect(next.output.result.resultSummary.elements).toEqual([expect.objectContaining({ role: 'textbox', name: 'Reason' })]);
+            expect(await perform('browser.automation.setValue', { locator: 'role=textbox[name="Reason"]', value: 'Holiday' })).toMatchObject({ status: 'success' });
+            expect(value('#reason')).toBe('Holiday');
+        } finally {
+            await card.unmount();
+        }
+    });
+
     it('needs one tap when Voice may not approve requests, and never sends twice', async () => {
         allowSpokenApproval(false);
         const { work, sent, site } = draft;
@@ -540,12 +573,30 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(draft.sent).toEqual([]);
     });
 
-    it.each(['stopped', 'stopped on the way', 'see only'] as const)('fills nothing once the share is %s', async (share) => {
-        if (share === 'stopped') draft.stopSharing();
-        if (share === 'see only') {
-            expect(draft.shareAgain('see')).toBe(true);
-            await draft.personSpeaks();
+    it('asks before each step on a tab shared to see only, and does it on the tap', async () => {
+        const { heard, work, tool } = draft;
+        expect(draft.shareAgain('see')).toBe(true);
+        await draft.personSpeaks();
+        expect(draft.feature.readSharedContext()).toContain('browser.automation.setValue');
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        try {
+            for (const [count, decision, shown] of [[1, 'decline', ''], [2, 'approve', 'nora@example.test']] as const) {
+                expect(await tool('action_execute', { actionId: 'browser.automation.setValue', input: { payload: { locator: '#to', value: 'nora@example.test' } } }))
+                    .toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created' } } });
+                expect(work.read()?.steps.at(-1)).toMatchObject({ status: 'asked' });
+                expect(value('#to')).toBe('');
+                await vi.waitFor(() => expect(card.findByTestId(`voice-browser-work-approval-${decision}`)).not.toBeNull());
+                await card.pressByTestIdAsync(`voice-browser-work-approval-${decision}`);
+                await vi.waitFor(() => expect(heard).toHaveLength(count));
+                expect(value('#to')).toBe(shown);
+            }
+        } finally {
+            await card.unmount();
         }
+    });
+
+    it.each(['stopped', 'stopped on the way'] as const)('fills nothing once the share is %s', async (share) => {
+        if (share === 'stopped') draft.stopSharing();
         const unsubscribe = draft.work.subscribe(() => {
             if (share !== 'stopped on the way' || draft.work.read()?.steps[0]?.status !== 'running') return;
             unsubscribe();

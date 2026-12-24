@@ -2,7 +2,7 @@ import type {
     BrowserContextSnapshotAxNodeV1,
     BrowserContextSnapshotInteractiveElementV1,
 } from '@happier-dev/protocol';
-import { synthesizeLocatorNameExpression } from '../../automation/locators';
+import { synthesizeLocatorNameExpression, synthesizeLocatorRoleExpression } from '../../automation/locators';
 import type { SnapshotMasking } from './snapshotMasking';
 
 /**
@@ -62,7 +62,7 @@ export function interactiveElementsExpression(): string {
     const nodes = document.querySelectorAll(sel);
     for (let i = 0; i < nodes.length; i++) {
       const el = nodes[i];
-      const role = el.getAttribute('role') || el.tagName.toLowerCase();
+      const role = ${synthesizeLocatorRoleExpression('el')};
       const name = ${synthesizeLocatorNameExpression('el')};
       let rect = { x: 0, y: 0, width: 0, height: 0 };
       try {

@@ -17,6 +17,7 @@ const INVENTORY_PRIVACY_ACTION_IDS: ReadonlySet<ActionId> = new Set<ActionId>(
 const RECENT_MESSAGES_PRIVACY_ACTION_IDS: ReadonlySet<ActionId> = new Set<ActionId>([
     'session.transcript.get',
     'session.messages.recent.get',
+    'memory.get_window',
 ]);
 
 export function isInventoryPrivacyAction(actionId: ActionId): boolean {

@@ -131,7 +131,8 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         /** Start watching what the person marked in the current share; a code says why it could not. */
         startMarked(): 'voice_watch_share_required' | 'voice_watch_mark_required' | 'voice_watch_unavailable' | null;
     }>;
-    readSharedContext(): string | null;
+    /** What Voice may look at now. It says so too when that is nothing, so a missing window, picture or clip is never a guess. */
+    readSharedContext(): string;
     readAccountScope: VoiceVisualFeatureHost['readAccountScope'];
     recordComputerPoint(binding: VoiceVisualComputerBinding, pictureKey: string, point: ImagePointV1): boolean;
     subscribeSharedContext(listener: () => void): () => void;
@@ -153,7 +154,7 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
 function readSharedBrowserObservation(
     selection: VoiceVisualSelection, label: string, hasConcealedBrowserDraft: (selection: VoiceVisualSelection) => boolean,
 ): VoiceVisualMediaSource {
-    const { accountScope, machineId, target, signal: shareSignal } = selection;
+    const { accountScope, machineId, signal: shareSignal } = selection;
     const privateEntry = readPrivateEntryMediaSignal();
     const isCurrent = () => !privateEntry.aborted && !shareSignal.aborted && !hasConcealedBrowserDraft(selection);
     return {
@@ -167,10 +168,13 @@ function readSharedBrowserObservation(
                     import('@/sync/domains/browser/context/managedChromiumAnnotationProvider'),
                     import('@/sync/domains/state/storage'),
                 ]);
-            const readView = () => readRegisteredBrowserRuntimeControlAdapter(target.browserSessionId, target.viewId, accountScope)
-                ?.readState()?.viewsById[target.viewId];
+            const { browserSessionId, viewId } = selection.target;
+            const readView = () => readRegisteredBrowserRuntimeControlAdapter(browserSessionId, viewId, accountScope)
+                ?.readState()?.viewsById[viewId];
             const view = readView();
-            if (signal.aborted || !isCurrent() || view?.navigationGeneration !== target.navigationGeneration) return null;
+            if (signal.aborted || !isCurrent() || !view) return null;
+            // The page this shared tab shows now, and still shows when the picture is ready.
+            const target = { browserSessionId, viewId, navigationGeneration: view.navigationGeneration };
             const { serverId } = accountScope;
             const state = storage.getState();
             const machine = state.machineRecordsByServerId?.[serverId]?.[machineId]
@@ -366,8 +370,8 @@ export async function registerVoiceVisualFeature(
             if (!binding || !parsed) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
             if (!parsed.success) return actionInputValidationFailure(parsed.error);
             const operands = parsed.data as VoiceBrowserOperands;
-            // Reads, refused access and the emergency stop never wait and are not steps.
-            if (!selection || binding.access !== 'use' || selection.access !== 'use' || binding.kind === 'cancelActive') {
+            // Reads and the emergency stop never wait and are not steps.
+            if (!selection || binding.access !== 'use' || binding.kind === 'cancelActive') {
                 return bindBrowserActions(selection, execute)(actionId, operands, actionRequestId, signal);
             }
             const { timeoutMs } = operands;
@@ -514,7 +518,12 @@ export async function registerVoiceVisualFeature(
         canStopSharedWork() {
             if (waitingRequests.read().length) return true;
             const computer = registered.readComputerShare();
-            return computer ? !computer.signal.aborted && computer.access === 'use' : browserWork.work.canStop();
+            if (computer) {
+                const last = mounted.readComputerControlResult(computer);
+                const stopped = last?.ok && last.value.status === 'interrupted';
+                return !computer.signal.aborted && computer.access === 'use' && !stopped;
+            }
+            return browserWork.work.canStop();
         },
         async controlSharedWork(control) {
             if (control === 'stop_watching') return mounted.stopWatching();
@@ -595,17 +604,15 @@ export async function registerVoiceVisualFeature(
             const computer = registered.readComputerShare();
             if (!computer) {
                 const browser = registered.readVoiceVisualSelection(attempt.attemptId);
-                if (!browser) return null;
-                const fill = browser.access === 'use'
-                    ? ' Fill each field with its own browser.automation.setValue. To send, call browser.automation.click with reviewedClick; the person reviews the draft before it is sent. Say a field is filled only after its call succeeded.'
-                    : '';
-                return `A Browser tab is shared in ${browser.access} mode. Read the page through action_execute with browser.automation.semanticSnapshot; it returns the name and selector of every field and button. getActionSpec gives each Action's payload.${fill} Handle requests about this tab here with those Actions, without delegating to a coding session.`;
+                if (!browser) return 'Nothing is shared with Voice now, so there is no window, display or Browser tab to look at, no marked picture and no recording to send. When asked for one, say so and that it can be shared from the Voice card. Never send a message about a picture or recording without it.';
+                const asks = browser.access === 'see' ? ' Happier asks the person before each step you take on the page, so make the call and let them answer.' : '';
+                return `A Browser tab is shared in ${browser.access} mode. Read the page through action_execute with browser.automation.semanticSnapshot; it returns the name and selector of every field and button. getActionSpec gives each Action's payload. Fill each field with its own browser.automation.setValue. To send, call browser.automation.click with reviewedClick; the person reviews the draft before it is sent. Say a field is filled only after its call succeeded.${asks} Handle requests about this tab here with those Actions, without delegating to a coding session.`;
             }
             const source = computer.source.target.kind === 'window' ? 'Computer window' : 'Computer display';
             const observe = 'Call action_execute with computer.capture for an image or computer.query for accessibility.';
             const input = computer.access === 'use'
                 ? ' Use computer.input through action_execute for requested input against the current capture.'
-                : '';
+                : ' You can only look at it. When asked to click or type there, say that the person can share it again with See and use.';
             const record = ' When asked to record, use computer.recording.start through action_execute, with durationMs only for a requested length, and computer.recording.stop to stop it.';
             return `A ${source} is shared in ${computer.access} mode. ${observe}${input}${record} Handle requests about this source here without delegating to a coding session.`;
         },

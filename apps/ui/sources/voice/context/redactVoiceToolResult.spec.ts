@@ -809,6 +809,36 @@ describe('redactVoiceToolResultValue', () => {
 });
 
 describe('redactVoiceToolResultForProvider', () => {
+  it.each([
+    { kind: 'answer', text: 'PRIVATE SESSION TEXT' },
+    { kind: 'cancelled', partialText: 'PRIVATE SESSION TEXT' },
+  ])('withholds what a Session replied while recent messages are not shared, and says where to change it: $kind', outcome => {
+    const messageRef = { kind: 'session', session: { serverId: 'home', sessionId: 's1' }, messageId: 'm1' };
+    const sent = { ok: true, result: { status: 'replied', localId: 'l1', outcome: { ...outcome, messageRef } } };
+    const redact = (shareRecentMessages?: boolean) => redactVoiceActionExecutionResultForProvider('session.message.send', sent,
+      { ...SHARE_ALL, ...(shareRecentMessages === undefined ? {} : { shareRecentMessages }) });
+    expect(redact(true)).toEqual(sent);
+    for (const withheld of [redact(false), redact()]) {
+      expect(JSON.stringify(withheld)).not.toContain('PRIVATE SESSION TEXT');
+      // The message was sent and answered; only its words stay behind.
+      expect(withheld).toMatchObject({ ok: true, result: { status: 'replied', outcome: { kind: outcome.kind, messageRef,
+        withheld: expect.stringContaining('Privacy & data') } } });
+    }
+  });
+
+  it('withholds the Session text a Memory search or window quotes while recent messages are not shared', () => {
+    const at = { sessionId: 's1', seqFrom: 1, seqTo: 2, createdAtFromMs: 1, createdAtToMs: 2 };
+    const found = { v: 1, ok: true, hits: [{ ...at, summary: 'PRIVATE SESSION TEXT', score: 1 },
+      { type: 'artifact', location: 'facts', summary: 'A saved fact', score: 1 }] };
+    const window = { v: 1, snippets: [{ ...at, text: 'PRIVATE SESSION TEXT' }], citations: [] };
+    const off = { ...SHARE_ALL, shareRecentMessages: false }, on = { ...SHARE_ALL, shareRecentMessages: true };
+    expect(redactVoiceToolResultForProvider('memorySearch', found, on)).toEqual(found);
+    expect(redactVoiceToolResultForProvider('memorySearch', found, off)).toEqual({ ...found, hits: [
+      { ...at, score: 1, withheld: expect.stringContaining('Privacy & data') }, found.hits[1]] });
+    expect(redactVoiceToolResultForProvider('memoryGetWindow', window, on)).toEqual(window);
+    expect(redactVoiceToolResultForProvider('memoryGetWindow', window, off)).toMatchObject({ ok: false, errorCode: 'privacy_disabled' });
+  });
+
   it('keeps explicitly-authorized current UI labels independent from session-summary sharing', () => {
     const result = redactVoiceToolResultForProvider(
       'readCurrentUiContext',

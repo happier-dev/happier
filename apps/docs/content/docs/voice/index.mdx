@@ -675,7 +675,8 @@ those Actions to **Ask**. It still asks before it clicks, presses a key or sends
 When Voice asks to submit, review the submit control and the field value.
 Happier submits only after you confirm and the reviewed field still matches.
 Choose **Take control** in the Browser when offered, or **Stop sharing** in
-Glance to end Voice access. If the tab changes before you confirm sharing,
+Glance to end Voice access. Sharing stays with the tab: when a link opens another
+page in it, Voice looks at that page and works on there. If the tab changes before you confirm sharing,
 choose it again.
 
 ### Share and mark up a Computer picture
@@ -754,7 +755,9 @@ In 0.3 development builds with visual assistance, open
 **Settings → Voice → Conversations** to set sharing defaults. **Nothing shared** keeps the next
 summon private. **Active Browser tab** opens the Browser chooser for review.
 Select windows and displays in **Computer**. **Sharing starts as** defaults to
-**See only**. **See and use** prefers input where the selected source allows it.
+**See only**. With **See only**, Voice asks you before each click or entry in a
+Browser tab, and only looks at a window or display. **See and use** prefers input
+where the selected source allows it.
 
 **Visual observation** defaults to **Automatic**. With **Automatic** or
 **One picture per turn**, a spoken turn in Happier Voice can include a picture
@@ -765,7 +768,9 @@ attaching a picture. Continuous **Live Watch** is unavailable.
 
 Use **Settings → Voice → Privacy & data** to review provider processing and
 choose which context Voice can use, including **Current UI context** where
-available. Browser and Computer sharing each ask you to review the selected
+available. With **Share recent messages** off, Voice doesn't receive what a
+Session wrote, including its answer to a message you sent by voice. Voice tells you
+that sharing is off and where to change it. Browser and Computer sharing each ask you to review the selected
 source and access when you share it. Use **Settings → Voice → Advanced** to
 change how Voice appears on this device or turn **Hold to talk** on.
 

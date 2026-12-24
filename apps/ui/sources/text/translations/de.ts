@@ -15747,7 +15747,7 @@ settingsSession: {
           live_watch: "Live-Beobachtung",
           wholeDisplayNote: "Bei der Freigabe ist alles auf diesem Bildschirm sichtbar, auch Benachrichtigungen. Wähle den Bildschirm in der Computersteuerung.",
           frontWindowNote: "Wähle das Fenster in der Computersteuerung.",
-          seeNote: "Vor dem Klicken oder Tippen fragt Happier nach.",
+          seeNote: "In einem Browser-Tab fragt Happier, bevor es klickt oder tippt. Ein Fenster oder einen Bildschirm sieht es nur an.",
           useNote: "Happier kann auch klicken und tippen. Du kannst jederzeit wieder übernehmen.",
           autoNote: "Liest die Seite, wenn möglich, und macht bei Bedarf ein Bild",
           liveWatchNote: "Dauerhafte Beobachtung ist nicht verfügbar. Du kannst weiterhin ein Bild teilen.",

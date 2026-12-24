@@ -21609,7 +21609,7 @@ const voicePresenceTranslations = { it: {
         heldPicture: { marked: "Immagine con i tuoi segni", modes: "Puntatore", interact: "Interagisci", point: "Indica", draw: "Disegna", watchRegion: "Osserva area", watch: "Osserva", stopWatch: "Smetti di osservare l’area", changed: "L’area è cambiata.", unavailable: "Impossibile osservare l’area." },
         browser: {
             chooseTab: "Condividi scheda del browser", noTabs: "Apri prima una scheda nel browser di una sessione o di un progetto. Poi comparirà qui.", shareUnavailable: "La scheda è cambiata. Selezionala di nuovo per condividerla.",
-            shareDetails: ({ processor }) => `Voce può inviare il testo, la struttura e le schermate della pagina a ${processor}. L’accesso in modalità Usa consente di modificare i campi. L’invio di un modulo richiede la tua conferma.`,
+            shareDetails: ({ processor }) => `Voce può inviare il testo, la struttura e le schermate di questa scheda a ${processor}. L’accesso in modalità Usa consente di modificare i campi. L’invio di un modulo richiede la tua conferma.`,
             selector: "Selettore CSS dell’elemento", waitSeconds: "Tempo di attesa in secondi", watch: "Attendi l’elemento",
             stopWatch: "Interrompi monitoraggio", watchUnavailable: "Impossibile monitorare questa scheda.", matched: "L’elemento è apparso.",
         },

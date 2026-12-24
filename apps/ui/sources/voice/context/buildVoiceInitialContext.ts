@@ -1,7 +1,9 @@
 import { readStoredSessionMessages } from "@happier-dev/session-core/messages";
 import { storage } from '@/sync/domains/state/storage';
 import { formatSessionFull } from '@/voice/context/contextFormatters';
+import { formatVoiceWithheldContentNotice } from '@/voice/context/redactVoiceToolResult';
 import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs';
+import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import type { VoiceHostAuthoredContextScope } from '@/voice/session/types';
 import { resolveVoiceContextSessionFromState } from './resolveVoiceContextSession';
@@ -63,6 +65,7 @@ export function resolveVoiceInitialContext(
         '',
       ].join('\n')
     : '';
+  const preface = executionContext + formatVoiceWithheldContentNotice(readVoicePrivacySettings(state.settings));
   const requestedSessionId = normalizeNonEmptyString(sessionId);
   const requestedSessionAddress = requestedSessionId
     ? resolveVoiceSessionRef(requestedSessionId, state, {
@@ -85,7 +88,7 @@ export function resolveVoiceInitialContext(
     return {
       kind: 'targetless',
       initialContext:
-        executionContext +
+        preface +
         'VOICE SESSION STARTED\n\n' +
         '<session_context>none</session_context>\n' +
         'No session is currently tracked. For actions on an existing Session, use tools to discover and select a sessionId. Creating a new Session does not require an existing sessionId.',
@@ -100,7 +103,7 @@ export function resolveVoiceInitialContext(
       kind: 'missing_session',
       sessionId: contextSessionId,
       initialContext:
-        executionContext +
+        preface +
         'VOICE SESSION STARTED\n\n' +
         `<session_id>${contextSessionId}</session_id>\n` +
         '<session_not_found>true</session_not_found>\n' +
@@ -128,7 +131,7 @@ export function resolveVoiceInitialContext(
     kind: 'session',
     sessionId: contextSessionId,
     sessionAddress: contextSessionAddress!,
-    initialContext: `${executionContext}${heading}\n\n${formatSessionFull(session, messages, prefs, contextSessionAddress ?? undefined)}`,
+    initialContext: `${preface}${heading}\n\n${formatSessionFull(session, messages, prefs, contextSessionAddress ?? undefined)}`,
   };
 }
 

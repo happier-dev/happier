@@ -12,6 +12,7 @@ import {
   SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1,
   SESSION_SPAWN_NEW_ACTION_ID_V1,
   WORKFLOW_RUN_START_ACTION_ID_V1,
+  type ActionId,
 } from '@happier-dev/protocol/actions/actionIds';
 import { projectSpokenSpawnModelChoices } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionInputOptionSchema } from '@happier-dev/protocol/actions/actionInputHints';
@@ -35,6 +36,7 @@ import {
   isInventoryPrivacyVoiceToolName,
   isRecentMessagesPrivacyVoiceToolName,
 } from '@/sync/domains/settings/actionSettingsPolicy';
+import { t } from '@/text';
 
 /**
  * Privacy preferences that gate what voice tool-result detail is allowed to cross the provider
@@ -105,6 +107,7 @@ const INVENTORY_OPTIONS_SOURCE_IDS: ReadonlySet<string> = new Set([
 ]);
 
 const declarationLabelActions: ReadonlySet<string> = new Set([AGENT_BACKENDS_LIST_ACTION_ID_V1, SETTINGS_LIST_ACTION_ID_V1]);
+const MEMORY_SEARCH_ACTION_ID = 'memory.search' satisfies ActionId;
 const actionCatalogActions: ReadonlySet<string> = new Set([ACTION_SPEC_SEARCH_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1]);
 const accountRequestReadActions: ReadonlySet<string> = new Set([APPROVAL_REQUEST_LIST_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1]);
 const actionResultActions: ReadonlySet<string> = new Set([ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID]);
@@ -340,7 +343,34 @@ function projectAccountRequestForProvider(value: unknown): unknown {
   } };
 }
 
-const voicePrivacyRefusalMessage = 'Current Voice privacy settings withhold the data this tool needs. Tell the person why the tool cannot complete the request. Do not retry.';
+/** What Voice says instead of content the person does not share. Asking a Session for it would only move the question. */
+function formatVoicePrivacyRefusal(): string {
+  return `The person's Voice privacy settings keep this from you. Tell the person you can't see it because sharing is off, and that they can change it in Settings, Voice, ${t('settingsVoice.intents.privacy.title')}. Do not retry, and do not ask a Session for it unless they ask you to.`;
+}
+
+/** Told once as a call starts, so content the tools leave out never reads as missing. Empty while both are shared. */
+export function formatVoiceWithheldContentNotice(prefs: VoiceToolResultRedactionPrefs): string {
+  const off = [
+    ...(prefs.shareRecentMessages === true ? [] : [t('settingsVoice.privacy.shareRecentMessages')]),
+    ...(prefs.shareSessionSummary ? [] : [t('settingsVoice.privacy.shareSessionSummary')]),
+  ];
+  return off.length === 0 ? '' : `Turned off for Voice: ${off.map(name => `"${name}"`).join(', ')}. Tools leave that content out. When the person asks about it: ${formatVoicePrivacyRefusal()}\n\n`;
+}
+
+/** Session text in results that also carry something Voice may have: the words go, and the result says so. */
+function withholdSessionText(actionId: string, value: unknown): unknown {
+  const result = readResultRecord(value);
+  if (actionId === MEMORY_SEARCH_ACTION_ID && Array.isArray(result.hits)) {
+    // A saved document is not Session text.
+    return { ...result, hits: result.hits.map(hit => {
+      const { summary: _summary, ...place } = readResultRecord(hit);
+      return place.type === 'artifact' ? hit : { ...place, withheld: formatVoicePrivacyRefusal() };
+    }) };
+  }
+  const { text, partialText, ...outcome } = readResultRecord(result.outcome);
+  return text === undefined && partialText === undefined ? value
+    : { ...result, outcome: { ...outcome, withheld: formatVoicePrivacyRefusal() } };
+}
 
 export function isVoiceToolResultBlockedByPrivacy(
   toolName: string,
@@ -533,7 +563,7 @@ export function redactVoiceToolResultForProvider(
     return {
       ok: false,
       errorCode: 'privacy_disabled',
-      errorMessage: voicePrivacyRefusalMessage,
+      errorMessage: formatVoicePrivacyRefusal(),
     };
   }
   const actionId = findVoiceExecutionActionSpecByName(toolName)?.id ?? toolName;
@@ -560,6 +590,7 @@ export function redactVoiceToolResultForProvider(
     const guidance = readVoiceApprovalGuidance(voiceApprovalGuidance);
     value = guidance && body.ok === true ? { ...body, voiceApprovalGuidance: guidance } : body;
   }
+  if (prefs?.shareRecentMessages !== true) value = withholdSessionText(actionId, value);
   const optionsLookup = actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1;
   if (optionsLookup || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
     const result = readResultRecord(value);
@@ -579,7 +610,7 @@ export function redactVoiceToolResultForProvider(
       const source = typeof optionsSourceId === 'string' ? optionsSourceId : '';
       const spawnModelField = result.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && result.fieldPath === 'modelSelection';
       if (prefs?.shareDeviceInventory !== true && (INVENTORY_OPTIONS_SOURCE_IDS.has(source) || spawnModelField)) {
-        return { ok: false, errorCode: 'privacy_disabled', errorMessage: voicePrivacyRefusalMessage };
+        return { ok: false, errorCode: 'privacy_disabled', errorMessage: formatVoicePrivacyRefusal() };
       }
       const modelSource = MODEL_OPTIONS_SOURCE_IDS.has(source);
       if (modelSource || spawnModelField) {
@@ -641,7 +672,7 @@ export function redactVoiceActionExecutionResultForProvider(
   const record = value && typeof value === 'object' && !Array.isArray(value)
     ? value as Readonly<Record<string, unknown>> : null;
   if (isVoiceToolResultBlockedByPrivacy(toolName, prefs)) {
-    return { ok: false, errorCode: 'privacy_disabled', error: voicePrivacyRefusalMessage };
+    return { ok: false, errorCode: 'privacy_disabled', error: formatVoicePrivacyRefusal() };
   }
   const actionId = findVoiceExecutionActionSpecByName(toolName)?.id ?? toolName;
   if (actionResultActions.has(actionId)) {
@@ -653,7 +684,7 @@ export function redactVoiceActionExecutionResultForProvider(
     const result = redactVoiceToolResultForProvider(toolName, record.result, prefs);
     const body = readResultRecord(result);
     if (body.errorCode === 'privacy_disabled') {
-      return { ok: false, errorCode: 'privacy_disabled', error: voicePrivacyRefusalMessage };
+      return { ok: false, errorCode: 'privacy_disabled', error: formatVoicePrivacyRefusal() };
     }
     const voiceApprovalGuidance = readVoiceApprovalGuidance(record.voiceApprovalGuidance);
     // A skipped or unchecked Automation is the person's to hear; only the typed notice passes.

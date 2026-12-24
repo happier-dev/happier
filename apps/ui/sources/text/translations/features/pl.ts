@@ -21637,7 +21637,7 @@ const voicePresenceTranslations = { pl: {
         heldPicture: { marked: "Obraz z twoimi oznaczeniami", modes: "Wskaźnik", interact: "Obsługuj", point: "Wskaż", draw: "Rysuj", watchRegion: "Obserwuj obszar", watch: "Obserwuj", stopWatch: "Przestań obserwować obszar", changed: "Obszar się zmienił.", unavailable: "Nie można obserwować obszaru." },
         browser: {
             chooseTab: "Udostępnij kartę przeglądarki", noTabs: "Najpierw otwórz kartę w przeglądarce sesji lub projektu. Potem pojawi się tutaj.", shareUnavailable: "Karta się zmieniła. Wybierz ją ponownie, aby ją udostępnić.",
-            shareDetails: ({ processor }) => `Funkcja głosowa może wysłać tekst, strukturę i zrzuty ekranu tej strony do ${processor}. Tryb użycia umożliwia edycję pól. Wysłanie formularza wymaga Twojego potwierdzenia.`,
+            shareDetails: ({ processor }) => `Funkcja głosowa może wysłać tekst, strukturę i zrzuty ekranu tej karty do ${processor}. Tryb użycia umożliwia edycję pól. Wysłanie formularza wymaga Twojego potwierdzenia.`,
             selector: "Selektor CSS elementu", waitSeconds: "Czas oczekiwania w sekundach", watch: "Czekaj na element",
             stopWatch: "Zakończ obserwację", watchUnavailable: "Nie udało się obserwować tej karty.", matched: "Element się pojawił.",
         },

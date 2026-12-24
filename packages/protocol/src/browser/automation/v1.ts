@@ -12,7 +12,9 @@ import {
 
 import { BrowserSemanticAdapterKindV1Schema } from '../adapters/kinds.js';
 import { BrowserDiagnosticsEvalRequestV1Schema } from '../diagnostics/v1.js';
+import { actionInputRefinementMessage } from '../../actions/executor/actionInputValidation.js';
 import { BrowserAutomationErrorCodeV1Schema } from './errors.js';
+import { parseLocator } from './locators.js';
 import { BrowserReviewedFormV1Schema } from './reviewedForm.js';
 import { BrowserAutomationFidelityV1Schema } from './fidelity.js';
 import {
@@ -246,8 +248,14 @@ export const BrowserReviewedClickPayloadV1Schema = lazyZodSchema(() => z.strictO
 
 const voicePayloadSchemas = lazyDefinition(() => {
   // Built per field: a shared instance would reach the model as an unresolved reference.
+  // CSS has no selector for text. Refused here, before anybody is asked about a step that can only miss.
+  const quotesText = /:(?!lang\()[\w-]+\(\s*["']/u;
   const locator = () => z.string().check(z.trim(), z.minLength(1),
-    z.describe('One element on the page: role=textbox[name="Name"] or role=button[name="Send"] with the name a page read returned, text=Send, or the `selector` from that read.'));
+    z.refine(value => {
+      const parsed = parseLocator(value);
+      return parsed.strategy !== 'css' || !quotesText.test(parsed.selector.replace(/\[[^\]]*\]/gu, ''));
+    }, actionInputRefinementMessage('A CSS selector cannot match text. Name the element as role=link[name="New request"] with the role and name a page read returned, or as text=New request.')),
+    z.describe('One element on the page: role=textbox[name="Name"] or role=button[name="Send"] with the role and name a page read returned, text=Send, or the `selector` from that read.'));
   const point = () => ({ x: z.number(), y: z.number() });
   const modifiers = () => z.optional(z.array(z.enum(['alt', 'control', 'meta', 'shift'])));
   const press = () => ({ button: z.optional(z.enum(['left', 'right', 'middle'])),

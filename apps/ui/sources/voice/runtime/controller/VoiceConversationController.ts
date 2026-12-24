@@ -125,7 +125,7 @@ export type VoiceConversationControllerDeps = Readonly<{
   onInputCommitted?(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean>;
   onPersonTurnAdmitted?(ledger: VoiceSpokenDecisionLedger, seq: number): Promise<unknown>;
   onPersonTurnFinished?(ledger: VoiceSpokenDecisionLedger, seq: number): void;
-  /** Something that `isTurnQuiet` reads may have changed. */
+  /** Something that `isAnswering` or `isTurnQuiet` reads may have changed. */
   onTurnActivity?(): void;
   /** The provider never answers committed speech by itself; the App reports each request it makes. */
   clientRequestsResponses?: boolean;
@@ -219,6 +219,8 @@ export type VoiceConversationController = Readonly<{
    * With `inputClosed` no more audio reaches the provider, so it can't report the end of speech it already heard.
    */
   isTurnQuiet(inputClosed?: boolean): boolean;
+  /** A reply that the person hasn't stopped is asked for, being made or waiting on a tool. */
+  isAnswering(): boolean;
   hasActivePersonInput(): boolean;
   canCommitInput(): boolean;
   canHoldToTalk(): boolean;
@@ -1527,6 +1529,13 @@ export function createVoiceConversationController(
       : null;
   };
 
+  const isAnswering = (): boolean => {
+    const attempt = current;
+    if (!attempt) return false;
+    return (attempt.replyAwaited && !!attempt.replySign && !attempt.pendingResponseInput?.stopped)
+      || [...attempt.responseInputs.keys(), ...attempt.activeToolResponseIds].some(id => !isStopped(attempt, id));
+  };
+
   const isTurnQuiet = (inputClosed = false): boolean => {
     const attempt = current;
     return !!attempt && getActiveControlSessionId() !== null && !attempt.reconnecting && !attempt.heldInput
@@ -1677,6 +1686,7 @@ export function createVoiceConversationController(
     noteResponseRequested,
     getActiveControlSessionId,
     isTurnQuiet,
+    isAnswering,
     hasActivePersonInput: () => current !== null && owns(current) && current.hasPersonInput,
     canCommitInput,
     canHoldToTalk,

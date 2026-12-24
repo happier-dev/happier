@@ -213,6 +213,16 @@ describe('buildVoiceInitialContext', () => {
     expect(out).not.toContain('Recent context');
   });
 
+  it.each(['', 'missing_session', 's1'])('says from the start what the person does not share and where to change it (%j)', sessionId => {
+    expect(buildVoiceInitialContext(sessionId)).not.toContain('Privacy & data');
+    storage.setState((state) => ({ ...state, settings: { ...state.settings, voice: { ...state.settings.voice,
+      privacy: { ...state.settings.voice.privacy, shareRecentMessages: false } } } }));
+    const out = buildVoiceInitialContext(sessionId);
+    expect(out).toContain('"Share recent messages"');
+    expect(out).not.toContain('"Share session summary"');
+    expect(out).toContain('Settings, Voice, Privacy & data');
+  });
+
   it('keeps a missing explicit target from authorizing fallback-session disclosure', () => {
     const out = buildVoiceInitialContext('s1', {
       targetSessionAddress: { serverId: getActiveServerSnapshot().serverId, sessionId: 'missing_target' },

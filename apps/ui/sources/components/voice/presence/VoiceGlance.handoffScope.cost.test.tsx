@@ -297,6 +297,8 @@ describe('VoiceGlanceHandoff scoped session subscription (mounted React.Profiler
             expect(screen.findByTestId('voice-glance-handoff')?.props.accessibilityLabel)
                 .toBe(`Billing Audit, ${waitingLabel}`);
 
+            // The card's Voice controls load their module once; that is not the old Session's doing.
+            await act(async () => { await vi.dynamicImportSettled(); });
             const commitsAfterSwitch = commits;
             await act(async () => {
                 const prevOld = storage.getState().sessions[SESSION_A]!;

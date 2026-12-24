@@ -16,10 +16,11 @@ const view = { browserSessionId: 'browser', viewId: 'draft' } as const;
  */
 export async function createReviewedFormPage() {
   // jsdom has no layout: a connected element that is not inside a hidden one is on screen.
-  const page = globalThis as unknown as { Element: { prototype: { getClientRects: unknown } } };
+  const page = globalThis as unknown as { Element: { prototype: { getClientRects: unknown; scrollIntoView: unknown } } };
   page.Element.prototype.getClientRects = function (this: { isConnected: boolean; closest(selector: string): unknown }) {
-    return this.isConnected && !this.closest('[hidden]') ? [{}] : [];
+    return this.isConnected && !this.closest('[hidden]') ? [{ left: 0, top: 0, width: 1, height: 1 }] : [];
   };
+  page.Element.prototype.scrollIntoView = () => {};
   const listeners = new Set<(message: unknown) => void | Promise<void>>();
   const emit = async (message: unknown) => { for (const listener of [...listeners]) await listener(message); };
   const client: LoopbackWebSocketJsonClientV1 = {
@@ -53,6 +54,12 @@ export async function createReviewedFormPage() {
     adapter,
     readGeneration,
     timeline,
+    /** Chromium commits another document in this tab, and reports it whenever it is ready. */
+    async commitPage(url: string, html: string) {
+      document.body.innerHTML = html;
+      await emit({ sessionId: 'cdp', method: 'Page.frameNavigated', params: { frame: { id: 'main-frame', loaderId: url, url } } });
+      await emit({ sessionId: 'cdp', method: 'Page.frameStoppedLoading', params: { frameId: 'main-frame' } });
+    },
     async execute(request: BrowserAutomationActionRequestV1, signal?: AbortSignal) {
       const { result, timelineEntry } = await executeBrowserAutomationAction({
         request, adapter, controlEpoch: 0, navigationGenerationBefore: readGeneration(), getNavigationGenerationAfter: readGeneration,

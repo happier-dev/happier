@@ -138,5 +138,9 @@ describe('Voice presence captions for a bound Session target', () => {
       .toEqual({ kind: 'caption', text: t('voicePresence.captions.thinkingInputUnavailable') });
     expect(resolveVoiceCompactLine({ ...base, surfaceState: 'thinking', canCommitInput: true }, 'Previous reply.'))
       .toEqual({ kind: 'transcript', text: 'Previous reply.' });
+    // A call that still hears the person never asks them to wait before talking.
+    const hearing = { ...base, surfaceState: 'thinking', canCommitInput: false, capturing: true } as const;
+    expect(resolveVoicePresenceCaption(hearing)).toBe(t('voicePresence.captions.thinking'));
+    expect(resolveVoiceCompactLine(hearing, 'Previous reply.')).toEqual({ kind: 'transcript', text: 'Previous reply.' });
   });
 });

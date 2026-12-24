@@ -188,6 +188,8 @@ export function createBundledRealtimeProviderRuntime(
     inputMuteTail: Promise<void>;
     preparePromise: Promise<void | Readonly<{ kind: 'declined'; code: string }>> | null;
     releasePromise: Promise<void> | null;
+    /** The last `isAnswering` told to the adapter's subscribers. */
+    answering: boolean;
     inUseVoice: VoiceSessionSnapshot['inUseVoice'];
     preparedInstructionsFor: VoiceSessionSnapshot['preparedInstructionsFor'];
   };
@@ -383,6 +385,7 @@ export function createBundledRealtimeProviderRuntime(
     inputMuteTail: Promise.resolve(),
     preparePromise: null,
     releasePromise: null,
+    answering: false,
     inUseVoice: undefined,
     preparedInstructionsFor: undefined,
   });
@@ -1532,7 +1535,10 @@ export function createBundledRealtimeProviderRuntime(
         bargeInCoordinator?.onInputSpeechStopped();
       }
     },
-    onTurnActivity: () => { sendWaitingHostText(); },
+    onTurnActivity: () => {
+      publishAnswering();
+      sendWaitingHostText();
+    },
     clientRequestsResponses: config.encodePostBargeInControls !== undefined,
     onPersonTurnAdmitted: async (ledger, seq) => {
       const binding = visualConnection;
@@ -1590,7 +1596,7 @@ export function createBundledRealtimeProviderRuntime(
             const next = feature.readSharedContext();
             if (next === lastContext) return;
             lastContext = next;
-            for (const event of config.encodeContextUpdate(next ?? 'Nothing is shared with Voice now.')) {
+            for (const event of config.encodeContextUpdate(next)) {
               fireAndForget(connection.sendControl(event), { tag: 'VoiceConversation.sharedContext' });
             }
           };
@@ -1644,6 +1650,15 @@ export function createBundledRealtimeProviderRuntime(
     sessionLifecycle: { connected: async () => {}, ended: async () => {} },
   });
 
+  const answeringListeners = new Set<() => void>();
+  const publishAnswering = () => {
+    const attemptId = runtime!.getOwnedAttemptId();
+    const attempt = attemptId === null ? undefined : resourceAttempts.get(attemptId);
+    const answering = runtime!.isAnswering();
+    if (!attempt || attempt.answering === answering) return;
+    attempt.answering = answering;
+    for (const listener of [...answeringListeners]) listener();
+  };
   const projectAdapterSnapshot = (snapshot: unknown) => {
     const attemptId = runtime?.getOwnedAttemptId();
     const projected = {
@@ -1654,6 +1669,8 @@ export function createBundledRealtimeProviderRuntime(
       inUseVoice: attemptId != null ? resourceAttempts.get(attemptId)?.inUseVoice : undefined,
       preparedInstructionsFor: attemptId != null ? resourceAttempts.get(attemptId)?.preparedInstructionsFor : undefined,
     };
+    // The machine follows sound; between sounds the reply being made is what Voice is doing.
+    if (projected.status === 'connected' && projected.mode === 'idle' && runtime?.isAnswering()) projected.mode = 'thinking';
     if (projected.status !== 'connected') projected.inUseVoice = undefined;
     if (projected.status !== 'connected') projected.preparedInstructionsFor = undefined;
     // A connected call can carry a notice; only an ended one has a terminal code.
@@ -1716,6 +1733,7 @@ export function createBundledRealtimeProviderRuntime(
     outputAlreadyInterrupted = false,
   ): Promise<void> => {
     runtime!.stopActiveResponse();
+    publishAnswering();
     await Promise.all([
       controlSharedWork('stop'),
       outputAlreadyInterrupted ? undefined : interruptActiveResponse(playback),
@@ -2348,7 +2366,14 @@ export function createBundledRealtimeProviderRuntime(
       };
     },
     getSnapshot: () => projectAdapterSnapshot(host.machine.getSnapshot()),
-    subscribe: host.machine.subscribe,
+    subscribe(listener) {
+      const unsubscribe = host.machine.subscribe(listener);
+      answeringListeners.add(listener);
+      return () => {
+        answeringListeners.delete(listener);
+        unsubscribe();
+      };
+    },
     ...(config.resolveConversationBinding
       ? { resolveConversationBinding: config.resolveConversationBinding }
       : {}),

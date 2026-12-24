@@ -56,20 +56,20 @@ it('discloses the selected tab, data and processing destination before allowing 
     expect(readSelection()).toMatchObject({ access: 'see', target: { viewId: 'second', navigationGeneration: 1 } });
 });
 
-it('allows a catalog Browser navigation only under Use on the disclosed view', async () => {
+it('takes only a tab shared with See and use as consent for a step on it', async () => {
     const { feature, disclose, readSelection } = setup();
     const execute = vi.fn(async () => ({ ok: true as const }));
     const call = { actionId: 'browser.automation.navigate', actionRequestId: 'navigate',
         operands: { timeoutMs: 1000, url: 'https://example.test/next' } };
     expect(disclose('second', 'see')?.share()).toBe(true);
-    await expect(feature.executeBrowserAction({ ...call, selection: readSelection() }, execute))
-        .resolves.toMatchObject({ errorCode: 'access_denied' });
-    expect(execute).not.toHaveBeenCalled();
+    // Under See only the step goes on without consent, so the approval policy asks the person.
+    await expect(feature.executeBrowserAction({ ...call, selection: readSelection() }, execute)).resolves.toEqual({ ok: true });
+    expect(execute).toHaveBeenLastCalledWith(call.actionId, expect.anything(), expect.not.objectContaining({ shareConsentGranted: true }));
     expect(disclose('second', 'use')?.share()).toBe(true);
     await expect(feature.executeBrowserAction({ ...call, selection: readSelection() }, execute)).resolves.toEqual({ ok: true });
     expect(execute).toHaveBeenLastCalledWith(call.actionId, expect.objectContaining({
         viewId: 'second', actionKind: 'navigate', payload: { url: call.operands.url },
-    }), expect.objectContaining({ authority: 'account_automation' }));
+    }), expect.objectContaining({ authority: 'account_automation', shareConsentGranted: true }));
 });
 
 it('keeps the marked picture instead of capturing over it', async () => {
@@ -155,7 +155,6 @@ it('binds automation to the disclosed tab and requester with a null coding Sessi
     expect(execute).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.not.objectContaining({ shareConsentGranted: true }));
     const write = { ...call, actionId: 'browser.automation.setValue', actionRequestId: 'write',
         operands: { timeoutMs: 1000, locator: 'input', value: 'Notes' } };
-    await expect(feature.executeBrowserAction(write, execute)).resolves.toMatchObject({ errorCode: 'access_denied' });
     await expect(feature.executeBrowserAction({ ...call, operands: { viewId: 'first' } }, execute))
         .resolves.toMatchObject({ errorCode: 'invalid_tool_call' });
     expect(execute).toHaveBeenCalledTimes(1);
@@ -168,7 +167,7 @@ it('binds automation to the disclosed tab and requester with a null coding Sessi
     }), expect.objectContaining({ authority: 'account_automation', shareConsentGranted: true }));
 });
 
-it('stays on the shared tab after Voice itself opened its next page, and not after another page change', async () => {
+it('looks at the page the shared tab shows now, and changes only a page it has looked at', async () => {
     const { feature, disclose, readSelection } = setup();
     expect(disclose('second', 'use')?.share()).toBe(true);
     const settle = (before: number, after: number) => ({ ok: true as const, result: {
@@ -179,11 +178,17 @@ it('stays on the shared tab after Voice itself opened its next page, and not aft
     const call = (actionId: string, operands: Record<string, unknown>) => feature.executeBrowserAction(
         { actionId, actionRequestId: 'request', operands: { timeoutMs: 1000, ...operands }, selection: readSelection() }, execute);
     await call('browser.automation.navigate', { url: 'https://example.test/next' });
-    execute.mockResolvedValue(settle(4, 5));
-    await call('browser.automation.setValue', { locator: 'input', value: 'Notes' });
-    expect(execute).toHaveBeenLastCalledWith('browser.automation.setValue', expect.objectContaining({ navigationGeneration: 2 }), expect.anything());
-    await call('browser.automation.snapshot', {});
-    expect(execute).toHaveBeenLastCalledWith('browser.automation.snapshot', expect.objectContaining({ navigationGeneration: 2 }), expect.anything());
+    /** The Machine's own rule: nothing runs for a page the tab no longer shows. */
+    let shown = 4;
+    execute.mockImplementation((async (_id: string, { navigationGeneration }: { navigationGeneration: number }) => navigationGeneration === shown
+        ? settle(shown, shown) : { ok: false, errorCode: 'stale_navigation', error: 'stale_navigation',
+            details: { ...settle(shown, shown).result, status: 'failed', errorCode: 'stale_navigation' } }) as never);
+    const write = () => call('browser.automation.setValue', { locator: 'input', value: 'Notes' });
+    await expect(write()).resolves.toMatchObject({ errorCode: 'stale_navigation' });
+    await expect(write()).resolves.toMatchObject({ errorCode: 'stale_navigation' });
+    await expect(call('browser.automation.snapshot', {})).resolves.toMatchObject({ ok: true });
+    await expect(write()).resolves.toMatchObject({ ok: true });
+    expect(execute).toHaveBeenLastCalledWith('browser.automation.setValue', expect.objectContaining({ navigationGeneration: 4 }), expect.anything());
 });
 
 it.each(['attempt', 'account', 'stop sharing'] as const)('retires the share on %s and drops a late observation', async (boundary) => {

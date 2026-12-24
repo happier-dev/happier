@@ -16,7 +16,7 @@ export function projectVoiceToolResultsForFollowUp(
   return toolResults.map(entry => {
     const resultOwner = resolveVoiceExecutionSpec(entry.t, entry.args)?.id ?? entry.t;
     if (isVoiceToolResultBlockedByPrivacy(resultOwner, prefs)) {
-      return { t: entry.t, args: null, result: { ok: false, errorCode: 'privacy_disabled', errorMessage: 'privacy_disabled' } };
+      return { t: entry.t, args: null, result: redactVoiceToolResultForProvider(resultOwner, null, prefs) };
     }
     const result = entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME
       ? redactVoiceActionExecutionResultForProvider(resultOwner, entry.result, prefs)

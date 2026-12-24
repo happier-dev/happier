@@ -434,7 +434,7 @@ describe('runVoiceAgentTurnWithTools follow-up prompt privacy', () => {
       result: {
         ok: false,
         errorCode: 'privacy_disabled',
-        errorMessage: 'privacy_disabled',
+        errorMessage: expect.stringContaining('Privacy & data'),
       },
     })));
   });
@@ -463,7 +463,7 @@ describe('runVoiceAgentTurnWithTools follow-up prompt privacy', () => {
       result: {
         ok: false,
         errorCode: 'privacy_disabled',
-        errorMessage: 'privacy_disabled',
+        errorMessage: expect.stringContaining('Privacy & data'),
       },
     });
   });

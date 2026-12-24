@@ -114,7 +114,6 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             await expect(read('browser.view.list', {}, 'list')).resolves.toMatchObject({
                 ok: true, result: { views: [expect.objectContaining({ viewId: 'draft' })] },
             });
-            await expect(read('browser.view.focus', {}, 'focus')).resolves.toMatchObject({ errorCode: 'access_denied' });
             await expect(control('browser.view.focus', { viewId: 'other' }, 'inject')).resolves.toMatchObject({ errorCode: 'invalid_parameters' });
             await expect(control('browser.view.focus', {}, 'focus')).resolves.toBe(machineRefusal);
             await expect(control('browser.view.open', { url: 'https://example.test/' }, 'other')).resolves.toBe(machineRefusal);
@@ -136,13 +135,16 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         }
     });
 
-    it('sends See reads to the shared tab as automation and refuses a write', async () => {
+    it('sends a See read and a step to the shared tab as automation, the step without consent', async () => {
         const { feature, selection, attempt } = await mountedBrowser('see');
         const dispatch = vi.fn(async () => machineRefusal);
         expect(feature.bindMountedBrowserTools).toBeTypeOf('function');
         const execute = feature.bindMountedBrowserTools(selection, dispatch);
         await expect(execute('browser.automation.setValue', { payload: { locator: '#field', value: 'draft' }, timeoutMs: 1000 }, 'edit'))
-            .resolves.toMatchObject({ errorCode: 'access_denied' });
+            .resolves.toMatchObject(machineRefusal);
+        expect(dispatch).toHaveBeenCalledExactlyOnceWith('browser.automation.setValue', expect.objectContaining({ viewId: 'draft' }),
+            expect.not.objectContaining({ shareConsentGranted: true }));
+        dispatch.mockClear();
         await expect(execute('browser.automation.snapshot', { timeoutMs: 1000 }, 'read')).resolves.toBe(machineRefusal);
         expect(dispatch).toHaveBeenCalledExactlyOnceWith('browser.automation.snapshot', expect.objectContaining({
             viewId: 'draft', requesterRef: { kind: 'account', id: 'requester' },

@@ -18,7 +18,7 @@
  * unit-tested resolver is a faithful model of the in-page behavior.
  */
 
-import { readBrowserElementName, resolveBrowserLocatorElements, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 
 /** Minimal DOM element model: enough to resolve every locator strategy deterministically. */
 export type LocatorElement = Readonly<{
@@ -147,12 +147,17 @@ export function synthesizeLocatorNameExpression(element: string): string {
   return `(${readBrowserElementName.toString()})(${element})`;
 }
 
+/** The page read reports the role that a role locator finds. */
+export function synthesizeLocatorRoleExpression(element: string): string {
+  return `(${readBrowserElementRole.toString()})(${element})`;
+}
+
 export function synthesizeLocatorElementExpression(locator: ParsedLocator): string {
   return `(${synthesizeLocatorElementsExpression(locator)}[0] || null)`;
 }
 
 export function synthesizeLocatorElementsExpression(locator: ParsedLocator): string {
-  return `(${resolveBrowserLocatorElements.toString()})(${JSON.stringify(locator)}, document, ${readBrowserElementName.toString()})`;
+  return `(${resolveBrowserLocatorElements.toString()})(${JSON.stringify(locator)}, document, ${readBrowserElementName.toString()}, ${readBrowserElementRole.toString()})`;
 }
 
 function resolveExpression(elementExpression: string): string {

@@ -544,6 +544,14 @@ describe('voiceAgentPrompt', () => {
     expect(clientToolPrompt).toContain('Summarize tool results in plain language');
   });
 
+  it('takes what happened from the result itself, and holds no sentence for one outcome that another could borrow', () => {
+    for (const prompt of [buildLocalVoiceAgentSystemPrompt(), buildVoiceClientToolAgentPrompt()]) {
+      expect(prompt).toMatch(/result has a summary/i);
+      expect(prompt).not.toContain('approval_result_held');
+      expect(prompt).not.toContain('person who approved it');
+    }
+  });
+
   it('tells voice agents to speak as the assistant directly and inspect with tools before answering codebase questions', () => {
     const localPrompt = buildLocalVoiceAgentSystemPrompt({
       sessionId: 's1',

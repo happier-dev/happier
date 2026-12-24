@@ -140,7 +140,8 @@ function transport() {
         ? peers.length : Math.max(0, peers.length - 1));
     return { starts,
         get spoken() { return messages('user'); },
-        get context() { return messages('system'); },
+        /** What goes with the Brief; the call also hears once that nothing is shared. */
+        get context() { return messages('system').filter(text => !text.startsWith('[Context update]\nNothing is shared')); },
         get interrupted() { return peers.flatMap((peer, index) => peer.channel.sent.flatMap(value => JSON.parse(value).type === 'response.cancel' ? [starts[index]!.controlSessionId] : [])); },
         async waitForSpoken(count = 1) {
             const peer = await usablePeer();
