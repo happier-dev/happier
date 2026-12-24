@@ -220,6 +220,29 @@ it('does not offer confidential continuation for an invalid approval receipt', a
   expect(JSON.parse(output).data).not.toHaveProperty('approveIn');
 });
 
+it.each([
+  ['machine', false, 'friend'], ['machine', true, 'friend'], ['account', true, undefined],
+] as const)('names the chosen computer in a Provider switch for scope %s (enabled %s) before it is reviewed', async (scope, enabled, machineId) => {
+  let output = '';
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+    output += String(chunk);
+    const callback = args.find(argument => typeof argument === 'function');
+    if (typeof callback === 'function') callback();
+    return true;
+  });
+  const input = { action: 'setEnabled', scope, enabled, connectionId: 'pc_mine' };
+  let reviewed: unknown;
+  await handleActionsCommand(['invoke', 'providers.connections.enabled.set', '--machine-id', 'friend',
+    '--input-json', JSON.stringify(input), '--json'], {
+    readCredentialsFn: async () => credentials('stored_session'),
+    createExecutorFn: () => ({
+      execute: async (_actionId, value) => { reviewed = value; return { ok: true, result: { status: 'success' } }; },
+      resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); },
+    }),
+  });
+  expect(reviewed, output).toEqual({ ...input, ...(machineId ? { machineId } : {}) });
+});
+
 describe('public Action failure evidence', () => {
   it('preserves the managed purpose-binding ownership issue at invoke output', async () => {
     let output = '';

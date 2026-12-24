@@ -457,8 +457,8 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   const separateSessionTarget = localInvocation && usesSeparateSessionTarget(localInvocation.spec);
   const executionTarget = readActionCliExecutionTarget(args, machineId);
   if (localInvocation && executionTarget?.kind === 'machine' && isProviderActionIdV1(localInvocation.actionId)) {
-    const { bindProviderCatalogReadMachineV1 } = await import('@happier-dev/protocol/providers/providerActionsV1');
-    const bound = bindProviderCatalogReadMachineV1(localInvocation.actionId, localInput, executionTarget.machineId);
+    const { bindProviderActionMachineV1 } = await import('@happier-dev/protocol/providers/providerActionsV1');
+    const bound = bindProviderActionMachineV1(localInvocation.actionId, localInput, executionTarget.machineId);
     if (!bound.ok) throwActionFailure(bound);
     localInput = bound.input;
   }

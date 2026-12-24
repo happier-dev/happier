@@ -226,13 +226,13 @@ export function isProviderActionMachineRequiredV1(
 ): boolean {
   return resolveProviderActionOwnerV1(request) === 'machine';
 }
-/** Bind a caller-selected catalog Machine before placement, signing or approval. */
-export function bindProviderCatalogReadMachineV1(actionId: ProviderActionIdV1, input: unknown, machineId: string):
+/** Bind a caller-selected Machine before placement, signing or approval. */
+export function bindProviderActionMachineV1(actionId: ProviderActionIdV1, input: unknown, machineId: string):
   Readonly<{ ok: true; input: unknown }> | ActionExecuteFailure {
-  if (!resolveProviderActionOwnershipV1({ actionId }).acceptsCatalogReadMachine) return { ok: true, input };
+  const fields = readRecord(input);
+  if (!resolveProviderActionOwnershipV1({ actionId }).acceptsSelectedMachine?.(fields)) return { ok: true, input };
   const selected = ProviderMachineIdSchema.safeParse(machineId);
   if (!selected.success) return actionInputValidationFailure(selected.error);
-  const fields = readRecord(input);
   if (fields.machineId === undefined) return { ok: true, input: { ...fields, machineId: selected.data } };
   if (fields.machineId !== selected.data) {
     return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };

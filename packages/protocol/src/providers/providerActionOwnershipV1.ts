@@ -4,6 +4,7 @@ import { readRecord } from '../inputs/inputRecords.js';
 
 type RequesterConnectionReader = (input: Record<string, unknown>) => unknown;
 const namedByConnectionId: RequesterConnectionReader = input => input.connectionId;
+const forOneMachine = (input: Record<string, unknown>) => input.scope === 'machine';
 
 // Leaf of the Provider Action owner: Machine mediation route policy reads requester roles here without
 // loading the Action schema maps, which would close an import cycle through the Provider RPC schemas.
@@ -14,7 +15,8 @@ export function resolveProviderActionOwnershipV1(
 ): Readonly<{
   owner: 'machine' | 'accountCatalog' | 'accountSettings';
   placements: readonly ('machine' | 'account')[];
-  acceptsCatalogReadMachine?: true;
+  /** Whether this input leaves room for the computer the caller selected beside it, such as with a terminal flag. */
+  acceptsSelectedMachine?: (input: Record<string, unknown>) => boolean;
   requesterMachineRole?: 'use' | 'manage';
   requesterMachineCatalog?: (input: Record<string, unknown>) => boolean;
   /** Where the input names the one connection that a guest's own device brings: a saved one, with its keys once enabled there, or the one under test before saving. */
@@ -27,7 +29,7 @@ export function resolveProviderActionOwnershipV1(
     case 'providers.models.projection': return {
       owner: request.input?.machineId !== undefined ? 'machine' : 'accountCatalog',
       placements: ['account', 'machine'],
-      acceptsCatalogReadMachine: true,
+      acceptsSelectedMachine: () => true,
       // Describe brings its own projection of the saved rows.
       ...(request.actionId === 'providers.models.projection' ? { requesterConnection: input => input.sourceConnectionId } : {
         requesterMachineRole: 'use',
@@ -37,9 +39,10 @@ export function resolveProviderActionOwnershipV1(
     };
     case 'providers.connections.create_contribution': return { owner: request.input?.authoringReview?.candidateId != null ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
     case 'providers.connections.enabled.set': return { owner: request.input?.scope === 'machine' && request.input.enabled ? 'machine' : 'accountCatalog', placements: ['account', 'machine'],
-      requesterMachineRole: 'use', requesterConnection: namedByConnectionId };
+      acceptsSelectedMachine: forOneMachine, requesterMachineRole: 'use', requesterConnection: namedByConnectionId };
     case 'providers.connections.endpoint.set':
-    case 'providers.connections.secrets.bind': return { owner: request.input?.scope === 'machine' ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
+    case 'providers.connections.secrets.bind': return { owner: request.input?.scope === 'machine' ? 'machine' : 'accountCatalog', placements: ['account', 'machine'],
+      acceptsSelectedMachine: forOneMachine };
     case batchAction.submit:
     case batchAction.status:
     case batchAction.results:

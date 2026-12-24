@@ -17,6 +17,7 @@ import { isDaemonIndependentSessionRead } from '../actions/originalExecution.js'
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isDesignWorkArtifactUploadV1 } from '../artifacts/artifactActionsV1.js';
 import { isPluginPermissionGrantRequestActionV1 } from '../plugins/permissions/actions.js';
+import { requesterProviderConnectionReaderV1 } from '../providers/providerActionOwnershipV1.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 
 export type ApprovalExecutor =
@@ -112,6 +113,13 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
   if ((isLocalServiceStopActionIdV1(actionId) || isWorkspaceSyncRelationshipControlActionId(actionId))
     && origin.caller.kind === 'host'
     && !origin.machineId && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId
+    && (origin.surface === 'cli' || origin.surface === 'mcp' || origin.surface === 'ui')) {
+    return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
+  }
+  // A Provider Action runs with the requester's own connection, which another person's Machine doesn't hold.
+  // The deciding app sends it along and keeps the returned grant, as for the person's own switch.
+  if (requesterProviderConnectionReaderV1(actionId)?.(input.data) !== undefined && origin.caller.kind === 'host'
+    && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId
     && (origin.surface === 'cli' || origin.surface === 'mcp' || origin.surface === 'ui')) {
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
   }

@@ -33,6 +33,20 @@ function requestFor(actionId: Parameters<typeof getActionSpec>[0], input: unknow
 }
 
 describe('resolveApprovalExecutor', () => {
+  it('lets the deciding app bring the requester\'s own Provider connection to the computer their terminal named', () => {
+    const actionId = 'providers.connections.enabled.set';
+    const request = requestFor(actionId, { action: 'setEnabled', scope: 'machine', enabled: true, connectionId: 'pc_mine', machineId: 'friend' });
+    const origin = { ...request.executionOriginV1, authority: 'present_user', sessionId: undefined, serverIdentityId: 'home',
+      machineId: 'friend', target: { kind: 'machine', machineId: 'friend' } } as const;
+    const terminal = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: origin });
+    expect(resolveApprovalExecutor(terminal)).toEqual({ kind: 'app', placement: 'machine' });
+    // A Session and an API token keep the Machine that admitted them.
+    expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: { ...origin,
+      caller: { kind: 'session', sessionId: 'requester', starterDepth: 0, turnDepth: 0 } } }))).toMatchObject({ kind: 'daemon', machineId: 'friend' });
+    expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse({ ...request, requestedSurface: 'api', executionOriginV1: { ...origin,
+      surface: 'api', principalId: 'principal', credentialId: 'credential' } }))).toMatchObject({ kind: 'daemon', machineId: 'friend' });
+  });
+
   it('lets the deciding app deliver an unsigned host MCP permission answer while Session requests keep their executor', () => {
     const actionId = 'session.permission.respond';
     const request = requestFor(actionId, { sessionId: 'target', requestId: 'permission-1', turnId: 'turn-1', decision: 'deny' }, 'mcp');

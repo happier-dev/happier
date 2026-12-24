@@ -29,6 +29,8 @@ import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/e
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit';
 import type { HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -403,6 +405,22 @@ describe('Provider Account source visibility Action', () => {
             await expect(describe()).resolves.toMatchObject({ ok: true, result: { connections: [{ grants: { enabledMachineIds: [] } }] } });
             await expect(enable()).resolves.toMatchObject({ ok: true, result: { status: 'success', action: 'setEnabled' } });
             await expect(describe()).resolves.toMatchObject({ ok: true, result: { connections: [{ grants: { enabledMachineIds: [machine.id] } }] } });
+            // The same switch asked for in this person's terminal: approving it here runs it as their own.
+            enabled = false;
+            const ask = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+                createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId, summary: 'Turn Provider on or off',
+                actionArgs: { ...target, action: 'setEnabled', scope: 'machine', enabled: true },
+                approval: { flow: 'deferred', result: 'required' },
+                executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, serverId, serverIdentityId,
+                    accountId, machineId: machine.id, target: { kind: 'machine', machineId: machine.id }, actionId, requestId: 'terminal-request' } });
+            const stored = await account.home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+                id: 'terminal-ask', header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(ask)),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(ask) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            }) });
+            expect(stored?.ok).toBe(true);
+            await expect(decideApprovalAsInbox(serverId, 'terminal-ask', 'approve')).resolves.toMatchObject({ ok: true });
+            expect(enabled).toBe(true);
+            expect(JSON.parse(account.home.artifacts(serverId).readPlainBody('terminal-ask') ?? 'null')).toMatchObject({ status: 'executed' });
         } else if (actionId === 'providers.binding.status') {
             const client = await import('@/providers/actions/client');
             const selection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref: {
