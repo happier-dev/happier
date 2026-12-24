@@ -288,6 +288,7 @@ export function createConnectedAccountRequestAuthSubjectRegistry(
             subjectId: record.subject.subjectId,
             ...(record.subject.bindingAuthority ? { bindingAuthority: record.subject.bindingAuthority } : {}),
             ...(record.subject.parentSessionId ? { parentSessionId: record.subject.parentSessionId } : {}),
+            ...(record.subject.modelSourceSessionId ? { modelSourceSessionId: record.subject.modelSourceSessionId } : {}),
             ...(record.subject.legacyServiceKeyedCompatibility === true
                 ? { legacyServiceKeyedCompatibility: true as const }
                 : {}),

@@ -2414,7 +2414,11 @@ A Session whose model source is that pool shows the same account-switch notice a
 Agent in with a pool, and recovers the same way: the refused turn ends as `usage_limit`, then the
 computer continues it on the new account when the person's "continue after a limit" setting allows it.
 The Session's process can't name the account behind the pool, so it only reports the failed turn
-(`modelSourceFailure`) and the computer completes the report from the refusal it recorded. A pool
+(`modelSourceFailure`) and the computer completes the report from the refusal it recorded. Several
+Sessions can share one managed gateway: each has its own request authority there, which names the
+Session (`modelSourceSessionId`), so a refusal counts only for the Session whose request it was.
+A refusal alone repeats nothing. Runs, Team pools behind a gateway and a gateway on another computer
+move to the next account but repeat nothing. A pool
 remembers a refused account and leaves it alone for its cooldown. Each account is tried once for a
 message. When none is left, nothing repeats: the Session says once that the pool is used up, with the
 earliest time an account can be used again when a provider named one.

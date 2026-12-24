@@ -92,6 +92,8 @@ it.each([
     const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'),
       happyHomeDir: homeDir, controller: requesterAccountId ? pluginReloadController : createPluginReloadController(),
       physicalGateway: true, probeCatalog: placement === 'peer' });
+    const issued = vi.spyOn(fixture.gateway!.requestAuthRegistry, 'activate');
+    onTestFinished(() => issued.mockRestore());
     let runtime: Awaited<ReturnType<typeof startDaemonSessionControlRuntime>> | undefined;
     let requester: RequesterSessionRuntimeContext | null = null;
     let replacementController: ReturnType<typeof createPluginReloadController> | undefined;
@@ -412,6 +414,9 @@ it.each([
       }), { sessionId, runner, retainedAgent, invocationContext: tracked.runnerAgentInvocationContext!,
         trackedSession: tracked, isCurrent: async () => true });
       expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+      // The shared gateway reports a refusal with the capability of the Session that asked, so the daemon knows whose it was.
+      const { capability } = JSON.parse(await readFile((await issued.mock.results.at(-1)!.value).path, 'utf8')) as { capability: string };
+      expect(fixture.gateway!.requestAuthRegistry.authenticate(capability)).toMatchObject({ modelSourceSessionId: sessionId });
       if (admissionPhases) {
         // The isolated requester's already-admitted destination must not
         // depend on a second catalog/activation/model admission.

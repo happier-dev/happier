@@ -401,6 +401,7 @@ export function scopeConnectedAccountPurposeBindingLease(input: Readonly<{
   uses: readonly QualifiedConnectedAccountRequestAuthUseV1[];
   /** Exact Session captured by the host issuer, not an encoded diagnostic id. */
   parentSessionId?: string;
+  modelSourceSessionId?: string;
   validateCurrent?: ConnectedAccountRequestAuthSubject['validateCurrent'];
   registerRedaction: ConnectedAccountRequestAuthSubject['registerRedaction'];
   /**
@@ -452,6 +453,7 @@ export function scopeConnectedAccountPurposeBindingLease(input: Readonly<{
     subjectId,
     bindingAuthority: input.lease.requestAuth,
     ...(input.parentSessionId ? { parentSessionId: input.parentSessionId } : {}),
+    ...(input.modelSourceSessionId ? { modelSourceSessionId: input.modelSourceSessionId } : {}),
     ...(input.validateCurrent ? { validateCurrent: input.validateCurrent } : {}),
     ...(input.legacyServiceKeyedCompatibility === true
       ? { legacyServiceKeyedCompatibility: true as const }

@@ -6589,6 +6589,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     readonly import('@happier-dev/protocol')
                         .PluginHostAccessRequestV2[];
                 operationClaimId: string;
+                sessionId: string;
             }>;
             signal: AbortSignal;
             isCurrent(): boolean;
@@ -6823,11 +6824,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 lifetime.complete();
                 return refuse('operation_authority');
             }
+            const modelSourceSessionId = input.retained?.sessionId
+                ?? (input.operationClaim?.kind === 'sessionDemand' ? input.operationClaim.sessionId : undefined);
             try {
                 operationAuthority =
                     await authority.activate({
                         identity: input.identity,
                         operationId: operationClaimId,
+                        ...(modelSourceSessionId ? { modelSourceSessionId } : {}),
                         purposes,
                         purposeBindings,
                         ...(input.memberPools ? { memberPools: input.memberPools } : {}),
@@ -7137,6 +7141,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 manifestAuthority: attested.manifestAuthority,
                 requiredHostAccess: attested.requiredHostAccess,
                 operationClaimId: scope.operationClaimId,
+                sessionId: scope.sessionId,
             });
         }
         const bootstrap = await createManagedProviderRuntimeInvocationServicesInternal({
@@ -7243,6 +7248,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     requiredHostAccess:
                         retainedProvider.requiredHostAccess,
                     operationClaimId: scope.operationClaimId,
+                    sessionId: scope.sessionId,
                 }),
                 signal: input.signal,
                 isCurrent: input.isCurrent,

@@ -3047,10 +3047,17 @@ export async function startDaemonSessionControlRuntime(
             if (parentSessionId)
               await assertSessionProcessCurrent(parentSessionId, accountContext);
             if (!bindingAccount) return null;
+            const { modelSourceSessionId, bindingAuthority } = input.subject;
+            // Another Account's pool is switched as that Account, not as this Session's.
+            const ownPoolSessionId = parentSessionId
+              ? bindingAccount.context === accountContext ? parentSessionId : null
+              : modelSourceSessionId && await withSessionProcessContext(modelSourceSessionId, async sessionContext =>
+                  resolveBindingAccountRuntime({ bindingAuthority, installedAccountId: params.externalActionAccountId,
+                    sessionContext })?.context === sessionContext, undefined, input.signal).catch(() => false)
+                ? modelSourceSessionId : null;
             const result = await switchAfterConnectedAccountRequestAuthFailure({
               accountContext: bindingAccount.context,
-              // Another Account's pool is switched as that Account, not as this Session's.
-              parentSessionId: parentSessionId && bindingAccount.context === accountContext ? parentSessionId : null,
+              parentSessionId: ownPoolSessionId,
               service: input.resolved.account.service,
               failure,
             }).catch(() => null);

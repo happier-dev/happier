@@ -8248,13 +8248,21 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
-    /** The real daemon around a Session on a pool of two keys; only the Home's saved pool and the vendor are substituted. */
-    const withSessionOnPool = async (ownSignIn: boolean, run: (pool: Readonly<{
+    type RefusedRequest = Readonly<{ sessionId?: string; accountId?: string; withoutPool?: true; httpStatus?: number; limitCategory?: 'usage_limit' | 'rate_limit' }>;
+    type RunOnPool = (pool: Readonly<{
         staged: readonly unknown[]; readActive: () => string;
-        refuseCurrentAccount: (resetsAtMs?: number) => Promise<unknown>; reportFailedTurn: () => Promise<unknown>;
+        refuseCurrentAccount: (resetsAtMs?: number, request?: RefusedRequest) => Promise<unknown>; reportFailedTurn: (sessionId?: string) => Promise<unknown>;
         finishTurn: () => Promise<unknown>; startTurn: (turnId: string) => Promise<unknown>; stopTurn: (turnId: string) => Promise<unknown>; readRecoveryStatus: () => string | undefined;
         retryAfterDaemonRestart: () => Promise<unknown>;
-    }>) => Promise<void>) => {
+    }>) => Promise<void>;
+    /** A person's pool pays for a Session through the managed gateway; a pool the Agent asks for itself behaves the same. */
+    const withSessionOnPool = async (ownSignIn: boolean, run: RunOnPool) => {
+        for (const road of ['gateway', 'direct'] as const) {
+            await withSessionsOnPool(road, ownSignIn, run).catch(cause => { throw new Error(`On the ${road} road`, { cause }); });
+        }
+    };
+    /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
+    const withSessionsOnPool = async (road: 'gateway' | 'direct', ownSignIn: boolean, run: RunOnPool) => {
         const service = { pluginId: 'acme.accounts', localId: 'keys' };
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         let active = 'first';
@@ -8295,12 +8303,40 @@ describe('startDaemonSessionControlRuntime', () => {
         sendSessionMessageMock.mockResolvedValue({ ok: true, sessionId: 'pool-session', localId: 'continuation', waited: false });
         let turn = 0;
         // The Session's owner sent the stopped turn's message.
-        fetchSessionTurnsProjectionMock.mockResolvedValue(createLatestTurnProjectionFixture('pool-session', 'stopped'));
+        fetchSessionTurnsProjectionMock.mockImplementation((async ({ sessionId }: { sessionId: string }) => createLatestTurnProjectionFixture(sessionId, 'stopped')) as never);
         const accountRead = vi.spyOn(axios, 'get').mockImplementation(async url =>
-            answerLatestTurnInputsRead(url, 'pool-session', 'stopped') ?? { status: 404, data: null });
+            answerLatestTurnInputsRead(url, 'pool-session', 'stopped') ?? answerLatestTurnInputsRead(url, 'other-session', 'stopped') ?? { status: 404, data: null });
         const registry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7791), startedBy: 'daemon', happySessionId: 'pool-session', pid: 7791 };
-        const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
+        const other: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7792), startedBy: 'daemon', happySessionId: 'other-session', pid: 7792 };
+        const trackedSessionsByKey = new Map([tracked, other].map(session => [session.trackingKey, session]));
+        const requestAuthDirectory = await mkdtemp(join(tmpdir(), 'happier-pool-gateway-'));
+        // Saved recoveries belong to this daemon alone.
+        const { activeServerDir } = configuration;
+        Object.assign(configuration, { activeServerDir: requestAuthDirectory });
+        const requestAuthRegistry = createConnectedAccountRequestAuthSubjectRegistry();
+        const unexpected = async (): Promise<never> => { throw new Error('Unexpected account transport'); };
+        const gatewayAuthority = createManagedProviderOperationAuthority({ materializationBaseDir: requestAuthDirectory, requestAuthRegistry,
+            resolveRequestAuthHttpPort: () => 43123, createRedactionLease: () => ({ add() {}, close() {} }),
+            purposeBindingOwner: createConnectedAccountPurposeBindingOwner({
+                store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+                selectTarget: unexpected, resolveTarget: unexpected, materializeAccount: unexpected,
+                projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected }) });
+        /** Whom the daemon recognizes behind the capability the shared gateway spends for this Session's request. */
+        const gatewayConsumers = new Map<string, Promise<ReturnType<typeof requestAuthRegistry.authenticate>>>();
+        const admitGatewayRequest = async (sessionId: string) => {
+            if (!gatewayConsumers.has(sessionId)) gatewayConsumers.set(sessionId, issueGatewayConsumer(sessionId));
+            return (await gatewayConsumers.get(sessionId))!;
+        };
+        const issueGatewayConsumer = async (sessionId: string) => {
+            const purpose = { consumer: { pluginId: 'acme.gateway', localId: 'shared' }, purpose: 'upstream' };
+            const activation = await gatewayAuthority.activate({ identity: purpose.consumer, operationId: `gateway-for:${sessionId}`, modelSourceSessionId: sessionId,
+                purposes: [purpose], purposeBindings: { v: 1, bindings: [{ purpose, target: { kind: 'group', service, groupId: 'two-keys' } }] },
+                requestAuthUses: [{ purpose, materialization: { kind: 'httpHeaders', origin: 'https://api.example.test', headerNames: ['authorization'] } }],
+                isCurrent: () => true });
+            const { capability } = JSON.parse(await readFile(activation.requestAuth!.capabilityPath, 'utf8')) as { capability: string };
+            return requestAuthRegistry.authenticate(capability);
+        };
         const staged: unknown[] = [];
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
@@ -8327,20 +8363,24 @@ describe('startDaemonSessionControlRuntime', () => {
             const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
             const control = createDaemonControlApp({ ...controlServerInput, controlToken: 'control' });
             /** The vendor refuses the pool's current key; the gateway reports it. */
-            const refuseCurrentAccount = async (resetsAtMs?: number) => await dependencies.reportQuotaFailure({
-                subject: { subjectId: 'agent-session:pool-session', parentSessionId: 'pool-session', isCurrent: () => true,
-                    registerRedaction: () => {}, resolvePurposeUse: () => null, listPurposeUses: () => [] },
-                resolved: { account: { service, accountId: active }, group: { groupId: 'two-keys', generation }, credentialRevision },
-                failure: { class: 'quota', evidence: { httpStatus: 403, limitCategory: 'usage_limit', quotaScope: 'unknown',
-                    providerCode: 'openrouter_key_limit', evidenceSource: { kind: 'structured' }, ...(resetsAtMs ? { resetAtMs: resetsAtMs } : {}) } },
-                signal: new AbortController().signal,
-            });
+            const refuseCurrentAccount = async (resetsAtMs?: number, { sessionId = 'pool-session', accountId = active, withoutPool, httpStatus = 403,
+                limitCategory = 'usage_limit' }: RefusedRequest = {}) => {
+                const usedGeneration = generation;
+                return await dependencies.reportQuotaFailure({
+                    subject: road === 'gateway' ? await admitGatewayRequest(sessionId) : { subjectId: `agent-session:${sessionId}`, parentSessionId: sessionId,
+                        isCurrent: () => true, registerRedaction: () => {}, resolvePurposeUse: () => null, listPurposeUses: () => [] },
+                    resolved: { account: { service, accountId }, ...(withoutPool ? {} : { group: { groupId: 'two-keys', generation: usedGeneration } }), credentialRevision },
+                    failure: { class: 'quota', evidence: { httpStatus, limitCategory, quotaScope: 'unknown',
+                        providerCode: 'openrouter_key_limit', evidenceSource: { kind: 'structured' }, ...(resetsAtMs ? { resetAtMs: resetsAtMs } : {}) } },
+                    signal: new AbortController().signal,
+                });
+            };
             /** The Session's process knows its turn failed on a usage limit, but not on which account. */
-            const reportFailedTurn = async () => {
+            const reportFailedTurn = async (sessionId = 'pool-session') => {
                 turn += 1;
                 const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
                     headers: { 'x-happier-daemon-token': 'control' },
-                    payload: { reportId: `report-${turn}`, sessionId: 'pool-session', modelSourceFailure: { runtimeIssueFingerprint: `limit-${turn}` } } });
+                    payload: { reportId: `report-${turn}`, sessionId, modelSourceFailure: { runtimeIssueFingerprint: `limit-${turn}` } } });
                 expect(response.statusCode).toBe(200);
                 return response.json().result;
             };
@@ -8371,8 +8411,61 @@ describe('startDaemonSessionControlRuntime', () => {
             createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mockImplementation(stubbedCoordinator);
             accountRead.mockRestore();
             await runtime.stopControlServer();
+            Object.assign(configuration, { activeServerDir });
+            await rm(requestAuthDirectory, { recursive: true, force: true });
         }
     };
+
+    describe('two Sessions that share one gateway', () => {
+        const readNotices = (staged: readonly unknown[]) => (staged as readonly { sessionId: string; data: { type: string } }[]).map(({ sessionId, data }) => [sessionId, data.type]);
+
+        it('repeats only the message that was refused', async () => {
+            await withSessionsOnPool('gateway', false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
+                await refuseCurrentAccount();
+                expect(readActive()).toBe('second');
+                // The other Session's turn failed for a reason of its own.
+                expect(await reportFailedTurn('other-session')).toMatchObject({ status: 'not_applicable' });
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+                expect(await reportFailedTurn()).toMatchObject({ status: 'switch_attempted' });
+                expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ idOrPrefix: 'pool-session' }));
+                expect(readNotices(staged)).toEqual([['pool-session', 'connected-service-account-switch']]);
+            });
+        });
+
+        it('repeats both messages when both were refused at once, and ends each when every account is used up', async () => {
+            await withSessionsOnPool('gateway', false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
+                const sessions = ['pool-session', 'other-session'];
+                await Promise.all(sessions.map(async sessionId => await refuseCurrentAccount(undefined, { sessionId, accountId: 'first' })));
+                expect(readActive()).toBe('second');
+                for (const sessionId of sessions) expect(await reportFailedTurn(sessionId)).toMatchObject({ status: 'switch_attempted' });
+                expect(sendSessionMessageMock.mock.calls).toEqual(sessions.map(idOrPrefix => [expect.objectContaining({ idOrPrefix })]));
+                await Promise.all(sessions.map(async sessionId => await refuseCurrentAccount(undefined, { sessionId, accountId: 'second' })));
+                for (const sessionId of sessions) expect(await reportFailedTurn(sessionId)).toMatchObject({ status: 'pool_used_up' });
+                expect(sendSessionMessageMock).toHaveBeenCalledTimes(2);
+                await vi.waitFor(() => expect(readNotices(staged).filter(([, type]) => type === 'connected-service-runtime-auth-recovery').map(([sessionId]) => sessionId))
+                    .toEqual(sessions), { timeout: 5_000 });
+            });
+        });
+
+        it('repeats nothing when a single account pays, without a pool', async () => {
+            await withSessionsOnPool('gateway', false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
+                await refuseCurrentAccount(undefined, { withoutPool: true });
+                expect(readActive()).toBe('first');
+                await reportFailedTurn();
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+                expect(readNotices(staged)).toEqual([]);
+            });
+        });
+
+        it('repeats nothing when the Agent got its answer after a short rate limit', async () => {
+            await withSessionsOnPool('gateway', false, async ({ refuseCurrentAccount, reportFailedTurn, finishTurn }) => {
+                await refuseCurrentAccount(undefined, { httpStatus: 429, limitCategory: 'rate_limit' });
+                await finishTurn();
+                expect(await reportFailedTurn()).toMatchObject({ status: 'not_applicable' });
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            });
+        });
+    });
 
     it.each([
         { name: 'only the model source', ownSignIn: false, notices: [{ sessionId: 'pool-session', data: {
@@ -8481,7 +8574,8 @@ describe('startDaemonSessionControlRuntime', () => {
             await refuseCurrentAccount();
             await reportFailedTurn();
             expect(readActive()).toBe('second');
-            expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            expect(sendSessionMessageMock).not.toHaveBeenCalledWith(expect.objectContaining({
+                pendingAdmissionMode: 'continuation_if_no_queued_user_input' }));
         });
     });
 
@@ -8503,7 +8597,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 await refuseCurrentAccount();
                 await reportFailedTurn();
                 expect(readActive()).toBe('second');
-                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+                expect(sendSessionMessageMock).not.toHaveBeenCalledWith(expect.objectContaining({
+                    pendingAdmissionMode: 'continuation_if_no_queued_user_input' }));
             });
         } finally {
             getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);

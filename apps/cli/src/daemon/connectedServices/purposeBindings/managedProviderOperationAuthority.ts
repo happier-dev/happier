@@ -42,6 +42,8 @@ export type ManagedProviderOperationAuthority = Readonly<{
   forPurposeBindingOwner(owner: ManagedOperationPurposeOwner): ManagedProviderOperationAuthority;
   listActionFormConnectedAccountOptions?: DaemonConnectedAccountPurposeBindingRuntime['listActionFormConnectedAccountOptions'];
   activate(input: ConnectedAccountInvocationPurposeBinding & Readonly<{
+    /** The Session on this computer whose model requests this operation serves. */
+    modelSourceSessionId?: string;
     requestAuthUses: readonly QualifiedConnectedAccountRequestAuthUseV1[];
     memberPools?: Parameters<ConnectedAccountPurposeBindingOwner['activatePurposeBindings']>[0]['memberPools'];
     recordOperationCredentialUse?: Parameters<ConnectedAccountPurposeBindingOwner['activatePurposeBindings']>[0]['recordOperationCredentialUse'];
@@ -226,6 +228,7 @@ export function createManagedProviderOperationAuthority(input: Readonly<{
             lease: purposeLease,
             subjectId: purposeLease.subjectId,
             uses: requestAuthUses,
+            ...(operationInput.modelSourceSessionId ? { modelSourceSessionId: operationInput.modelSourceSessionId } : {}),
             registerRedaction: redactionLease.add,
           });
           descriptor = await requestAuthHost.requestAuthRegistry.activate({
