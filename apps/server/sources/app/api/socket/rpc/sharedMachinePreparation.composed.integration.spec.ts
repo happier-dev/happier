@@ -8,7 +8,7 @@ import { access } from 'node:fs/promises';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
-import { computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1,
+import { sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1,
     resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol';
 import { callSocketRpc, type SocketRpcContent } from '@happier-dev/sync-client';
 import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
@@ -24,6 +24,12 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { createMachineSocketToken } from '@/app/api/testkit/machineSocketCredential.testkit';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { registerMachineAdmissionRoutes } from '@/app/api/routes/machines/registerMachineAdmissionRoutes';
@@ -40,11 +46,10 @@ import { createActionOperationStore } from '../../../../../../cli/src/daemon/act
 import { createActionOperationRunner } from '../../../../../../cli/src/daemon/actionOperations/actionOperationRunner';
 import { createActionOperationRpcHandlers, registerActionOperationRpcHandlers } from '../../../../../../cli/src/daemon/actionOperations/actionOperationRpcHandlers';
 import { registerCapabilitiesHandlers } from '../../../../../../cli/src/rpc/handlers/capabilities';
+import { createFilesystemEffectAdmission } from '../../../../../../cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { registerDaemonContributionRegistryProjectionHandler } from '../../../../../../cli/src/rpc/handlers/daemonContributionRegistryProjection';
 import { createResolvedContributionRegistry } from '../../../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry';
-import { loadBundledPluginLocatorResult } from '../../../../../../cli/src/plugins/projection/registry/builtIn/locators';
-import { projectLoadedPluginContributes } from '../../../../../../cli/src/plugins/projection/registry/resolvePluginContributions';
-import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '../../../../../../cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests';
+import { resolveBuiltInContributions } from '../../../../../../cli/src/plugins/projection/registry/resolveBuiltInContributions';
 
 let harness: LightSqliteHarness;
 const DIRECTORY_PREFLIGHT = RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
@@ -52,9 +57,10 @@ beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix
 afterAll(async () => { if (harness) await harness.close(); });
 
 it('composes requester bound-v2 client, real Home sockets and guest inventory/preparation/operation readers', async () => {
-    const ownerKeys = tweetnacl.box.keyPair(), requesterKeys = tweetnacl.box.keyPair();
+    const ownerKeys = tweetnacl.box.keyPair();
     const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
-    const requester = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(requesterKeys.publicKey) } });
+    const rotatedRequester = await createRotatedE2eeAccount();
+    const requester = { id: rotatedRequester.accountId };
     const installation = tweetnacl.sign.keyPair(), dataKey = tweetnacl.randomBytes(32);
     const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: 'opaque',
@@ -65,14 +71,17 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
         principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
     const census = await inTx(tx => machineAccess.readMachineRecipientCensusInTx(tx, { actorAccountId: owner.id, machineId: machine.id }));
     if ('kind' in census) throw new Error(census.code);
-    const recipientEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: requesterKeys.publicKey, randomBytes: tweetnacl.randomBytes });
+    // A key for another person is accepted only when it is sealed to that person's current signed key.
+    const signed = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [requester.id]))).get(requester.id);
+    if (!signed) throw new Error("Expected the requester's signed current recipient");
+    const recipientEnvelope = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey,
+        recipient: { kind: 'other', recipient: signed.recipient }, randomBytes: tweetnacl.randomBytes });
     expect(await inTx(tx => machineAccess.commitMachineRecipientKeyEnvelopesInTx(tx, {
         actorAccountId: owner.id, machineId: machine.id,
         expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
         expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
         expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
-        recipientKeyEnvelopes: [{ recipientAccountId: requester.id, encryptedDataKey: encodeBase64(recipientEnvelope),
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requesterKeys.publicKey) }],
+        recipientKeyEnvelopes: [recipientEnvelope],
     }))).toMatchObject({ appliedRecipientAccountIds: [requester.id] });
     const actor = { actorAccountId: requester.id, machineId: machine.id };
     const projection = await inTx(async tx => {
@@ -85,14 +94,15 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
     });
     expect(projection.dataEncryptionKey).not.toBe(projection.keyBasis.dataEncryptionKey);
     if (!projection.dataEncryptionKey) throw new Error('Requester envelope unavailable');
-    const requesterMachineKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(projection.dataEncryptionKey), recipientSecretKeyOrSeed: requesterKeys.secretKey });
+    const requesterMachineKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(projection.dataEncryptionKey), purpose: 'machine',
+        recipient: rotatedRequester.currentRecipient, kem: await loadXWingDraft11() });
     expect(requesterMachineKey).toEqual(dataKey);
     if (!requesterMachineKey) throw new Error('Requester Machine key unavailable');
     // Consume the actual Home row projection through the same key decision used
     // by the UI's scoped Machine transport; owner write identity is not its opening key.
     expect(resolvePublishedMachineDataEncryptionKeyV1({ machine: projection, viewerAccountId: requester.id,
         openedDataEncryptionKey: requesterMachineKey })).toEqual({ status: 'e2ee', dataKey });
-    const daemonToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+    const daemonToken = await createMachineSocketToken(machine.id);
     const requesterToken = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const app = Fastify().withTypeProvider<ZodTypeProvider>();
     app.setValidatorCompiler(validatorCompiler);
@@ -101,24 +111,24 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
     registerMachineAdmissionRoutes(app);
     startSocket(app as unknown as AppFastify);
     const origin = await app.listen({ port: 0, host: '127.0.0.1' });
+    // The owner turned separate users off, so a Use guest's own checks run beside the owner's.
+    const readAgentIsolation = () => ({ enabled: false });
     const manager = new RpcHandlerManager({ scopePrefix: machine.id, localMachineId: machine.id,
         encryptionMode: 'e2ee', encryptionKey: dataKey, encryptionVariant: 'dataKey', logger() {},
         authorizeRequest: request => authorizeMachineRpcRequest(request, {
             machineId: machine.id, resolveInstallationId: () => machine.installationId,
             resolveCustodianAccountId: async () => owner.id,
+            resolveHomeServerIdentityId: getOrCreateServerIdentityId,
+            readAgentIsolation,
             verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input, privateKey: installation.secretKey,
                 daemonToken, serverHttpBaseUrl: origin }),
         }),
     });
     registerSessionCreationTargetPreparationRpc({ rpcHandlerManager: manager });
-    registerCapabilitiesHandlers(manager);
-    const bundledAgents = loadBundledPluginLocatorResult(BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter(
-        ({ pluginId }) => pluginId === 'happier.agent.claude' || pluginId === 'happier.agent.codex',
-    ));
-    expect(bundledAgents.pluginFailures).toEqual([]);
-    const registry = createResolvedContributionRegistry(projectLoadedPluginContributes({
-        loadResult: { loadedPlugins: bundledAgents.loadedPlugins, diagnosticsByPluginId: {} }, provenance: 'first_party',
-    }));
+    registerCapabilitiesHandlers(manager, { filesystemEffectAdmission: createFilesystemEffectAdmission({
+        readAgentIsolation, resolveHomeServerIdentityId: getOrCreateServerIdentityId }) });
+    const registry = createResolvedContributionRegistry(resolveBuiltInContributions({
+        pluginIds: ['happier.agent.claude', 'happier.agent.codex'] }));
     registerDaemonContributionRegistryProjectionHandler(manager, {
         resolveRegistry: async () => registry,
         resolveInstalledPackages: async () => [],
@@ -173,6 +183,9 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
             daemon.emit(SOCKET_RPC_EVENTS.REGISTER, { method: qualified });
             await registered;
         }
+        // What the computer publishes once it is connected: it can keep a guest's own checks apart.
+        await db.machine.update({ where: { id: machine.id }, data: { operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } } } });
         await connected(socket);
         const home = (app as unknown as AppFastify).machineDaemonPresence;
         if (!(home instanceof Server)) throw new Error('Expected actual Home sockets');
@@ -203,8 +216,9 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
         const definitions = [{ definitionId: 'shared-command', title: 'Shared command',
             launch: { kind: 'command' as const, command: process.execPath, args: [] } }];
         const detectRequest = buildMachineAgentsDetectRequest({ agents: [], definitions, refresh: true });
-        const detected = parseCapabilitiesDetectResponse(await call(RPC_METHODS.CAPABILITIES_DETECT, detectRequest));
-        expect(detected).not.toBeNull();
+        const detectResponse = await call(RPC_METHODS.CAPABILITIES_DETECT, detectRequest);
+        const detected = parseCapabilitiesDetectResponse(detectResponse);
+        expect(detected, JSON.stringify(detectResponse)).not.toBeNull();
         expect(projectMachineAgentsDetectResponse({ agents: [], definitions, response: detected! })).toMatchObject({ items: [
             { definitionId: 'shared-command', installed: true, fit: { kind: 'can_run' } },
         ] });
@@ -234,7 +248,7 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
         await expect(call(DIRECTORY_PREFLIGHT, { directory: { kind: 'path', path: missing } }))
             .rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.UPDATE_REQUIRED });
         wrongMethod = false;
-        await expect(call(ACTION_OPERATION_RPC_METHODS_V2.list, {}, requesterKeys.secretKey))
+        await expect(call(ACTION_OPERATION_RPC_METHODS_V2.list, {}, tweetnacl.randomBytes(32)))
             .rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.UPDATE_REQUIRED });
         await inTx(tx => machineAccess.removeMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
             principal: { kind: 'account', accountId: requester.id } }));
