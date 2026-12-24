@@ -2,6 +2,7 @@ import type { ReactElement } from 'react';
 import { View } from 'react-native';
 import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewNewRoundScopeV1';
 
+import { HappierTextActionEdgeContext } from '../presentation/interaction/textActionEdge.js';
 import { Button } from './Button.js';
 import { usePluginTranslation } from './PluginUiProvider.js';
 import { Text } from './Text.js';
@@ -49,6 +50,16 @@ export function HappierReviewNewCommits(
         onPress={() => props.onReview('all_changes')}
       />
     );
+  const newCommits = refusal === null && range !== null ? (
+    <Button
+      testID="review-new-commits:new-commits"
+      variant="plain"
+      size="small"
+      title={text('happier.plugin-ui.review.newCommits.review', 'Review new commits')}
+      disabled={props.pending === true}
+      onPress={() => props.onReview('new_commits')}
+    />
+  ) : null;
   return (
     <View
       testID="review-new-commits"
@@ -61,22 +72,12 @@ export function HappierReviewNewCommits(
       }}
     >
       {refusal === null && range !== null ? (
-        <>
-          <Text
-            tone="secondary"
-            valueKey="happier.plugin-ui.review.newCommits.since"
-            fallback="New commits since this review · {range}"
-            values={{ range }}
-          />
-          <Button
-            testID="review-new-commits:new-commits"
-            variant="plain"
-            size="small"
-            title={text('happier.plugin-ui.review.newCommits.review', 'Review new commits')}
-            disabled={props.pending === true}
-            onPress={() => props.onReview('new_commits')}
-          />
-        </>
+        <Text
+          tone="secondary"
+          valueKey="happier.plugin-ui.review.newCommits.since"
+          fallback="New commits since this review · {range}"
+          values={{ range }}
+        />
       ) : (
         <Text
           testID={`review-new-commits:refusal:${refusal ?? 'baseline_unavailable'}`}
@@ -86,7 +87,15 @@ export function HappierReviewNewCommits(
           values={props.reviewedHead ? { from: shortHead(props.reviewedHead) } : undefined}
         />
       )}
-      {allChanges}
+      {newCommits !== null || allChanges !== null ? (
+        // The choices wrap together, and their words start on the text's edge.
+        <HappierTextActionEdgeContext.Provider value="start">
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', rowGap: 4 }}>
+            {newCommits}
+            {allChanges}
+          </View>
+        </HappierTextActionEdgeContext.Provider>
+      ) : null}
     </View>
   );
 }
