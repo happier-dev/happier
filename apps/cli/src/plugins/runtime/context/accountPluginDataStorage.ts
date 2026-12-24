@@ -3067,6 +3067,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     const writerRefusal = writerDemand ? await ensureWriterClaim(credentials, operationSignal, writerDemand) : null;
                     return createPluginCollectionSharingClientV1<PluginAccountCollectionValue<TDefinition>>({
                         accountId,
+                        accountMode: encryption.mode,
                         readHomeId: async () => readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
                             serverUrl: accountBaseUrl(), signal: operationSignal,
                         })),

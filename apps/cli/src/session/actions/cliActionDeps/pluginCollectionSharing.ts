@@ -74,7 +74,7 @@ export function createCliPluginCollectionSharingActionDeps(
       if (!accountId) throw createActionExecuteFailureError({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' });
       const schema = preparePluginJsonSchema(parsed.data.contract.schema);
       const storedSchema = createStoredReadSchema(createPluginJsonSchemaZodValueAdapter(schema.jsonSchema));
-      return createPluginCollectionSharingClientV1({ accountId, contract: parsed.data.contract, requireCurrent, request,
+      return createPluginCollectionSharingClientV1({ accountId, accountMode: storage.mode, contract: parsed.data.contract, requireCurrent, request,
         openShareRecord: () => ports.openShareRecord(args.actionId, args.context),
         readHomeId: async () => readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
           serverUrl: ports.serverHttpBaseUrl, signal: args.signal,

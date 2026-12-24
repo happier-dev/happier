@@ -38,6 +38,8 @@ type ListOptions = Readonly<Pick<PluginCollectionSharingListRequestV1, 'cursor' 
 /** Transport and key custody belong to each realm; logical sharing has one owner. */
 export type PluginCollectionSharingClientOptionsV1<TValue extends PluginCollectionLogicalValueV1> = Readonly<{
   accountId: string;
+  /** The Account mode this device admitted. The Home's word about a row never replaces it. */
+  accountMode: 'plain' | 'e2ee';
   readHomeId?: () => string | null | undefined | Promise<string | null | undefined>;
   contract: NormalizedPluginAccountCollectionContractV1;
   isValidLogicalValue: (value: PluginCollectionLogicalValueV1) => value is TValue;
@@ -130,6 +132,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
   const open = async (resource: PluginCollectionSharingResourceV1, resourceHistory?: ResourceKeyHistory, checkCurrent = true) => {
     validateIdentity(resource);
     if (resource.row.rowId !== resource.rowId) throw error('collection_content_unavailable', 'failed');
+    if (resource.ownerAccountId === options.accountId && options.accountMode === 'e2ee' && resource.encryptionMode === 'plain') throw error('collection_content_mode_mismatch');
     let dataKey: Uint8Array | null = null;
     let historical = false;
     if (resource.encryptionMode === 'plain') {

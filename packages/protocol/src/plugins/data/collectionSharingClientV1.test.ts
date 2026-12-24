@@ -94,7 +94,7 @@ describe('Collection sharing client through authenticated transport', () => {
       rowId: 'document', access: 'owner', encryptionMode: 'e2ee' };
     const mutations: unknown[] = [];
     const client = createPluginCollectionSharingClientV1<Document>({
-      accountId: 'owner', contract, isValidLogicalValue: valid,
+      accountId: 'owner', accountMode: 'e2ee', contract, isValidLogicalValue: valid,
       parseStoredLogicalValue: input => valid(input) ? input : null,
       openShareRecord: async () => shareRecord().host, readHomeId: () => homeId, requireCurrent: () => {}, crypto: { accountMaterial: material, readWritePolicy: async () => historicalWritePolicy, randomBytes,
         openKey: async () => null, readOwnXWingPublicKey: async () => own.publicKey },
@@ -127,7 +127,7 @@ describe('Collection sharing client through authenticated transport', () => {
     const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: valid, value,
       encryptionMode: 'plain', material: null, writePolicy: null, randomBytes });
     if (encoded.status !== 'encoded') throw new Error(encoded.reason);
-    const client = createPluginCollectionSharingClientV1<Document>({ accountId: 'peer', contract,
+    const client = createPluginCollectionSharingClientV1<Document>({ accountId: 'peer', accountMode: 'plain', contract,
       isValidLogicalValue: valid, parseStoredLogicalValue: input => valid(input) ? input : null,
       openShareRecord: async () => ({ mode: 'plain' }), requireCurrent: () => {}, crypto: { accountMaterial: null, readWritePolicy: async () => admitAccountWritePolicy({ mode: 'plain' }), randomBytes, openKey: async () => null },
       request: async path => path.endsWith('/put')
@@ -145,7 +145,7 @@ describe('Collection sharing client through authenticated transport', () => {
     const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: valid, value,
       encryptionMode: 'plain', material: null, writePolicy: null, randomBytes });
     if (encoded.status !== 'encoded') throw new Error(encoded.reason);
-    const client = createPluginCollectionSharingClientV1<Document>({ accountId: 'peer', contract,
+    const client = createPluginCollectionSharingClientV1<Document>({ accountId: 'peer', accountMode: 'plain', contract,
       isValidLogicalValue: valid, parseStoredLogicalValue: input => valid(input) ? input : null,
       openShareRecord: async () => ({ mode: 'plain' }), requireCurrent: () => {}, crypto: { accountMaterial: null, readWritePolicy: async () => admitAccountWritePolicy({ mode: 'plain' }), randomBytes, openKey: async () => null },
       request: async () => ({ status: 200, body: { ownerAccountId: 'other-owner', pluginId: contract.pluginId,
@@ -158,7 +158,7 @@ describe('Collection sharing client through authenticated transport', () => {
 
   it.each(['plain', 'e2ee', 'retained-e2ee'] as const)('preserves Team scope while sharing, listing, editing, and revoking %s content', async source => {
     const homeId = 'srv_12345678901234567890123456789012';
-    const mode = source === 'plain' ? 'plain' : 'e2ee';
+    const mode = source === 'plain' ? 'plain' as const : 'e2ee' as const;
     const predecessor = source === 'retained-e2ee' ? randomBytes(32) : null;
     const ownerSecret = randomBytes(32);
     const material = { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(ownerSecret) };
@@ -181,7 +181,7 @@ describe('Collection sharing client through authenticated transport', () => {
     const historyRefusal = Object.assign(new Error('Account sign-in expired'), { code: 'not_authenticated' });
     let refuseHistory = false;
     const ownerRecord = shareRecord();
-    const options = (accountId: 'owner' | 'peer') => ({ accountId,
+    const options = (accountId: 'owner' | 'peer') => ({ accountId, accountMode: mode,
       openShareRecord: async () => mode === 'plain' ? { mode } as const : accountId === 'owner' ? ownerRecord.host : shareRecord().host, readHomeId: () => homeId, contract, isValidLogicalValue: valid,
       parseStoredLogicalValue: (input: unknown) => valid(input) ? input : null,
       requireCurrent: () => {},
@@ -313,14 +313,14 @@ describe('whom a Collection item\'s key reaches', () => {
       if (encoded.status !== 'encoded') throw new Error(encoded.reason);
       return [id, { row: { rowId: id, revision: 1, content: encoded.content, projection: encoded.projection }, wraps: new Map(), editors: [] }];
     }));
-    const home = { audience: ['ada'] as Person[], sent: [] as string[], row: (id: string) => rows.get(id)! };
+    const home = { audience: ['ada'] as Person[], sent: [] as string[], servesPlain: false, row: (id: string) => rows.get(id)! };
     const open = async (person: Person, envelope: string) => {
       const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope), purpose: 'collection',
         recipient: recipients.get(person)!.key, kem: await loadXWingDraft11() });
       return dataKey ? { dataKey } : null;
     };
-    const client = (person: Person, host: ItemShareRecordHost | Error) => createPluginCollectionSharingClientV1<Document>({
-      accountId: person, contract, readHomeId: () => homeId, isValidLogicalValue: valid, requireCurrent: () => {},
+    const client = (person: Person, host: ItemShareRecordHost | Error, accountMode: 'plain' | 'e2ee' = 'e2ee') => createPluginCollectionSharingClientV1<Document>({
+      accountId: person, accountMode, contract, readHomeId: () => homeId, isValidLogicalValue: valid, requireCurrent: () => {},
       parseStoredLogicalValue: input => valid(input) ? input : null,
       openShareRecord: async () => { if (host instanceof Error) throw host; return host; },
       crypto: { accountMaterial: material(person), readWritePolicy: async () => writePolicy, randomBytes,
@@ -331,7 +331,9 @@ describe('whom a Collection item\'s key reaches', () => {
         home.sent.push(operation);
         const resource = (id: string): PluginCollectionSharingResourceV1 => ({ ownerAccountId: 'ada', pluginId: contract.pluginId,
           collectionId: contract.collectionId, rowId: id, access: person === 'ada' ? 'owner' : rows.get(id)!.editors.includes(person) ? 'edit' : 'view',
-          encryptionMode: 'e2ee', encryptedDataKey: rows.get(id)!.wraps.get(person) ?? null, row: rows.get(id)!.row });
+          ...(home.servesPlain
+            ? { encryptionMode: 'plain', encryptedDataKey: null, row: { ...rows.get(id)!.row, content: { t: 'plain', v: { note: '' } } } }
+            : { encryptionMode: 'e2ee', encryptedDataKey: rows.get(id)!.wraps.get(person) ?? null, row: rows.get(id)!.row }) });
         const census = (id: string, also: readonly string[] = []) => ({ ownerAccountId: 'ada', pluginId: contract.pluginId,
           collectionId: contract.collectionId, rowId: id, access: resource(id).access, encryptionMode: 'e2ee',
           dataEncryptionKey: rows.get(id)!.wraps.get('ada') ?? null, callerDataEncryptionKey: rows.get(id)!.wraps.get(person) ?? null,
@@ -428,6 +430,23 @@ describe('whom a Collection item\'s key reaches', () => {
     home.audience.push('bob');
     await ada.get(plan);
     expect(home.holders('plan')).toEqual(['ada', 'bob', 'cem']);
+  });
+
+  it('sends nothing unencrypted when the Home shows an encrypted Account\'s own row as plain', async () => {
+    const home = await createHome(), record = shareRecord(), ada = home.client('ada', record.host);
+    home.servesPlain = true;
+    const refusal = { code: 'collection_content_mode_mismatch', outcome: 'refused' };
+    await expect(ada.put({ ownerAccountId: 'ada', value: document('plan'), expectedRevision: 1 })).rejects.toMatchObject(refusal);
+    await expect(ada.setGrant('plan', person('bob'))).rejects.toMatchObject(refusal);
+    await expect(ada.get(plan)).rejects.toMatchObject(refusal);
+    expect(home.sent).toEqual(['get', 'get', 'get']);
+    expect(await record.audience()).toEqual([]);
+  });
+
+  it('still opens an own row that stayed encrypted on a Plain Account', async () => {
+    const home = await createHome(), record = shareRecord();
+    await home.client('ada', record.host).setGrant('plan', person('bob'));
+    await expect(home.client('ada', { mode: 'plain' }, 'plain').get(plan)).resolves.toMatchObject({ value: document('plan') });
   });
 
   it('takes a person out of the record before the Home ends the share', async () => {

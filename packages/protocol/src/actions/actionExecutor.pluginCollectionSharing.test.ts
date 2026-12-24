@@ -54,7 +54,7 @@ describe('Contributed Collection logical sharing Actions', () => {
       schema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
       serverReadable: ['id'], indexes: [], uiQueries: [], relations: [], migrations: [],
     } });
-    const client = createPluginCollectionSharingClientV1({ accountId: 'peer', contract,
+    const client = createPluginCollectionSharingClientV1({ accountId: 'peer', accountMode: 'plain', contract,
       isValidLogicalValue: (value): value is { id: string } => typeof value.id === 'string',
       parseStoredLogicalValue: value => typeof value.id === 'string' ? { id: value.id } : null,
       requireCurrent: () => {}, openShareRecord: async () => ({ mode: 'plain' }),

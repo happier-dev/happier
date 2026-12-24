@@ -1398,6 +1398,7 @@ export function createActivePluginCollectionClient<
         try {
             const client = createPluginCollectionSharingClientV1<TValue>({
                 accountId: operation.lifetime.scope.accountId,
+                accountMode: operation.encryptionMode,
                 readHomeId: () => resolvePortableServerIdentityForRoutingId(operation.lifetime.scope.serverId),
                 contract: params.contract,
                 isValidLogicalValue: (value): value is TValue => isLogicalCollectionValue<TValue>(contractSchema().validate, value),
