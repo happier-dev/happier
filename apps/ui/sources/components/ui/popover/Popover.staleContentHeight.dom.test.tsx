@@ -107,7 +107,8 @@ describe('Popover first placement of a long menu', () => {
       // Measuring under the initial window bound must not buy a separate commit.
       expect(publications.some(publication => publication.visible)).toBe(true);
       expect(publications.findIndex(publication => publication.visible) + 1, JSON.stringify(publications)).toBeLessThanOrEqual(3);
-      expect(contentMeasurements).toBe(1);
+      // Once for its height, once shown for where it stands, which notices make room for.
+      expect(contentMeasurements).toBe(2);
       sample();
       for (let frame = 0; frame < 20; frame++) {
         await act(async () => {

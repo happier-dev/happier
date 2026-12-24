@@ -1492,7 +1492,10 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
             }
 
             if (!anchorRect && resolvedAnchorMode === 'view') {
-                anchorRect = await readAnchorWindowRect();
+                // The browser answers during layout: waiting for it would draw the menu once more before it is placed.
+                anchorRect = Platform.OS === 'web' ? measureDomRectInWindow(anchorNode) : null;
+                if (anchorRect) anchorWindowMeasurement ??= Promise.resolve(anchorRect);
+                else anchorRect = await readAnchorWindowRect();
             }
             // The control that opened it is gone from the page: the popover keeps its place there, inside the window as it is now.
             if (!anchorRect && lastAttempt && shouldPortalWeb) anchorRect = placedAnchorRectRef.current;
@@ -1587,8 +1590,11 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
             // A boundary measured in window space (web, or native without a portal root) gets the same rule: a
             // boundary reaching past a short window gave the docked composer's engine picker its 420 cap as room,
             // and its option rail started above the window (QA-B3 r173, web 1280×577).
-            const portalRootWindowRect = portalRootNode ? await measureInWindow(portalRootNode) : null;
-            if (!isMountedRef.current) return false;
+            let portalRootWindowRect: WindowRect | null = null;
+            if (portalRootNode) {
+                portalRootWindowRect = await measureInWindow(portalRootNode);
+                if (!isMountedRef.current) return false;
+            }
             const boundaryRect: WindowRect = (() => {
                 const screenOrigin = portalRootNode ? portalRootWindowRect : { x: 0, y: 0 };
                 if (!screenOrigin) return unoccludedBoundary;
