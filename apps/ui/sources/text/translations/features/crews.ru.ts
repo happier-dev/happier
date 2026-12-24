@@ -172,4 +172,5 @@ export const ruCrews = {
     included: 'Включено',
     version: ({ version }) => `Версия ${version}`,
     sessionEditUnavailable: "Не удалось изменить команду этой сессии.",
+    sessionStartUnavailable: "Команда, с которой начинается эта сессия, вам недоступна. Выберите другую или попросите того, кто её задал, поделиться ею с вами.",
 } satisfies TranslationStructure['crews'];

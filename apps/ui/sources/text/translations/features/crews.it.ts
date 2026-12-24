@@ -172,4 +172,5 @@ export const itCrews = {
     included: 'Incluso',
     version: ({ version }) => `Versione ${version}`,
     sessionEditUnavailable: "Impossibile modificare la squadra di questa sessione.",
+    sessionStartUnavailable: "La squadra con cui parte questa sessione non è disponibile per te. Scegline un’altra o chiedi a chi l’ha impostata di condividerla con te.",
 } satisfies TranslationStructure['crews'];

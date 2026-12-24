@@ -172,4 +172,5 @@ export const zhHansCrews = {
     included: '包含内容',
     version: ({ version }) => `版本 ${version}`,
     sessionEditUnavailable: "无法更改此会话的小队。",
+    sessionStartUnavailable: "你无法使用启动此会话的小队。请另选一个，或请设置者与你共享。",
 } satisfies TranslationStructure['crews'];

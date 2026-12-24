@@ -172,4 +172,5 @@ export const esCrews = {
     included: 'Incluido',
     version: ({ version }) => `Versión ${version}`,
     sessionEditUnavailable: "No se pudo cambiar el equipo de esta sesión.",
+    sessionStartUnavailable: "El equipo con el que empieza esta sesión no está disponible para ti. Elige otro o pide a quien lo configuró que lo comparta contigo.",
 } satisfies TranslationStructure['crews'];

@@ -255,6 +255,7 @@ export function describeCrewRowStartRefusal(code: string, details?: unknown): st
 /** The start decision names which choice is gone, so the person knows which one to change. */
 function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; details?: unknown }>): string | null {
     if (result.errorCode === 'role_target_unavailable') return t('newSession.startRoleUnavailable');
+    if (result.errorCode === 'crew_not_found') return t('crews.sessionStartUnavailable');
     if (result.errorCode === 'connected_account_selection_conflict') return t('newSession.startPresetAccountsConflict');
     if (result.errorCode !== 'target_unavailable') return null;
     const crewRow = describeCrewRowStartRefusal(result.errorCode, result.details);

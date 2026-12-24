@@ -172,4 +172,5 @@ export const deCrews = {
     included: 'Enthalten',
     version: ({ version }) => `Version ${version}`,
     sessionEditUnavailable: "Die Crew dieser Session konnte nicht geändert werden.",
+    sessionStartUnavailable: "Die Crew, mit der diese Session startet, ist für dich nicht verfügbar. Wähle eine andere oder bitte die Person, die sie festgelegt hat, sie mit dir zu teilen.",
 } satisfies TranslationStructure['crews'];

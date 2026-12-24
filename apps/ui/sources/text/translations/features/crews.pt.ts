@@ -172,4 +172,5 @@ export const ptCrews = {
     included: 'Incluído',
     version: ({ version }) => `Versão ${version}`,
     sessionEditUnavailable: "Não foi possível alterar a equipe desta sessão.",
+    sessionStartUnavailable: "A equipe com que esta sessão começa não está disponível para você. Escolha outra ou peça a quem a definiu que a compartilhe com você.",
 } satisfies TranslationStructure['crews'];

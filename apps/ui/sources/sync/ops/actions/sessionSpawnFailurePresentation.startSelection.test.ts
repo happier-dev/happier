@@ -14,6 +14,7 @@ it.each([
   { gone: 'Agent', errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'selection_unavailable' }, key: 'newSession.startAgentUnavailable' },
   { gone: 'Preset', errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'profile_unavailable' }, key: 'newSession.startPresetUnavailable' },
   { gone: 'Role', errorCode: 'role_target_unavailable', details: undefined, key: 'newSession.startRoleUnavailable' },
+  { gone: 'crew', errorCode: 'crew_not_found', details: undefined, key: 'crews.sessionStartUnavailable' },
 ] as const)('names the $gone that is no longer available when a start is refused', ({ errorCode, details, key }) => {
   const failure = { ok: false, errorCode, error: errorCode, details, failureCause: { phase: 'session.creation.preparation',
     errorClass: 'Error', errorCode, httpStatus: null } } as const;

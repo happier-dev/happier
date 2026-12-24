@@ -172,4 +172,5 @@ export const plCrews = {
     included: 'Zawartość',
     version: ({ version }) => `Wersja ${version}`,
     sessionEditUnavailable: "Nie udało się zmienić załogi tej sesji.",
+    sessionStartUnavailable: "Załoga, z którą zaczyna się ta sesja, nie jest dla Ciebie dostępna. Wybierz inną lub poproś osobę, która ją ustawiła, o udostępnienie.",
 } satisfies TranslationStructure['crews'];
