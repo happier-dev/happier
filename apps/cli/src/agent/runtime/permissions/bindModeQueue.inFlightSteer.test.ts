@@ -391,6 +391,43 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     });
   });
 
+  it('returns a steer to Pending when the running turn cannot take this message, and says for which message it asked', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue, spyPush } = createQueue();
+    const rejectPromptBeforeProvider = vi.fn();
+    const steerText = vi.fn(async () => {});
+    const requester = { serverId: 'home', accountId: 'person' };
+    const attribution = { requestRef: 'person-input', requester, persona: { serverId: 'home', sessionId: 'session' }, origin: null };
+
+    registerPermissionModeMessageQueueBinding({
+      session,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true,
+        supportsInFlightSteer: () => true,
+        // The turn has no requester, so it takes only messages that name none.
+        canSteerPrompt: (message?: { actionRequestAttributionV1?: unknown }) => !message?.actionRequestAttributionV1,
+        steerText,
+        rejectPromptBeforeProvider,
+        registerProviderAcceptedEffect: () => undefined,
+      },
+    } as any);
+
+    emitUserMessage({
+      content: { text: 'wait for your own turn' }, localId: 'person-input', meta: {}, actionRequestAttributionV1: attribution,
+      pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_if_active' },
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(steerText).not.toHaveBeenCalled();
+    expect(spyPush).not.toHaveBeenCalled();
+    expect(rejectPromptBeforeProvider).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      localIds: ['person-input'], reason: 'conditional_steer_unavailable',
+    }));
+  });
+
   it('reports an exact claimed steer as effect-possible when steerText throws after invocation and never queues it', async () => {
     const { session, emitUserMessage } = createSessionHarness();
     const { queue, spyPush, spyIsolate } = createQueue();

@@ -451,7 +451,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         openedWithoutConnectedServices: () => !runtimeClosed && (currentOperations.openedWithoutConnectedServices?.() ?? false),
         isProviderNativeCommand: (prompt) => currentOperations.isProviderNativeCommand?.(prompt) ?? false,
         isTurnInFlight: () => currentOperations.isTurnInFlight?.() ?? false,
-        canSteerPrompt: () => currentOperations.canSteerPrompt?.() ?? false,
+        canSteerPrompt: (message) => currentOperations.canSteerPrompt?.(message) ?? false,
         canInterruptForPendingInput: () => currentOperations.canInterruptForPendingInput?.() ?? true,
         notifyPromptQueuedDuringTurn: () => currentOperations.notifyPromptQueuedDuringTurn?.(),
         async applyConfigDeltaInFlight(

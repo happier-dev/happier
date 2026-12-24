@@ -42,7 +42,7 @@ import type {
   PermissionModeQueuedPromptMode,
 } from '@/agent/runtime/permissions/queuedPrompt';
 import { prepareSessionInputForProviderDispatch, renderSessionInputProviderPrompt, resolveSessionInputForProviderDispatch, readStructuredInputPreparationFailure, type SessionInputDispatchServices } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
-import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import type { RuntimeSteerCandidate, RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { HostPreparedContext } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
 import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
 import type { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -102,8 +102,9 @@ export type InFlightSteerController = Readonly<{
    * Some runtimes can keep a turn marked in-flight briefly after a terminal event, or after
    * the selected runtime configuration changes. Unavailable explicit or ambient input uses the normal queue; conditional
    * claimed steering returns to ordinary Pending admission before provider effect.
+   * A turn the Agent began itself, or another person's turn, does not take every message.
    */
-  canSteerPrompt?: () => boolean;
+  canSteerPrompt?: (message?: RuntimeSteerCandidate) => boolean;
   /**
    * Non-authoritative routing snapshot from the shared session input consumer. Explicit or ambient input
    * observed blocked follows the existing queue path; conditional steering returns to Pending admission.
@@ -602,10 +603,15 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     //   Without the capability, ambient mode changes keep the queue path (handled by the main
     //   loop).
     const steer = opts.inFlightSteer;
+    const steerCandidate: RuntimeSteerCandidate = {
+      localId,
+      ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+      ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+    };
     const canSteerCurrentProviderTurn = Boolean(
       steer &&
       steer.supportsInFlightSteer() &&
-      (steer.canSteerPrompt?.() ?? steer.isTurnInFlight()) &&
+      (steer.canSteerPrompt?.(steerCandidate) ?? steer.isTurnInFlight()) &&
       (steer.isProviderInputAdmitted?.() ?? true) &&
       !isNonSteerablePromptPayload(text) &&
       steer.isLocallyAnsweredCommand?.(text) !== true &&
@@ -769,7 +775,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
               if (stopForLostBinding()) return true;
               if (
                 steer.supportsInFlightSteer()
-                && (steer.canSteerPrompt?.() ?? steer.isTurnInFlight())
+                && (steer.canSteerPrompt?.(steerCandidate) ?? steer.isTurnInFlight())
                 && (steer.isProviderInputAdmitted?.() ?? true)
               ) return false;
               // Requeue raw text so an unaccepted replay seed is applied once by normal dispatch.

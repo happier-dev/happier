@@ -551,7 +551,7 @@ export type HostSessionRuntimeHookRuntime = SessionProviderInputOutcomePort & Re
   supportsInFlightSteer?: () => boolean;
   isProviderNativeCommand?: InFlightSteerController['isProviderNativeCommand'];
   isTurnInFlight?: () => boolean;
-  canSteerPrompt?: () => boolean;
+  canSteerPrompt?: InFlightSteerController['canSteerPrompt'];
   canInterruptForPendingInput?: () => boolean;
   steerPrompt?: (
     prompt: string,
@@ -2568,8 +2568,8 @@ async function runHostedSessionRuntime(
     isLocallyAnsweredCommand: (prompt) =>
       describeProviderAccountSlashCommand(config.agentMessageType, prompt, config.providerName) !== null,
     isTurnInFlight: () => runtimeForInFlightSteer?.isTurnInFlight?.() === true,
-    canSteerPrompt: () => (
-      runtimeForInFlightSteer?.canSteerPrompt?.()
+    canSteerPrompt: message => (
+      runtimeForInFlightSteer?.canSteerPrompt?.(message)
       ?? runtimeForInFlightSteer?.isTurnInFlight?.()
       ?? false
     ) === true,

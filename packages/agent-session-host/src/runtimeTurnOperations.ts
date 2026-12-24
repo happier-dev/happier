@@ -122,6 +122,9 @@ export type RuntimeTurnPromptMeta = Readonly<{
   hostReopensStaleTeamEndpoint?: true;
 }> & NativePendingPresentOwner;
 
+/** The message a steer question is asked about: whose request it is and what it may do. */
+export type RuntimeSteerCandidate = Pick<RuntimeTurnPromptMeta, 'localId' | 'causalPermissionAuthority' | 'actionRequestAttributionV1'>;
+
 /**
  * The host Session runtime stream is exactly the canonical strict Agent Session
  * event union. Host-owned runtime descriptor/capability/facet publication is a

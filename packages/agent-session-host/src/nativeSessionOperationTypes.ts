@@ -1,4 +1,5 @@
 import type {
+    RuntimeSteerCandidate,
     RuntimeTurnOperations,
     RuntimeTurnPromptMeta,
 } from './runtimeTurnOperations.js';
@@ -62,7 +63,8 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     isTurnInFlight?: () => boolean;
     /** Declared new-turn delivery and canonical live/idle admission state. */
     canStartNewTurn?: () => boolean;
-    canSteerPrompt?: () => boolean;
+    /** Whether the running turn takes steering now; with a message, whether it takes that one. */
+    canSteerPrompt?: (message?: RuntimeSteerCandidate) => boolean;
     canInterruptForPendingInput?: () => boolean;
     notifyPromptQueuedDuringTurn?: () => void;
     steerPrompt?: (message: string, options?: RuntimeTurnPromptMeta) => Promise<void>;

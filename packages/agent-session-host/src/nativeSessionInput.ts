@@ -37,7 +37,7 @@ export type NativeTurnAuthority = Readonly<{
 
 export function resolveNativeSteerAuthority(
     admitted: NativeAgentNewTurnAdmissionWitness | null,
-    steer: NativeInputCorrelation,
+    steer: Pick<NativeInputCorrelation, 'inputId' | 'causalPermissionAuthority' | 'actionRequestAttributionV1'>,
     admittedAuthorityInputId?: string,
 ): Readonly<{ permissionAuthority: SessionInputCausalPermissionAuthorityV1 | undefined; inputId: string }> | null {
     if (steer.actionRequestAttributionV1) {

@@ -7182,6 +7182,13 @@ describe('native Agent session host adapter', () => {
         expect(sessionClient.getAgentStateSnapshot()).toMatchObject({
             capabilities: { inFlightSteerSupported: true, inFlightSteerAvailable: false },
         });
+        // A turn the Agent began by itself (as after a resume) has no requester: a person's message waits for its own turn.
+        publish({ sequence: 4, sessionId: 'session-start-input', emittedAtMs: 4,
+            kind: 'turn-start', turnId: 'turn-2', startedBy: 'provider' });
+        expect(runtime.canSteerPrompt?.()).toBe(true);
+        expect(runtime.canSteerPrompt?.({ localId: 'person-input', actionRequestAttributionV1: { requestRef: 'person-input',
+            requester: { serverId: 'home', accountId: 'person' }, persona: { serverId: 'home', sessionId: 'session-start-input' }, origin: null },
+        })).toBe(false);
         subscription.dispose();
         await runtime.resetOrDisposeRuntime('runtime_recovery');
     });

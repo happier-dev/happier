@@ -59,7 +59,7 @@ import { projectNativeVendorPluginCatalog } from './nativeVendorPluginCatalog.js
 import type { NativeSessionOperations, PluginRuntimePromptDeliveryOutcome } from './nativeSessionOperationTypes.js';
 import type { RuntimeExactProviderInputOutcome } from './providerInputOutcome.js';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
-import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentOwner, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
+import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentOwner, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeSteerCandidate, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
 import type { SessionControlMetadataProjection } from './sessionControlsMetadata.js';
 import { normalizeAvailableCommands, type SlashCommandDetail } from './slashCommands.js';
 
@@ -423,6 +423,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             || uncertainInputIds.has(record.admitted.inputId)
             || record.admitted.signal?.aborted) return null;
         return record;
+    };
+    const resolveActiveSteerAuthority = (message: RuntimeSteerCandidate) => {
+        const active = readActiveTurnAuthority();
+        return resolveNativeSteerAuthority(active?.admitted ?? null, { ...message, inputId: message.localId ?? '' },
+            active?.admittedAuthorityInputId);
     };
     const readCurrentTurnAuthorityInput = (): Readonly<{ turnId: string; inputId: string }> | null => {
         const record = readActiveTurnAuthority();
@@ -1672,9 +1677,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         return false;
                     }
                 },
-                canSteerPrompt: () => {
+                canSteerPrompt: (message?: RuntimeSteerCandidate) => {
                     try {
-                        return publications.readActiveInputBinding()?.canSteer() ?? isRuntimeSteerAvailable();
+                        return (publications.readActiveInputBinding()?.canSteer() ?? isRuntimeSteerAvailable())
+                            && (!message || resolveActiveSteerAuthority(message) !== null);
                     } catch {
                         return false;
                     }
@@ -2125,9 +2131,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             ensureTurnCompletion();
             ensureSubscription();
             prepareInputCorrelation(correlation.inputId);
-            const admittedAuthority = readActiveTurnAuthority();
-            const resolved = resolveNativeSteerAuthority(admittedAuthority?.admitted ?? null, correlation,
-                admittedAuthority?.admittedAuthorityInputId);
+            const resolved = resolveActiveSteerAuthority({ ...correlation, localId: correlation.inputId });
             if (resolved === null) {
                 emitDeliveryOutcome({
                     type: 'input-rejected',
