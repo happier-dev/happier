@@ -14,6 +14,8 @@ export type PiRuntimeEvent = WithoutHostEnvelope<AgentSessionRuntimeEvent>;
 type PiRuntimeEventProjectionContext = Readonly<{
   turnId: string | null;
   agentSessionId: string | null;
+  /** The person pressed Stop and Pi is ending this turn. */
+  stopping?: boolean;
   nowMs: () => number;
 }>;
 
@@ -193,6 +195,13 @@ function projectToolEndEvent(
   const toolName = readString(record.toolName);
   if (!toolCallId || !toolName) return [];
   const isError = readBoolean(record.isError);
+  if (isError && context.stopping) {
+    // Pi reports a command that Stop ended like a failed one.
+    return [{
+      ...base, kind: 'tool-result', toolCallId,
+      output: toJson({ ...(isRecord(record.result) ? record.result : { content: record.result }), status: 'interrupted' }),
+    }];
+  }
   return [{
     ...base,
     kind: 'tool-result',

@@ -3823,8 +3823,46 @@ describe('createPiRuntimeOperations', () => {
       expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['pi-steer'] }));
       expect(events).toContainEqual(expect.objectContaining({
         kind: 'input-rejected', inputIds: ['pi-steer'], retryable: false,
-        diagnostic: expect.objectContaining({ message: 'Stopped before Pi read this message' }),
+        diagnostic: expect.objectContaining({ code: 'input_stopped_before_read' }),
       }));
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('shows a command that Stop ended as interrupted instead of failed', async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createRuntime(capture);
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch((event) => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    const endCommand = async (toolCallId: string) => {
+      await emit(capture, { type: 'tool_execution_start', toolCallId, toolName: 'bash', args: { command: 'sleep 600' } });
+      return async () => await emit(capture, {
+        type: 'tool_execution_end', toolCallId, toolName: 'bash',
+        result: { content: [{ type: 'text', text: '' }], details: {} }, isError: true,
+      });
+    };
+    try {
+      const prompt = sendPrompt(runtime, 'first turn');
+      await waitForWrittenCount(capture, 1);
+      await ackLastCommand(capture);
+      await prompt;
+      await (await endCommand('failed-command'))();
+      const endStoppedCommand = await endCommand('stopped-command');
+
+      const stop = runtime.cancel!({ turnId: 'pi-turn-1', reason: 'user' });
+      await waitForWrittenCount(capture, 2);
+      await endStoppedCommand();
+      await emit(capture, { type: 'agent_end', willRetry: false });
+      await ackLastCommand(capture);
+      await stop;
+
+      const results = events.filter((event) => event.kind === 'tool-result');
+      expect(results).toEqual([
+        expect.objectContaining({ toolCallId: 'failed-command', isError: true, output: expect.not.objectContaining({ status: expect.anything() }) }),
+        expect.objectContaining({ toolCallId: 'stopped-command', output: expect.objectContaining({ status: 'interrupted' }) }),
+      ]);
+      expect(results[1]).not.toHaveProperty('isError');
     } finally {
       await runtime.dispose();
     }

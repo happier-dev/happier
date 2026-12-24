@@ -957,6 +957,7 @@ function createRuntimeOperations(params: Readonly<{
     const projectedEvents = runtimeEventProjector.project(record, {
       turnId: turn?.turnId ?? null,
       agentSessionId: sessionId,
+      stopping: turn !== null && pendingCancellation?.turnId === turn.turnId,
       nowMs: () => Date.now(),
     });
     if (projectedEvents.some((event) => event.kind === 'message-delta')) {
@@ -1312,7 +1313,7 @@ function createRuntimeOperations(params: Readonly<{
           for (const { request } of pendingSteering.splice(0)) {
             publishSteeringCustody(request, {
               kind: 'rejected',
-              diagnostic: diagnostic('session_input_cancelled', 'Stopped before Pi read this message'),
+              diagnostic: diagnostic('input_stopped_before_read', 'Stopped before Pi read this message'),
               retryable: false,
             });
           }
