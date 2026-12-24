@@ -1,11 +1,11 @@
 import { CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS } from '@happier-dev/protocol';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import type {
   VerifyResumeReachableInput,
   VerifyResumeReachableResult,
 } from '@/backends/connectedServices/verifyResumeReachableTypes';
+import { resolveGeminiConfigPaths } from '@/backends/gemini/utils/resolveGeminiConfigPaths';
 
 import {
   findGeminiChatSessionFile,
@@ -48,11 +48,12 @@ export async function verifyResumeReachableGemini(
     return { ok: true, resolvedPath: candidatePersistedSessionFile };
   }
 
-  const targetHome = asNonEmptyString(input.targetMaterializedEnv.GEMINI_CLI_HOME)
-    ?? asNonEmptyString(input.targetMaterializedEnv.HOME)
-    ?? join(input.targetMaterializedRoot, 'home');
+  const targetPaths = resolveGeminiConfigPaths({
+    ...input.targetMaterializedEnv,
+    HOME: asNonEmptyString(input.targetMaterializedEnv.HOME) ?? join(input.targetMaterializedRoot, 'home'),
+  });
   const targetMatch = await findGeminiChatSessionFile({
-    geminiDir: join(targetHome, '.gemini'),
+    geminiDir: targetPaths.geminiDir,
     sessionId,
     cwd,
   });
@@ -67,7 +68,7 @@ export async function verifyResumeReachableGemini(
   // materialization time, so a chat present in the native home counts as reachable here. The
   // spawn path re-verifies against the real materialized home before launch (targetStrict).
   const nativeMatch = await findGeminiChatSessionFile({
-    geminiDir: join(homedir(), '.gemini'),
+    geminiDir: resolveGeminiConfigPaths(input.processEnv).geminiDir,
     sessionId,
     cwd,
   });

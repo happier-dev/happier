@@ -8,6 +8,7 @@ import {
   importGeminiChatSessionForResume,
   readGeminiChatSessionFileSessionId,
 } from '@/backends/gemini/connectedServices/geminiChatSessionFiles';
+import { resolveGeminiConfigPaths } from '@/backends/gemini/utils/resolveGeminiConfigPaths';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import {
@@ -23,7 +24,8 @@ export function bindGeminiLaunchLifetime(params: {
   nativeSession?: Readonly<{ happierSessionId: string; configHome: string }>;
 }): AcpBackend {
   const { backend, launch, cwd, nativeSession } = params;
-  const launchGeminiDir = join(launch.cliHomeDir, '.gemini');
+  const launchEnv = { GEMINI_CLI_HOME: launch.cliHomeDir };
+  const { geminiDir: launchGeminiDir } = resolveGeminiConfigPaths(launchEnv);
   const checkpointFile = nativeSession
     ? join(
       configuration.activeServerDir,
@@ -46,7 +48,7 @@ export function bindGeminiLaunchLifetime(params: {
     if (await readGeminiChatSessionFileSessionId(checkpointFile) !== sessionId) return false;
     const restore = await importGeminiChatSessionForResume({
       cwd,
-      sourceEnv: { GEMINI_CLI_HOME: launch.cliHomeDir },
+      sourceEnv: launchEnv,
       targetHomeDir: launch.cliHomeDir,
       vendorResumeId: sessionId,
       candidatePersistedSessionFile: checkpointFile,

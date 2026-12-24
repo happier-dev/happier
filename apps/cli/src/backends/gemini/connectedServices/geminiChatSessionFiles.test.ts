@@ -92,15 +92,16 @@ describe('findGeminiChatSessionFile', () => {
 });
 
 describe('importGeminiChatSessionForResume', () => {
-  it('imports the native chat session into the target home and registers the project mapping', async () => {
-    const sourceHome = await mkdtemp(join(tmpdir(), 'gemini-native-home-'));
+  it('imports the chat from the selected native home into the target home and registers the project mapping', async () => {
+    const profileRoot = await mkdtemp(join(tmpdir(), 'gemini-native-home-'));
+    const sourceHome = join(profileRoot, 'selected');
     const targetHome = await mkdtemp(join(tmpdir(), 'gemini-target-home-'));
     const cwd = '/workspace/my-project';
     const sourcePath = await writeGeminiChatFixture({ homeDir: sourceHome, slug: 'my-project', cwd });
 
     const result = await importGeminiChatSessionForResume({
       targetHomeDir: targetHome,
-      sourceEnv: { HOME: sourceHome },
+      sourceEnv: { HOME: profileRoot, USERPROFILE: profileRoot, GEMINI_CLI_HOME: '~/selected' },
       cwd,
       vendorResumeId: SESSION_ID,
     });

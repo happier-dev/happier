@@ -76,11 +76,11 @@ describe('verifyResumeReachableGemini', () => {
     })).resolves.toEqual({ ok: true, resolvedPath: candidatePath });
   });
 
-  it('finds the NATIVE ~/.gemini chat session for a native->connected switch (source proof, non-strict)', async () => {
+  it('finds a chat in the selected native home for a native->connected switch (source proof, non-strict)', async () => {
     const rootDir = await mkdtemp(join(tmpdir(), 'gemini-target-'));
     const cwd = '/workspace/native-project';
     const nativeFilePath = await writeGeminiChatFixture({
-      homeDir: fakeNativeHome,
+      homeDir: join(fakeNativeHome, 'selected'),
       slug: 'native-project',
       cwd,
     });
@@ -90,6 +90,7 @@ describe('verifyResumeReachableGemini', () => {
     await expect(verifyResumeReachableGemini({
       targetMaterializedRoot: rootDir,
       targetMaterializedEnv: { HOME: join(rootDir, 'home') },
+      processEnv: { HOME: fakeNativeHome, USERPROFILE: fakeNativeHome, GEMINI_CLI_HOME: '~/selected' },
       vendorResumeId: SESSION_ID,
       cwd,
     })).resolves.toEqual({ ok: true, resolvedPath: nativeFilePath });
