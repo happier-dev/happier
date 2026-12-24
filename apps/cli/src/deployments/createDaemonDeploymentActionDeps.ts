@@ -134,7 +134,7 @@ import { preparePromotionForHost } from './preparePromotionForHost';
 import { projectDeploymentReviewRevisionV1, type DeploymentPromotionReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { previewDeploymentFolderOnHost } from './readDeploymentSourceIntentForHost';
 import { isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1,
-    DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
+    DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
     DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
@@ -1575,6 +1575,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     }
     const storage: NonNullable<ActionExecutorDeps['deploymentAction']> = async (actionId, input, context, creationReview) => {
         const result = await storageDeps.deploymentAction!(actionId, input, context, creationReview);
+        // A removal without a teardown receipt settles here; a receipt's removal settles in its transition.
+        if ((actionId === DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1
+            || actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && 'nothingDeployed' in result)
+            && 'ok' in result && result.ok && 'environmentId' in result && result.environmentId) {
+            await closeRemovedEnvironmentNoticesForHost(host, result.environmentId, context.signal);
+        }
         if (actionId === 'deployments.targets.link' && 'ok' in result && result.ok && 'targetLinkId' in result) {
             const linked = DeploymentActionOutputSchemasV1['deployments.targets.link'].parse(result);
             const scope = DeploymentActionInputSchemasV1['deployments.targets.link'].parse(input);
