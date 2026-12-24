@@ -633,6 +633,21 @@ describe('ProviderConnectionDetailScreen', () => {
         }
     });
 
+    it('leaves out a model count nobody has read yet, instead of saying the Provider has none', async () => {
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_unread',
+            source: { kind: 'custom', template: buildCustomProviderTemplate({
+                ...createCustomProviderDraft('openai-chat'), name: 'Unread source', baseUrl: 'https://unread.example/v1', requiresApiKey: false,
+            }) }, role: 'named', displayName: 'Unread source', displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1 });
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved] });
+        await account.restore({ accountId: 'account-unread-models', catalog, machines: [] });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, null);
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('provider-connection-models-row')).not.toBeNull());
+        const header = findComposite(screen, 'provider-connection-header', 'meta');
+        expect(header?.props.meta.map((entry: { key: string }) => entry.key)).not.toContain('models');
+    });
+
     it('shows an Account-enabled, untested connection as unverified in the header without a machine', async () => {
         const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_on',
             source: { kind: 'custom', template: buildCustomProviderTemplate({

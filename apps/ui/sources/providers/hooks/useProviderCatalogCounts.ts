@@ -45,8 +45,9 @@ export function useProviderConnectionCatalogCount(input: Readonly<{
         if (!selectedId || !source || !visibility) return null;
         const definition = source.kind === 'custom' ? source.template
             : readAccountProviderDeclaration(source.contributionKey, declarationContext)?.definition;
-        return definition ? projectAccountProviderConnectionCatalogCountV1({
-            connectionId: selectedId, source: definition, manualModels, visibility,
-        }) : null;
+        if (!definition) return null;
+        const count = projectAccountProviderConnectionCatalogCountV1({ connectionId: selectedId, source: definition, manualModels, visibility });
+        // A Provider that is asked for its models has an unknown number until somebody asked, not none.
+        return count.total === 0 && 'probes' in definition.catalog ? null : count;
     }, [declarationContext, manualModels, models, retainedModelCount, selectedId, source, visibility]);
 }

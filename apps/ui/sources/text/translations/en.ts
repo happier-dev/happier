@@ -7508,7 +7508,6 @@ const enSettingsProviders = {
     useAccountApiKey: 'Uses the default key when no machine key is set',
     modelsTitle: 'Models',
     manageModels: 'Manage models',
-    modelsUnknown: 'Models appear after connecting',
     modelCount: ({ count }: { count: number }) =>
       `${count} ${count === 1 ? 'model' : 'models'}`,
     actionsTitle: 'Actions',

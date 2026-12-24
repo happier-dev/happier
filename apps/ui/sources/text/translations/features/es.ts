@@ -19029,7 +19029,7 @@ const es = {
         machineOnline: 'En línea', machineOffline: 'Sin conexión', apiKeyTitle: 'Clave API', apiKeyFooter: 'Las claves permanecen en Secretos guardados y nunca se muestran aquí.',
         accountApiKey: 'Clave API predeterminada', machineApiKey: 'Clave API en esta máquina', apiKeyConfigured: 'Configurada', apiKeyMissing: 'Añade una clave para conectar',
         apiKeySelected: 'Clave guardada seleccionada', useAccountApiKey: 'Usa la clave predeterminada si no hay una clave para esta máquina', modelsTitle: 'Modelos', manageModels: 'Gestionar modelos',
-        modelsUnknown: 'Los modelos aparecerán después de conectar', modelCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'modelo' : 'modelos'}`,
+        modelCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'modelo' : 'modelos'}`,
         actionsTitle: 'Acciones', duplicateTitle: 'Añadir otra conexión', duplicateDescription: 'Crea una conexión con otro nombre para el mismo proveedor',
         deleteTitle: 'Eliminar proveedor', deleteDescription: 'Las sesiones existentes conservan su historial, pero no podrán reanudarse con este proveedor.',
         advancedTitle: 'Avanzado', endpointDefault: 'Endpoint predeterminado', endpointMachine: 'Endpoint en esta máquina', endpointMachineDescription: 'Sustituye el valor predeterminado solo donde esta máquina ejecuta el proveedor',

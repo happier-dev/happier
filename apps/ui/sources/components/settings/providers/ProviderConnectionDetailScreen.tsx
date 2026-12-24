@@ -1374,11 +1374,9 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                         key: 'provider',
                         text: presentation.subtitle || t(`settingsProviders.kind.${pickerSourceKind as Exclude<typeof pickerSourceKind, 'custom' | undefined>}`),
                     }] : []),
-                    ...(gateway ? [] : [{
+                    ...(gateway || catalogCount === null ? [] : [{
                         key: 'models',
-                        text: catalogCount === null
-                            ? t('settingsProviders.detail.modelsUnknown')
-                            : t('settingsProvidersCollection.modelsShown', catalogCount),
+                        text: t('settingsProvidersCollection.modelsShown', catalogCount),
                     }]),
                     ...(gatewayUnavailableMachineName ? [{
                         key: 'gateway-status',
