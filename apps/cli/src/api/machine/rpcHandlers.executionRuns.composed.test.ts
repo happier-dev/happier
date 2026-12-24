@@ -70,7 +70,7 @@ vi.mock('node:child_process', async original => {
   const actual = await original<typeof import('node:child_process')>();
   return { ...actual,
     spawn: ((command: string, args?: readonly string[], options?: import('node:child_process').SpawnOptions) => command === 'sudo' && nativeBoundary.adapter
-      ? actual.spawn(process.execPath, ['--import', createRequire(import.meta.url).resolve('tsx'), nativeBoundary.adapter], options)
+      ? actual.spawn(process.execPath, ['--conditions=happier-source', '--import', createRequire(import.meta.url).resolve('tsx'), nativeBoundary.adapter], options)
       : actual.spawn(command, [...args ?? []], options)) as typeof actual.spawn,
     execFile: (...args: unknown[]) => {
       if (args[0] === 'setfacl') {
@@ -89,7 +89,7 @@ vi.mock('cross-spawn', async original => {
   const native = await vi.importActual<typeof import('node:child_process')>('node:child_process');
   return { ...actual, default: (command: string, args?: readonly string[], options?: import('node:child_process').SpawnOptions) =>
     command === 'sudo' && nativeBoundary.adapter
-      ? native.spawn(process.execPath, ['--import', createRequire(import.meta.url).resolve('tsx'), nativeBoundary.adapter], options)
+      ? native.spawn(process.execPath, ['--conditions=happier-source', '--import', createRequire(import.meta.url).resolve('tsx'), nativeBoundary.adapter], options)
       : actual.default(command, [...args ?? []], options) };
 });
 vi.mock('@happier-dev/cli-common/process', async original => {
@@ -98,7 +98,7 @@ vi.mock('@happier-dev/cli-common/process', async original => {
     if (args[0] === 'getent' && nativeBoundary.home) return { stdout: args[1]?.includes('group')
       ? `${args[1].at(-1)}:x:${(process.getgid?.() ?? 1) + 1}:\n` : nativePasswd(), stderr: '' };
     if (args[0] === 'sudo' && nativeBoundary.adapter) return actual.execFileWithDeadline(process.execPath,
-      ['--import', createRequire(import.meta.url).resolve('tsx'), nativeBoundary.adapter], args[2]);
+      ['--conditions=happier-source', '--import', createRequire(import.meta.url).resolve('tsx'), nativeBoundary.adapter], args[2]);
     return actual.execFileWithDeadline(...args);
   } };
 });
