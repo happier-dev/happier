@@ -18,6 +18,7 @@ import {
   type HomeTrustedProxies,
 } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
+import { readUnchosenAccountModes } from '../../governance/homeAccountModes';
 import type { HomeSettingDraft, HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 
 /**
@@ -279,7 +280,15 @@ export function readHomeAdmission(projection: HomeGovernanceProjectionV1): HomeA
 
 export type HomeAccountTypes = Readonly<{ permitted: readonly ('e2ee' | 'plain')[]; recommended: 'e2ee' | 'plain' | null }>;
 
+/** The kinds of account people can create: the owner's choice in Policies within what the installation allows, else what applies without one. */
 export function readHomeAccountTypes(projection: HomeGovernanceProjectionV1): HomeAccountTypes {
   const options = projection.authenticationOptions;
-  return { permitted: options.permittedAccountModes, recommended: options.recommendedProvisioningMode };
+  const authentication = projection.policy.authentication;
+  const chosen = authentication.status === 'narrowed' ? authentication : null;
+  return {
+    permitted: chosen?.permittedAccountModes
+      ? options.permittedAccountModes.filter((mode) => chosen.permittedAccountModes?.includes(mode))
+      : readUnchosenAccountModes(options),
+    recommended: chosen?.recommendedProvisioningMode ?? null,
+  };
 }

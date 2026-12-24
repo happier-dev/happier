@@ -9303,6 +9303,8 @@ const de: typeof en = {
         accountPlain: 'Für dieses Home lesbar',
         accountE2eeBody: 'Nur die Person selbst kann ihre Inhalte lesen. Ein neues Gerät braucht die Freigabe eines anderen Geräts, den Wiederherstellungsschlüssel oder das Passwort.',
         accountPlainBody: 'Wer dieses Home betreibt, kann ihre Inhalte lesen. Ein neues Gerät braucht nur das Zertifikat.',
+        accountBothBody: 'Beim Erstellen eines Kontos wählt jede Person selbst.',
+        accountRecommended: ({ type }: { type: string }) => `Empfohlen für neue Konten: ${type}.`,
         accountTypeApplies: 'Das gilt für jedes Konto, egal wie sich Personen anmelden.',
         seePolicies: 'Richtlinien ansehen',
         irohApplies: 'Gilt sofort für dieses Home, nicht mit „Speichern“ unten.',

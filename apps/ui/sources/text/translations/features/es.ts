@@ -9189,6 +9189,8 @@ const es: typeof en = {
         accountPlain: 'Legible por este Home',
         accountE2eeBody: 'Solo la persona puede leer su contenido. Un dispositivo nuevo necesita la aprobación de otro dispositivo, la clave de recuperación o la contraseña.',
         accountPlainBody: 'Quien administra este Home puede leer su contenido. Un dispositivo nuevo solo necesita el certificado.',
+        accountBothBody: 'Cada persona elige al crear su cuenta.',
+        accountRecommended: ({ type }: { type: string }) => `Recomendado para cuentas nuevas: ${type}.`,
         accountTypeApplies: 'Esto se aplica a todas las cuentas, sea cual sea la forma de iniciar sesión.',
         seePolicies: 'Ver Políticas',
         irohApplies: 'Se aplica de inmediato a este Home, no con Guardar abajo.',

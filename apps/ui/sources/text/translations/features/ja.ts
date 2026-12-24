@@ -9251,6 +9251,8 @@ const ja: typeof en = {
         accountPlain: 'この Home が読める',
         accountE2eeBody: '内容を読めるのは本人だけです。新しいデバイスには、別のデバイスの承認、復旧キー、またはパスワードが必要です。',
         accountPlainBody: 'この Home を運用している人が内容を読めます。新しいデバイスには証明書だけで足ります。',
+        accountBothBody: 'アカウント作成時に各自が選びます。',
+        accountRecommended: ({ type }: { type: string }) => `新しいアカウントの推奨: ${type}。`,
         accountTypeApplies: 'サインイン方法にかかわらず、すべてのアカウントに適用されます。',
         seePolicies: 'ポリシーを見る',
         irohApplies: '下の保存ではなく、すぐにこの Home に適用されます。',

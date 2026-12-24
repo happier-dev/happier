@@ -9191,6 +9191,8 @@ const zhHans: typeof en = {
         accountPlain: '此 Home 可读取',
         accountE2eeBody: '只有本人能读取自己的内容。新设备需要另一台设备的批准、恢复密钥或密码。',
         accountPlainBody: '运行这个 Home 的人可以读取其内容。新设备只需要证书。',
+        accountBothBody: '创建账户时由每个人自行选择。',
+        accountRecommended: ({ type }: { type: string }) => `新账户推荐：${type}。`,
         accountTypeApplies: '无论大家如何登录，这都适用于每个账户。',
         seePolicies: '查看策略',
         irohApplies: '立即应用到此 Home，而不是通过下方的保存。',

@@ -9211,6 +9211,8 @@ const zhHant: typeof en = {
         accountPlain: '此 Home 可讀取',
         accountE2eeBody: '只有本人能讀取自己的內容。新裝置需要另一台裝置的核准、復原金鑰或密碼。',
         accountPlainBody: '執行這個 Home 的人可以讀取其內容。新裝置只需要憑證。',
+        accountBothBody: '建立帳號時由每個人自行選擇。',
+        accountRecommended: ({ type }: { type: string }) => `新帳號建議：${type}。`,
         accountTypeApplies: '無論大家如何登入，這都適用於每個帳號。',
         seePolicies: '查看政策',
         irohApplies: '立即套用到此 Home，而不是透過下方的儲存。',

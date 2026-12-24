@@ -25,6 +25,7 @@ import { t } from '@/text';
 
 import { HomeCertificateAccountCreationRow } from '../signInProviders/certificate/HomeCertificateAccountCreationRow';
 import { homeCompanySignInHref, homeSignInPlatformForKeys, homeSignInPlatformHref, homeSignInPlatformMark } from '../signInProviders/homeSignInPlatforms';
+import { readUnchosenAccountModes } from './homeAccountModes';
 import { HomeDeploymentFixedNote } from './HomeDeploymentFixedNote';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { HOME_AUTHENTICATION_SETTINGS } from './homeAuthenticationSettings';
@@ -150,7 +151,7 @@ function onMethodIds(rows: readonly AuthenticationMethod[], draft: SignInPolicyD
 }
 
 function accountModesView(draft: SignInPolicyDraft, options: HomeAuthenticationOptionsV1): readonly AccountMode[] {
-    return draft.permittedAccountModes ?? options.permittedAccountModes;
+    return draft.permittedAccountModes ?? readUnchosenAccountModes(options);
 }
 
 function anonymousSignupView(draft: SignInPolicyDraft, options: HomeAuthenticationOptionsV1): boolean {

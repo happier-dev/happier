@@ -516,6 +516,8 @@ export const en = {
         accountPlain: 'Readable by this Home',
         accountE2eeBody: 'Only the person can read their content. A new device needs another device’s approval, the recovery key or the password.',
         accountPlainBody: 'Whoever runs this Home can read their content. A new device needs only the certificate.',
+        accountBothBody: 'People choose when they create an account.',
+        accountRecommended: ({ type }: { type: string }) => `Recommended for new accounts: ${type}.`,
         accountTypeApplies: 'This applies to every account, however people sign in.',
         seePolicies: 'See Policies',
         irohApplies: 'Applies immediately to this Home, not with Save below.',

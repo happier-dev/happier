@@ -145,10 +145,8 @@ export function readHomeCertificateNewAccounts(
     return draftedValue(entries.autoProvision, draft) === true ? 'create' : 'only_connected';
 }
 
-/** The account type a certificate creates: the Home's recommendation, else the one it permits. */
-export function readHomeCertificateAccountType(projection: HomeGovernanceProjectionV1): 'e2ee' | 'plain' {
-    const types = readHomeAccountTypes(projection);
-    return types.recommended ?? types.permitted[0] ?? 'e2ee';
+export function homeAccountTypeName(type: 'e2ee' | 'plain'): string {
+    return type === 'e2ee' ? t('homeGovernance.certificate.accountE2ee') : t('homeGovernance.certificate.accountPlain');
 }
 
 /** A sign-in method as Policies names it. */
@@ -192,10 +190,10 @@ function sectionValue(section: HomeCertificateSectionId, facts: HomeCertificateS
         }
         case 'newAccounts':
             return newAccountsLabel(readHomeCertificateNewAccounts(entries, draft, projection));
-        case 'accountType':
-            return readHomeCertificateAccountType(projection) === 'e2ee'
-                ? t('homeGovernance.certificate.accountE2ee')
-                : t('homeGovernance.certificate.accountPlain');
+        case 'accountType': {
+            const { permitted } = readHomeAccountTypes(projection);
+            return permitted.length > 1 ? t('homeGovernance.signInPolicy.accountTypesBoth') : homeAccountTypeName(permitted[0] ?? 'e2ee');
+        }
     }
 }
 

@@ -178,4 +178,25 @@ describe('Certificate card words', () => {
         expect(homeCertificateSectionValue('recognise', { entries, draft, projection, dirty: true }))
             .toBe('homeGovernance.certificate.notSaved:{"value":"homeGovernance.certificate.identityFingerprint"}');
     });
+
+    it.each([
+        ['both apply, nothing chosen', ['plain', 'e2ee'], null, null, 'homeGovernance.signInPolicy.accountTypesBoth'],
+        ['both could be chosen, but one applies until then', ['plain', 'e2ee'], 'e2ee', null, 'homeGovernance.certificate.accountE2ee'],
+        ['Policies allows both', ['plain', 'e2ee'], null, ['plain', 'e2ee'], 'homeGovernance.signInPolicy.accountTypesBoth'],
+        ['Policies allows encrypted only', ['plain', 'e2ee'], null, ['e2ee'], 'homeGovernance.certificate.accountE2ee'],
+        ['Policies allows readable only', ['plain', 'e2ee'], null, ['plain'], 'homeGovernance.certificate.accountPlain'],
+        ['the installation allows encrypted only', ['e2ee'], 'e2ee', ['plain', 'e2ee'], 'homeGovernance.certificate.accountE2ee'],
+    ] as const)('names the account types people can create: %s', (_name, installation, applies, chosen, label) => {
+        const projection = projectionWithMethod({ on: true });
+        projection.authenticationOptions = {
+            ...projection.authenticationOptions,
+            permittedAccountModes: [...installation],
+            recommendedProvisioningMode: applies,
+        };
+        projection.policy.authentication = {
+            status: 'narrowed', enabledMethodIds: null, signInServiceDisabled: false, permittedAccountModes: chosen && [...chosen],
+            recommendedProvisioningMode: null, admission: null, anonymousSignup: null, storagePolicy: null,
+        };
+        expect(homeCertificateSectionValue('accountType', { entries: certificateSettings().entries, draft: {}, projection, dirty: false })).toBe(label);
+    });
 });

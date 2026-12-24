@@ -9302,6 +9302,8 @@ const it: typeof en = {
         accountPlain: 'Leggibile da questo Home',
         accountE2eeBody: 'Solo la persona può leggere i suoi contenuti. Un nuovo dispositivo richiede l’approvazione di un altro dispositivo, la chiave di recupero o la password.',
         accountPlainBody: 'Chi gestisce questo Home può leggere i suoi contenuti. Un nuovo dispositivo richiede solo il certificato.',
+        accountBothBody: 'Ognuno sceglie quando crea l’account.',
+        accountRecommended: ({ type }: { type: string }) => `Consigliato per i nuovi account: ${type}.`,
         accountTypeApplies: 'Vale per tutti gli account, in qualsiasi modo le persone accedano.',
         seePolicies: 'Vedi Criteri',
         irohApplies: 'Si applica subito a questo Home, non con Salva qui sotto.',

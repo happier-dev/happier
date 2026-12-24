@@ -9288,6 +9288,8 @@ const pt: typeof en = {
         accountPlain: 'Legível por este Home',
         accountE2eeBody: 'Só a pessoa pode ler o seu conteúdo. Um dispositivo novo precisa da aprovação de outro dispositivo, da chave de recuperação ou da palavra-passe.',
         accountPlainBody: 'Quem administra este Home pode ler o conteúdo. Um dispositivo novo só precisa do certificado.',
+        accountBothBody: 'Cada pessoa escolhe ao criar a conta.',
+        accountRecommended: ({ type }: { type: string }) => `Recomendado para novas contas: ${type}.`,
         accountTypeApplies: 'Isto vale para todas as contas, seja como for que as pessoas iniciem sessão.',
         seePolicies: 'Ver Políticas',
         irohApplies: 'Aplica-se imediatamente a este Home, não com Guardar abaixo.',

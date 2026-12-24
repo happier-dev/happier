@@ -993,6 +993,27 @@ describe('Certificate on Sign-in platforms', () => {
         expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
     });
 
+    it('explains both account types, and the recommended one, on a Home that allows both', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-types.example', accountId: 'owner-1' });
+        const governance = governanceWithCertificate();
+        governance.authenticationOptions = { ...governance.authenticationOptions, permittedAccountModes: ['plain', 'e2ee'], recommendedProvisioningMode: null };
+        governance.policy.authentication = {
+            status: 'narrowed', enabledMethodIds: null, signInServiceDisabled: false, permittedAccountModes: null,
+            recommendedProvisioningMode: 'plain', admission: null, anonymousSignup: null, storagePolicy: null,
+        };
+        harness.answer(serverId, '/v1/home/governance/get', { body: governance });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries: certificateEntries() }) });
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:accountType.header`);
+        const text = screen.getTextContent();
+        expect(text).toContain('homeGovernance.certificate.accountBothBody');
+        expect(text).toContain('homeGovernance.certificate.accountE2eeBody');
+        expect(text).toContain('homeGovernance.certificate.accountPlainBody');
+        expect(text).toContain('homeGovernance.certificate.accountRecommended');
+    });
+
     it('opens Policies at the setting each Certificate link is about', async () => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-policies.example', accountId: 'owner-1' });
         const governance = governanceWithCertificate();

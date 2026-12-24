@@ -31,10 +31,10 @@ import {
     homeCertificateForwardedFormatOptions,
     homeCertificateForwardedFormatTitle,
     homeCertificateHeaderTemplate,
+    homeAccountTypeName,
     homeCertificateIdentityOptions,
     readHomeCertificateForwardedFormat,
     homeSignInMethodName,
-    readHomeCertificateAccountType,
     readHomeCertificateIdentitySource,
     readHomeCertificateNewAccounts,
     type HomeCertificateIdentitySource,
@@ -44,6 +44,7 @@ import {
     draftedIssuers,
     draftedTrustedProxies,
     draftedValue,
+    readHomeAccountTypes,
     readHomeAdmission,
     readHomeCertificateAutomatic,
     stageEmailDomains,
@@ -432,12 +433,24 @@ function NewAccountsSection(props: SectionProps) {
 
 function AccountTypeSection(props: SectionProps) {
     const { projection, serverId, testID } = props;
-    const type = readHomeCertificateAccountType(projection);
+    const { permitted, recommended } = readHomeAccountTypes(projection);
+    const body = (type: 'e2ee' | 'plain') => (
+        <Text style={styles.bodyText}>
+            {type === 'e2ee' ? t('homeGovernance.certificate.accountE2eeBody') : t('homeGovernance.certificate.accountPlainBody')}
+        </Text>
+    );
     return (
         <>
-            <Text style={styles.bodyText}>
-                {type === 'e2ee' ? t('homeGovernance.certificate.accountE2eeBody') : t('homeGovernance.certificate.accountPlainBody')}
-            </Text>
+            {permitted.length > 1 ? (
+                <>
+                    <Text style={styles.bodyText}>
+                        {t('homeGovernance.certificate.accountBothBody')}
+                        {recommended ? ` ${t('homeGovernance.certificate.accountRecommended', { type: homeAccountTypeName(recommended) })}` : null}
+                    </Text>
+                    <BodyGroup title={homeAccountTypeName('e2ee')}>{body('e2ee')}</BodyGroup>
+                    <BodyGroup title={homeAccountTypeName('plain')}>{body('plain')}</BodyGroup>
+                </>
+            ) : body(permitted[0] ?? 'e2ee')}
             <Text style={styles.hint}>
                 {`${t('homeGovernance.certificate.accountTypeApplies')} `}
                 <HomeCertificateLink testID={`${testID}.policies`} label={t('homeGovernance.certificate.seePolicies')} href={buildSettingHref(homeAdministrationPoliciesPath(serverId), HOME_AUTHENTICATION_SETTINGS.settings.permittedAccountModes)} />

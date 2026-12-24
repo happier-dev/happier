@@ -9327,6 +9327,8 @@ const fr: typeof en = {
         accountPlain: 'Lisible par ce Home',
         accountE2eeBody: 'Seule la personne peut lire son contenu. Un nouvel appareil a besoin de l’approbation d’un autre appareil, de la clé de récupération ou du mot de passe.',
         accountPlainBody: 'Quiconque exploite ce Home peut lire son contenu. Un nouvel appareil n’a besoin que du certificat.',
+        accountBothBody: 'Chacun choisit en créant son compte.',
+        accountRecommended: ({ type }: { type: string }) => `Recommandé pour les nouveaux comptes : ${type}.`,
         accountTypeApplies: 'Cela s’applique à tous les comptes, quelle que soit la façon de se connecter.',
         seePolicies: 'Voir Politiques',
         irohApplies: 'S’applique tout de suite à ce Home, pas avec Enregistrer ci-dessous.',

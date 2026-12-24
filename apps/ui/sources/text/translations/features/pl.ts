@@ -9322,6 +9322,8 @@ const pl: typeof en = {
         accountPlain: 'Czytelne dla tego Home',
         accountE2eeBody: 'Tylko dana osoba może czytać swoje treści. Nowe urządzenie potrzebuje zatwierdzenia z innego urządzenia, klucza odzyskiwania lub hasła.',
         accountPlainBody: 'Kto prowadzi to Home, może czytać te treści. Nowe urządzenie potrzebuje tylko certyfikatu.',
+        accountBothBody: 'Każdy wybiera przy tworzeniu konta.',
+        accountRecommended: ({ type }: { type: string }) => `Zalecane dla nowych kont: ${type}.`,
         accountTypeApplies: 'Dotyczy każdego konta, niezależnie od sposobu logowania.',
         seePolicies: 'Zobacz Zasady',
         irohApplies: 'Działa od razu dla tego Home, nie przez Zapisz poniżej.',

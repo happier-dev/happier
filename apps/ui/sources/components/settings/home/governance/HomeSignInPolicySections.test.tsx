@@ -436,6 +436,15 @@ describe('SignInPolicyEditor', () => {
         expect(screen.findByTestId('home-policy-auth-recommended:plain')).not.toBeNull();
     });
 
+    it('shows the one account type that applies until the owner chooses, not every type they could choose', async () => {
+        const { screen } = await renderEditor({
+            options: { permittedAccountModes: ['plain', 'e2ee'], recommendedProvisioningMode: 'e2ee' },
+            authentication: { status: 'inherited' },
+        });
+        expect(screen.getTextContent()).toContain('homeGovernance.signInPolicy.accountTypesE2eeDescription');
+        expect(screen.findByTestId('home-policy-auth-recommended')).toBeNull();
+    });
+
     it('keeps a stored method the deployment no longer lists visible until it is removed, and requires a valid recommendation', async () => {
         const { screen, serverId, projection } = await renderEditor({
             authentication: {

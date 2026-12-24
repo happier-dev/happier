@@ -9294,6 +9294,8 @@ const ca: typeof en = {
         accountPlain: 'Llegible per aquest Home',
         accountE2eeBody: 'Només la persona pot llegir el seu contingut. Un dispositiu nou necessita l’aprovació d’un altre dispositiu, la clau de recuperació o la contrasenya.',
         accountPlainBody: 'Qui gestiona aquest Home pot llegir el seu contingut. Un dispositiu nou només necessita el certificat.',
+        accountBothBody: 'Cadascú tria en crear el compte.',
+        accountRecommended: ({ type }: { type: string }) => `Recomanat per als comptes nous: ${type}.`,
         accountTypeApplies: 'Això val per a tots els comptes, sigui com sigui que la gent iniciï sessió.',
         seePolicies: 'Mostra Polítiques',
         irohApplies: 'S’aplica de seguida a aquest Home, no amb Desa a sota.',
