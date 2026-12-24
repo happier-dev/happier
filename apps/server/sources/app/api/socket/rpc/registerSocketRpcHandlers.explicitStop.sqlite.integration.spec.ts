@@ -197,6 +197,24 @@ describe("explicit machine stop RPC on SQLite", () => {
             where: { id: session.id },
             select: { active: true },
         })).resolves.toEqual({ active: true });
+
+        // Resumed while the Stop still ran: the Stop is done, the new runner stays, and the person sees no error.
+        targetEmitWithAck.mockImplementationOnce(async () => {
+            expect((await presence.registerPublisher({
+                socket: {},
+                binding: { accountId: owner.id, machineId, sessionId: session.id },
+                completeActivitySnapshot: { state: "active", activeCount: 1 },
+            })).status).toBe("registered");
+            return { v: 1, result: "opaque-encrypted-stop-result", acknowledgement: { kind: "session.stop", status: "stopped" } };
+        });
+        callback.mockClear();
+        await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method, params: "opaque-encrypted-third-stop-request",
+            authorization: { kind: "session.write", sessionId: session.id } }, callback);
+        expect(callback).toHaveBeenCalledWith({ ok: true, result: "opaque-encrypted-stop-result" });
+        await expect(db.session.findUniqueOrThrow({
+            where: { id: session.id },
+            select: { active: true },
+        })).resolves.toEqual({ active: true });
     });
 
     it("lets a person stop their own Session after their Machine access ended, and opens nothing else", async () => {

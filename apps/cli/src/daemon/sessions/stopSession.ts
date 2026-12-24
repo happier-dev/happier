@@ -247,6 +247,10 @@ export function createStopSession(params: Readonly<{
         (isPidFallback && Number.isFinite(fallbackPid) && session.pid === fallbackPid)
       );
     };
+    const trackedBeforeStop = new Set(trackedSessionsByKey.values());
+    // Resumed while this Stop ran: what the person stopped is gone, and the Session is its new runner's from now on.
+    const wasResumedMeanwhile = (): boolean => [...trackedSessionsByKey.values()]
+      .some(session => !trackedBeforeStop.has(session) && matchesTrackedSession(session));
     const pidsToStop: number[] = [];
     const expectedTrackedSessionsByPid = new Map<number, TrackedSession>();
     const expectedRunnerIdentities = new Map<number, StopRunnerIdentity | null>();
@@ -519,7 +523,7 @@ export function createStopSession(params: Readonly<{
         failureCause: projectActionFailureCauseV1(error, 'stop.plain_control_serviceability_retirement'),
         effectAttempted: true,
       });
-      if (!isPidFallback && params.retireAbsentTerminalControlServiceability) {
+      if (!isPidFallback && params.retireAbsentTerminalControlServiceability && !wasResumedMeanwhile()) {
         try {
           let retired = false;
           for (const trackedSession of expectedTrackedSessionsByPid.values()) {
@@ -986,7 +990,7 @@ export function createStopSession(params: Readonly<{
       const incompleteRemainder = remainders.find((remainder) => remainder.status !== 'complete');
       if (incompleteRemainder) {
         logWarning(`[DAEMON RUN] Session remainder cleanup was incomplete for ${normalizedSessionId}`, incompleteRemainder);
-        return incompleteStopSession(incompleteRemainder.processFailure
+        if (!wasResumedMeanwhile()) return incompleteStopSession(incompleteRemainder.processFailure
           ? 'process_owner_observation_unavailable' : 'runner_signal_incomplete', incompleteRemainder.processFailure);
       }
     }

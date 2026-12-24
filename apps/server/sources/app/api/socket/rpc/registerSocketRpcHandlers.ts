@@ -2943,12 +2943,11 @@ export function registerSocketRpcHandlers(params: Readonly<{
                             publisherAccountId: explicitMachineStopCapture.target.binding.accountId,
                             closed,
                         });
-                    } else if (closed.status !== "already_inactive") {
+                    } else if (closed.status !== "already_inactive" && closed.status !== "superseded") {
+                        // Superseded: the person resumed the Session meanwhile. Their Stop is done and the new runner stays.
                         callback?.({
                             ok: false,
-                            error: closed.status === "superseded"
-                                ? "Session resumed while stop was in progress"
-                                : "Session stop could not be finalized safely",
+                            error: "Session stop could not be finalized safely",
                         });
                         return;
                     }

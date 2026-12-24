@@ -326,11 +326,13 @@ export function createEndOwnerRemainder(input: Readonly<{
                     return withTreeResult({ status: ownedRows.length > 0 ? 'incomplete' : 'complete', outcomes: [] });
                 }
                 let authorizedSnapshot = view.snapshot;
+                let resumedMeanwhile = false;
                 const authorize = async (snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>) => {
                     const current = await input.processOwnershipRuntime.resolveSnapshot(snapshot, undefined, { requesterAttribution: 'retained' });
                     if (current.status !== 'ok') return false;
-                    if (current.roots.some(root => root.live && processOwnerKey(root.owner) === key
-                        && snapshot.rows.some(row => row.pid === root.pid && row.state !== 'zombie' && equalProcessStart(row.start, root.start)))) return false;
+                    resumedMeanwhile = current.roots.some(root => root.live && processOwnerKey(root.owner) === key
+                        && snapshot.rows.some(row => row.pid === root.pid && row.state !== 'zombie' && equalProcessStart(row.start, root.start)));
+                    if (resumedMeanwhile) return false;
                     // Current live/resumed roots retain precedence over captured ended facts.
                     const known = mergeCapturedRoots(current.roots, ended, key);
                     const ownership = resolveProcessOwnership({ snapshot, roots: known,
@@ -359,7 +361,10 @@ export function createEndOwnerRemainder(input: Readonly<{
                     authorizeSignal: () => authorize(authorizedSnapshot),
                 });
                 const incomplete = ownedRows.length > targets.length || result.outcomes.some(row => row.outcome === 'refused' || row.outcome === 'survived');
-                return withTreeResult({ status: result.status === 'unavailable' ? 'unavailable' : incomplete || result.status === 'incomplete' ? 'incomplete' : 'complete', outcomes: result.outcomes });
+                // An owner resumed during these rounds withdraws the signal authority, as one resumed before them does
+                // above. With no old process left over, that is a finished end.
+                return withTreeResult({ status: result.status === 'unavailable' ? 'unavailable'
+                    : incomplete || result.status === 'incomplete' && !resumedMeanwhile ? 'incomplete' : 'complete', outcomes: result.outcomes });
             } finally {
                 if (!departedCapturedTreeWithoutOtherMembers) await firstPass(owner);
             }

@@ -1025,6 +1025,43 @@ describe('createStopSession', () => {
     expect(waitForTrackedRunnersExit).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { resumed: true, leftover: true, expected: { status: 'stopped' } },
+    { resumed: true, leftover: false, expected: { status: 'stopped' } },
+    { resumed: false, leftover: true, expected: { status: 'incomplete', reason: 'runner_signal_incomplete' } },
+  ])('settles a Stop whose Session was resumed meanwhile (resumed=$resumed, leftover=$leftover)', async ({ resumed, leftover, expected }) => {
+    vi.spyOn(process, 'kill').mockImplementation(() => true as any);
+    const original: import('../types').TrackedSession = {
+      trackingKey: legacyPidSessionTrackingKey(561), startedBy: 'daemon', pid: 561,
+      happySessionId: 'sess-resumed', processStartTimeMs: 2_000, processCommandHash: 'original-command',
+    };
+    const resumedRunner: import('../types').TrackedSession = {
+      trackingKey: legacyPidSessionTrackingKey(562), startedBy: 'daemon', pid: 562,
+      spawnOptions: { directory: '/fixture', existingSessionId: 'sess-resumed' },
+    };
+    const trackedSessionsByKey = new Map([[original.trackingKey, original]]);
+    const stop = createStopSession({
+      trackedSessionsByKey,
+      waitForTrackedRunnersExit: async () => {
+        trackedSessionsByKey.delete(original.trackingKey);
+        if (resumed) trackedSessionsByKey.set(resumedRunner.trackingKey, resumedRunner);
+        return true;
+      },
+      ownerRemainder: {
+        capture: async () => ({ roots: [], ownership: [] }),
+        captureTree: async () => ({ scope: 'subtree', roots: [], ownership: [] }),
+        end: async () => leftover ? { status: 'incomplete', outcomes: [{ pid: 563, outcome: 'survived' }] } : { status: 'complete', outcomes: [] },
+        observeEnd: async () => ({ status: 'complete', outcomes: [] }),
+      },
+      // The Home record already names the new runner, so the old one has nothing to retire there.
+      retireAbsentTerminalControlServiceability: async () => 'superseded',
+    });
+
+    await expect(stop('sess-resumed')).resolves.toEqual(expected);
+    expect(resumedRunner.stopRequestedAtMs).toBeUndefined();
+    expect(trackedSessionsByKey.has(resumedRunner.trackingKey)).toBe(resumed);
+  });
+
   it('accepts positive runner death observed between the graceful timeout and force escalation', async () => {
     const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true as any);
     const areTrackedRunnersExited = vi.fn()

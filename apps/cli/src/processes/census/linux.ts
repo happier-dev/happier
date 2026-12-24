@@ -392,6 +392,10 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
         const missingByPid = new Map(partial.map(item => [item.pid, item.missing]));
         const commandPids = input.commandRoots ? new Set(input.commandRoots.flatMap(pid => [pid, ...ancestorsOf(index, pid).map(row => row.pid)])) : null;
         const cwdPids = input.cwdPids?.length ? new Set(input.cwdPids) : null;
+        // A process that ended during this census is in no cgroup any more; only a hidden one stays unknown.
+        const noteUnread = (missing: string[], name: string, error: unknown): void => {
+            if (name !== 'cgroup' || !isProcessGone(error)) missing.push(name);
+        };
         const finishEnrichedRow = (
             row: ProcessCensusRow,
             missing: string[],
@@ -428,7 +432,7 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 const optionalTextSync = (enabled: boolean, name: string): string | undefined => {
                     if (!enabled) return undefined;
                     try { return textSync!(`${root}/${row.pid}/${name}`); }
-                    catch { missing.push(name); return undefined; }
+                    catch (error) { noteUnread(missing, name, error); return undefined; }
                 };
                 const optionalLinkSync = (enabled: boolean, name: string): string | undefined => {
                     if (!enabled) return undefined;
@@ -457,7 +461,7 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 async function optional(enabled: boolean, name: string, link = false) {
                     if (!enabled) return undefined;
                     try { return link ? await boundary.readlink(`${root}/${row.pid}/${name}`) : await text(`${root}/${row.pid}/${name}`); }
-                    catch { missing.push(name); return undefined; }
+                    catch (error) { noteUnread(missing, name, error); return undefined; }
                 }
                 const [cgroup, cmdline, cwd, executablePath, environ] = await Promise.all([
                     optional(readCgroup && wants('cgroup'), 'cgroup'),

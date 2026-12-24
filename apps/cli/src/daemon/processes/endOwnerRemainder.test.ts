@@ -576,6 +576,46 @@ it.each(['alias_fences', 'retry_captured'] as const)('completes the native fence
     expect([...rows.keys()]).toEqual([process.pid]);
 });
 
+it.each(['resumed_during_cleanup', 'unrelated_process_ended'] as const)('ends a departed fenced runner as complete with %s', async scenario => {
+    const owner = { kind: 'session', sessionId: 'departed-fence' } as const;
+    const unrelated = 5000;
+    const oldRoot: HappierProcessRoot = { owner, pid: 4100, start: { startTimeMs: 1000 }, live: true,
+        ownerCreatedAtMs: 0, containment: { kind: 'linux_unit', prefix: '/old-fence' } };
+    const rows = new Map([[process.pid, 10], [unrelated, 20]]);
+    let roots: readonly HappierProcessRoot[] = [];
+    let censusReads = 0;
+    const censusDependencies: ProcessCensusDependencies = { platform: 'linux', selfPid: process.pid, linuxBoundary: {
+        async readdir() {
+            censusReads++;
+            if (scenario === 'resumed_during_cleanup' && censusReads === 4) {
+                rows.set(4200, 300);
+                roots = [{ owner, pid: 4200, start: { startTimeMs: 3000 }, live: true, ownerCreatedAtMs: 0 }];
+            }
+            return [...rows.keys()].map(String);
+        },
+        async readlink() { return '/fixture'; },
+        async readFile(path) {
+            const pid = Number(path.split('/')[2]);
+            if (path.endsWith('/status')) return 'Uid:\t1000\n';
+            if (path.endsWith('/stat')) return `${pid} (fixture) ${['S', '1', '5000', '1', '0', '0', ...Array(13).fill('0'), String(rows.get(pid)), '0', '0'].join(' ')}`;
+            // Another process either hides its cgroup or ends between its own two reads.
+            if (path.endsWith('/cgroup') && pid === unrelated) throw Object.assign(new Error('cgroup'),
+                { code: scenario === 'unrelated_process_ended' ? 'ESRCH' : 'EACCES' });
+            if (path.endsWith('/cgroup')) return '0::/elsewhere\n';
+            return '';
+        },
+    } };
+    const runtime = createProcessOwnershipRuntime({ platform: 'linux', daemonScopeKey: '123456789abc', censusDependencies, listRoots: () => roots });
+    const signals: number[] = [];
+    const remainder = createEndOwnerRemainder({ platform: 'linux', processOwnershipRuntime: runtime, daemonScopeKey: '123456789abc',
+        firstPass: () => {}, systemBoundary: { platform: 'linux', censusDependencies, kill(pid) { signals.push(pid); return true; } } });
+    const result = await remainder.end(owner, { scope: 'subtree', ownership: [], roots: [oldRoot] });
+    expect(result).toEqual({ status: 'complete', outcomes: [{ pid: 4100, outcome: 'gone_before' }] });
+    expect(signals).toEqual([]);
+    // Nothing is left to signal, so an unrelated exit must not start the terminator's four whole-machine rounds.
+    if (scenario === 'unrelated_process_ended') expect(censusReads).toBe(2);
+});
+
 it.each(['root', 'member', 'member_at_signal'] as const)('refuses a fence whose %s changes live owner after the initial exclusive proof', async reowned => {
     const oldOwner = { kind: 'session', sessionId: 'old-owner' } as const;
     const newOwner = { kind: 'session', sessionId: 'new-owner' } as const;
