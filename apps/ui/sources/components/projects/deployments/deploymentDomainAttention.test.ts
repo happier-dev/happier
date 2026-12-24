@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { t } from '@/text';
 
-import { deploymentDomainAttention, deploymentDomainNeedKind } from './deploymentDomainAttention';
+import { deploymentDomainAttention, deploymentDomainNeedKind, type DomainItem } from './deploymentDomainAttention';
 
 const dnsHealth = (reason: string, status: 'up' | 'down' | 'unknown' = 'down') => ({ status,
   cause: { kind: 'dns' as const, reason, observerMachineId: 'machine', vantage: 'sameMachine' as const },
@@ -34,6 +34,20 @@ describe('deploymentDomainAttention', () => {
     expect(deploymentDomainNeedKind(item, true)).toBeNull();
     expect(deploymentDomainAttention({ domain: { dnsHealth: dnsHealth('not_checked', 'unknown') }, health: undefined }, 'active', true)).toBeNull();
     expect(deploymentDomainAttention({ domain: { dnsHealth: dnsHealth('dns_ready', 'up') }, health: undefined }, 'active', true)).toBeNull();
+  });
+});
+
+describe('deploymentDomainAttention for an address the platform still sets up', () => {
+  const provider = { v: 1 as const, hostname: 'app.up.example.test', state: 'pending' as const, dns: [] };
+  const attention = (providerObservation: DomainItem['content']['providerObservation']) =>
+    deploymentDomainAttention({ domain: { dnsHealth: undefined }, health: undefined, content: { providerObservation } }, 'warning', true);
+  it('waits quietly when there is no record for the person to add', () => {
+    expect(attention(provider)).toEqual({ variant: 'neutral', label: t('projects.deployments.domainStateSettingUp') });
+  });
+  it('still asks for a look when a record is missing or the check failed', () => {
+    const look = { variant: 'attention', label: t('projects.deployments.domainStateWarning') };
+    expect(attention({ ...provider, dns: [{ type: 'CNAME', name: 'app.example.test', value: 'edge.example.test' }] })).toEqual(look);
+    expect(attention({ ...provider, failureCause: { phase: 'domain', errorClass: 'Error', errorCode: 'failed', httpStatus: null } })).toEqual(look);
   });
 });
 

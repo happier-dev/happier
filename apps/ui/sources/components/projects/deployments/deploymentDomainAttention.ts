@@ -29,7 +29,8 @@ type DomainLifecycle =
  * and the live address read it here, once.
  */
 export function deploymentDomainAttention(
-  item: Pick<DomainItem, 'health'> & Readonly<{ domain: Pick<DomainItem['domain'], 'dnsHealth'> }>,
+  item: Pick<DomainItem, 'health'> & Partial<Pick<DomainItem, 'content'>>
+    & Readonly<{ domain: Pick<DomainItem['domain'], 'dnsHealth'> }>,
   lifecycle: DomainLifecycle,
   attached: boolean,
   missing: readonly DomainCredentialRole[] = [],
@@ -50,6 +51,10 @@ export function deploymentDomainAttention(
   const state = domainState(lifecycle);
   // A name that does not reach this Machine explains the failed health check after it, so it leads.
   const health = dnsState(item.domain.dnsHealth) ?? healthState(item.health);
+  // The platform still sets the address up and lists no record to add: the person only waits.
+  const provider = item.content?.providerObservation;
+  if (lifecycle === 'warning' && provider?.state === 'pending' && provider.dns.length === 0 && !provider.failureCause)
+    return health ?? domainState('pending');
   // "Needs a look" alone hides why: a warning carries the cause beside it (DEPLOY-ACCEPT-143 A4).
   if (lifecycle === 'warning' && state && health) return { variant: health.variant, label: `${state.label} · ${health.label}` };
   return state ?? credentialState(missing) ?? health;
