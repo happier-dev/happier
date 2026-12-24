@@ -1,6 +1,7 @@
 import { makeExternalSessionHistoricalImportLocalId } from '@happier-dev/protocol/sessions/external/historicalImportIdentity';
 import type { ExternalSessionTranscriptRawMessageV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { readSessionInputPromptUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
+import { readSessionInputContextDisplayTextV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 
 import { normalizeRawMessages, type NormalizedMessage, type RawMessageNormalizationInput } from "@happier-dev/session-core/raw";
 
@@ -41,7 +42,8 @@ export function normalizeExternalSessionTranscriptMessages(
         // ordinary reducer carries metadata to preview/linked transcript rows.
         if (media) message = { ...message, meta: { ...message.meta, externalSessionMedia: media } };
         if (message.role !== 'user') return message;
-        const text = displayUserTextById.get(message.id) ?? readSessionInputPromptUserTextV1(message.content.text);
+        const asked = displayUserTextById.get(message.id) ?? readSessionInputPromptUserTextV1(message.content.text);
+        const text = readSessionInputContextDisplayTextV1(asked) ?? asked;
         // Native records and import/send paths retain the original bytes. Only
         // the shared UI projection (preview, linked transcript and Find) changes.
         return text === message.content.text ? message : { ...message, content: { ...message.content, text } };

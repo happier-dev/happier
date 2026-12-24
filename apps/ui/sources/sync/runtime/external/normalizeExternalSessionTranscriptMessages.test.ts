@@ -4,6 +4,7 @@ import { ExternalSessionTranscriptPageResponseSchema } from '@happier-dev/protoc
 import { createReducer, reducer } from "@happier-dev/session-core/reducer";
 import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/protocol/sessions/messages/agentExternalSessionTranscriptRawRecord';
 import { buildHappierBaseSystemPromptV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
+import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 
 import { projectClaudeJsonlLineToDirectMessages } from '../../../../../../packages/plugins/claude/src/agent/transcripts/projection';
 
@@ -83,6 +84,18 @@ describe('normalizeExternalSessionTranscriptMessages', () => {
             type: 'text', text: '# Session title\nPlease preserve this user-authored heading.',
         } });
         expect(userRaw.content.text).toBe(text);
+    });
+
+    it('shows the words of a message Happier sent, without the sender note the Agent stored before them', () => {
+        const stored = renderSessionInputContextPromptV1({ transformedUserText: 'Fix the  heading.\n',
+            inputProvenance: { v: 1, kind: 'host', producer: 'sessionAction' } });
+        expect(stored).toContain('<happier_input_context');
+        const quoted = `Why does it say this?\n\n${stored}`;
+        const user = (id: string, text: string) => ({ id, createdAtMs: 1, raw: { role: 'user' as const, content: { type: 'text' as const, text } } });
+        const messages = normalizeExternalSessionTranscriptMessages([
+            user('sent', stored), user('first', `${buildHappierBaseSystemPromptV1()}\n\n${stored}`), user('quoted', quoted),
+        ]);
+        expect(messages.map(message => message.role === 'user' && message.content.text)).toEqual(['Fix the  heading.\n', 'Fix the  heading.\n', quoted]);
     });
 
     it('round-trips Claude agent output through current admission and the persisted transcript normalizer', () => {
