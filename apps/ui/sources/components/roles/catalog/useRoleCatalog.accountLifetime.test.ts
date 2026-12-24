@@ -16,8 +16,8 @@ import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serve
 import { publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -28,12 +28,7 @@ import { roleActions } from '@/sync/ops/roles/roleActions';
 import { invalidateRoleCatalog, useRoleCatalog, useRoleCatalogEntry } from './useRoleCatalog';
 
 installDisconnectedServerSocketBoundary();
-
-function promptLibraryRowsResponse() {
-    return Response.json({ status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
-        key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) },
-    })) });
-}
+const promptLibrary = createPromptLibraryCatalogBoundary();
 
 afterEach(() => {
     standardCleanup();
@@ -76,7 +71,7 @@ describe('role catalog Account lifetime', () => {
                 } } });
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-                if (path === '/v1/account/entity-rows/prompt-library') return promptLibraryRowsResponse();
+                if (path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) return (await promptLibrary.handle(path, init))!;
                 if (path === '/v2/account/settings') {
                     if (init?.method === 'POST') {
                         const write = JSON.parse(String(init.body)) as { content: { t: 'plain'; v: Record<string, unknown> }; expectedVersion: number };
@@ -164,7 +159,7 @@ describe('role catalog Account lifetime', () => {
                 } } });
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-                if (path === '/v1/account/entity-rows/prompt-library') return promptLibraryRowsResponse();
+                if (path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) return (await promptLibrary.handle(path, init))!;
                 if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
                 if (path === '/v1/artifacts') lists += 1;
                 return await artifacts.handle(`${path}${target.search}`, init) ?? new Response(null, { status: 404 });
@@ -210,7 +205,7 @@ describe('role catalog Account lifetime', () => {
                 const path = target.pathname;
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-                if (path === '/v1/account/entity-rows/prompt-library') return promptLibraryRowsResponse();
+                if (path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) return (await promptLibrary.handle(path, init))!;
                 if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
                 if (path === '/v1/artifacts') {
                     lists += 1;

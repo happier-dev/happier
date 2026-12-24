@@ -11,8 +11,8 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import { storage } from '@/sync/domains/state/storageStore';
-import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { getPromptLibraryCatalogSnapshot, getPromptLibraryCatalogValue, resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
@@ -38,7 +38,7 @@ describe('fresh Role catalog readiness', () => {
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://role-history-readiness.example.test', accountId: 'alice',
             // Only Home HTTP is substituted; catalog, transfer, lifetime and Action paths stay real.
-            request: async (url) => {
+            request: async (url, init) => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
@@ -46,11 +46,11 @@ describe('fresh Role catalog readiness', () => {
                 if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: sourceRaw }, version: 7 });
                 if (path === '/v1/artifacts') return createArtifactListHttpResponse(new URL(String(url)), []);
                 if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
-                if (path === '/v1/account/entity-rows/prompt-library') return Response.json({ status: 'listed',
-                    rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision, content: { t: 'plain',
-                        v: key === 'role-overrides' ? { key, value: { v: 1, overrides: {
-                            builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1(`Revision ${revision}`) },
-                        } } } : emptyPromptLibraryRecordV1(key) } })) });
+                if (path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) return (await createPromptLibraryCatalogBoundary({ revision, records: [
+                    { key: 'role-overrides', value: { v: 1, overrides: {
+                        builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1(`Revision ${revision}`) },
+                    } } },
+                ] }).handle(path, init))!;
                 // The Settings History screen owns normalization of retained versions.
                 if (path.startsWith('/v2/account/settings/history')) {
                     historyReads += 1;

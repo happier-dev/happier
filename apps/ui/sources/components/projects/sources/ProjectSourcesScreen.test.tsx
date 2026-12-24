@@ -960,8 +960,8 @@ describe('Projects › Sources', () => {
       await vi.waitFor(() => expect(screen.findAllByTestId(rowId)[0]?.props.title).toBe('Foreign release'));
       // Both Homes render the Artifact's admitted audience, independently of this Home's people cache.
       await vi.waitFor(() => expect(String(screen.findAllByTestId(rowId)[0]?.props.subtitle))
-        .toMatch(foreign ? /^Studio shareSheet\.documents\.levels\.canRead$/
-          : /\S+ · Studio shareSheet\.documents\.levels\.canRead$/));
+        .toMatch(foreign ? /^Studio shareSheet\.levels\.canView$/
+          : /\S+ · Studio shareSheet\.levels\.canView$/));
       await vi.waitFor(() => expect(screen.findAllByTestId(rowId)[0]?.props.onPress).toBeTypeOf('function'));
       const { Modal } = await import('@/modal');
       vi.mocked(Modal.show).mockClear();

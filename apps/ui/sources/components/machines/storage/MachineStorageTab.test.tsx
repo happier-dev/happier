@@ -1476,7 +1476,11 @@ describe('MachineStorageTab', () => {
         const { screen, serverId } = await mount({ id: 'storage', view: 'disk' }, { metadata: { ...scanMachine.metadata!,
             resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } }, ({ method }) => {
             if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return summary;
-            if (method === RPC_METHODS.DAEMON_STORAGE_SCAN_START) return running;
+            if (method === RPC_METHODS.DAEMON_STORAGE_SCAN_START) {
+                // The Machine lists a scan from the moment it accepts it.
+                summary = { ...summary, wholeDisk: { enabled: true, scans: [running] } };
+                return running;
+            }
             if (method === RPC_METHODS.DAEMON_STORAGE_WATCH || method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) {
                 const pending = createDeferred<unknown>();
                 (method === RPC_METHODS.DAEMON_STORAGE_WATCH ? watches : pages).push(pending);
@@ -2541,18 +2545,21 @@ describe('MachineStorageTab', () => {
         'starts daemon-supplied shortcuts and known project roots through the same scan Action: %s', async path => {
         const base = machine();
         const starts: unknown[] = [];
+        const scans: DiskScanStateV1[] = [];
         const { screen, serverId } = await mount({ id: 'storage', view: 'disk' }, { metadata: { ...base.metadata!,
             resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } }, ({ method, payload }) => {
-            if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return HappierStorageSummaryV1Schema.parse({ ...SUMMARY,
+            if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return HappierStorageSummaryV1Schema.parse({ ...SUMMARY, wholeDisk: { ...SUMMARY.wholeDisk, scans },
                 scanShortcuts: [{ kind: 'downloads', path: '/Volumes/Personal/Downloads' }, { kind: 'cache', path: '/Volumes/Cache/user' },
                     { kind: 'folder', path: '/Users/leeroy/projects/known' }] });
             if (method === RPC_METHODS.DAEMON_STORAGE_SCAN_START) {
                 const request = MachineStorageScanStartInputV1Schema.parse({ machineId: 'machine', ...payload });
                 starts.push(request);
-                return DiskScanStateV1Schema.parse({ scanId: 'shortcut-scan', target: request.target, status: 'running', startedAt: 1,
+                const scan = DiskScanStateV1Schema.parse({ scanId: 'shortcut-scan', target: request.target, status: 'running', startedAt: 1,
                     progress: { sizedBytes: 0, items: 0 },
                     unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
                     fullDiskAccess: { state: 'not_applicable', binary: { name: 'happier-support', path: '/x' } } });
+                scans.push(scan);
+                return scan;
             }
             return undefined;
         });

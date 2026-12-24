@@ -126,15 +126,12 @@ async function chooseSegment(screen: MemorySettingsScreen, optionId: string) {
 
 /** Types into an inline field row and leaves the field, which commits the value. */
 async function typeIntoFieldRow(screen: MemorySettingsScreen, rowTestID: string, text: string) {
-    const findRow = () => screen.findAllByType(Item).find(node => node.props.testID === rowTestID);
-    const row = findRow();
-    expect(row?.props.rightElement?.props.onChangeText).toBeTypeOf('function');
-    await act(async () => {
-        findRow()!.props.rightElement.props.onChangeText(text);
-    });
-    await act(async () => {
-        await findRow()!.props.rightElement.props.onBlur();
-    });
+    // The typed field a person sees, not the row's own composition.
+    const findField = () => screen.findAllByTestId(`${rowTestID}-field`)
+        .find(node => typeof node.props.onChangeText === 'function' && typeof node.props.onBlur === 'function');
+    expect(findField()).toBeDefined();
+    await act(async () => { findField()!.props.onChangeText(text); });
+    await act(async () => { await findField()!.props.onBlur(); });
 }
 
 function findDropdownMenu(

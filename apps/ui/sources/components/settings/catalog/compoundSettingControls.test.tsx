@@ -6,7 +6,8 @@ import 'fake-indexeddb/auto';
 import { renderHook, renderSettingsView, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -60,18 +61,20 @@ describe('compound Settings controls through declared Action ingress', () => {
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
             })); });
+            const confirmation = holdNativeConfirmation();
             await act(async () => { toggle('Pulling', false); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+            expect(account.artifacts.list()).toEqual([]);
             expect(account.persistedSettings.scmRemoteConfirmPolicy).toBe('always');
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'approve');
-            await vi.waitFor(() => expect(account.persistedSettings.scmRemoteConfirmPolicy).toBe('push_only'));
+            confirmation.settle(true);
+            await waitForHomeGovernance(() => expect(account.persistedSettings.scmRemoteConfirmPolicy).toBe('push_only'));
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
             })); });
             await act(async () => { toggle('Pushing', false); });
-            await vi.waitFor(() => expect(account.persistedSettings.scmRemoteConfirmPolicy).toBe('never'));
+            await waitForHomeGovernance(() => expect(account.persistedSettings.scmRemoteConfirmPolicy).toBe('never'));
             expect(account.persistedSettings.scmPushRejectPolicy).toBe('manual');
-            expect(account.artifacts.list()).toHaveLength(1);
+            expect(confirmation.presented).toHaveLength(1);
         } finally { standardCleanup(); await account.dispose(); }
     });
     it('retires placement controls while retaining the selected notch dock', async () => {
@@ -100,18 +103,20 @@ describe('compound Settings controls through declared Action ingress', () => {
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
             })); });
+            const confirmation = holdNativeConfirmation();
             await act(async () => { choose('layout:projects'); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+            expect(account.artifacts.list()).toEqual([]);
             expect(layout).toBe('recent_activity');
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'approve');
-            await vi.waitFor(() => expect(layout).toBe('projects'));
+            confirmation.settle(true);
+            await waitForHomeGovernance(() => expect(layout).toBe('projects'));
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
             })); });
             await act(async () => { choose('layout:recent_activity'); });
-            await vi.waitFor(() => expect(layout).toBe('recent_activity'));
+            await waitForHomeGovernance(() => expect(layout).toBe('recent_activity'));
             expect(account.persistedSettings.hideInactiveSessions).toBe(true);
-            expect(account.artifacts.list()).toHaveLength(1);
+            expect(confirmation.presented).toHaveLength(1);
         } finally { standardCleanup(); await account.dispose(); }
     });
     it('persists Grid and Off from the Sessions View menu', async () => {
@@ -124,9 +129,9 @@ describe('compound Settings controls through declared Action ingress', () => {
                 && node.props.items?.some((item: { id: string }) => item.id === value))[0]!.props.onSelect(value);
             expect(account.persistedSettings.botFacesLayout).toBe('row');
             await act(async () => { choose('botsRail:grid'); });
-            await vi.waitFor(() => expect(account.persistedSettings.botFacesLayout).toBe('grid'));
+            await waitForHomeGovernance(() => expect(account.persistedSettings.botFacesLayout).toBe('grid'));
             await act(async () => { choose('botsRail:off'); });
-            await vi.waitFor(() => expect(account.persistedSettings.botFacesLayout).toBe('off'));
+            await waitForHomeGovernance(() => expect(account.persistedSettings.botFacesLayout).toBe('off'));
         } finally { standardCleanup(); await account.dispose(); }
     });
     it('admits the mounted thinking choice under Off, Ask and Allowed and keeps tool preferences', async () => {
@@ -144,19 +149,21 @@ describe('compound Settings controls through declared Action ingress', () => {
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
             })); });
+            const confirmation = holdNativeConfirmation();
             await act(async () => { choose('inline_full'); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+            expect(account.artifacts.list()).toEqual([]);
             expect(account.persistedSettings.sessionThinkingDisplayMode).toBe('tool');
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'approve');
-            await vi.waitFor(() => expect(account.persistedSettings).toMatchObject({ sessionThinkingDisplayMode: 'inline', sessionThinkingInlinePresentation: 'full' }));
+            confirmation.settle(true);
+            await waitForHomeGovernance(() => expect(account.persistedSettings).toMatchObject({ sessionThinkingDisplayMode: 'inline', sessionThinkingInlinePresentation: 'full' }));
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
             })); });
             await act(async () => { choose('hidden'); });
-            await vi.waitFor(() => expect(account.persistedSettings.sessionThinkingDisplayMode).toBe('hidden'));
+            await waitForHomeGovernance(() => expect(account.persistedSettings.sessionThinkingDisplayMode).toBe('hidden'));
             expect(account.persistedSettings.transcriptToolCalls).toBe('grouped');
             expect(account.persistedSettings.sessionThinkingInlinePresentation).toBe('full');
-            expect(account.artifacts.list()).toHaveLength(1);
+            expect(confirmation.presented).toHaveLength(1);
         } finally { standardCleanup(); await account.dispose(); }
     });
     it('keeps glass preset writes under Off, Ask and Allowed and preserves the surface choice', async () => {
@@ -171,19 +178,21 @@ describe('compound Settings controls through declared Action ingress', () => {
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
             })); });
+            const confirmation = holdNativeConfirmation();
             await act(async () => { probe.getCurrent().selectPreset('clear'); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+            expect(account.artifacts.list()).toEqual([]);
             expect(account.persistedSettings.glassBlurEnabled).toBe(false);
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'approve');
-            await vi.waitFor(() => expect(account.persistedSettings).toMatchObject({ glassBlurEnabled: true, glassBlurIntensity: 'strong' }));
+            confirmation.settle(true);
+            await waitForHomeGovernance(() => expect(account.persistedSettings).toMatchObject({ glassBlurEnabled: true, glassBlurIntensity: 'strong' }));
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
             })); });
             await act(async () => { probe.getCurrent().setSurfaceMode('card', 'glass'); });
-            await vi.waitFor(() => expect(probe.getCurrent().materials.card.blur).toBe('strong'));
+            await waitForHomeGovernance(() => expect(probe.getCurrent().materials.card.blur).toBe('strong'));
             await act(async () => { probe.getCurrent().setTint(60); });
-            await vi.waitFor(() => expect(probe.getCurrent().tint).toBe(60));
-            expect(account.artifacts.list()).toHaveLength(1);
+            await waitForHomeGovernance(() => expect(probe.getCurrent().tint).toBe(60));
+            expect(confirmation.presented).toHaveLength(1);
         } finally { standardCleanup(); await account.dispose(); }
     });
 
@@ -202,11 +211,13 @@ describe('compound Settings controls through declared Action ingress', () => {
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
             })); });
+            const confirmation = holdNativeConfirmation();
             await screen.pressByTestIdAsync('settings-keyboard-shortcut-reset-commandPalette.open');
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+            expect(account.artifacts.list()).toEqual([]);
             expect(account.persistedSettings.keyboardShortcutDisabledCommandIdsV1).toContain('commandPalette.open');
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'approve');
-            await vi.waitFor(() => expect(account.persistedSettings).toMatchObject({
+            confirmation.settle(true);
+            await waitForHomeGovernance(() => expect(account.persistedSettings).toMatchObject({
                 keyboardShortcutDisabledCommandIdsV1: [], keyboardShortcutOverridesV1: { 'session.new': [{ binding: 'Alt+N' }] },
             }));
             expect(account.persistedSettings.keyboardShortcutOverridesV1['commandPalette.open']).toBeUndefined();
@@ -215,9 +226,9 @@ describe('compound Settings controls through declared Action ingress', () => {
             })); });
             await act(async () => { screen.findAll(node => node.props.testID === 'settings-keyboard-shortcut-enabled-commandPalette.open'
                 && typeof node.props.onValueChange === 'function')[0]!.props.onValueChange(false); });
-            await vi.waitFor(() => expect(account.persistedSettings.keyboardShortcutDisabledCommandIdsV1).toContain('commandPalette.open'));
+            await waitForHomeGovernance(() => expect(account.persistedSettings.keyboardShortcutDisabledCommandIdsV1).toContain('commandPalette.open'));
             expect(account.persistedSettings.keyboardShortcutOverridesV1['session.new']).toEqual([{ binding: 'Alt+N' }]);
-            expect(account.artifacts.list()).toHaveLength(1);
+            expect(confirmation.presented).toHaveLength(1);
         } finally { standardCleanup(); await account.dispose(); }
     });
 });

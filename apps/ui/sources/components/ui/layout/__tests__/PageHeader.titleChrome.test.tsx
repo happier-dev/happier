@@ -69,7 +69,7 @@ function visibleTexts(screen: Awaited<ReturnType<typeof renderHeader>>): string[
 function headings(screen: Awaited<ReturnType<typeof renderHeader>>): string[] {
     return screen.root
         .findAll((node: ReactTestInstance) => typeof node.type === 'string' && node.props.accessibilityRole === 'header')
-        .map((node) => String(node.props.children));
+        .map((node) => [node.props.children].flat(Infinity).join(''));
 }
 
 describe('PageHeader title and navigation chrome (R2)', () => {
@@ -110,7 +110,7 @@ describe('PageHeader title and navigation chrome (R2)', () => {
         const screen = await renderScreen(<PageHeader title={longTitle} />);
         const heading = screen.root.find((node: ReactTestInstance) => typeof node.type === 'string' && node.props.accessibilityRole === 'header');
         expect(heading.props.numberOfLines).toBe(2);
-        expect(heading.props.children).toBe(longTitle);
+        expect([heading.props.children].flat(Infinity).join('')).toBe(longTitle);
     });
 
     it('shows only the purpose when the native header already shows the title', async () => {
