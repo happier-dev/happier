@@ -117,7 +117,9 @@ describe('buildBoardWidgetAddContent', () => {
             ['plugin-happier.channels/conversations', true],
             ['plugin-happier.channels/pr', false],
         ]);
-        expect(ids(content.sections.find((section) => section.id === 'make')!.entries)).toEqual(['note', 'interactiveView', 'findMore']);
+        // What a person makes here comes before the long list of ready widgets.
+        expect(content.sections[0]!.id).toBe('make');
+        expect(ids(content.sections[0]!.entries)).toEqual(['note', 'interactiveView', 'findMore']);
         expect(content.ask).toBeUndefined();
 
         const setup = plugins[1]!.setup!();

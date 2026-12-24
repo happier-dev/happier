@@ -112,7 +112,7 @@ function boardSnapshot() {
     });
 }
 
-async function renderCard(overrides: Partial<SessionWidgetHostProps> = {}) {
+function cardElement(overrides: Partial<SessionWidgetHostProps> = {}) {
     const props: SessionWidgetHostProps = {
         sessionId: 'session-1',
         item: noteItem(),
@@ -124,7 +124,11 @@ async function renderCard(overrides: Partial<SessionWidgetHostProps> = {}) {
         testID: 'widget',
         ...overrides,
     } as SessionWidgetHostProps;
-    return await renderScreen(<SessionWidgetHost {...props} />);
+    return <SessionWidgetHost {...props} />;
+}
+
+async function renderCard(overrides: Partial<SessionWidgetHostProps> = {}) {
+    return await renderScreen(cardElement(overrides));
 }
 
 function actionsOf(screen: Awaited<ReturnType<typeof renderCard>>): ReadonlyArray<Record<string, unknown>> {
@@ -214,6 +218,10 @@ describe('SessionWidgetHost chrome', () => {
         await act(async () => {
             (measured!.props as { onLayout: (event: unknown) => void }).onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 140 } } });
         });
+        expect(bodyHeight()).toBe(140);
+
+        // Saved again with as many lines as before: the body keeps its size, so the platform reports no new layout.
+        await screen.update(cardElement({ item: { ...noteItem(), revision: 'note-r2' } }));
         expect(bodyHeight()).toBe(140);
     });
 

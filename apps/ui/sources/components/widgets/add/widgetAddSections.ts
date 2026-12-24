@@ -157,12 +157,13 @@ export function buildBoardWidgetAddContent(input: Readonly<{
     } : undefined;
     return {
         sections: [
+            // What a person makes here comes first: under the ready widgets nobody would find it.
+            { id: 'make', title: t('widgetAdd.makeOne'), entries: make },
             { id: 'builtins', title: t('widgetAdd.builtIn'), entries: offered ? widgets.builtIn.flatMap(widgetEntry) : [] },
             ...(offered ? groupWidgetCandidatesByPlugin(widgets.fromPlugins, widgets.builtIn).map((group) => ({
                 id: `plugin:${group.id}`, title: group.title, hint: t('widgetAdd.pluginTag'), pluginId: group.id, entries: group.candidates.flatMap(widgetEntry),
             })) : []),
             ...(publishSavedWidget && widgets.yours.length ? [{ id: 'yours', title: t('widgetDefinition.yourWidgets'), hint: t('widgetDefinition.yourWidgetsHint'), entries: widgets.yours.flatMap(widgetEntry) }] : []),
-            { id: 'make', title: t('widgetAdd.makeOne'), entries: make },
         ],
         ...(ask ? { ask } : {}),
     };

@@ -740,7 +740,10 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
     );
     // An installed frame stays mounted when only Board chrome changes. Its
     // reporter emits distinct heights, so Fit content must retain that measurement.
-    const measuredBodyRevision = widgetRecordRevision ?? props.item.revision;
+    // Native content stays mounted across revisions too, and the platform reports a layout only when
+    // its size changes, so its last report stays true for a note saved again with as many lines.
+    const measuredBodyRevision = widgetRecordRevision
+        ?? (state.kind === 'ready' && state.item.source.kind === 'declarative' ? 'declarative' : props.item.revision);
     React.useLayoutEffect(() => {
         measuredHeightRef.current = null;
         setHostedFrameReportedHeight(props.reportedHeight ?? null);

@@ -285,10 +285,28 @@ export function WidgetAddPanel(props: WidgetAddPanelProps): React.ReactElement {
     const sheetHeight = React.useContext(WidgetFlowHeightBoundContext);
     const phoneFixed = props.phone === true && sheetHeight !== null;
     const fill = props.phone !== true || phoneFixed;
+    const [busy, setBusy] = React.useState(false);
+    const close = props.onRequestClose;
+    const pickEntry = React.useCallback((entry: WidgetAddEntry) => {
+        const run = entry.onPick;
+        if (busy || entry.added || !run) return;
+        setFeedback(null);
+        const result = run();
+        if (result) {
+            setBusy(true);
+            void result.then(
+                (outcome) => setFeedback(feedbackFor(entry, outcome)),
+                () => setFeedback(feedbackFor(entry, { ok: false, message: t('widgetAdd.addFailed') })),
+            ).finally(() => setBusy(false));
+        }
+        if (entry.closesOnPick) close();
+    }, [busy, close]);
     const commands = useCurrentUiContextLocalCommands([
         { key: 'search', title: props.searchPlaceholder, invoke: value => { if (typeof value !== 'string') return false; setQuery(value); } },
         ...[...sections.flatMap(section => section.entries), ...(ask && askEntry ? [askEntry] : [])].map(entry => ({
             key: `entry:${entry.id}`, title: entry.title, invoke: (push?: import('@happier-dev/protocol/plugins/ui').PluginUiJsonValueV1, callerContext?: ActionExecutorContext) => {
+                // Nothing to set up or show (a note, the plugin catalog): choosing it opens it, without an empty page first.
+                if (push !== false && entry.id !== ASK_ID && entry.closesOnPick && !entry.renderPreview && !entry.added) { pickEntry(entry); return; }
                 setSelection({ id: entry.id, reveal: push === false, callerContext });
                 // The selected desktop pane remains the open pane when the list folds onto a phone.
                 if (split || push !== false) { setPushed(true); if (!split) setDirection('forward'); }
@@ -307,22 +325,6 @@ export function WidgetAddPanel(props: WidgetAddPanelProps): React.ReactElement {
 
     // The selected widget's Add, for ⌘↵ and ↵: its setup registers its own submit.
     const commandRef = React.useRef<(() => void) | null>(null);
-    const [busy, setBusy] = React.useState(false);
-    const close = props.onRequestClose;
-    const pickEntry = React.useCallback((entry: WidgetAddEntry) => {
-        const run = entry.onPick;
-        if (busy || entry.added || !run) return;
-        setFeedback(null);
-        const result = run();
-        if (result) {
-            setBusy(true);
-            void result.then(
-                (outcome) => setFeedback(feedbackFor(entry, outcome)),
-                () => setFeedback(feedbackFor(entry, { ok: false, message: t('widgetAdd.addFailed') })),
-            ).finally(() => setBusy(false));
-        }
-        if (entry.closesOnPick) close();
-    }, [busy, close]);
     const addSelected = React.useCallback(() => {
         if (!selected) return;
         if (selected.setup) commandRef.current?.();

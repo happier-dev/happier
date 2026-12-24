@@ -366,17 +366,16 @@ describe('WidgetAddSurface', () => {
         expect(rec.submits).toEqual([]);
     });
 
-    it('runs an entry without its own setup from Add, closing when it hands the focus elsewhere', async () => {
+    it.each(['split', 'push'] as const)('opens an entry with nothing to set up or show at once, without an empty page first (%s)', async (composition) => {
         const note = vi.fn();
         const close = vi.fn();
         const screen = await renderPanel({
+            composition,
             sections: [{ id: 'make', title: 'Make one', entries: [{ id: 'note', title: 'Note', subtitle: 'Markdown', icon: 'note', closesOnPick: true, onPick: note }] }],
             onRequestClose: close,
         });
         await act(async () => { screen.pressByTestId('add.entry.note'); });
         await flushHookEffects({ cycles: 2 });
-        expect(note).not.toHaveBeenCalled();
-        await screen.pressByTestIdAsync('add.detail.submit');
         expect(note).toHaveBeenCalledTimes(1);
         expect(close).toHaveBeenCalledTimes(1);
     });
