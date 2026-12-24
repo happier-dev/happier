@@ -325,7 +325,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     homeBoundary.origin = process.env.HAPPIER_SERVER_URL;
     homeBoundary.descriptor = { v: 1, homeServerIdentityId: 'srv_paired_home', canonicalServerUrl: homeBoundary.origin,
       revision: 1, endpoints: [{ kind: 'https', url: homeBoundary.origin }] };
-    const account = 'account' in testCase ? testCase.account : 'paired-account';
+    const account = testCase.account ?? 'paired-account';
     homeBoundary.approvedToken = makeJwtWithSub(account, 'new', 'fresh-sign-in');
     homeBoundary.renewedToken = makeJwtWithSub(account, 'renewed', 'fresh-sign-in');
     homeBoundary.registrationResult = testCase.home;

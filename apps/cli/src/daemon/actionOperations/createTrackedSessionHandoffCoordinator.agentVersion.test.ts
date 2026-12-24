@@ -66,7 +66,7 @@ describe('a move to a computer whose Agent version cannot open the conversation'
           await install(target);
           return await receiving.invokeLocal(method, request, { rpcContext: { machineAdmission: {
             actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'target',
-            installationId: 'target-installation', role: 'manage' } } });
+            installationId: 'target-installation', role: 'manage', encryptionMode: 'plain' } } });
         },
         workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never,
           bootstrap: async () => { throw new Error('Unexpected workspace bootstrap'); } }),
@@ -83,7 +83,7 @@ describe('a move to a computer whose Agent version cannot open the conversation'
         sessionId, sourceMachineId: 'source', targetMachineId: 'target', targetPath: '/target', sourceSessionStorageMode: 'persisted',
         agentBundle: { agentId: 'opencode', format: 'v1' },
       }, { rpcContext: { machineAdmission: { actorAccountId: 'mallory', custodianAccountId: 'alice', machineId: 'target',
-        installationId: 'target-installation', role: 'use' } } })).toMatchObject({ protocolVersion: 3 });
+        installationId: 'target-installation', role: 'use', encryptionMode: 'plain' } } })).toMatchObject({ protocolVersion: 3 });
       if (names) {
         expect(result).toMatchObject({ ok: false, errorCode: 'handoff_target_agent_version_unsupported', error: expect.stringMatching(names) });
         expect(start).not.toHaveBeenCalled();

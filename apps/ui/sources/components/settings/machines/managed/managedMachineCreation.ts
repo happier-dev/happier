@@ -90,7 +90,7 @@ export type ManagedMachineCreationResult =
     | Readonly<{ kind: 'enrolled'; machine: ManagedMachineReadSnapshotV1 & { enrolledMachineId: string }; childSessionId?: string; agentUpdate?: SessionAgentUpdateNoticeV1 }>
     | Readonly<{ kind: 'pending'; managedId: string }>
     | Readonly<{ kind: 'delete_requested'; managedId: string }>
-    | Readonly<{ kind: 'failed'; code: string; agentStartFailure?: Extract<
+    | Readonly<{ kind: 'failed'; code: string; failureCause?: ActionExecuteFailure['failureCause']; agentStartFailure?: Extract<
         NonNullable<NonNullable<ActionOperationSnapshotV1['error']>['details']>, { kind: 'managedAgentStart' }
     > }>;
 

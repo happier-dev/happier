@@ -101,7 +101,7 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/daemon/controlClient')>(),
   requestExecutionRunConnectedServicesMaterialization: async (
     input: Parameters<typeof import('@/daemon/controlClient')['requestExecutionRunConnectedServicesMaterialization']>[0],
-  ) => ({ ok: true, result: { activationId: input.activationId ?? 'activation', env: {}, connectedServicesBindings: input.connectedServices } }),
+  ) => ({ ok: true, result: { activationId: 'activation', env: {}, connectedServicesBindings: input.connectedServices } }),
   releaseExecutionRunConnectedServices: async () => ({ ok: true, released: true }),
 }));
 

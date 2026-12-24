@@ -535,7 +535,7 @@ describe('Session-owned Run MCP binding', () => {
       }),
       rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'session-a', encryptionMode: 'plain' }),
       updateMetadata: () => undefined,
-      getMetadataSnapshot: () => ({}),
+      getMetadataSnapshot: () => createTestMetadata(),
       getPermissionMode: () => 'yolo',
       getRuntimeLifetimeSignal: () => parentLifetime.signal,
       getServerFeaturesSnapshot: () => ({

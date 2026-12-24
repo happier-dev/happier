@@ -351,11 +351,12 @@ describe('connected-account daemon machine RPC', () => {
             children: React.createElement(React.Fragment),
         }); }
         const projectNavigation = () => { browser.location = new URL(getPathFromState(native.getRootState(), config), 'https://cloud.happier.dev'); };
+        // Expo Router always starts its container from a complete state.
+        const initialState = { stale: false, type: 'stack', key: 'root', routeKeySeq: 1, index: 0, routeNames: ['credentials', 'callback'],
+            routes: [{ key: 'credentials-0', name: 'credentials' }] };
         const screen = await renderScreen(React.createElement(RoutingQueueProvider, null, React.createElement(RemovalPreventionProvider, null,
             React.createElement(BaseNavigationContainer, { ref: native, onStateChange: projectNavigation,
-            // Expo Router always starts its container from a complete state.
-            initialState: { stale: false, type: 'stack', key: 'root', routeKeySeq: 1, index: 0, routeNames: ['credentials', 'callback'],
-                routes: [{ key: 'credentials-0', name: 'credentials' }] },
+            initialState,
             children: React.createElement(Stack.Navigator, { initialRouteName: 'credentials' },
                 React.createElement(Stack.Screen, { name: 'credentials', component: Credentials }),
                 React.createElement(Stack.Screen, { name: 'callback', component: Route })),

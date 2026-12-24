@@ -206,16 +206,16 @@ describe('exact identity scope and predecessor correlation', () => {
   });
 
   it('leaves nothing unmapped while a saved prompt has not reached the Agent and every native message is known', () => {
-    const facts = [{ sourceMessageId: 'sent', role: 'user' as const, localId: 'opencode:s:sent', hostAuthored: true },
+    const facts = [{ sourceMessageId: 'sent', role: 'user' as const, localId: 'opencode:s:sent', hostAuthored: true as const },
       { sourceMessageId: 'answer', role: 'assistant' as const, localId: 'opencode:s:answer' }];
-    const reconcile = (extra: typeof facts) => openCodeTranscriptIdentityCodec.reconcile({
+    const reconcile = (extra: Parameters<typeof openCodeTranscriptIdentityCodec.reconcile>[0]['facts']) => openCodeTranscriptIdentityCodec.reconcile({
       providerSessionId: 's', facts: [...facts, ...extra], metadata: {},
       baseline: { complete: true, rows: [{ localId: 'waiting', role: 'user', meta: {} }, { localId: 'opencode:s:answer', role: 'agent', meta: {} }, { localId: 'saved', role: 'user', meta: {} }] },
     });
     expect(reconcile([])).toEqual({ committedSourceMessageIds: ['answer', 'sent'], hostAuthoredUserMessageIds: ['sent'],
       coverage: { complete: true, unmappedUsers: 0, unmappedAgents: 0 } });
     // A native prompt nobody accounts for may be the saved one.
-    expect(reconcile([{ sourceMessageId: 'unknown', role: 'user' as const, localId: 'opencode:s:unknown', hostAuthored: false }]))
+    expect(reconcile([{ sourceMessageId: 'unknown', role: 'user' as const, localId: 'opencode:s:unknown' }]))
       .toMatchObject({ coverage: { complete: false, unmappedUsers: 1 } });
   });
 

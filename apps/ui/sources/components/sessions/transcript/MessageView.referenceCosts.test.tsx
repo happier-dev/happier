@@ -307,6 +307,6 @@ describe('transcript inline reference arrival costs', () => {
         expect(historicalCommits).toBe(0);
         const streamingActions = screen.tree.root.findAllByType(CommittedMessageActions)
             .find(node => node.props.message.localId === 'stream-segment');
-        expect(streamingActions?.props.readCopyText()).toBe('Streaming answer 4');
+        expect(streamingActions?.props.readCopyText?.()).toBe('Streaming answer 4');
     });
 });
