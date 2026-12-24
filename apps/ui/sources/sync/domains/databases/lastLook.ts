@@ -4,7 +4,7 @@ import {
     type DatabaseStatsObservationV1,
     type DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
-import { compareDatabaseStatsCountersV1 } from '@happier-dev/databases/stats-comparisons';
+import { compareDatabaseStatsCountersV1, isDatabaseStatsCoverageComparableV1 } from '@happier-dev/databases/stats-comparisons';
 
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createPersistentUiState, UiStatePersistenceError } from '@/sync/domains/state/persistentUiState';
@@ -57,7 +57,7 @@ export function createDatabaseStatsLastLook(scope: ServerAccountScope, target: D
             const comparison = compareDatabaseStatsCountersV1(baseline, current);
             let persistenceError: UiStatePersistenceError | null = null;
             // More pages are not partial coverage: the baseline contains only the displayed keys.
-            if (!recorded && current.coverage.status === 'complete') {
+            if (!recorded && isDatabaseStatsCoverageComparableV1(current.coverage)) {
                 try {
                     lastLook.set(key, current);
                     recorded = true;

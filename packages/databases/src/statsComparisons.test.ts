@@ -73,6 +73,13 @@ describe('database stats comparisons', () => {
         expect(compareDatabaseStatsCountersV1(before, { ...after, coverage: { status: 'partial', reasons: ['eviction_possible'] } }))
             .toEqual({ status: 'unavailable', reason: 'partial_observation' });
     });
+    it('compares samples whose engine exposes no per-statement reset time, and still sees counters that went down', () => {
+        const coverage = { status: 'partial', reasons: ['reset_marker_unavailable'] } satisfies DatabaseStatsCounterSampleV1['coverage'];
+        const before = { ...sample([{ key: 'a', calls: '10', totalTimeMs: 50, rows: '30' }], 1000), coverage };
+        const after = { ...sample([{ key: 'a', calls: '12', totalTimeMs: 70, rows: '36' }], 2000), coverage };
+        expect(compareDatabaseStatsCountersV1(before, after)).toMatchObject({ status: 'available', rows: [{ calls: '2', totalTimeMs: 20 }] });
+        expect(compareDatabaseStatsCountersV1(after, { ...before, observedAtMs: 3000 })).toEqual({ status: 'unavailable', reason: 'counter_reset' });
+    });
     it('does not manufacture a mean without calls, or a first interval without a baseline', () => {
         const before = sample([{ key: 'a', calls: '10', totalTimeMs: 50, rows: '30' }], 1000);
         expect(compareDatabaseStatsCountersV1(undefined, before)).toEqual({ status: 'unavailable', reason: 'previous_sample_required' });

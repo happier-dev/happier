@@ -55,6 +55,16 @@ describe('device-local database last look', () => {
         expect(createDatabaseStatsLastLook(scope, { ...target, database: 'another' }).observe(observation('50', 5000), ['shown']).comparison).toEqual({ status: 'unavailable', reason: 'previous_sample_required' });
     });
 
+    it('remembers the last look of an engine without per-statement reset times', () => {
+        const look = (calls: string, at: number) => {
+            const seen = observation(calls, at);
+            seen.coverage = { status: 'partial', reasons: ['reset_marker_unavailable'] };
+            return createDatabaseStatsLastLook(scope, target).observe(seen, ['shown']).comparison;
+        };
+        expect(look('10', 1000)).toEqual({ status: 'unavailable', reason: 'previous_sample_required' });
+        expect(look('30', 2000)).toMatchObject({ status: 'available', fromMs: 1000, rows: [{ calls: '20' }] });
+    });
+
     it('keeps read results and the previous baseline usable when the device rejects a write', () => {
         createDatabaseStatsLastLook(scope, target).observe(observation('10', 1000), ['shown']);
         vi.spyOn(getPersistenceStorage(), 'set').mockImplementationOnce(() => { throw new Error('device storage unavailable'); });

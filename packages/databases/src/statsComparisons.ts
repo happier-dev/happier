@@ -1,9 +1,14 @@
 import type { HealthCheckResultV1 } from '@happier-dev/plugin-sdk';
 import type { DatabaseStatsCounterSampleV1, DatabaseStatsCounterComparisonV1, DatabaseStatsReasonV1 } from '@happier-dev/plugin-sdk/database';
 
+/** A reset still shows as counters going down, so an engine without a per-statement reset time stays comparable. */
+export function isDatabaseStatsCoverageComparableV1(coverage: DatabaseStatsCounterSampleV1['coverage']): boolean {
+    return coverage.status === 'complete' || coverage.reasons.every(reason => reason === 'reset_marker_unavailable');
+}
+
 /** Compares only displayed keys. Page disappearance is never negative workload. */
 export function compareDatabaseStatsCountersV1(previous: DatabaseStatsCounterSampleV1 | undefined, current: DatabaseStatsCounterSampleV1): DatabaseStatsCounterComparisonV1 {
-    if (current.coverage.status === 'partial' || previous?.coverage.status === 'partial') {
+    if (!isDatabaseStatsCoverageComparableV1(current.coverage) || (previous && !isDatabaseStatsCoverageComparableV1(previous.coverage))) {
         const visibilityRestricted = (current.coverage.status === 'partial' && current.coverage.reasons.includes('visibility_restricted'))
             || (previous?.coverage.status === 'partial' && previous.coverage.reasons.includes('visibility_restricted'));
         return { status: 'unavailable', reason: visibilityRestricted ? 'visibility_restricted' : 'partial_observation' };
