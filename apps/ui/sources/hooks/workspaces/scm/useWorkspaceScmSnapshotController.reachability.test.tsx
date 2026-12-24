@@ -1,8 +1,9 @@
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { renderHook, standardCleanup } from '@/dev/testkit';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { storage } from '@/sync/domains/state/storage';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 import { useWorkspaceScmSnapshotController } from './useWorkspaceScmSnapshotController';
@@ -33,7 +34,7 @@ afterEach(async () => {
 it('skips a known unreachable checkout wait, preserves its cache and retries after presence recovers', async () => {
     const serverId = await home.addHome({ name: 'SCM Home', serverUrl: 'https://scm-reachability.test', accountId: 'alice' });
     const scope = { serverId, machineId: 'machine-a', rootPath: '/repo' };
-    const machine = createMachineFixture({ id: scope.machineId, active: false });
+    const machine = createAnsweredMachineFixture({ id: scope.machineId, active: false });
     storage.setState({ profileScope: { serverId: scope.serverId, accountId: 'alice' },
         machines: { [machine.id]: machine }, machineListByServerId: { [scope.serverId]: [machine] } });
     const snapshot = { projectKey: 'machine-a:/repo', fetchedAt: 1,
@@ -58,8 +59,10 @@ it('skips a known unreachable checkout wait, preserves its cache and retries aft
     await act(async () => { await hook.getCurrent().refresh(); });
     expect(boundary.request).not.toHaveBeenCalled();
     const online = { ...machine, active: true, activeAt: Date.now() };
-    act(() => storage.setState({ machines: { [online.id]: online }, machineListByServerId: { [scope.serverId]: [online] } }));
-    await flushHookEffects({ cycles: 2, turns: 2 });
-    expect(hook.getCurrent().loading).toBe(true);
+    act(() => {
+        storage.setState({ machines: { [online.id]: online }, machineListByServerId: { [scope.serverId]: [online] } });
+        publishMachineActivityForTest([online]);
+    });
+    await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ loading: true, presence: { reachability: 'reachable' } }));
     expect(boundary.request).toHaveBeenCalled();
 });

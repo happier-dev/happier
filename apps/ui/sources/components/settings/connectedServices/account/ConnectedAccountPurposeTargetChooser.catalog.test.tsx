@@ -32,7 +32,8 @@ it('does not present an unread purpose selection as Native when its catalog is u
         value: null, disabled: true, disabledReason: 'Catalog unavailable', onChange() { throw new Error('Unread catalog must not write'); },
     }));
     try {
-        expect(screen.findByType(Item).props.subtitle).toBe('Catalog unavailable');
+        // The row's value says the reason once; it isn't repeated under the title.
+        expect(screen.findByType(Item).props.subtitle).toBeUndefined();
         expect(screen.findByType(Item).props.detail).toBe('Catalog unavailable');
         expect(screen.findHostByTestId('unread-purpose')?.props.accessibilityLabel).toContain('Catalog unavailable');
     } finally { await screen.unmount(); storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }

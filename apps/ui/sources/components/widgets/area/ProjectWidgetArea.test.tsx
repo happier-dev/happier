@@ -162,7 +162,7 @@ it('opens a foreign-Home Source dashboard as that Home viewer and refuses its re
   let artifactId = '';
   let documentHome = '';
   const source = (): ProjectSourceV1 => ({ id: 'foreign-source', revision: 1, name: 'Repository', audience: [],
-    createdByAccountId: 'source-owner', repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+    owner: { kind: 'account', accountId: 'source-owner' }, createdByAccountId: 'source-owner', repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'owner/repo' }, protocol: 'https' },
     attachments: [{ purpose: 'dashboard', ref: { kind: 'doc', artifactId, serverId: documentHome } }] });
   const homes = await serveActionHomes({ homes: [
@@ -404,6 +404,7 @@ it('binds the authorized portable Source reactively without losing a Source-free
     audience: [
       { principal: { kind: 'account', accountId: 'viewer' }, level: 'view' },
     ],
+    owner: { kind: 'account', accountId: 'owner' },
     createdByAccountId: 'owner',
     repository: {
       provider: {
@@ -1281,6 +1282,7 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
                 id: 'team-source',
                 revision: 1,
                 name: 'Team repository',
+                owner: { kind: 'account', accountId: 'owner' },
                 createdByAccountId: 'owner',
                 audience: [
                   {

@@ -1012,7 +1012,8 @@ describe('useResolvedSettingsPageCatalog', () => {
                 expect(typoRows.pageRows[0]).toMatchObject({ id: 'notifications', title: 'Notifications' });
                 for (const query of ['ollama', 'model']) {
                     const results = search(query);
-                    expect(results[0]?.id).toBe('providers');
+                    // A page whose own title holds the word comes before a page found by its search words.
+                    expect(results.slice(0, query === 'model' ? 2 : 1).map(result => result.id)).toEqual(query === 'model' ? ['localModels', 'providers'] : ['providers']);
                     if (query === 'ollama') expect(results.every(result => result.id === 'providers')).toBe(true);
                     if (query === 'model') expect(results.some(result => result.setting?.anchor === 'appearance.themeMode')).toBe(false);
                 }

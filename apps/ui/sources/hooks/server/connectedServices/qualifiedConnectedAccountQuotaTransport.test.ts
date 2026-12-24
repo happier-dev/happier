@@ -146,14 +146,17 @@ describe('qualifiedConnectedAccountQuotaTransport', () => {
         fetchEncryptionModeMock.mockResolvedValue({ mode: 'plain' });
 
         const pending = readQualifiedConnectedAccountQuota({
-            credentials,
+            // A sign-in without content keys asks the Home for the Account's mode.
+            credentials: tokenOnlyCredentials,
             ref,
             serverBasis,
         }, 'paug_v1_testrecord');
 
-        await Promise.resolve();
-        expect(getAddressedRecordMock).toHaveBeenCalledTimes(1);
-        expect(fetchEncryptionModeMock).toHaveBeenCalledTimes(1);
+        // The record read is still held, so the mode read can only have started beside it.
+        await vi.waitFor(() => {
+            expect(getAddressedRecordMock).toHaveBeenCalledTimes(1);
+            expect(fetchEncryptionModeMock).toHaveBeenCalledTimes(1);
+        });
 
         resolveRecord(quotaTestProviderUsageResponse({ ref }));
 

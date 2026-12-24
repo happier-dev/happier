@@ -51,6 +51,7 @@ function machine(id: string, online: boolean) {
         active: online,
         activeAt: online ? now : now - 86_400_000,
         revokedAt: null,
+        presenceProtocolVersion: 1 as const,
         metadataVersion: 1,
         metadata: { displayName: id },
     };

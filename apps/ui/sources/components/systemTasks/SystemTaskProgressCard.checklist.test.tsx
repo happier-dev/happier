@@ -8,6 +8,7 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { SystemTaskRunState } from './types';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
 
 const home = createHomeGovernanceHarness();
@@ -22,7 +23,7 @@ afterEach(async () => { await home.reset(); });
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 const isDesktopHostMock = vi.hoisted(() => vi.fn(() => false));
-const invokeDesktopHostMock = vi.hoisted(() => vi.fn(async () => undefined));
+const invokeDesktopHostMock = vi.hoisted(() => vi.fn<(command: string, args?: Readonly<Record<string, unknown>>) => Promise<unknown>>(async () => undefined));
 const openUrlMock = vi.hoisted(() => vi.fn(async () => undefined));
 
 vi.mock('@/components/ui/lists/Item', () => ({
@@ -276,7 +277,8 @@ describe('SystemTaskProgressCard checklist rendering', () => {
     it('shows Open logs only on desktop and invokes the tauri command with an absolute path', async () => {
         await home.addHome({ name: 'Signed-out native draft', serverUrl: 'https://checklist-logs.fixture.test', accountId: null });
         isDesktopHostMock.mockReturnValue(true);
-        invokeDesktopHostMock.mockResolvedValueOnce(undefined);
+        // A desktop App reads its sign-ins from the computer's secure storage; an empty one confirms signed out.
+        invokeDesktopHostMock.mockImplementation(createDesktopSecureStorageBoundary().invoke);
         const screen = await renderScreen(React.createElement(SystemTaskProgressCard, { snapshot: createSnapshot() }));
 
         await waitForHomeGovernance(() => expect(screen.findAllByTestId('system-task-progress-open-logs').some(node => node.props.disabled === false)).toBe(true));
