@@ -1,8 +1,7 @@
 import { normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import {
-  allocateUsageOutcomes, projectUsageWorkSummary, type UsageWorkContribution, type UsageWorkEvidence,
-} from '@happier-dev/protocol/usage/usageOutcomeAllocation';
+import { resolveUsagePageAggregation, type UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import type { UsageWorkContribution, UsageWorkEvidence } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
 
 type State = NonNullable<UsageWorkEvidence['pullRequest']>['state'];
 
@@ -18,11 +17,13 @@ const TURNS: readonly (readonly [string | null, string | null, State | null, num
 ];
 
 export function createUsageWorkFlowHarnessSlice(): Readonly<{ slice: UsageQueryResultSlice; query: UsageQuery }> {
-  const query = normalizeUsageQuery({ period: { relative: '30days' }, metric: 'cost', costBasis: 'estimated', timeZoneOffsetMinutes: 0 });
-  const observedAtMs = Date.now() - 86_400_000;
-  const contributions = TURNS.map(([agentId, projectKey, , usd], index): UsageWorkContribution => ({
+  const query = normalizeUsageQuery({ period: { relative: '30days' }, metric: 'cost', costBasis: 'estimated', timeZoneOffsetMinutes: 0,
+    includeWorkEvidence: true, workProjection: 'detail' });
+  const nowMs = Date.now();
+  const observedAtMs = nowMs - 86_400_000;
+  const contributions = TURNS.map(([agentId, name, , usd], index): UsageWorkContribution => ({
     id: `flow-${index}`, sessionId: `session-${index}`, turnId: `turn-${index}`, observedAtMs, agentId, modelId: 'model', machineId: 'machine',
-    projectKey, workspaceId: null, source: 'runtime',
+    projectKey: name === null ? null : `project-${name}`, workspaceId: null, source: 'runtime',
     tokens: { input: 1000, output: 400, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1400 },
     cost: { reportedUsd: null, estimatedUsd: usd, currency: 'USD' },
   }));
@@ -33,10 +34,14 @@ export function createUsageWorkFlowHarnessSlice(): Readonly<{ slice: UsageQueryR
       urlSafety: { allowedSchemes: ['https:'] } }, number: 100 + index, title: `Change ${index}`, url: `https://github.com/example/repo/pull/${100 + index}`,
       baseBranch: 'main', headBranch: `change-${index}`, state },
   }]);
-  const work = allocateUsageOutcomes({ contributions, evidence });
-  // Harness boundary: only the fields the Work bodies read are supplied; the rest of the Resource slice is not modelled.
-  const slice = { key: 'usage-work-flow-harness', requestedQuery: query, shownQuery: query, work,
-    workSummary: projectUsageWorkSummary(work.outcomes, true, { work, contributions }), accounting: { v: 1, contributions },
-    sources: [{ source: 'accounting', status: 'available' }, { source: 'work', status: 'available' }] } as unknown as UsageQueryResultSlice;
+  const sum = (turns: typeof TURNS) => ({ eventCount: turns.length,
+    tokens: { input: 1000 * turns.length, output: 400 * turns.length, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1400 * turns.length },
+    cost: { reportedUsd: null, estimatedUsd: turns.reduce((all, [, , , usd]) => all + (usd ?? 0), 0), currency: 'USD' } });
+  const project = [...new Set(TURNS.flatMap(([, name]) => name === null ? [] : [name]))]
+    .map(name => ({ key: `project-${name}`, label: name, ...sum(TURNS.filter(turn => turn[1] === name)) }));
+  const slice = resolveUsagePageAggregation({ queries: [query], nowMs,
+    accounting: [{ query, status: 'available', value: { v: 1, totals: sum(TURNS), contributions, breakdowns: { project } } }],
+    work: [{ query, status: 'available', asOfMs: nowMs, evidence, pullRequestReadSessions: contributions.map(row => row.sessionId!) }],
+  }, bundledUsageModelPriceCatalog).results[0]!;
   return { slice, query };
 }
