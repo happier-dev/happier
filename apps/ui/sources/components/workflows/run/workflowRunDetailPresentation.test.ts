@@ -71,6 +71,11 @@ it.each([
     expect(readQuietWorkflowRunRowSubtitle({ ...summary, state: 'running' })).toBeNull();
 });
 
+it('says in a Run row that its Bot was paused', () => {
+    const summary = createWorkflowRunSummaryFixture({ state: 'skipped', errorCode: 'bot_paused' });
+    expect(readQuietWorkflowRunRowSubtitle(summary)).toBe(t('workflows.problem.botPaused'));
+});
+
 it.each([0, 1, 2])('presents the observed agent turn count in quiet History (%s)', count => {
     const summary = {
         ...createWorkflowRunSummaryFixture({ state: 'skipped', skippedReason: 'no_work' }),

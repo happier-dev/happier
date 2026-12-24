@@ -1056,9 +1056,10 @@ export function isWorkflowRunNeverStarted(run: Pick<WorkflowRunSummaryV1, 'state
 }
 
 /** Use the Run summary to present a quiet outcome before its detail is opened. */
-export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'skippedReason' | 'skippedSummary' | 'observedAgentTurns' | 'where'> | null | undefined, machineLabel?: string | null): string | null {
-    return summary?.state === 'skipped' && summary.skippedReason != null
-        ? formatQuietSkippedRunRowSubtitle({ ...summary,
+export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'skippedReason' | 'errorCode' | 'skippedSummary' | 'observedAgentTurns' | 'where'> | null | undefined, machineLabel?: string | null): string | null {
+    const skippedReason = summary?.skippedReason ?? summary?.errorCode;
+    return summary?.state === 'skipped' && skippedReason != null
+        ? formatQuietSkippedRunRowSubtitle({ ...summary, skippedReason,
             sessionPlacement: summary.where?.sessionPlacement, machineLabel })
         : null;
 }
@@ -1078,6 +1079,7 @@ export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
         case 'stale': outcome = 'Already answered'; break;
         case 'abstain': outcome = 'Abstained · left open for you'; break;
         case 'source_unavailable': outcome = 'Source unavailable · check connection'; break;
+        case 'bot_paused': outcome = t('workflows.problem.botPaused'); break;
         case 'no_work':
         default: outcome = params.skippedSummary?.trim() || 'Nothing to do';
     }

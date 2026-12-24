@@ -242,6 +242,7 @@ const keyedInvocationProgress = new Map<string, WorkflowProgressEnvelopeV1>();
 const disclosedProgressIds: string[] = [];
 const approvalArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let approvalRequired = false;
+let inlineWorkflow: Readonly<{ id: string; name: string }> | null = null;
 const appliedRuntime = vi.hoisted(() => ({ serverId: 'server-a', serverUrl: 'https://server-a', generation: 0 }));
 let servedHomeId = 'server-a';
 const runStorageHomes: string[] = [];
@@ -1039,6 +1040,7 @@ beforeEach(async (context) => {
     sourceHeaderSignal = undefined;
     approvalArtifacts.clear();
     approvalRequired = false;
+    inlineWorkflow = null;
     machinePreparationFailure = undefined;
     catalogMachineReadUnavailable = false;
     nativeRecoveryEvidence.clear();
@@ -1134,6 +1136,11 @@ beforeEach(async (context) => {
                 const answer = await boundary.handle(target, init);
                 if (answer) return answer;
             }
+            if (inlineWorkflow && target.pathname === '/v3/automations/query') return Response.json({ automations: [{
+                ...inlineWorkflow, description: null, enabled: true, templateVersion: 1, workflowDefinitionId: null,
+                scopeSessionId: null, targetType: null, existingSessionId: null, lastRunAt: null,
+                createdAt: 1, updatedAt: 1, assignments: [], triggers: [],
+            }], nextCursor: null });
             if (init?.method === 'POST' && target.pathname === '/v1/artifacts') actionTransport('workflow.definition.create', JSON.parse(String(init.body)));
             if (init?.method && init.method !== 'GET' && target.pathname.startsWith('/v3/automations')
                 && target.pathname !== '/v3/automations/runs/workflow-storage') actionTransport('workflow.trigger.update', JSON.parse(String(init.body)));
@@ -2485,6 +2492,22 @@ describe('WorkflowRunScreen', () => {
         if (state === 'skipped') expect(screen.findHostByTestId('workflow-run-quiet-skipped-summary')).not.toBeNull();
         expect(readContentProps()?.errorLabel != null).toBe(reported);
         expect(screen.findHostByTestId('workflow-run-flow-unavailable') !== null).toBe(reported);
+    });
+
+    it('names a skipped time of an inline Workflow as the Run list does', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'skipped', machineId: null, workflowCustodyState: 'settled',
+            errorCode: 'bot_paused', origin: { kind: 'automation', automationId: '66666666-6666-4666-8666-666666666666' } });
+        inlineWorkflow = { id: '66666666-6666-4666-8666-666666666666', name: 'Weekly report' };
+        const screen = await renderRunScreen({
+            run,
+            getRunFailure: new WorkflowActionError({ message: 'Content unavailable', rawCode: 'content_unavailable' }),
+            wrap: (element) => {
+                getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)]);
+                return element;
+            },
+        });
+        await vi.waitFor(() => expect(readContentProps()?.title).toBe('Weekly report'));
+        expect(screen.getTextContent()).toContain(t('workflows.problem.botPaused'));
     });
 
     it.each(['named', 'missing'] as const)('keeps the page and workspace on the same Run title with a %s source', async (source) => {

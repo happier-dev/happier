@@ -138,6 +138,7 @@ import { getMachineDisplayName, isMachineDisplayNamePending } from '@/utils/sess
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { normalizeResultPreview } from '../presentation/resultPreview';
+import { useWorkflowRunSourceTitles } from '../presentation/useWorkflowRunSourceTitles';
 import { formatWorkflowUsageLabel } from '../presentation/workflowUsagePresentation';
 import {
     presentWorkflowRunTitle,
@@ -1258,9 +1259,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const sourceHeaderPending = sourceAccountAvailable && sourceArtifactId !== null && sourceAccess === undefined
         && sourceReadIdentity !== sourceIdentity;
     const sourceActionPending = sourceAction === null && activelyViewed && sourceHeaderPending;
+    // A Run of an inline Workflow has no source page; the Run list's reader names it.
+    const inlineSourceSummary = sourceRef === null && cachedRow?.metadata?.kind !== 'available' ? cachedRow?.summary : undefined;
+    const inlineSources = React.useMemo(() => inlineSourceSummary ? [{ summary: inlineSourceSummary }] : [], [inlineSourceSummary]);
+    const readInlineSourceTitle = useWorkflowRunSourceTitles(inlineSources, true, accountLifetime);
+    const inlineSourceTitle = inlineSources[0] ? readInlineSourceTitle(inlineSources[0]) : null;
     // PageHeader publishes the same Run title to the workspace while custody is pending.
     const runTitle = presentWorkflowRunTitle(
-        resolveWorkflowRunDisplayName(cachedRow?.metadata, visibleAcceptedContext ?? undefined, sourceArtifact?.title),
+        resolveWorkflowRunDisplayName(cachedRow?.metadata, visibleAcceptedContext ?? undefined, sourceArtifact?.title ?? inlineSourceTitle),
         { pending: loadState === 'loading' || sourceHeaderPending, state: summary?.state },
     );
     const visibleResult = contentBelongsToActiveScope ? result : undefined;
