@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 import { createUiSessionRead } from './sessionReadAction';
 import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
+import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
@@ -438,7 +439,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 const selected = projection.familiesById.workflows?.entriesById[buildQualifiedPluginContributionKey(target.contribution)];
                 return selected?.pluginId ? [projectWorkflowPluginSourceV1({
                     pluginId: selected.pluginId, pluginVersion: selected.pluginVersion, definition: selected.definition,
-                })] : [];
+                }, createPluginLocalizedTextResolver({ projection: null }))] : [];
             }
             const entry = await loadDaemonMergedProjectionCacheEntry({ machineId, serverId: account.serverId,
                 accountLifetime: account.accountLifetime, reuseFreshReady: true, sections: ['familiesById.workflows'] });
@@ -446,9 +447,10 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             // A failed/retained projection does not become a current plugin source.
             // Account Artifacts remain readable when the serving daemon is absent.
             if (entry?.kind !== 'ready') return [];
+            const readText = createPluginLocalizedTextResolver({ projection: null });
             return Object.values(entry.inputs.pluginProjectionV2?.familiesById.workflows?.entriesById ?? {}).flatMap((workflow) =>
                 workflow.pluginId ? [projectWorkflowPluginSourceV1({ pluginId: workflow.pluginId,
-                    pluginVersion: workflow.pluginVersion, definition: workflow.definition })] : []);
+                    pluginVersion: workflow.pluginVersion, definition: workflow.definition }, readText)] : []);
         },
         removeWorkflowTriggers: (definitionId, caller) => triggers.removeForWorkflow(definitionId, caller),
         saveWorkflowSchedule: (input, caller) => triggers.saveWorkflowSchedule(input, caller),

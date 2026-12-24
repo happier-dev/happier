@@ -24,6 +24,18 @@ describe('plugin Workflow source initialization', () => {
       definition: { blocks: [{ actionId: 'com.acme.workflows/actions/publish' }] },
     });
   });
+  it('names a translatable Workflow in the reader language and by its authored text everywhere else', () => {
+    const definition = normalizePluginWorkflowContributionV1({ id: 'review',
+      title: { key: 'reviews.title', fallback: 'Review' }, description: { key: 'reviews.body', fallback: 'Checks a change' },
+      definition: { version: 1 as const, blocks: [{ kind: 'action' as const, id: 'publish', actionId: 'publish', input: {} }] },
+    }, 'com.acme.workflows');
+    const input = { pluginId: 'com.acme.workflows', pluginVersion: '1.0.0', definition };
+    expect(WorkflowPluginSourceV1Schema.parse(projectWorkflowPluginSourceV1(input)))
+      .toMatchObject({ title: 'Review', description: 'Checks a change' });
+    const german: Readonly<Record<string, string>> = { 'reviews.title': 'Prüfung', 'reviews.body': 'Prüft eine Änderung' };
+    expect(projectWorkflowPluginSourceV1(input, (_pluginId, value) => german[(value as { key: string }).key]!))
+      .toMatchObject({ title: 'Prüfung', description: 'Prüft eine Änderung' });
+  });
   it('keeps an external participant declaration and item binding through the strict source reader', () => {
     const definition = { id: 'opinions', title: 'Opinions', definition: { version: 1 as const,
       inputs: [{ name: 'participants', valueType: 'json' as const, multiple: true, required: true,

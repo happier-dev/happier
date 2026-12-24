@@ -1565,11 +1565,11 @@ describe('UI Workflow Action front door', () => {
                     enabled: true, source: { kind: 'path', locator: '/plugins/example.recipe' } } },
                 familiesById: { workflows: { family: 'workflows', entriesById: {
                     'example.recipe/review': { id: 'example.recipe/review', pluginId: 'example.recipe', pluginVersion: '1.2.3',
-                        definition: { id: 'review', title: 'Plugin review', definition } },
+                        definition: { id: 'review', title: { key: 'common.cancel', fallback: 'Cancel' }, definition } },
                 } } },
             }) }); await nextPage; });
             await expect(nextPage).resolves.toMatchObject({ ok: true, result: { definitions: [],
-                pluginWorkflows: [expect.objectContaining({ workflow: 'plugin:example.recipe/review' })] } });
+                pluginWorkflows: [expect.objectContaining({ workflow: 'plugin:example.recipe/review', title: 'Cancel' })] } });
             await vi.waitFor(() => expect(hook?.getCurrent().pluginWorkflows).toHaveLength(1));
             expect(hook.getCurrent().definitions).toBe(savedRows);
             expect(hook.getCurrent().hasMore).toBe(false);

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { PluginWorkflowContributionV1 } from '@happier-dev/protocol/plugins/manifest';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -108,7 +109,7 @@ export function PluginListingAddsSection(
     description?: string;
     testID?: string;
     /** Given only for an installed listing: its suggestions offer Use and the matching agent command. */
-    onOpenSuggestedAutomation?: (automation: PluginWorkflowContributionV1) => void | Promise<void>;
+    onOpenSuggestedAutomation?: (automation: PluginSuggestedAutomation) => void | Promise<void>;
     /** The installed plugin's Setup kinds whose every step is done (from the Setup owner). */
     settledSetupKinds?: ReadonlySet<InstalledPluginSettledSetupKind>;
   }>,
@@ -117,7 +118,13 @@ export function PluginListingAddsSection(
   const vendor = entry.vendorPlugin;
   const rows = React.useMemo(() => projectPluginListingAddRows(entry), [entry]);
   const omissions = describePluginContentOmissions(vendor?.notImported);
-  const automations = vendor?.suggestedAutomations ?? EMPTY_AUTOMATIONS;
+  const automations = React.useMemo<readonly PluginSuggestedAutomation[]>(() => {
+    const readText = createPluginLocalizedTextResolver({ projection: null });
+    return (vendor?.suggestedAutomations ?? EMPTY_AUTOMATIONS).map(({ title, description, ...automation }) => ({
+      ...automation, title: readText(entry.id, title),
+      ...(description === undefined ? {} : { description: readText(entry.id, description) }),
+    }));
+  }, [entry.id, vendor?.suggestedAutomations]);
   const openSuggestion = props.onOpenSuggestedAutomation;
   const useLabel = t('settingsPlugins.surfaces.suggestedAutomationUse');
   // The explicit Use is also a mounted command, so an agent in this Window opens the same private draft.
@@ -188,6 +195,8 @@ export function PluginListingAddsSection(
   );
 }
 
+/** A declared suggestion with its texts already read in the App's language. */
+export type PluginSuggestedAutomation = Readonly<Omit<PluginWorkflowContributionV1, 'title' | 'description'> & { title: string; description?: string }>;
 const EMPTY_AUTOMATIONS: readonly PluginWorkflowContributionV1[] = Object.freeze([]);
 
 /**

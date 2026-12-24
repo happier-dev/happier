@@ -3,7 +3,18 @@ import { machineContributionRegistryProjectionDescribe } from '@/sync/ops/machin
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
+
+type RecipeEntry = Extract<Awaited<ReturnType<NonNullable<ActionExecutorDeps['machineRecipesRead']>>>, { entries: unknown }>['entries'][number];
+
+/** The App reads a Software choice in its own language; the daemon keeps the authored text. */
+function localizeRecipes(entries: readonly RecipeEntry[]): RecipeEntry[] {
+    const readText = createPluginLocalizedTextResolver({ projection: null });
+    return entries.map(entry => ({ ...entry, definition: { ...entry.definition,
+        title: readText(entry.pluginId, entry.definition.title),
+        ...(entry.definition.description === undefined ? {} : { description: readText(entry.pluginId, entry.definition.description) }) } }));
+}
 
 /** Inert Account declarations and target observation share the same recipe/options owner. */
 export function createUiMachineRecipesRead(account: LazyActionAccountContext | undefined): NonNullable<ActionExecutorDeps['machineRecipesRead']> {
@@ -19,9 +30,9 @@ export function createUiMachineRecipesRead(account: LazyActionAccountContext | u
                 callerSignal?.throwIfAborted();
                 account.assertCurrent();
                 if (catalog.kind === 'unavailable') return { ok: false as const, errorCode: catalog.code, error: catalog.code };
-                return { entries: catalog.declarations.flatMap(({ manifest }) => (manifest.contributes.machineRecipes ?? [])
+                return { entries: localizeRecipes(catalog.declarations.flatMap(({ manifest }) => (manifest.contributes.machineRecipes ?? [])
                     .map(definition => ({ id: buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: definition.id }),
-                        pluginId: manifest.id, pluginVersion: manifest.version, definition }))) };
+                        pluginId: manifest.id, pluginVersion: manifest.version, definition })))) };
             }
             targetAccount = account && areServerProfileIdentifiersEquivalent(account.serverId, args.homeId)
                 ? account : await captureLazyActionAccountContext(args.homeId, callerSignal);
@@ -36,7 +47,7 @@ export function createUiMachineRecipesRead(account: LazyActionAccountContext | u
                 target.assertCurrent();
                 const family = response.supported ? response.projection.familiesById.machineRecipes : undefined;
                 return family?.family === 'machineRecipes' && response.supported
-                    ? { entries: Object.values(family.entriesById),
+                    ? { entries: localizeRecipes(Object.values(family.entriesById)),
                         ...(response.machineRecipeTarget === undefined ? {} : { target: response.machineRecipeTarget }) }
                     : unavailable;
             });

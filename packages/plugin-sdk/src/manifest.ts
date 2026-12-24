@@ -59,8 +59,8 @@ export type { DeploymentTemplateV1, DeploymentTemplateDataV1, DeploymentTemplate
 /** Canonical workflow grammar projected by the Protocol-owned Action DTO producer. */
 export type PluginWorkflowContributionV1 = Readonly<{
   id: string;
-  title: string;
-  description?: string;
+  title: PluginLocalizedStringV2;
+  description?: PluginLocalizedStringV2;
   definition: PluginActionWorkflowDefinitionV1;
 }>;
 
@@ -102,10 +102,11 @@ export type PluginLanguageServerContributionV1 = Readonly<{
   settings?: JsonValue;
 }>;
 
-/** Read-only packaged skill; metadata is derived from its SKILL.md. */
+/** Read-only packaged skill; Agents read its SKILL.md. `description` translates that file's description for the App. */
 export type PluginSkillContributionV1 = Readonly<{
   id: PluginContributionLocalId;
   directory: string;
+  description?: PluginLocalizedStringV2;
 }>;
 
 /** Cold packaged BT2 release; the host supplies provenance when reading it. */

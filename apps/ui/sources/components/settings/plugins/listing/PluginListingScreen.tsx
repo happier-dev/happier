@@ -38,7 +38,7 @@ import { PluginMark } from '../PluginMark';
 import { PluginRoutineOperationSettlementRow } from '../PluginMarketplaceSections';
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
 import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
-import { describePluginListingConsent, PluginListingAddsSection, PluginListingFacts } from './PluginListingFacts';
+import { describePluginListingConsent, PluginListingAddsSection, PluginListingFacts, type PluginSuggestedAutomation } from './PluginListingFacts';
 import { usePluginInstallOnMachines } from './PluginInstallOnMachines';
 import { PluginProjectScopeItem } from '../detail/PluginProjectScopeItem';
 import { PluginSetupSectionView } from '../detail/PluginSetupSection';
@@ -47,7 +47,6 @@ import type { StorePresetDoorItem } from '@/components/store/presets/storePreset
 import { PluginDetailGenericSettingsSection } from '../detail/PluginDetailGenericSettingsSection';
 import { useInstalledPluginSetup, usePluginSettingSetupObservations, usePluginSetupSettingsDeclaration } from '../model/useInstalledPluginSetup';
 import { settledInstalledPluginSetupKinds, type InstalledPluginSettledSetupKind } from '../model/installedPluginSetup';
-import type { PluginWorkflowContributionV1 } from '@happier-dev/protocol/plugins/manifest';
 
 /**
  * A marketplace listing before install (lab PL4): identity, what it is for and what it adds; beside
@@ -124,7 +123,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     )) ?? null;
     const catalogAccountLifetime = state.catalogAccountLifetime;
     // One opener for the suggestion's Use control and its mounted agent command: a private, unsaved draft.
-    const openSuggestedAutomation = React.useCallback(async (automation: PluginWorkflowContributionV1) => {
+    const openSuggestedAutomation = React.useCallback(async (automation: PluginSuggestedAutomation) => {
         if (!catalogAccountLifetime) return;
         const route = await preparePluginWorkflowTemplateDraft({ source: automation, accountLifetime: catalogAccountLifetime });
         if (route && catalogAccountLifetime.isCurrent()) router.push(route as never);

@@ -4,10 +4,12 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1, type SkillLibraryActionInputByIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { SkillReadResultV1Schema, type SkillReadInputV1 } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 import { pluginSkillIdV1, type SkillListItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ReadOnlySkillV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { readAvailablePluginSkillItemsV1, readSkillLibraryCatalog } from '@happier-dev/protocol/prompts/library/skills/readSkillLibraryCatalog';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
+import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { randomUUID } from '@/platform/randomUUID';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
@@ -62,9 +64,14 @@ export async function readUiPluginSkillItemsV1(account: LazyActionAccountContext
     account.assertCurrent(); context.signal?.throwIfAborted();
     const current = new Map(sources(account).map(source => [source.skillId, source]));
     const expectedIds = new Set(expected.map(source => source.skillId));
-    return received.filter(item => {
+    const readText = createPluginLocalizedTextResolver({ projection: null });
+    return received.flatMap(item => {
         const source = current.get(item.skillId);
-        return expectedIds.has(item.skillId) && source !== undefined && owns(source, item);
+        if (!expectedIds.has(item.skillId) || source === undefined || !owns(source, item)) return [];
+        // The declaration translates the packaged description; a copy with its own words keeps them.
+        const declared = source.entry.definition.description;
+        return [declared !== undefined && resolvePluginLocalizedStringV2Text(declared) === item.description
+            ? { ...item, description: readText(source.entry.pluginId, declared) } : item];
     });
 }
 

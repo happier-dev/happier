@@ -2,6 +2,7 @@ import * as React from 'react';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
 import type { BuiltinWorkflowIconV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -178,12 +179,13 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
                 pluginVersion: workflow.pluginVersion, definition: workflow.definition }).workflow)), [pluginRefs]);
     const selectTitles = useShallow(React.useCallback(() => {
         const titles = new Map<string, string>();
+        const readText = createPluginLocalizedTextResolver({ projection: null });
         for (const { reader } of readers) {
             const inputs = readAdmitted(reader);
             for (const workflow of Object.values(inputs?.pluginProjectionV2?.familiesById.workflows?.entriesById ?? {})) {
                 if (!workflow.pluginId) continue;
                 const source = projectWorkflowPluginSourceV1({ pluginId: workflow.pluginId,
-                    pluginVersion: workflow.pluginVersion, definition: workflow.definition });
+                    pluginVersion: workflow.pluginVersion, definition: workflow.definition }, readText);
                 if (pluginRefs.has(source.workflow) && !titles.has(source.workflow)) titles.set(source.workflow, source.title);
             }
         }
