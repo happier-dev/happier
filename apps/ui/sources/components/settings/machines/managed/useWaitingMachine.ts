@@ -52,7 +52,7 @@ export function useWaitingMachine(serverId: string | null, machineId: string | n
     const review = start?.reviewApproval ?? (approvalId ? open(buildApprovalHref(approvalId, serverId)) : null);
     return {
         title: t('managedMachines.controller.waiting', { controller: name }),
-        ...(reason === undefined ? {} : { reason }),
+        ...(reason ? { reason } : {}),
         tone: failure || state?.tone === 'warning' || state?.tone === 'danger' ? 'warning' : 'neutral',
         action: review ? { label: t('approvals.details'), onPress: review }
             : start ? { label: t(failure ? 'common.retry' : 'managedMachines.actions.start'), onPress: start.start }
