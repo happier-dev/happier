@@ -24983,8 +24983,6 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         automatePluginEvent: "自動處理此事件",
         eventDraftUnavailable: "無法開啟此事件保留的來源。",
         startBlankDraft: "從空白草稿開始",
-        turnOn: "啟用",
-        turnOnDescription: ({ event }: { event: string }) => `${event}。儲存後，符合條件的事件會啟動此工作流程。`,
         automate: '自動化…',
         openSession: '開啟工作階段',
         openRun: '開啟執行',

@@ -25126,8 +25126,6 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         automatePluginEvent: "Автоматизировать это событие",
         eventDraftUnavailable: "Не удалось открыть сохранённый источник этого события.",
         startBlankDraft: "Начать с пустого черновика",
-        turnOn: "Включить",
-        turnOnDescription: ({ event }: { event: string }) => `${event}. После сохранения подходящие события будут запускать этот рабочий процесс.`,
         automate: 'Автоматизировать…',
         openSession: 'Открыть сессию',
         openRun: 'Открыть запуск',

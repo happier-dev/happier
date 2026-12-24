@@ -514,8 +514,6 @@ export const en = {
         automatePluginEvent: 'Automate this event',
         eventDraftUnavailable: 'This event’s retained source could not be opened.',
         startBlankDraft: 'Start blank',
-        turnOn: 'Turn on',
-        turnOnDescription: ({ event }: { event: string }) => `${event}. Once you save, matching events will start this workflow.`,
         openSession: 'Open session',
         openRun: 'Open run',
         someMachine: 'A Machine',

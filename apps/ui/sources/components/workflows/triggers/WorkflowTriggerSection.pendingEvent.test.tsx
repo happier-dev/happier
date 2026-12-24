@@ -162,8 +162,8 @@ it('names an unresolved Folder starter after closing its setup (LAB-PARITY D8)',
     .toContain(`${t('workflows.triggers.card.when')}: ${t('workflows.triggers.summary.folderFileArrivedName')}`);
 });
 
-it('keeps a configured Event draft off until the person confirms turning it on', async () => {
-  const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+it('turns a configured Event draft on with its switch alone', async () => {
+  const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
   const onChangeDraft = vi.fn();
   const screen = await renderScreen(
     <WorkflowTriggerSection
@@ -184,8 +184,7 @@ it('keeps a configured Event draft off until the person confirms turning it on',
     const change = screen.findByTestId('observed-trigger:new:folder-toggle')?.props.onValueChange;
     expect(typeof change).toBe('function');
     await act(async () => { change(true); });
-    expect(onChangeDraft).not.toHaveBeenCalled();
-    await act(async () => { change(true); });
+    expect(confirm).not.toHaveBeenCalled();
     expect(onChangeDraft).toHaveBeenCalledOnce();
     expect(onChangeDraft).toHaveBeenCalledWith(expect.objectContaining({ adds: [expect.objectContaining({
       clientId: 'folder', trigger: expect.objectContaining({ enabled: true, sourceInstanceId: 'folder' }),

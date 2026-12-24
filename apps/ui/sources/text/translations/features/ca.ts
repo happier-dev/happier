@@ -25104,8 +25104,6 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         automatePluginEvent: "Automatitza aquest esdeveniment",
         eventDraftUnavailable: "No s’ha pogut obrir la font conservada d’aquest esdeveniment.",
         startBlankDraft: "Comença en blanc",
-        turnOn: "Activa",
-        turnOnDescription: ({ event }: { event: string }) => `${event}. Quan desis, els esdeveniments coincidents iniciaran aquest flux de treball.`,
         automate: 'Automatitza…',
         openSession: 'Obre la sessió',
         openRun: 'Obre l’execució',

@@ -519,19 +519,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     {...(props.onEditSeedApplied ? { onEditSeedApplied: props.onEditSeedApplied } : {})}
                     onChangeWhen={(next) => editRow(row, next)}
                     onRemove={() => removeRow(row)}
-                    {...(edited !== undefined ? {} : { onToggleEnabled: () => {
-                        // Folder Watch review is bound to the exact Action mutation on Save.
-                        if (row.enabled || row.trigger.kind !== 'pluginEvent' || isFolderFileArrivedEventRefV1(row.trigger.eventRef)) {
-                            toggleEnabled(row);
-                            return;
-                        }
-                        const confirmText = t('workflows.events.turnOn');
-                        void Modal.confirm(confirmText, t('workflows.events.turnOnDescription', {
-                            event: formatTriggerSummary(row.trigger),
-                        }), { confirmText }).then(confirmed => {
-                            if (confirmed) toggleEnabled(row);
-                        });
-                    } })}
+                    {...(edited !== undefined ? {} : { onToggleEnabled: () => toggleEnabled(row) })}
                     onOpenInspector={props.presentation === 'sentence' ? undefined : anchorRef => setInspector({ key: row.key, anchorRef })}
                     {...(props.presentation !== 'sentence' && row.kind === 'saved' && props.set ? {
                         onToggleHistory: () => toggleHistory(row.key),

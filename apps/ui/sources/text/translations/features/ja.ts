@@ -25023,8 +25023,6 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         automatePluginEvent: "このイベントを自動化",
         eventDraftUnavailable: "保持されているイベントのソースを開けませんでした。",
         startBlankDraft: "空の下書きから開始",
-        turnOn: "有効にする",
-        turnOnDescription: ({ event }: { event: string }) => `${event}。保存すると、条件に一致するイベントでこのワークフローが開始されます。`,
         automate: '自動化…',
         openSession: 'セッションを開く',
         openRun: '実行を開く',

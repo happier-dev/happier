@@ -24584,8 +24584,6 @@ const de = translated(workflowValueReferenceTranslations.de, {
         automatePluginEvent: "Dieses Ereignis automatisieren",
         eventDraftUnavailable: "Die gespeicherte Quelle dieses Ereignisses konnte nicht geöffnet werden.",
         startBlankDraft: "Leer beginnen",
-        turnOn: "Aktivieren",
-        turnOnDescription: ({ event }: { event: string }) => `${event}. Nach dem Speichern starten passende Ereignisse diesen Workflow.`,
         automate: 'Automatisieren…',
         openSession: 'Session öffnen',
         openRun: 'Lauf öffnen',

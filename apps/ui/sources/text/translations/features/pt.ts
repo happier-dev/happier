@@ -25072,8 +25072,6 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         automatePluginEvent: "Automatizar este evento",
         eventDraftUnavailable: "Não foi possível abrir a fonte conservada deste evento.",
         startBlankDraft: "Começar do zero",
-        turnOn: "Ativar",
-        turnOnDescription: ({ event }: { event: string }) => `${event}. Depois de guardares, os eventos correspondentes iniciam este fluxo de trabalho.`,
         automate: 'Automatizar…',
         openSession: 'Abrir sessão',
         openRun: 'Abrir execução',

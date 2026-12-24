@@ -25164,8 +25164,6 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         automatePluginEvent: "Automatiser cet événement",
         eventDraftUnavailable: "Impossible d’ouvrir la source conservée de cet événement.",
         startBlankDraft: "Partir de zéro",
-        turnOn: "Activer",
-        turnOnDescription: ({ event }: { event: string }) => `${event}. Une fois enregistré, les événements correspondants lanceront ce workflow.`,
         automate: 'Automatiser…',
         openSession: 'Ouvrir la session',
         openRun: 'Ouvrir l’exécution',

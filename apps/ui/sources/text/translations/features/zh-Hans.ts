@@ -24963,8 +24963,6 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         automatePluginEvent: "自动处理此事件",
         eventDraftUnavailable: "无法打开此事件保留的来源。",
         startBlankDraft: "从空白草稿开始",
-        turnOn: "启用",
-        turnOnDescription: ({ event }: { event: string }) => `${event}。保存后，匹配的事件将启动此工作流。`,
         automate: '自动化…',
         openSession: '打开会话',
         openRun: '打开运行',
