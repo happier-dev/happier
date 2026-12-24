@@ -81,7 +81,7 @@ describe('artifactBrowserModel', () => {
             source: { kind: 'artifact', serverId: 'recipient-home', artifactId: row.id }, serverId: 'recipient-home' });
         expect(classifyArtifactBrowserKind(row)).toBeNull();
         expect(resolveArtifactOpenRoute(artifact('draft', { v: 1, kind: 'bot_template.v1', state: 'draft', title: 'Garden', description: '' },
-            { sourceServerId: 'recipient-home' }))).toBe('/artifacts/draft');
+            { sourceServerId: 'recipient-home' }))).toBe('/bot-template?draft=draft&serverId=recipient-home');
     });
     it('excludes proven private opaque hints while retaining unresolved and readable unknown documents', () => {
         const locked = (id: string, kindHint?: string): DecryptedArtifact => ({ id, title: null, header: null, rawHeader: null,

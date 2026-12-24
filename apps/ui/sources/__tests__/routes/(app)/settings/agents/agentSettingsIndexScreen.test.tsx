@@ -15,6 +15,9 @@ import { createDeferred, createMachineFixture, renderInCollectionLayout, standar
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import type { RenderScreenResult } from '@/dev/testkit/render/renderScreen';
+import { CardGridSheet, type CardGridSheetCell } from '@/components/ui/cardGrid/CardGridSheet';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { resetAcpCatalogEngineForTests } from '@/sync/engine/settings/acpCatalogEngine';
@@ -72,10 +75,16 @@ function projectionRequests() {
     return daemon.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
 }
 
+/** The page draws each Agent as a cell of its grids: the mark, the name and the state. */
+function findCell(screen: RenderScreenResult, title: string): CardGridSheetCell | null {
+    return screen.findAllByType(CardGridSheet).flatMap(grid => grid.props.cells as readonly CardGridSheetCell[])
+        .find(cell => cell.title === title) ?? null;
+}
+
 /** Inspect the real identity mark, not a fabricated catalog entry. */
-function readIdentityIcon(icon: React.ReactElement<{ children?: React.ReactNode }> | undefined) {
-    return React.Children.toArray(icon?.props.children).find(child =>
-        React.isValidElement(child) && child.type === AgentCatalogIdentityIcon);
+function readIdentityEntry(cell: CardGridSheetCell | null) {
+    const mark = cell?.mark;
+    return React.isValidElement<{ entry: unknown }>(mark) && mark.type === AgentCatalogIdentityIcon ? mark.props.entry : null;
 }
 
 beforeEach(async () => {
@@ -140,7 +149,8 @@ describe('PluginAgentSettingsIndexScreen', () => {
         const agents = readAccountAgentProviderDeclarations({ kind: 'account' });
         const worksWith = projectProviderDeclarationDetail(deepseek, agents).worksWith;
         expect(worksWith.some(agent => agent.agentTargetKey === 'agent:happier.agent.claude/claude')).toBe(true);
-        expect(worksWith.some(agent => agent.agentTargetKey === 'agent:happier.agent.codex/codex')).toBe(false);
+        expect(agents.some(agent => agent.agentTargetKey === 'agent:happier.agent.gemini/gemini')).toBe(true);
+        expect(worksWith.some(agent => agent.agentTargetKey === 'agent:happier.agent.gemini/gemini')).toBe(false);
         await vi.waitFor(() => expect(screen.findHostByTestId(`settings-agents-home.models.provider.${deepseek.contributionKey}`)).not.toBeNull());
         const { newProviderRoute } = await import('@/components/settings/providers/collection/providerCollectionModel');
         await screen.pressByTestIdAsync(`settings-agents-home.models.provider.${deepseek.contributionKey}`);
@@ -164,14 +174,13 @@ describe('PluginAgentSettingsIndexScreen', () => {
 
     it('renders merged provider rows from the descriptor projection without relying on built-in registry lists', async () => {
         const screen = await renderSettingsView(<Screen />);
-        await vi.waitFor(() => expect(screen.findRowByTitle('Acme Review Provider')).toBeTruthy());
+        await vi.waitFor(() => expect(findCell(screen, 'Acme Review Provider')).toBeTruthy());
         expect(projectionRequests()).toEqual(expect.arrayContaining([expect.objectContaining({ machineId: 'machine-1', serverId: 'srv_agent_index' })]));
-        expect(screen.findRowByTitle('Acme Review Provider')?.props.subtitle).toBeUndefined();
-        const icon = readIdentityIcon(screen.findRowByTitle('Acme Review Provider')?.props.icon);
-        expect(React.isValidElement<{ entry: unknown }>(icon) && icon.props.entry).toMatchObject({
+        expect(findCell(screen, 'Acme Review Provider')?.state).toBeNull();
+        expect(readIdentityEntry(findCell(screen, 'Acme Review Provider'))).toMatchObject({
             qualifiedId: 'acme.review/provider', identity: { pluginId: 'acme.review', localId: 'provider' },
         });
-        await act(async () => { screen.pressRowByTitle('Acme Review Provider'); });
+        await screen.pressByTestIdAsync(findCell(screen, 'Acme Review Provider')!.testID!);
         await vi.waitFor(() => expect(sessionSettingsEntryState.routerPushSpy).toHaveBeenCalledWith('/(app)/settings/agents/provider?pluginId=acme.review'));
     });
 
@@ -191,14 +200,14 @@ describe('PluginAgentSettingsIndexScreen', () => {
         const y = await peer('y', 'machine-2');
         await select(x, 'machine-1');
         const screen = await renderSettingsView(<Screen />);
-        await vi.waitFor(() => expect(screen.findRowByTitle('Acme Review Provider')).toBeTruthy());
+        await vi.waitFor(() => expect(findCell(screen, 'Acme Review Provider')).toBeTruthy());
         const reload = createDeferred<unknown>();
         projectionReply.mockImplementation(() => reload.promise);
         await select(y, 'machine-2');
         await vi.waitFor(() => expect(projectionRequests()).toEqual(expect.arrayContaining([expect.objectContaining({ serverId: y, machineId: 'machine-2' })])));
-        expect(screen.findRowByTitle('Acme Review Provider')).toBeNull();
+        expect(findCell(screen, 'Acme Review Provider')).toBeNull();
         await act(async () => { reload.resolve(qualifiedProjection()); });
-        await vi.waitFor(() => expect(screen.findRowByTitle('Acme Review Provider')).toBeTruthy());
+        await vi.waitFor(() => expect(findCell(screen, 'Acme Review Provider')).toBeTruthy());
     });
 
     it('uses the exact canonical Administration target instead of an active-server or global-machine fallback', async () => {
@@ -218,9 +227,8 @@ describe('PluginAgentSettingsIndexScreen', () => {
             'acme.review/provider': { ...headless, title: 'Acme Headless Provider' },
         } }));
         const screen = await renderSettingsView(<Screen />);
-        await vi.waitFor(() => expect(screen.findRowByTitle('Acme Headless Provider')).toBeTruthy());
-        const icon = readIdentityIcon(screen.findRowByTitle('Acme Headless Provider')?.props.icon);
-        expect(React.isValidElement<{ entry: unknown }>(icon) && icon.props.entry).toMatchObject({
+        await vi.waitFor(() => expect(findCell(screen, 'Acme Headless Provider')).toBeTruthy());
+        expect(readIdentityEntry(findCell(screen, 'Acme Headless Provider'))).toMatchObject({
             qualifiedId: 'acme.review/provider', catalogAgentId: null,
         });
     });
@@ -229,15 +237,9 @@ describe('PluginAgentSettingsIndexScreen', () => {
         await account.reset();
         await restore([]);
         const screen = await renderSettingsView(<Screen />);
-        const { getAgentCore } = await import('@/agents/catalog/catalog');
-        const { t } = await import('@/text');
-        const codex = getAgentCore('codex');
-        if (!codex) throw new Error('Expected the bundled Codex Agent catalog entry');
-        const codexTitle = t(codex.displayNameKey);
-        await vi.waitFor(() => expect(screen.findRowByTitle(codexTitle)).toBeTruthy());
-        const icon = readIdentityIcon(screen.findRowByTitle(codexTitle)?.props.icon);
-        expect(React.isValidElement<{ entry: unknown }>(icon) && icon.props.entry).toMatchObject({ catalogAgentId: 'codex' });
-        expect(screen.findRowByTitle('Acme Review Provider')).toBeNull();
+        await vi.waitFor(() => expect(findCell(screen, 'Codex')).toBeTruthy());
+        expect(readIdentityEntry(findCell(screen, 'Codex'))).toMatchObject({ catalogAgentId: 'codex' });
+        expect(findCell(screen, 'Acme Review Provider')).toBeNull();
         expect(screen.findRowByTitle('settingsAgents.notAvailable')).toBeNull();
         expect(projectionRequests()).toEqual([]);
     });
@@ -266,12 +268,12 @@ describe('PluginAgentSettingsIndexScreen', () => {
         await act(async () => { menu?.props.onSelect('askAgent'); });
         await vi.waitFor(() => expect(sessionSettingsEntryState.routerPushSpy).toHaveBeenCalledWith('/settings/machines/add'));
     });
-    it("a phone's page is the rail's own list under its title: compact rows without chevrons and the count beside the title (lab sfcols:agentsP)", async () => {
+    it("a phone's page is the collection as grids of marks under its title: the Agent under Ready on this Machine, and the count beside the title", async () => {
         const screen = await renderSettingsView(<Screen />);
-        await vi.waitFor(() => expect(screen.findRowByTitle('Acme Review Provider')).toBeTruthy());
-        const row = screen.findRowByTitle('Acme Review Provider')!;
-        expect(row.props.density).toBe('compact');
-        expect(row.props.showChevron).toBe(false);
+        await vi.waitFor(() => expect(findCell(screen, 'Acme Review Provider')).toBeTruthy());
+        const ready = screen.findAllByType(ItemGroup).find(group => group.props.title === 'capabilities.agentsHome.readyTitle');
+        expect(ready?.findAll(node => Array.isArray(node.props.cells)).flatMap(grid => grid.props.cells as readonly CardGridSheetCell[]).map(cell => cell.title))
+            .toContain('Acme Review Provider');
         const header = screen.findAll(node => node.props?.testID === 'settings.agents.index.header' && node.props.titleAccessory !== undefined)[0];
         expect(header?.props.titleAccessory).toBeTruthy();
     });

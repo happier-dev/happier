@@ -6,7 +6,7 @@ import { withLayoutContext } from 'expo-router/build/layouts/withLayoutContext';
 import type { Href } from 'expo-router';
 import { router as installedRouter } from 'expo-router/build/imperative-api';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionRouteHomesFixture, installSessionRouteCommonModuleMocks } from './sessionRouteTestHelpers';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
@@ -39,7 +39,9 @@ await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingle
 const Layout = (await import('@/app/(app)/session/[id]/_layout')).default;
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const homesFixture = await createSessionRouteHomesFixture();
-afterEach(() => { standardCleanup(); homesFixture.restore(); routeRuntime.replace.mockClear(); routeRuntime.pathname = '/session/session-unloaded'; });
+// Expo's root follows the browser's Back and Forward through this one window port.
+beforeEach(() => { vi.stubGlobal('window', new EventTarget()); });
+afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); homesFixture.restore(); routeRuntime.replace.mockClear(); routeRuntime.pathname = '/session/session-unloaded'; });
 
 it('admits a cold Home-qualified Session leaf when the Home is on its parsed child, not the layout', async () => {
     const context = getMockContext({
@@ -113,5 +115,5 @@ it('qualifies a cold sole-Home Session link once the workspace admits the Accoun
     </InjectedAuthProvider>);
     // Account admission is the fact this route waits on: navigation issued before it is refused.
     await act(async () => { admit(); });
-    expect(routeRuntime.replace).toHaveBeenCalledWith('/session/session-unloaded?serverId=home-b');
+    expect(routeRuntime.replace.mock.calls.map(([href]) => href)).toEqual(['/session/session-unloaded?serverId=home-b']);
 });

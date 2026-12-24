@@ -56,7 +56,7 @@ describe('InboxSection', () => {
             await screen.unmount();
             return shape;
         };
-        expect(await render('pageFlat')).toBe('none');
+        expect(await render('pageFlat')).toBe('flat');
         expect(await render('page')).toBe('card');
     });
 });

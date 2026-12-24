@@ -52,8 +52,14 @@ describe('SimulatorInputLayer', () => {
             />,
         );
 
+        invokeTestInstanceHandler(screen.findByTestId('simulator-input-capture'), 'onResponderGrant', {
+            nativeEvent: { locationX: 200, locationY: 200 },
+        });
         invokeTestInstanceHandler(screen.findByTestId('simulator-input-capture'), 'onResponderRelease', {
             nativeEvent: { locationX: 200, locationY: 200 },
+        });
+        invokeTestInstanceHandler(screen.findByTestId('simulator-input-capture'), 'onResponderGrant', {
+            nativeEvent: { locationX: 50, locationY: 200 },
         });
         invokeTestInstanceHandler(screen.findByTestId('simulator-input-capture'), 'onResponderRelease', {
             nativeEvent: { locationX: 50, locationY: 200 },

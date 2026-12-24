@@ -6,7 +6,7 @@ import { layoutHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { HappierUiPlatformProvider } from '@happier-dev/plugin-ui/environment';
 import { storage } from '@/sync/domains/state/storage';
 
-const themeBoundary = vi.hoisted(() => ({ warningForeground: '#C47F00' }));
+const themeBoundary = vi.hoisted(() => ({ link: '#1E778E', warningForeground: '#C47F00', dangerForeground: '#FF291D' }));
 
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -15,7 +15,8 @@ vi.mock('react-native', async () => {
 
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-    return createUnistylesMock({ theme: { colors: { state: { warning: { foreground: themeBoundary.warningForeground } } } } });
+    return createUnistylesMock({ theme: { colors: { text: { link: themeBoundary.link },
+        state: { warning: { foreground: themeBoundary.warningForeground }, danger: { foreground: themeBoundary.dangerForeground } } } } });
 });
 
 import { ContextGauge } from './ContextGauge';
@@ -57,7 +58,7 @@ describe('ContextGauge (tier 2 ring)', () => {
         const { circumference } = ringGeometry(20, GAUGE_RING_STROKE_WIDTH);
         const sweep = findSweepProps(tree);
         expect(sweep.strokeDashoffset).toBeCloseTo(circumference);
-        expect(sweep.stroke).toBe('#1E778E');
+        expect(sweep.stroke).toBe(themeBoundary.link);
         expect(tree.root.findAll((n) => typeof n.type === 'string' && n.props.testID === 'cg')[0]!.props.accessibilityLabel)
             .toBe('Context 0% used');
     });
@@ -70,7 +71,7 @@ describe('ContextGauge (tier 2 ring)', () => {
 
     it('shifts to the danger tone at 95%', async () => {
         const tree = await render(<ContextGauge usedPct={95} size={20} testID="cg" />);
-        expect(findSweepProps(tree).stroke).toBe('#FF291D');
+        expect(findSweepProps(tree).stroke).toBe(themeBoundary.dangerForeground);
     });
 
     it('honors an explicit tone override instead of the low-usage accent', async () => {

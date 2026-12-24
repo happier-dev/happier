@@ -245,9 +245,8 @@ describe('BrowserLaunchpad', () => {
             machineReachability={machineReachability}
         />);
         const text = screen.getTextContent();
-        // One cause, one wording: with nothing to show, the Local services state; over retained rows, the
-        // Project page's line. Never the Browser's own refresh error.
-        expect(text).toContain(retainRows ? 'Offline' : 'projects.checkouts.outOfReach:{"machine":"Studio"}');
+        // One cause, one wording, with or without retained rows. Never the Browser's own refresh error.
+        expect(text).toContain('projects.checkouts.outOfReach:{"machine":"Studio"}');
         expect(text).not.toContain('browserLaunchpad.error.title');
         expect(screen.findByTestId('browser-launchpad-error-action')).toBeNull();
         if (retainRows) expect(screen.findByTestId('browser-launchpad-card:recent:external_docs')).toBeTruthy();

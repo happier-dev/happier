@@ -2,8 +2,6 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
-import { storage } from '@/sync/domains/state/storageStore';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import { clearTempData, storeTempData } from '@/utils/sessions/tempDataStore';
 import { installSessionRouteCommonModuleMocks } from './sessionRouteTestHelpers';
@@ -32,10 +30,18 @@ installSessionRouteCommonModuleMocks({
     nativeNavigation: async () => (await import('@/dev/testkit/mocks/reactNavigation'))
         .createReactNavigationNativeMock({ renderInitialNavigatorScreen: true }),
 });
+// Loaded after the mocks above: a static import settles expo-router and react-native before this file's options.
+const { installSessionPaneRuntimeTestHarness } = await import('@/components/sessions/panes/sessionPaneRuntimeTestHarness');
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { useSessionPaneUrlState } = await import('@/components/sessions/panes/url/useSessionPaneUrlState');
+/** The Session's panes read their own URL state beside the view; read it where they do. */
+function PaneUrlReader() {
+    return React.createElement('PaneUrlReader', { state: useSessionPaneUrlState() });
+}
 const runtime = installSessionPaneRuntimeTestHarness({ sessionId: 's1' });
 let hydration: typeof import('@/hooks/session/useHydrateSessionForRoute');
 let serverRuntime: typeof import('@/sync/domains/server/serverRuntime');
-let hydrateSessionSpy: MockInstance<typeof hydration.useHydrateSessionForRoute>;
+let hydrateSessionSpy: MockInstance<typeof hydration.useReadSessionRouteHydration>;
 let SessionView: typeof import('@/components/sessions/shell/SessionView')['SessionView'];
 beforeEach(async () => {
     clearTempData();
@@ -55,7 +61,7 @@ beforeEach(async () => {
     storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'classic' });
     hydration = await import('@/hooks/session/useHydrateSessionForRoute');
     serverRuntime = await import('@/sync/domains/server/serverRuntime');
-    hydrateSessionSpy = vi.spyOn(hydration, 'useHydrateSessionForRoute');
+    hydrateSessionSpy = vi.spyOn(hydration, 'useReadSessionRouteHydration');
     ({ SessionView } = await import('@/components/sessions/shell/SessionView'));
 });
 afterEach(() => {
@@ -66,22 +72,23 @@ afterEach(() => {
 describe('Session route params', () => {
     it('normalizes route params before hydrating and passes the full session route boundary to the Session view', async () => {
         const { default: SessionRoute } = await import('@/app/(app)/session/[id]/index');
-        const screen = await renderScreen(<runtime.Wrapper><SessionRoute /></runtime.Wrapper>);
+        const screen = await renderScreen(<runtime.Wrapper><SessionRoute /><PaneUrlReader /></runtime.Wrapper>);
+        const paneUrlState = () => screen.tree.root.findByType('PaneUrlReader' as never).props.state;
         expect(hydrateSessionSpy).toHaveBeenCalledWith('s1',
             'SessionRoute.ensureSessionVisible gen=' + serverRuntime.getActiveServerSnapshot().generation,
             { serverId: runtime.serverId });
         expect(screen.findByType(SessionView).props).toEqual(expect.objectContaining({
             id: 's1', routeServerId: runtime.serverId, jumpToSeq: 42,
-            paneUrlState: { rightTabId: 'files', bottomTabId: 'terminal', details: { kind: 'commit', sha: 'abc123' } },
             initialAttachmentDrafts: [attachmentDraft],
         }));
+        expect(paneUrlState()).toEqual({ rightTabId: 'files', bottomTabId: 'terminal', details: { kind: 'commit', sha: 'abc123' } });
         // A selected file and a selected commit are distinct URL resources. Exercise
         // both through the real parser rather than manufacturing a combined target.
         routeParams = { ...routeParams, details: 'file' };
-        await act(async () => screen.update(<runtime.Wrapper><SessionRoute /></runtime.Wrapper>));
+        await act(async () => screen.update(<runtime.Wrapper><SessionRoute /><PaneUrlReader /></runtime.Wrapper>));
         expect(screen.findByType(SessionView).props).toEqual(expect.objectContaining({
             id: 's1', routeServerId: runtime.serverId, jumpToSeq: 42,
-            paneUrlState: { rightTabId: 'files', bottomTabId: 'terminal', details: { kind: 'file', path: 'src/index.ts' } },
         }));
+        expect(paneUrlState()).toEqual({ rightTabId: 'files', bottomTabId: 'terminal', details: { kind: 'file', path: 'src/index.ts' } });
     });
 });
