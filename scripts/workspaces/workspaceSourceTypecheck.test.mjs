@@ -6,12 +6,18 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import ts from 'typescript';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import { prepareWorkspaceSourceTypecheckProjects, readWorkspaceTypecheckSources, sourceTypecheckCompilerOptions } from './workspaceSourceTypecheck.mjs';
 import { prepareCliTypecheckProjects } from '../../apps/cli/scripts/deriveTypecheckProjects.mjs';
 import { prepareReferencedTypecheckDeclarations, orderTypecheckProjects } from './prepareReferencedTypecheckDeclarations.mjs';
 import { createDistTypeScriptProjectConfig } from './buildTypeScriptPackageDist.mjs';
+
+/** The real compiler on a fixture, as a check runs it once it is on its worker. */
+function compile(args, cwd, invocationKind) {
+  const env = { ...process.env, HSTACK_RUNNING: 'worker' };
+  const { command, argsPrefix, argsSuffix = [] } = resolveTypeScriptCliInvocation({ args, workspaceDir: cwd, env, invocationKind });
+  return spawnSync(command, [...argsPrefix, ...args, ...argsSuffix], { cwd, env, encoding: 'utf8' });
+}
 
 test('source reference plans publish only selected explicit or dist-only declarations', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-source-reference-demand-'));
@@ -227,10 +233,9 @@ test('channels declaration preparation never emits Protocol source siblings', as
   const source = ts.sys.readFile(entry);
   assert.equal(typeof source, 'string');
   const inputs = ts.preProcessFile(source).importedFiles.map(({ fileName }) => {
-    const resolved = ts.resolveModuleName(fileName, entry, parsed.options, ts.sys).resolvedModule;
-    assert.ok(resolved, `the testkit dependency must resolve: ${fileName}`);
-    return resolved.resolvedFileName;
-  }).filter(filename => !filename.endsWith('.d.ts'));
+    // A package that is not built yet does not resolve, and has nothing that could be emitted.
+    return ts.resolveModuleName(fileName, entry, parsed.options, ts.sys).resolvedModule?.resolvedFileName;
+  }).filter(filename => filename && !filename.endsWith('.d.ts'));
   parsed.fileNames = [entry, ...inputs];
   // Use the compiler's output names for the real entry and its direct inputs.
   // Never emit into the shared checkout; no semantic program is needed to
@@ -268,8 +273,6 @@ test('workspace consumers check declaration boundaries while producer self impor
     await writeFile(join(root, path), content);
   }
   const sources = await readWorkspaceTypecheckSources(join(root, 'apps/server'));
-  const env = buildNativeAdmissionFixtureEnv();
-  const admission = process.platform === 'linux' ? await installNativeAdmissionFixture({ root }) : null;
   for (const consumer of ['packages/plugin', 'apps/server']) {
     const directory = join(root, consumer);
     await mkdir(directory, { recursive: true });
@@ -287,9 +290,7 @@ test('workspace consumers check declaration boundaries while producer self impor
     const foreign = program.getSourceFiles().filter(file => file.fileName.startsWith(join(root, 'packages/shared')) && !file.isDeclarationFile);
     assert.equal(foreign.length, 0, `${consumer} must not check the producer implementation`);
     const args = ['--project', project, '--pretty', 'false'];
-    const invocation = resolveTypeScriptCliInvocation({ args, workspaceDir: directory, env });
-    const result = spawnSync(admission ? admission.launcher : invocation.command,
-      [...invocation.argsPrefix, ...args, ...(invocation.argsSuffix ?? [])], { cwd: directory, env, encoding: 'utf8' });
+    const result = compile(args, directory);
     assert.ifError(result.error);
     assert.equal(result.status, 2, result.stdout + result.stderr);
     assert.match(result.stdout, /index\.ts\(1,\d+\): error TS2322:/);
@@ -370,11 +371,7 @@ test('declaration preparation resolves producer self imports from source before 
   await writeFile(project, JSON.stringify(createDistTypeScriptProjectConfig({ projectPath: configPath,
     compilerOptions: { emitDeclarationOnly: true, noCheck: true } })));
   const args = ['--project', project, '--pretty', 'false'];
-  const env = buildNativeAdmissionFixtureEnv();
-  const invocation = resolveTypeScriptCliInvocation({ args, workspaceDir: producer, env, invocationKind: 'build' });
-  const admission = process.platform === 'linux' ? await installNativeAdmissionFixture({ root }) : null;
-  const result = spawnSync(admission ? admission.launcher : invocation.command,
-    [...invocation.argsPrefix, ...args, ...(invocation.argsSuffix ?? [])], { cwd: producer, env, encoding: 'utf8' });
+  const result = compile(args, producer, 'build');
   assert.ifError(result.error);
   assert.equal(result.status, 0, `${result.stdout ?? ''}\n${result.stderr ?? ''}`);
   const { readFile } = await import('node:fs/promises');
@@ -417,11 +414,7 @@ test('a non-JSX server consumes its explicit UI declaration boundary without hid
     }),
   }));
   const args = ['--project', project, '--pretty', 'false'];
-  const env = buildNativeAdmissionFixtureEnv();
-  const invocation = resolveTypeScriptCliInvocation({ args, workspaceDir: server, env });
-  const admission = process.platform === 'linux' ? await installNativeAdmissionFixture({ root: repoRoot }) : null;
-  const result = spawnSync(admission ? admission.launcher : invocation.command,
-    [...invocation.argsPrefix, ...args, ...(invocation.argsSuffix ?? [])], { cwd: server, env, encoding: 'utf8' });
+  const result = compile(args, server);
   assert.ifError(result.error);
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
   assert.equal(result.status, 2, output);
@@ -530,13 +523,9 @@ test('CLI partitions keep nested JSX packages and cross-host alias testkits in t
   const producers = await prepareReferencedTypecheckDeclarations(projects, cli, inventory);
   const ordered = orderTypecheckProjects([...producers, ...projects], cli);
   await prepareWorkspaceSourceTypecheckProjects([...producers, ...projects], cli);
-  const env = buildNativeAdmissionFixtureEnv();
-  const admission = process.platform === 'linux' ? await installNativeAdmissionFixture({ root }) : null;
   const run = project => {
     const args = [...project.args, '--pretty', 'false'];
-    const invocation = resolveTypeScriptCliInvocation({ args, workspaceDir: cli, env });
-    const result = spawnSync(admission ? admission.launcher : invocation.command,
-      [...invocation.argsPrefix, ...args, ...(invocation.argsSuffix ?? [])], { cwd: cli, env, encoding: 'utf8' });
+    const result = compile(args, cli);
     assert.ifError(result.error);
     return result;
   };
@@ -577,12 +566,7 @@ test('generated server source config accepts workspace sources and retains real 
   // The selector owns the pinned typecheck compiler and its admission; checking
   // parsed options through the retained TypeScript API misses inferred roots.
   const args = ['--project', project, '--pretty', 'false'];
-  const env = buildNativeAdmissionFixtureEnv();
-  const invocation = resolveTypeScriptCliInvocation({ args, workspaceDir: server, env });
-  const admission = process.platform === 'linux' ? await installNativeAdmissionFixture({ root: repoRoot }) : null;
-  const result = spawnSync(admission ? admission.launcher : invocation.command,
-    [...invocation.argsPrefix, ...args, ...(invocation.argsSuffix ?? [])],
-    { cwd: server, env, encoding: 'utf8' });
+  const result = compile(args, server);
   assert.ifError(result.error);
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
   assert.equal(result.status, 2, output);

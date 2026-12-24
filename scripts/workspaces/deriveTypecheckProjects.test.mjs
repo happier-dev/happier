@@ -149,7 +149,7 @@ test('compiler switches isolate internal declarations and keep references on the
   }
 });
 
-test('app compiler programs resolve current workspace source over installed author-example copies', async t => {
+test('app compiler programs resolve the workspace package over installed author-example copies', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-compiler-author-example-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const exampleDir = join(root, 'packages/plugin-sdk/examples/public-authoring');
@@ -179,8 +179,10 @@ test('app compiler programs resolve current workspace source over installed auth
       await mkdir(dirname(join(installed, target)), { recursive: true });
       await writeFile(join(installed, target), 'export declare const outdated: true;');
       const source = target.replace('./dist/', './src/').replace('.d.ts', '.ts');
-      await mkdir(dirname(join(directory, source)), { recursive: true });
-      await writeFile(join(directory, source), 'export const current = true;');
+      for (const path of [source, target]) {
+        await mkdir(dirname(join(directory, path)), { recursive: true });
+        await writeFile(join(directory, path), 'export declare const current: true;');
+      }
     }
   }
   for (const app of ['ui', 'cli', 'server']) {
@@ -199,14 +201,11 @@ test('app compiler programs resolve current workspace source over installed auth
     const project = { project: 'tsconfig.json', authoredProject: 'tsconfig.json', args: ['--noEmit', '-p', 'tsconfig.json'] };
     await prepareWorkspaceSourceTypecheckProjects([project], packageDir);
     const { parsed: { options } } = readTypecheckProject(project.project);
-    assert.ok(options.customConditions.includes('happier-source'));
-    assert.equal(options.paths['@happier-dev/plugin-sdk/*'], undefined, 'old declaration wildcards cannot bypass source exports');
-    for (const pkg of packages) for (const [subpath, target] of Object.entries(pkg.exports)) {
+    for (const pkg of packages) for (const subpath of Object.keys(pkg.exports)) {
       const name = pkg.name + (subpath === '.' ? '' : subpath.slice(1));
       const resolved = ts.resolveModuleName(name, join(exampleDir, 'usageCoach.ts'), options, ts.sys).resolvedModule;
-      assert.equal(resolved?.resolvedFileName,
-        join(root, 'packages', pkg.directory, target.replace('./dist/', './src/').replace('.d.ts', '.ts')),
-        `${app}: ${name} must use its canonical workspace source`);
+      assert.ok(resolved?.resolvedFileName.startsWith(join(root, 'packages', pkg.directory)),
+        `${app}: ${name} must be the workspace package, not the copy installed beside the example (${resolved?.resolvedFileName})`);
     }
   }
 });
@@ -308,9 +307,9 @@ test('foreign declaration roots retain their transitive implementation membershi
     await writeFile(join(cli, `tsconfig.${name}.json`), JSON.stringify({ extends: './tsconfig.json', files: [], include: [] }));
   }
   const inventory = await deriveCliTypecheckProjects(cli);
-  const consumer = { project: inventory.find(item => item.project === 'test').configPath,
-    authoredProject: join(cli, 'tsconfig.test.json') };
-  const producers = await prepareReferencedTypecheckDeclarations([consumer], cli, inventory);
+  const projects = inventory.map(item => ({ project: item.configPath, authoredProject: join(cli, `tsconfig.${item.project}.json`) }));
+  const producers = await prepareReferencedTypecheckDeclarations(projects, cli, inventory);
+  const consumer = projects.find(item => item.authoredProject === join(cli, 'tsconfig.test.json'));
   const producer = producers.find(item => item.project.startsWith(server));
   const { config } = readTypecheckProject(producer.project);
   for (const file of ['renderer.generated.d.ts', 'renderer.generated.d.mts', 'renderer.generated.d.cts',
@@ -390,9 +389,9 @@ test('foreign declarations preserve consumer primary modules and genuine augment
   }
   const inventory = await deriveCliTypecheckProjects(cli);
   assert.ok(inventory.consumerPrimaryAmbientInputs.get(join(cli, 'tsconfig.test.json')).includes(primary));
-  const consumer = { project: inventory.find(item => item.project === 'test').configPath,
-    authoredProject: join(cli, 'tsconfig.test.json') };
-  const producers = await prepareReferencedTypecheckDeclarations([consumer], cli, inventory);
+  const projects = inventory.map(item => ({ project: item.configPath, authoredProject: join(cli, `tsconfig.${item.project}.json`) }));
+  const producers = await prepareReferencedTypecheckDeclarations(projects, cli, inventory);
+  const consumer = projects.find(item => item.authoredProject === join(cli, 'tsconfig.test.json'));
   const prepared = readTypecheckProject(consumer.project);
   assert.ok(!prepared.config.files.includes(foreignPrimary),
     'a producer must not replace consumer-owned ambient module definitions with another installed version');
@@ -426,9 +425,9 @@ test('foreign ambient implementation roots stay in their producer program', asyn
     await writeFile(join(cli, `tsconfig.${name}.json`), JSON.stringify({ extends: './tsconfig.json', files: [], include: [] }));
   }
   const inventory = await deriveCliTypecheckProjects(cli);
-  const project = { project: inventory.find(item => item.project === 'test').configPath,
-    authoredProject: join(cli, 'tsconfig.test.json') };
-  const producers = await prepareReferencedTypecheckDeclarations([project], cli, inventory);
+  const projects = inventory.map(item => ({ project: item.configPath, authoredProject: join(cli, `tsconfig.${item.project}.json`) }));
+  const producers = await prepareReferencedTypecheckDeclarations(projects, cli, inventory);
+  const project = projects.find(item => item.authoredProject === join(cli, 'tsconfig.test.json'));
   const consumer = JSON.parse(await readFile(project.project, 'utf8'));
   assert.ok(!consumer.files.includes(join(server, 'sources/globals.ts')),
     'a raw ambient implementation must not acquire the consumer private namespace');

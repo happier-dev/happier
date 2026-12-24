@@ -1247,7 +1247,8 @@ for (const [label, entry, signal] of [['compiler', runner, 'SIGTERM'], ['compile
   test(`${label} runner forwards ${signal} and reaps its compiler`, { skip: process.platform === 'win32' }, async (t) => {
     const setup = await fixture(t);
     const entryArgs = entry === cliBuildRunner
-      ? ['--input-type=module', '-e', `import { buildCliDist } from ${JSON.stringify(new URL('../../apps/cli/scripts/build.mjs', import.meta.url).href)}; import { exitWithCommandResult } from ${JSON.stringify(procModule)}; await buildCliDist({ packageRoot: process.cwd(), repoRoot: process.cwd(), skipLock: true }).catch(error => { console.error(error); exitWithCommandResult({ status: 1, signal: error.signal }); });`]
+      // As the package's own build runs it, without needing the packages it imports to be built.
+      ? ['--conditions=happier-source', '--import', new URL('../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href, '--input-type=module', '-e', `import { buildCliDist } from ${JSON.stringify(new URL('../../apps/cli/scripts/build.mjs', import.meta.url).href)}; import { exitWithCommandResult } from ${JSON.stringify(procModule)}; await buildCliDist({ packageRoot: process.cwd(), repoRoot: process.cwd(), skipLock: true }).catch(error => { console.error(error); exitWithCommandResult({ status: 1, signal: error.signal }); });`]
       : entry === heartbeatRunner
         ? (() => {
           const invocation = resolveTypeScriptCliInvocation({ env: directCompilerEnv });

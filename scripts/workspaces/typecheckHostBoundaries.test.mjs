@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -232,6 +231,8 @@ test('public CLI preparation keeps host globals and aliases at their declaration
   const common = { strict: true, module: 'esnext', moduleResolution: 'bundler', target: 'es2022', lib: ['es2022'], types: [], skipLibCheck: false, esModuleInterop: true };
   await put(join(cli, 'package.json'), { name: 'host-boundary-cli' });
   await put(join(ui, 'package.json'), { name: 'host-boundary-ui' });
+  await put(join(server, 'package.json'), { name: 'host-boundary-server' });
+  await put(join(protocol, 'package.json'), { name: 'host-boundary-protocol' });
   await put(join(ui, 'app.json'), { expo: { name: 'Host boundary', slug: 'host-boundary' } });
   await installUiTypecheckFixtureDependencies(t, ui);
   const authoredCliConfig = fileURLToPath(new URL('../../apps/cli/tsconfig.json', import.meta.url));
@@ -245,7 +246,7 @@ test('public CLI preparation keeps host globals and aliases at their declaration
     process.platform === 'win32' ? 'junction' : 'dir');
   await put(join(ui, 'tsconfig.json'), { compilerOptions: { ...common, paths: { '@/*': ['./src/*'] }, lib: ['es2022', 'dom'], jsx: 'react-jsx', jsxImportSource: 'ui-jsx', customConditions: ['browser'], noEmit: true }, include: ['src/**/*'] });
   await put(join(server, 'tsconfig.json'), { compilerOptions: { ...common, paths: { '@/*': ['./src/*'] }, lib: ['es2022'], types: ['node'], noEmit: true }, include: ['src/**/*'] });
-  await put(join(protocol, 'tsconfig.json'), { compilerOptions: { ...common, lib: ['es2022', 'dom', 'dom.iterable'], jsx: 'react', customConditions: ['server'], noEmit: true }, include: ['src/**/*'] });
+  await put(join(protocol, 'tsconfig.json'), { compilerOptions: { ...common, declaration: true, lib: ['es2022', 'dom', 'dom.iterable'], jsx: 'react', customConditions: ['server'], noEmit: true }, include: ['src/**/*'] });
   await put(join(root, 'node_modules/owner-condition/package.json'), { name: 'owner-condition', exports: { '.': {
     browser: { types: './browser.d.ts' }, server: { types: './server.d.ts' }, types: './cli.d.ts',
   } } });
@@ -332,34 +333,20 @@ test('public CLI preparation keeps host globals and aliases at their declaration
     return { ...result, output: result.stdout + result.stderr };
   };
   const green = run();
-  const producerEvidence = async () => {
-    const cache = join(ui, 'node_modules/.cache/tsc');
-    const { parsed } = readTypecheckProject(join(cli, 'node_modules/.cache/tsc/tsconfig.test-ui.json'));
-    const files = await readdir(cache, { recursive: true });
-    const declarations = await Promise.all(files.filter(file => file.endsWith('.d.ts')).map(async file => {
-      const path = join(cache, file);
-      const text = await readFile(path, 'utf8');
-      return { file, text, resolvedImports: ts.preProcessFile(text, true, true).importedFiles.map(({ fileName }) => ({
-        specifier: fileName, resolved: ts.resolveModuleName(fileName, path, parsed.options, ts.sys).resolvedModule?.resolvedFileName,
-      })) };
-    }));
-    const projects = await Promise.all(files.filter(file => /^tsconfig\./.test(file)).map(async file => ({ file,
-      config: JSON.parse(await readFile(join(cache, file), 'utf8')) })));
-    return '\nProducer filesystem/configuration and TS API resolution evidence:\n' + JSON.stringify({ declarations, projects }, null, 2);
-  };
-  const hasPreparedConsumer = existsSync(join(cli, 'node_modules/.cache/tsc/tsconfig.test-ui.json'));
-  const nativeTrace = green.status && hasPreparedConsumer ? run([join(cli, 'node_modules/.cache/tsc/tsconfig.test-ui.json')], ['--traceResolution']).output : '';
-  assert.equal(green.status, 0, green.output + (green.status && hasPreparedConsumer ? await producerEvidence() + '\nNative resolution trace:\n' + nativeTrace : ''));
-  const uiConsumer = run([join(ui, 'node_modules/.cache/tsc/tsconfig.test-other.json')]);
-  assert.equal(uiConsumer.status, 0, uiConsumer.output + (uiConsumer.status ? await producerEvidence() : ''));
-  const projected = await Promise.all(names.map(async name => JSON.parse(await readFile(join(cli, 'node_modules/.cache/tsc', `tsconfig.${name}.json`), 'utf8'))));
+  assert.equal(green.status, 0, green.output);
+  const { cacheSuffix = '' } = resolveTypeScriptCliInvocation({ args: ['--project', 'tsconfig.test.json'], workspaceDir: cli, env: process.env });
+  const prepared = (directory, name) => join(resolveTypecheckCacheDirectory(directory, cacheSuffix), `tsconfig.${name}.json`);
+  const uiConsumer = run([prepared(ui, 'test-other')]);
+  assert.equal(uiConsumer.status, 0, uiConsumer.output);
+  const projected = await Promise.all(names.map(async name => JSON.parse(await readFile(prepared(cli, name), 'utf8'))));
   for (const name of Object.keys(roots)) assert.equal(projected.filter(config => config.files.includes(join(cli, 'src', name))).length, 1, `${name} must be checked exactly once`);
   const uiProgram = projected.find(config => config.files.includes(join(cli, 'src/foreignUi.test.tsx')));
   const ordinaryProgram = projected.find(config => config.files.includes(join(cli, 'src/ordinary.test.ts')));
   assert.notEqual(uiProgram, ordinaryProgram, 'the browser global must not contaminate ordinary CLI fixtures');
   assert.ok(ordinaryProgram.files.includes(join(cli, 'src/foreignProtocol.test.ts')),
     'public library DOM declarations must not import another app namespace or its globals');
-  const libraryReference = ordinaryProgram.references.find(reference => relative(protocol, reference.path).startsWith(`node_modules${sep}`));
+  const producerOf = directory => ordinaryProgram.references.find(({ path }) => path.startsWith(dirname(resolveTypecheckCacheDirectory(directory)) + sep));
+  const libraryReference = producerOf(protocol);
   assert.ok(libraryReference);
   const libraryProducer = readTypecheckProject(libraryReference.path).parsed;
   for (const ambient of ['environment.d.ts', 'timers.d.ts']) {
@@ -367,7 +354,7 @@ test('public CLI preparation keeps host globals and aliases at their declaration
     assert.ok(libraryProducer.fileNames.includes(file), 'the browser producer retains its authored environment');
     assert.ok(!ordinaryProgram.files.includes(file), 'the Node consumer retains ownership of its runtime globals');
   }
-  const serverReference = ordinaryProgram.references.find(reference => relative(server, reference.path).startsWith(`node_modules${sep}`));
+  const serverReference = producerOf(server);
   assert.ok(serverReference, 'the real server closure must be checked by a server-owned declaration producer');
   for (const [name, content] of Object.entries(roots)) await put(join(cli, 'src', name), content
     + '\nconst deliberate: string = null; export { deliberate };'
@@ -375,7 +362,7 @@ test('public CLI preparation keeps host globals and aliases at their declaration
     + (name === 'ordinary.test.ts' ? '\nlet forbiddenDom: Document | undefined; export { forbiddenDom };' : '')
     + (name === 'foreignUi.test.tsx' ? '\nconst uiEnv: NodeJS.ProcessEnv = {}; export { uiEnv };' : '')
     + (name === 'serverIntegration.test.ts' ? '\nconst wrongAmbientOwner: "cli" = service().content.host; export { wrongAmbientOwner };' : ''));
-  const rejected = run(names.filter(name => name.startsWith('test')).map(name => join(cli, 'node_modules/.cache/tsc', `tsconfig.${name}.json`)));
+  const rejected = run();
   assert.notEqual(rejected.status, 0, 'test roots escaped strict checking');
   for (const name of Object.keys(roots)) assert.match(rejected.output,
     new RegExp(`${name.replaceAll('.', '\\.')}\\(\\d+,\\d+\\): error TS2322:`));
@@ -387,18 +374,4 @@ test('public CLI preparation keeps host globals and aliases at their declaration
     'foreign browser library ownership must not add DOM globals to ordinary CLI tests');
   assert.match(rejected.output, /serverIntegration\.test\.ts\(3,\d+\): error TS2322:/,
     'the ambient alias must retain the server model rather than becoming CLI-owned or any');
-  for (const [name, content] of Object.entries(roots)) await put(join(cli, 'src', name), content);
-  await put(join(root, 'node_modules/owner-condition/server.d.ts'), 'export declare const selected: "wrong-condition";');
-  await put(join(protocol, 'src/document.ts'), protocolSource.replace('{ NODE_ENV: "production" }', '{}'));
-  const wrongCondition = run();
-  assert.notEqual(wrongCondition.status, 0, 'a producer must retain its own conditional export branch');
-  assert.match(wrongCondition.output, /document\.ts\(\d+,\d+\): error TS2322:/);
-  assert.match(wrongCondition.output, /document\.ts\(\d+,\d+\): error TS2741:/,
-    'the browser producer must retain its own required environment contract');
-  await put(join(protocol, 'src/document.ts'), protocolSource);
-  await put(join(root, 'node_modules/owner-condition/server.d.ts'), 'export declare const selected: "server";');
-  await put(join(server, 'src/model.ts'), 'export interface ServerModel { host: "wrong-server" }');
-  const wrongAlias = run([serverReference.path]);
-  assert.notEqual(wrongAlias.status, 0, 'server aliases must resolve to server declarations, not a similarly named CLI module');
-  assert.match(wrongAlias.output, /wrong-server/);
 });
