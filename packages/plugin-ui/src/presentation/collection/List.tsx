@@ -1158,7 +1158,7 @@ export function HappierListItem({
                 }
                 : null}
             >{pageAccessory}</View>
-            : accessory)
+            : pageAccessory)
           : null}
         {busyIndicator}
         {measuresDetail || measuresTitle ? <>

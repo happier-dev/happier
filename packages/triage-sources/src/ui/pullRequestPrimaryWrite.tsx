@@ -42,7 +42,7 @@ const actionKey = (offer: TriagePullRequestOperationOfferV1) => JSON.stringify([
 export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrimaryWriteInputV1): TriagePullRequestPrimaryWriteControllerV1 {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
-  const { strip, toggle } = useTriageMergeMessageDraftV1(input.signal);
+  const { strip, choice: mergeMessageChoice } = useTriageMergeMessageDraftV1(input.signal);
   const [records, setRecords] = React.useState<ReadonlyMap<string, Record>>(() => new Map<string, Record>());
   const current = React.useRef(records);
   const [last, setLast] = React.useState<Record | null>(null);
@@ -159,8 +159,8 @@ export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrima
       },
         onSettled: execution => settle(projectPluginActionControlExecutionV1(execution, text)) }),
       ...(methods.length ? { methods } : {}),
-      ...(choiceOffered() ? { mergeMessageToggle: (id?: string) => disabledReason === null && choiceOffered(id)
-        ? toggle(state?.pending ?? false) : null } : {}),
+      ...(choiceOffered() ? { mergeMessageChoice: (id?: string) => disabledReason === null && choiceOffered(id)
+        ? mergeMessageChoice(state?.pending ?? false) : null } : {}),
       inputFor: id => disabledReason !== null || input.signal.aborted || !offered()
         || current.current.get(key)?.signal === input.signal && current.current.get(key)?.blocked ? null : variant(id)?.input ?? null,
       execute: async id => {
@@ -210,6 +210,6 @@ export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrima
     ...(node === undefined ? {} : { feedback: node }),
   };
   }, [input.operations, input.nativeStatus, input.unavailableReason, input.execute, input.signal,
-    input.refresh, input.readRequirements, host, text, records, last, publish, refresh, readRequirements, strip, toggle]);
+    input.refresh, input.readRequirements, host, text, records, last, publish, refresh, readRequirements, strip, mergeMessageChoice]);
   return React.useMemo(() => ({ primaryWrite, refresh }), [primaryWrite, refresh]);
 }

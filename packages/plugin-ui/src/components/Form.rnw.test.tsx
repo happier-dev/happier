@@ -519,7 +519,7 @@ describe('canonical Action Form presentation', () => {
     );
     try {
       for (const label of ['Create missing labels', 'Open as draft', 'Pin issue']) {
-        expect(mount.container.textContent?.split(label)).toHaveLength(2);
+        expect([label, mount.container.textContent?.split(label).length]).toEqual([label, 2]);
       }
     } finally { mount.unmount(); }
   });

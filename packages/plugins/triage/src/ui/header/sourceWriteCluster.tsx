@@ -233,6 +233,9 @@ export type TriageMergeChoicesV1 = Readonly<{
   explanation: React.ReactElement | null;
 }>;
 
+/** A choice about the merge, not a press: its menu stays open and shows the new state. */
+export const TRIAGE_MERGE_MESSAGE_ITEM_ID_V1 = 'triage-merge-message';
+
 export function useTriageMergeChoicesV1(
   write: TriageDetailPrimaryWriteV1 | undefined,
   sourceLabel: string | undefined,
@@ -246,6 +249,14 @@ export function useTriageMergeChoicesV1(
   if (write.readiness === undefined && write.nativeStatus === undefined) return null;
   const source = sourceLabel ?? text('plugins.triage.surface.merge.sourceFallback', 'the source');
   const { items, groups, runs } = alternativeEntries(write, text, source);
+  // How the merge will be written, chosen beside the other ways to merge and shown again in its confirmation.
+  const message = write.mergeMessageChoice?.() ?? write.alternatives?.find((alternative) =>
+    alternative.disabledReason === null && alternative.mergeMessageChoice !== undefined)?.mergeMessageChoice?.() ?? null;
+  if (message !== null) {
+    items.push({ id: TRIAGE_MERGE_MESSAGE_ITEM_ID_V1, kind: 'checkbox', checked: message.value, label: message.label,
+      ...(message.disabled ? { disabled: true } : {}) });
+    runs.set(TRIAGE_MERGE_MESSAGE_ITEM_ID_V1, () => message.onChange(!message.value));
+  }
   const view = presentTriageMergeReadinessV1(write, text, count, source);
   const readinessItems: MenuItem[] = view === null ? [] : [
     { id: 'triage-merge-readiness:head', label: view.head, disabled: true, ...(view.sub === null ? {} : { subtitle: view.sub }) },
@@ -309,7 +320,7 @@ function MergeChoices({ choices }: Readonly<{ choices: TriageMergeChoicesV1 }>):
         ...(choices.explanation === null ? {} : { footer: choices.explanation }),
       }}
       onSelect={(id) => {
-        setOpen(false);
+        if (id !== TRIAGE_MERGE_MESSAGE_ITEM_ID_V1) setOpen(false);
         choices.run(id);
       }}
     />
@@ -489,8 +500,6 @@ export function TriageSourceWriteCluster(
     <Row gap="small" align="center" wrap>
       {/* In the action row (`host`), the readiness leads the row's ⋯ instead, so the header stays one row. */}
       {props.choices === 'host' ? null : <ReadinessLine view={view} source={source} />}
-      {write.mergeMessageToggle?.() ?? write.alternatives?.find(alternative =>
-        alternative.disabledReason === null && alternative.mergeMessageToggle !== undefined)?.mergeMessageToggle?.()}
       <Row gap="xsmall" align="center">
         <PrimaryWrite write={write} quiet />
         {choices === null || props.choices === 'host' ? null : <MergeChoices choices={choices} />}

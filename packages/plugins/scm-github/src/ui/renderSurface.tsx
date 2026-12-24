@@ -810,6 +810,7 @@ function MergeWrite({
   const methods = primaryWrite.methods;
   const chosen = methods?.find(method => method.id === mergeMethod);
   const payload = primaryWrite.inputFor?.(chosen?.id);
+  const messageChoice = chosen === undefined ? null : primaryWrite.mergeMessageChoice?.(chosen.id) ?? null;
   return (
     <Stack gap="small">
       {methods === undefined ? null : <Form.Select
@@ -824,7 +825,7 @@ function MergeWrite({
         }}
         disabled={primaryWrite.pending || terminal}
       />}
-      {chosen === undefined ? null : primaryWrite.mergeMessageToggle?.(chosen.id)}
+      {messageChoice === null ? null : <Form.Toggle {...messageChoice} />}
       {head === undefined || methods === undefined
         ? null
         : (

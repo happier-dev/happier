@@ -5,6 +5,7 @@ import type { SessionPullRequestNativeStatusV1, TriageRowFactStatusToneV1 } from
 
 import type { TriageDetailChecksRollupV1, TriageDetailFailingCheckV1 } from './detailStory.js';
 import { resolveTriageCrossCopyContext } from './crossCopyContext.js';
+import type { TriageMergeMessageChoiceV1 } from './mergeMessageDraft.js';
 import type { TriageEvidenceCandidateV1, TriageSourcePanelOperationV1, TriageSourcePanelResultV1 } from './sourcePanelProtocol.js';
 export type { TriageEvidenceCandidateV1 } from './sourcePanelProtocol.js';
 
@@ -32,8 +33,8 @@ export type TriageDetailPrimaryWriteV1 = Readonly<{
   inputFor?: (methodId?: string) => unknown;
   /** Host-owned press preparation and original settlement for source Actions. */
   controllerFor?: (methodId?: string) => PluginUiActionControlController;
-  /** Draft control for a direct, message-capable method. Omit the method to show it beside a method menu. */
-  mergeMessageToggle?: (methodId?: string) => React.ReactNode;
+  /** The draft's choice for a message-capable method. Omit the method to offer it before one is chosen. */
+  mergeMessageChoice?: (methodId?: string) => TriageMergeMessageChoiceV1 | null;
   signal?: AbortSignal;
   /** Exact acknowledged requirements for the shared destructive confirmation. */
   unmetRequirements?: readonly Readonly<{ kind: string; id: string; label: string }>[];

@@ -32,7 +32,7 @@ import {
   type TriageActionV1,
 } from '../../settings/actions.js';
 import type { TriageActionTargetV1 } from '../state/actionTarget.js';
-import { TriageSourceWriteCluster, triageSourceWriteReplacedByNativeStateV1, useTriageMergeChoicesV1 } from './sourceWriteCluster.js';
+import { TRIAGE_MERGE_MESSAGE_ITEM_ID_V1, TriageSourceWriteCluster, triageSourceWriteReplacedByNativeStateV1, useTriageMergeChoicesV1 } from './sourceWriteCluster.js';
 import type { TriageAgentEntryV1 } from '../detail/storyRail.js';
 import { useTriageEntrySessionStartChoices } from './useEntrySessionStart.js';
 import { TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, type TriageTaskDraftV1 } from '../../actions/tasksProtocol.js';
@@ -579,7 +579,7 @@ export function TriageEntryActionControls(
     ...(mergeChoices === null ? [] : mergeChoices.groups),
   ];
   const selectMenuItem = (id: string) => {
-    setMoreOpen(false);
+    if (id !== TRIAGE_MERGE_MESSAGE_ITEM_ID_V1) setMoreOpen(false);
     // A row of ⋯ is its own press: no button in the row says it is starting.
     setPressedActionId(null);
     if (id === MAKE_TASK_ITEM_ID) { void makeTask.run(); return; }

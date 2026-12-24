@@ -824,6 +824,23 @@ describe("the source's own write in the header", () => {
     expect(calls).toEqual(['updateBranch']);
   });
 
+  it.each([false, true])('offers the merge message choice by its name in the More menu, not as a bare switch (compact %s)', async (compact) => {
+    const choices: boolean[] = [];
+    const fixture = await mountSourceWrite({
+      id: 'merge', title: 'Merge', disabledReason: null, pending: false,
+      readiness: { label: 'Ready to merge', enabled: true, reason: null }, unmetRequirements: [],
+      mergeMessageChoice: () => ({ label: 'Remove agent co-author credits', value: true, disabled: false,
+        onChange: (value) => { choices.push(value); } }),
+      execute: async () => { throw new Error('Choosing the message is not a merge'); },
+    }, `merge-message-${compact}`, compact);
+    await expect(fixture.queryByRole('switch', { name: 'Remove agent co-author credits' })).resolves.toBeUndefined();
+    await fixture.press(await fixture.getByRole('button', { name: 'More actions' }));
+    const choice = await fixture.getByRole('menuitemcheckbox', { name: 'Remove agent co-author credits' });
+    expect(choice.state?.checked).toBe(true);
+    await fixture.press(choice);
+    expect(choices).toEqual([false]);
+  });
+
   it('runs a write without methods directly (Mark ready)', async () => {
     const calls: (string | undefined)[] = [];
     const fixture = await mountSourceWrite({

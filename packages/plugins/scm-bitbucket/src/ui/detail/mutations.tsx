@@ -774,7 +774,7 @@ export function BitbucketMutationControls({
           value={message}
           onChange={setMessage}
         />
-        {canStrip ? mergeMessage.toggle(mergeExecution.status === 'pending') : null}
+        {canStrip ? <Form.Toggle {...mergeMessage.choice(mergeExecution.status === 'pending')} /> : null}
         {observedHeadCommit !== undefined ? null : (
           <Text
             variant="micro"

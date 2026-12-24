@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { TriagePullRequestOperationsV1Schema, TriageSourceOperationOutcomeV1Schema } from '@happier-dev/triage-protocol/v1';
-import { Action, defineUiSurface } from '@happier-dev/plugin-ui';
+import { Action, defineUiSurface, Form } from '@happier-dev/plugin-ui';
 import type { PluginActionExecution } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
@@ -37,10 +37,11 @@ async function mount(input: Parameters<typeof useTriagePullRequestPrimaryWriteV1
     rerender = update;
     controller = useTriagePullRequestPrimaryWriteV1(input);
     write = controller.primaryWrite;
+    const messageChoice = write?.mergeMessageChoice?.('combine');
     React.useEffect(() => { publications += 1; }, [write]);
     return <>{write?.actionRef && write.controllerFor ? <Action.Control action={write.actionRef} title="Host merge"
       controller={write.controllerFor('combine')} signal={write.signal} /> : null}
-      {write?.mergeMessageToggle?.('combine')}{write?.feedback}</>;
+      {messageChoice ? <Form.Toggle {...messageChoice} /> : null}{write?.feedback}</>;
   }
   await act(async () => { mounted = await createPluginUiTestkit({
     identity: { instanceId: 'portable-primary-write', mountNonce: 'portable-primary-write-mount' },
@@ -73,7 +74,7 @@ describe('portable source primary write', () => {
     const defaultStrip = include !== true;
     await act(async () => { await host.press('Host merge'); });
     expect(calls[0]).toEqual({ revision: 'reviewed-head', method: 'squash', stripAgentCoAuthorTrailers: defaultStrip });
-    expect(fixture.read().mergeMessageToggle?.('preserve')).toBeNull();
+    expect(fixture.read().mergeMessageChoice?.('preserve')).toBeNull();
     const draft = await mounted!.getByRole('switch', { name: 'Remove agent co-author credits' });
                 expect(draft.state?.checked).toBe(defaultStrip);
     await act(async () => { await mounted!.press(draft); });

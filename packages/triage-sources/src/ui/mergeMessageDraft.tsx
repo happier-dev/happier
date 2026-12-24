@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { Form, usePluginTranslation, type PluginTranslate } from '@happier-dev/plugin-ui';
+import { usePluginTranslation, type PluginTranslate } from '@happier-dev/plugin-ui';
 import { useScmIncludeCoAuthoredBy } from '@happier-dev/plugin-ui/hostApi';
 import { TriagePreparedMergeMessageResultV1Schema, TriageSourceFailureV1Schema,
   type TriagePreparedMergeMessageV1, type TriagePullRequestOperationOfferV1 } from '@happier-dev/triage-protocol/v1';
@@ -57,17 +57,23 @@ export function triageMergeMessageToggleLabelV1(text: PluginTranslate): string {
   return text('happier.triage.operation.removeAgentCoAuthors', 'Remove agent co-author credits');
 }
 
+/** The draft's one choice: a form draws it with `Form.Toggle`, a merge menu as a checkbox row. */
+export type TriageMergeMessageChoiceV1 = Readonly<{
+  label: string;
+  value: boolean;
+  disabled: boolean;
+  onChange: (value: boolean) => void;
+}>;
+
 /** An override belongs to this draft only. It never writes the Account preference. */
 export function useTriageMergeMessageDraftV1(scope: AbortSignal | string | undefined) {
   const text = usePluginTranslation();
   const include = useScmIncludeCoAuthoredBy();
   const [selected, setSelected] = React.useState<Readonly<{ scope: typeof scope; strip: boolean }>>();
   const strip = selected && selected.scope === scope ? selected.strip : !include;
-  const toggle = React.useCallback((disabled: boolean) => <Form.Toggle
-    label={triageMergeMessageToggleLabelV1(text)}
-    value={strip}
-    onChange={choice => setSelected({ scope, strip: choice })}
-    disabled={disabled}
-  />, [text, scope, strip]);
-  return { strip, toggle };
+  const choice = React.useCallback((disabled: boolean): TriageMergeMessageChoiceV1 => ({
+    label: triageMergeMessageToggleLabelV1(text), value: strip, disabled,
+    onChange: value => setSelected({ scope, strip: value }),
+  }), [text, scope, strip]);
+  return { strip, choice };
 }
