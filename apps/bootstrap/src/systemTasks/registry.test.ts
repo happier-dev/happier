@@ -796,8 +796,11 @@ describe('createHsetupSystemTaskRegistry', () => {
     const previousCliPath = process.env.HAPPIER_BOOTSTRAP_CLI_PATH;
     const previousStatePath = process.env.HAPPIER_FAKE_CLI_STATE_PATH;
     const previousLogPath = process.env.HAPPIER_FAKE_CLI_LOG_PATH;
+    const previousPath = process.env.PATH;
     try {
       process.env.HAPPIER_HOME_DIR = homeDir;
+      // The test computer has no other `happier` on its search path.
+      process.env.PATH = '/usr/bin:/bin';
       process.env.HAPPIER_STACK_REPO_DIR = homeDir;
       delete process.env.HAPPIER_BOOTSTRAP_CLI_PATH;
       process.env.HAPPIER_FAKE_CLI_STATE_PATH = join(homeDir, 'scenario.json');
@@ -855,6 +858,7 @@ describe('createHsetupSystemTaskRegistry', () => {
         ['daemon', 'status', '--json'],
       ]);
     } finally {
+      restoreEnvVar('PATH', previousPath);
       restoreEnvVar('HAPPIER_HOME_DIR', previousHomeDir);
       restoreEnvVar('HAPPIER_STACK_REPO_DIR', previousRepoDir);
       restoreEnvVar('HAPPIER_BOOTSTRAP_CLI_PATH', previousCliPath);
@@ -2004,6 +2008,8 @@ describe('createHsetupSystemTaskRegistry', () => {
           { target: fixture.layout.publicFilesDir, source: join(recoveryStage, 'files/public'), rollback: `${fixture.layout.publicFilesDir}.restore-rollback-${recoveryId}`, hadTarget: false, state: 'untouched' },
           { target: fixture.layout.privateFilesDir, source: join(recoveryStage, 'files/private'), rollback: `${fixture.layout.privateFilesDir}.restore-rollback-${recoveryId}`, hadTarget: false, state: 'untouched' },
           { target: fixture.layout.masterSecretPath, source: join(recoveryStage, 'secrets/handy-master-secret.txt'), rollback: `${fixture.layout.masterSecretPath}.restore-rollback-${recoveryId}`, hadTarget: false, state: 'untouched' },
+          { target: fixture.layout.storageKeyringPath, source: join(recoveryStage, 'secrets/server-storage-keyring.json'), rollback: `${fixture.layout.storageKeyringPath}.restore-rollback-${recoveryId}`, hadTarget: false, state: 'untouched' },
+          { target: fixture.layout.authKeyringPath, source: join(recoveryStage, 'secrets/server-auth-keyring.json'), rollback: `${fixture.layout.authKeyringPath}.restore-rollback-${recoveryId}`, hadTarget: false, state: 'untouched' },
           { target: fixture.layout.derivedDataDir, source: join(recoveryStage, 'derived'), rollback: `${fixture.layout.derivedDataDir}.restore-rollback-${recoveryId}`, hadTarget: false, state: 'untouched' },
         ],
       }));
@@ -2039,6 +2045,7 @@ posixDescribe('createHsetupSystemTaskRegistry cli.pathExposure kinds', () => {
     const homeDir = mkdtempSync(join(tmpdir(), 'hsetup-registry-cli-path-'));
     const previousHome = process.env.HOME;
     const previousShell = process.env.SHELL;
+    const previousPath = process.env.PATH;
     const previousHappierHome = process.env.HAPPIER_HOME_DIR;
     const previousNoPathUpdate = process.env.HAPPIER_NO_PATH_UPDATE;
     const zshrcPath = join(homeDir, '.zshrc');
@@ -2046,6 +2053,8 @@ posixDescribe('createHsetupSystemTaskRegistry cli.pathExposure kinds', () => {
     try {
       process.env.HOME = homeDir;
       process.env.SHELL = '/bin/zsh';
+      // The test computer has no other `happier` on its search path.
+      process.env.PATH = '/usr/bin:/bin';
       process.env.HAPPIER_HOME_DIR = join(homeDir, '.happier');
       delete process.env.HAPPIER_NO_PATH_UPDATE;
       const registry = createHsetupSystemTaskRegistry();
@@ -2076,6 +2085,7 @@ posixDescribe('createHsetupSystemTaskRegistry cli.pathExposure kinds', () => {
     } finally {
       restoreEnvVar('HOME', previousHome);
       restoreEnvVar('SHELL', previousShell);
+      restoreEnvVar('PATH', previousPath);
       restoreEnvVar('HAPPIER_HOME_DIR', previousHappierHome);
       restoreEnvVar('HAPPIER_NO_PATH_UPDATE', previousNoPathUpdate);
       rmSync(homeDir, { recursive: true, force: true });

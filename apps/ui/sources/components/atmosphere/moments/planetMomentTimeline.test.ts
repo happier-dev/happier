@@ -235,8 +235,13 @@ describe('Loading planet timeline', () => {
   });
 
   it('draws the grey from the theme\'s own ink roles', () => {
-    expect(loadingMarkInk(lightTheme)).toEqual({ primary: [34, 34, 34], secondary: [88, 88, 93], tertiary: [108, 108, 112], canvas: [245, 245, 245] });
-    expect(loadingMarkInk(darkTheme)?.primary).toEqual([239, 239, 239]);
+    const rgb = (hex: string) => [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16));
+    for (const theme of [lightTheme, darkTheme]) {
+      const { text, background } = theme.colors;
+      expect(loadingMarkInk(theme)).toEqual({
+        primary: rgb(text.primary), secondary: rgb(text.secondary), tertiary: rgb(text.tertiary), canvas: rgb(background.canvas),
+      });
+    }
     expect(loadingMarkInk(darkTheme)).toBe(loadingMarkInk(darkTheme));
   });
 

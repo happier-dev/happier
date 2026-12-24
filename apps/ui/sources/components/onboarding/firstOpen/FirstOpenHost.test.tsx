@@ -42,7 +42,7 @@ describe('FirstOpenHost', () => {
         vi.unstubAllGlobals();
     });
 
-    it('holds the web launch curtain until the Still destination planet paints', async () => {
+    it('lifts the web launch curtain once the Still destination has its first layout', async () => {
         if (typeof document === 'undefined') throw new Error('Requires a browser document');
         document.documentElement.classList.add('launch-planet');
         function CurtainProbe() {
@@ -59,10 +59,9 @@ describe('FirstOpenHost', () => {
             for (let i = 0; i < 3; i++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
         });
         try {
-            await act(async () => frame?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }));
             await advancePaint();
             expect(screen.findByTestId('curtain-probe')?.props.accessibilityLabel).toBe('up');
-            await act(async () => frame?.props.onTouchEnd());
+            await act(async () => frame?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }));
             await advancePaint();
             expect(screen.findByTestId('curtain-probe')?.props.accessibilityLabel).toBe('leaving');
         } finally {

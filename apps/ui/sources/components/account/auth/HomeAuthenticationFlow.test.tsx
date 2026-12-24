@@ -5,6 +5,7 @@ import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/stora
 
 import { projectAuthEntryMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
 import { AuthEntryProjectionV1Schema, AuthEntryRequestV1Schema, type AuthEntryActionV1 } from '@happier-dev/protocol/auth/entry';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 
@@ -313,9 +314,14 @@ describe('HomeAuthenticationFlow', () => {
     });
 
     it('names a lone way behind the door in words and runs it; several ways stay marks named for assistive tech', async () => {
-        boundary.request.mockImplementation(async () => Response.json({
-            startUrl: '/v1/auth/mtls/start?request=lone-way', admissionReference: 'r'.repeat(43),
-        }));
+        // The App runs on this Home's own address, so its certificate request needs no browser handoff.
+        vi.stubGlobal('location', new URL('https://home.example.test/sign-in'));
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            server: { canonicalServerUrl: 'https://home.example.test' },
+            serverIdentity: { serverIdentityId: 'srv_home' },
+        } });
+        boundary.request.mockImplementation(async (input) => String(input).endsWith('/v1/features')
+            ? Response.json(features) : Response.json({ error: 'refused' }, { status: 403 }));
         const render = (actions: readonly (typeof keyAction)[]) => renderScreen(<AuthProvider initialCredentials={null}>
             <HomeAuthenticationFlow
                 target={{
@@ -342,7 +348,10 @@ describe('HomeAuthenticationFlow', () => {
         expect(lone.findByTestId(wayId)?.props.accessibilityLabel).toBe(methodName);
         expect(visibleWords(lone.findByTestId(wayId)!)).toContain('Certificate');
         await lone.pressByTestIdAsync(wayId);
-        expect(boundary.request.mock.calls.map(([url]) => String(url))).toEqual(['https://home.example.test/v1/auth/mtls']);
+        // The Home proves who it is before the certificate is used.
+        const requested = boundary.request.mock.calls.map(([url]) => String(url));
+        expect(requested[0]).toBe('https://home.example.test/v1/features');
+        expect(requested.filter((url) => url.includes('/v1/auth/'))).toEqual(['https://home.example.test/v1/auth/mtls']);
         await lone.unmount();
 
         const several = await render([keyAction, oauthAction, mtlsAction]);
@@ -385,7 +394,10 @@ describe('HomeAuthenticationFlow', () => {
         ['tauri', 'github', false, 'GitHub', 'github-logo'],
     ] as const)(
     'opens Home sign-in on %s for %s (desktop callback negotiated: %s)', async (host, providerId, desktopCallback, displayName, iconHint) => {
-        const invoke = vi.fn(async () => null);
+        // The desktop app keeps the started sign-in in its own secure storage.
+        const desktopStorage = createDesktopSecureStorageBoundary();
+        const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) =>
+            command.startsWith('desktop_secure_storage_') ? desktopStorage.invoke(command, args) : null);
         const sameTab = vi.fn();
         boundary.platformOS = host === 'tauri' ? 'web' : host;
         if (host === 'tauri') {
@@ -485,7 +497,7 @@ describe('HomeAuthenticationFlow', () => {
             url: String(url), body: JSON.parse(String(init.body)),
         }))).toEqual([{
             url: 'https://home.example.test/v1/auth/mtls/start',
-            body: { returnTo: expect.stringMatching(/:\/\/\/mtls$/), teamId: 'team-1' },
+            body: { returnTo: expect.stringMatching(/:\/\/\/mtls$/), teamId: 'team-1', proofHash: expect.stringMatching(/^[0-9a-f]{64}$/) },
         }]);
         expect(boundary.openURL).toHaveBeenCalledWith('https://home.example.test/v1/auth/mtls/start?request=exact-team');
         expect(await TokenStorage.readPendingExternalAuthStateForServerUrl('https://home.example.test', { serverId: 'srv_home' }))
