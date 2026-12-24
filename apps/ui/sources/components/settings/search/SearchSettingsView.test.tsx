@@ -289,8 +289,9 @@ describe('SearchSettingsView', () => {
             await flushHookEffects({ runOnlyPendingTimers: true });
             expect(turnOff()?.props.disabled).toBe(false);
         });
-        expect(turnOff()?.props.selected).toBe(false);
-        expect(useDefault()?.props.selected).toBe(false);
+        const shownRunner = () => screen.findAll(node => node.props?.testID === 'background-tasks-memory.summarizerBackend'
+            && node.props.detail !== undefined)[0]?.props.detail;
+        expect(useDefault()).toBeDefined();
         await act(async () => turnOff()!.props.onPress());
         await vi.waitFor(async () => {
             await flushHookEffects({ runOnlyPendingTimers: true });
@@ -313,8 +314,9 @@ describe('SearchSettingsView', () => {
         await vi.waitFor(async () => {
             await flushHookEffects({ runOnlyPendingTimers: true });
             expect(daemons.m2.settings.hints).toMatchObject({ summarizerRunner: null, maxKeywords: 7 });
-            expect(turnOff()?.props.selected).toBe(true);
+            expect(shownRunner()).toBe('settingsBackgroundTasks.off');
         });
+        expect(turnOff()).toBeUndefined();
         expect(daemons.m1.settings.hints.summarizerRunner).toEqual(auto);
         expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'm2',
             method: RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET, payload: { patch: { hints: { summarizerRunner: null } } } }));
@@ -323,9 +325,10 @@ describe('SearchSettingsView', () => {
         await vi.waitFor(async () => {
             await flushHookEffects({ runOnlyPendingTimers: true });
             expect(daemons.m2.settings.hints.summarizerRunner).toBeUndefined();
-            expect(useDefault()?.props.selected).toBe(true);
-            expect(turnOff()?.props.selected).toBe(false);
+            expect(shownRunner()).toBe('settingsBackgroundTasks.useDefault');
         });
+        expect(useDefault()).toBeUndefined();
+        expect(turnOff()).toBeDefined();
     });
 
     it.each(['parked', 'remounted'] as const)('reads the selected machine again after navigating away and returning to Search (%s)', lifecycle => withPopoverWebGlobals(async () => {

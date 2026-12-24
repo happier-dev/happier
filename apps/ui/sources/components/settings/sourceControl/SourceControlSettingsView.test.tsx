@@ -728,6 +728,23 @@ describe('SourceControlSettingsView', () => {
         await vi.waitFor(() => expect(storage.getState().settings.voiceCleanupRunnerV1).toBeNull());
     });
 
+    it('turns commit messages off and on again where their runner is chosen', async () => {
+        const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
+        const { BACKGROUND_TASKS_SETTINGS } = await import('../llmTasks/backgroundTasksSettings');
+        const screen = await renderView(<BackgroundTasksSettingsView />);
+        const row = `background-tasks-${BACKGROUND_TASKS_SETTINGS.settings.commitMessageRunner.anchor}`;
+        const shownRunner = () => screen.findAll(node => node.props?.testID === row && node.props.detail !== undefined)[0]?.props.detail;
+        await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.commitMessageRunner'); });
+        await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.turnOff'); });
+        await vi.waitFor(() => expect(storage.getState().settings.scmCommitMessageGeneratorEnabled).toBe(false));
+        expect(shownRunner()).toBe('settingsBackgroundTasks.off');
+        expect(screen.findRowByTitle('settingsBackgroundTasks.turnOff')).toBeFalsy();
+        await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.useDefault'); });
+        await vi.waitFor(() => expect(storage.getState().settings).toMatchObject({
+            scmCommitMessageGeneratorEnabled: true, scmCommitMessageGeneratorRunnerV1: null }));
+        expect(shownRunner()).toBe('settingsBackgroundTasks.useDefault');
+    });
+
     it('draws an opened runner as a labelled row of its group, not a bare select', async () => {
         const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
         const screen = await renderView(<BackgroundTasksSettingsView />);

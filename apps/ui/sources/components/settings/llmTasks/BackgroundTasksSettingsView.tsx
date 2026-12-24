@@ -9,6 +9,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { useMachineMemorySettings } from '@/components/settings/memory/useMachineMemorySettings';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import { SOURCE_CONTROL_SETTINGS } from '@/components/settings/sourceControl/sourceControlSettings';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingRow, SettingSection, useRequestedSettingAnchor } from '@/components/settings/shell/SettingRow';
 import { SettingTextInput } from '@/components/settings/shell/SettingTextInput';
@@ -32,8 +33,8 @@ import { getSessionTitleGeneratorChoices, readSessionTitleGeneratorChoice } from
 
 const refs = BACKGROUND_TASKS_SETTINGS.settings;
 
-function MemoryRunnerEditor() {
-    const { administrationTargetSelection, executionTarget: target, access, settings, writeHintRunner } = useMachineMemorySettings({ enabled: true });
+function MemoryRunnerEditor({ memory }: Readonly<{ memory: ReturnType<typeof useMachineMemorySettings> }>) {
+    const { administrationTargetSelection, executionTarget: target, access, settings, writeHintRunner } = memory;
     const { executeForPresentation, ready, approval } = useMountedActionExecution(target?.serverId);
     const choice = settings.hints.summarizerRunner;
     const disabled = !ready || approval.approvalPending;
@@ -47,8 +48,8 @@ function MemoryRunnerEditor() {
                 <LlmTaskRunnerPicker task="memory_hints" value={choice} onChange={update} unsetMeansAuto={false} disabled={disabled}
                     machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null}
                     testIDPrefix="background-tasks-memory-runner" />
-                <Item title={t('settingsBackgroundTasks.useDefault')} selected={choice === undefined} disabled={disabled} onPress={() => update(undefined)} />
-                <Item title={t('settingsBackgroundTasks.turnOff')} selected={choice === null} disabled={disabled} onPress={() => update(null)} />
+                {choice !== undefined && <Item title={t('settingsBackgroundTasks.useDefault')} disabled={disabled} onPress={() => update(undefined)} />}
+                {choice !== null && <Item title={t('settingsBackgroundTasks.turnOff')} disabled={disabled} onPress={() => update(null)} />}
                 {approval.approvalPending ? <ActionApprovalPendingNotice message={t('secrets.catalog.approvalPending')}
                     onOpenApproval={approval.openApproval} /> : null}
             </>}
@@ -65,6 +66,7 @@ export function BackgroundTasksSettingsView() {
     const defaultRunner = useSetting('backgroundTasksDefaultRunnerV1');
     const titleRunner = useSetting('sessionTitleRunnerV1');
     const commitRunner = useSetting('scmCommitMessageGeneratorRunnerV1');
+    const commitMessagesOn = useSetting('scmCommitMessageGeneratorEnabled');
     const voiceRunner = useSetting('voiceCleanupRunnerV1');
     const codingPromptBehaviorV1 = useSetting('codingPromptBehaviorV1');
     const behavior = resolveCodingPromptBehaviorV1({ codingPromptBehaviorV1 });
@@ -79,6 +81,7 @@ export function BackgroundTasksSettingsView() {
         ? refs.memoryRunner.anchor : requested;
     const [expansion, setExpansion] = React.useState<{ request: string | null; anchor: string | null }>();
     const expanded = expansion?.request === requested ? expansion.anchor : revealedRunner;
+    const memory = useMachineMemorySettings({ enabled: memoryEnabled && expanded === refs.memoryRunner.anchor });
 
     const visibleRunners = BACKGROUND_RUNNER_SETTINGS.filter(({ task }) =>
         (task !== 'memory_hints' || memoryEnabled) && (task !== 'scm_commit_message' || scmEnabled));
@@ -86,8 +89,9 @@ export function BackgroundTasksSettingsView() {
     const byAnchor: Record<string, LlmTaskRunnerChoiceV1 | null | undefined> = {
         [refs.defaultRunner.anchor]: defaultRunner,
         [refs.sessionTitleRunner.anchor]: titleRunner,
-        [refs.commitMessageRunner.anchor]: commitRunner,
+        [refs.commitMessageRunner.anchor]: commitMessagesOn ? commitRunner : null,
         [refs.voiceCleanupRunner.anchor]: voiceRunner === 'inherit' ? undefined : voiceRunner,
+        [refs.memoryRunner.anchor]: memory.settings.hints.summarizerRunner,
     };
     const renderRunner = ({ task, setting }: (typeof rows)[number]) => {
         const open = expanded === setting.anchor;
@@ -95,25 +99,32 @@ export function BackgroundTasksSettingsView() {
         const isDefault = setting === refs.defaultRunner;
         const isVoice = task === 'voice_cleanup';
         const isMemory = task === 'memory_hints';
-        const useDefaultForVoice = isVoice && voiceRunner === 'inherit';
-        const summaryChoice = useDefaultForVoice ? defaultRunner : choice;
-        const unset = isDefault ? 'auto' : isVoice && !useDefaultForVoice ? 'off' : 'inherit';
+        const isCommit = task === 'scm_commit_message';
+        const off = isVoice ? voiceRunner === null : isCommit ? !commitMessagesOn : isMemory && choice === null;
+        const usesDefault = !isDefault && !off && choice == null;
+        const summary = isMemory && memory.access !== 'ready' ? t('settingsBackgroundTasks.perMachine')
+            : backgroundRunnerSummary(isVoice && usesDefault ? defaultRunner : choice, isDefault ? 'auto' : off ? 'off' : 'inherit');
+        const choose = async (next: LlmTaskRunnerChoiceV1 | null) => {
+            const saved = await setSetting(setting, isVoice && next === null ? 'inherit' : projectNativeJsonValueForTransport(next));
+            if (saved && isCommit && off) await setSetting(SOURCE_CONTROL_SETTINGS.settings.commitMessageGenerator, true);
+        };
         // The runner row is a disclosure: it announces whether its choices are open and the choices follow it.
         return <ExpandableItem key={setting.anchor} expanded={open}
             onExpandedChange={next => setExpansion({ request: requested, anchor: next ? setting.anchor : null })}
             header={({ headerProps }) => <SettingRow setting={setting} {...headerProps} testID={`background-tasks-${setting.anchor}`}
                 subtitle={setting === refs.sessionTitleRunner ? backgroundTitleNote : undefined}
-                detail={isMemory ? t('settingsBackgroundTasks.perMachine') : backgroundRunnerSummary(summaryChoice, unset)} />}>
-            {isMemory ? <MemoryRunnerEditor /> : <>
+                detail={summary} />}>
+            {isMemory ? <MemoryRunnerEditor memory={memory} /> : <>
                 <LlmTaskRunnerPicker task={task} value={choice} unsetMeansAuto={isDefault}
                     machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null}
-                    onChange={next => { void setSetting(setting, projectNativeJsonValueForTransport(next)); }}
+                    onChange={next => { void choose(next); }}
                     testIDPrefix={`background-tasks-${task}`} />
-                {isVoice && !useDefaultForVoice && <Item title={t('settingsBackgroundTasks.useDefault')}
-                    onPress={() => { void setSetting(setting, 'inherit'); }} />}
-                {(isVoice ? voiceRunner != null : choice != null) && <Item title={t(isVoice ? 'settingsBackgroundTasks.turnOff' : isDefault
-                    ? 'settingsBackgroundTasks.resetToAuto' : 'settingsBackgroundTasks.useDefault')}
-                    onPress={() => { void setSetting(setting, null); }} />}
+                {!usesDefault && (!isDefault || choice != null) && <Item
+                    title={t(isDefault ? 'settingsBackgroundTasks.resetToAuto' : 'settingsBackgroundTasks.useDefault')}
+                    onPress={() => { void choose(null); }} />}
+                {(isVoice || isCommit) && !off && <Item title={t('settingsBackgroundTasks.turnOff')}
+                    onPress={() => { void (isVoice ? setSetting(setting, null)
+                        : setSetting(SOURCE_CONTROL_SETTINGS.settings.commitMessageGenerator, false)); }} />}
             </>}
         </ExpandableItem>;
     };
