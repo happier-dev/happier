@@ -34,6 +34,8 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{
     /** A body that reports its own height does so through the function it is given. */
     children: React.ReactNode | ((reportBodyHeight: ((height: number) => void) | undefined) => React.ReactNode);
     missingMachineReason?: string;
+    /** This body runs on a Machine and the Home has none: say so now instead of mounting it to be refused. */
+    machineMissing?: boolean;
     /** The room the body asks for, with this boundary's line above it included. */
     onIntrinsicHeightChange?: (height: number) => void;
 }>): React.ReactElement {
@@ -48,7 +50,7 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{
     const router = useRouter();
     const addMachineAction = useAddMachineAction(router);
     // Healthy widgets (source === null) hold zero machine/settings subscriptions; active notices evaluate source once per update.
-    const { sentence, addMachine, managePluginId } = useStorage(
+    const refused = useStorage(
         useShallow(() => {
             const current = source?.();
             if (!current) return NO_MACHINE_NOTICE;
@@ -60,6 +62,10 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{
         }),
         source === null ? EMPTY_MACHINE_NOTICE_SCOPE : MACHINE_NOTICE_INPUTS,
     );
+    const { managePluginId } = refused;
+    const machineMissing = props.machineMissing === true && props.missingMachineReason !== undefined;
+    const sentence = machineMissing ? props.missingMachineReason! : refused.sentence;
+    const addMachine = machineMissing || refused.addMachine;
     const suppressedAdd = addMachine && surroundingAddRecovery && props.missingMachineReason === undefined;
     const action = React.useMemo(() => suppressedAdd ? null : addMachine
         ? addMachineAction
@@ -120,12 +126,12 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{
                 />
                 </View>
             )}
-            <PluginUiSurfaceNoticeContext.Provider value={surfaceNotice}>
+            {machineMissing ? null : <PluginUiSurfaceNoticeContext.Provider value={surfaceNotice}>
                 <View testID={`${props.testID}-body`} style={bodyStyle}>
                     <React.Fragment key={attempt}>{typeof props.children === 'function'
                         ? props.children(onIntrinsicHeightChange ? reportBodyHeight : undefined) : props.children}</React.Fragment>
                 </View>
-            </PluginUiSurfaceNoticeContext.Provider>
+            </PluginUiSurfaceNoticeContext.Provider>}
         </WidgetFrameBodyNoticeContext.Provider>
     );
 }

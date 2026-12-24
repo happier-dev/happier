@@ -12,6 +12,7 @@ import { BuiltinWidgetBody } from '@/components/sessions/companion/glances/Built
 import { describeAuthoredWidgetDefinitionV1, readWidgetDescriptor, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { DeclarativeWidgetDocument } from '@/components/widgets/DeclarativeWidgetDocument';
 import { WidgetMachineNoticeBoundary } from './WidgetMachineNotice';
+import { homeHasMachine } from '@/components/machines/add/machineAddPaths';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import type { WidgetPresentation } from '@/sync/domains/plugins/ui/widgetContract';
 import {
@@ -23,7 +24,7 @@ import type { WidgetInputRepairOutcome } from '@/sync/domains/widgets/widgetBind
 import { useWidgetDefinition, type AddressedWidgetDefinition, type MountedWidgetDefinitionV1 } from '@/sync/domains/widgets/useWidgetDefinition';
 import { useWidgetInstanceDescriptor } from './useWidgetInstanceDescriptor';
 import { useWidgetDefinitionOthersCanWrite } from './useWidgetDefinitionOthersCanWrite';
-import { storage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { storage, useActiveServerAccountScopeLifetime, useIsMachineListSettled, useMachineListForServer } from '@/sync/domains/state/storage';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { HostedHtmlSurfaceAdapter } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import { useSessionCallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/useSessionCallerHostedHtmlRuntime';
@@ -290,6 +291,11 @@ export function WidgetSurface(props: WidgetSurfaceProps): React.ReactElement {
         [inherited, size, footprint, width, declaredHeight]);
     // It fills the frame's body room, so a state that replaces the body can sit balanced in it.
     const installed = props.instance.definition.kind === 'installed' ? props.instance.definition.surface : null;
+    // PRs & Issues reads through a computer; a Home known to have none never asks it.
+    const runsOnMachine = installed?.pluginId === 'happier.triage' && installed.localId === 'latest';
+    const machineHomeId = runsOnMachine ? props.appRuntime.accountLifetime?.scope.serverId ?? null : null;
+    const machineListSettled = useIsMachineListSettled(machineHomeId);
+    const machineMissing = homeHasMachine(useMachineListForServer(machineHomeId ?? '', machineHomeId !== null)) === false && machineListSettled;
     const body = <View testID={`${props.testID}.geometry`} onLayout={inherited ? undefined : onLayout} style={{ minWidth: 0, flexGrow: 1 }}>
         {!publicProfile && props.instance.definition.kind === 'installed' ? <PluginSurfaceProjectionDemand
             pluginId={props.instance.definition.surface.pluginId} accountScope={props.appRuntime.accountLifetime?.scope ?? null}
@@ -298,9 +304,8 @@ export function WidgetSurface(props: WidgetSurfaceProps): React.ReactElement {
         <WidgetMachineNoticeBoundary
             testID={props.testID}
             onIntrinsicHeightChange={props.onIntrinsicHeightChange}
-            missingMachineReason={installed?.pluginId === 'happier.triage' && installed.localId === 'latest'
-                ? t('widgetGlances.triageNeedsMachineReason')
-                : undefined}
+            missingMachineReason={runsOnMachine ? t('widgetGlances.triageNeedsMachineReason') : undefined}
+            machineMissing={machineMissing}
         >
             {reportBodyHeight => publicProfile ? <PublicProfileWidgetSurface instance={props.instance} descriptor={descriptor}
                 size={props.size} testID={props.testID} /> : <WidgetSurfaceBody {...props} onIntrinsicHeightChange={reportBodyHeight} />}

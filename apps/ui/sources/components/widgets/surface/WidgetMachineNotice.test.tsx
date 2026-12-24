@@ -200,6 +200,27 @@ describe('WidgetMachineNoticeBoundary', () => {
         expect([...reports.values()]).toEqual([]);
     });
 
+    it('says at once what a widget that runs on a Machine needs while the Home has none, without mounting its body', async () => {
+        let mounts = 0;
+        function Body() { React.useEffect(() => { mounts += 1; }, []); return <Text testID="body">loading</Text>; }
+        const render = (machineMissing: boolean) => (
+            <WidgetMachineNoticeBoundary testID="widget" missingMachineReason="PRs need a computer" machineMissing={machineMissing}><Body /></WidgetMachineNoticeBoundary>
+        );
+        const screen = await renderScreen(render(true));
+        await flushHookEffects({ cycles: 2 });
+        expect(screen.findByTestId('widget-machine-required')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('PRs need a computer');
+        expect(screen.findByTestId('body')).toBeNull();
+        expect(mounts).toBe(0);
+        await act(async () => { screen.findByTestId('widget-machine-required-action')!.props.onPress(); });
+        expect(routerMock.pushed.at(-1)).toBe('/settings/machines/add');
+
+        await screen.update(render(false));
+        await flushHookEffects({ cycles: 2 });
+        expect(screen.findByTestId('widget-machine-required')).toBeNull();
+        expect(mounts).toBe(1);
+    });
+
     it('leads to adding a machine, in place of Retry, when no Machine exists to retry on', async () => {
         const notice: WidgetFrameBodyNoticeSource = () => ({ sentence: 'Add or connect a machine to use this here.', addMachine: true });
         const screen = await renderScreen(
@@ -210,7 +231,7 @@ describe('WidgetMachineNoticeBoundary', () => {
         expect(JSON.stringify(screen.getTextContent())).toContain('settings.addMachine');
         expect(JSON.stringify(screen.getTextContent())).not.toContain('common.retry');
         await act(async () => { action.props.onPress(); });
-        expect(routerMock.pushed).toEqual(['/settings/machines/add']);
+        expect(routerMock.pushed.at(-1)).toBe('/settings/machines/add');
     });
 
     it('says a refused plugin once when the whole body could not open: the host card takes the sentence and its Manage plugin (ACCEPT-B fix 8)', async () => {
