@@ -840,7 +840,10 @@ async function projectCatalogEntryInTx(
         : sourceResolution?.status === "unavailable"
             ? { kind: "source_unavailable" as const }
             : projectSourceAuthenticationReadiness(sourceResolution) ?? (source?.kind === 'provider_connection'
-                ? { kind: "source_unavailable" as const }
+                // The source is there; only its computer can say more, and it hasn't been asked yet.
+                ? row.brokerMachineId !== null || row.brokerPoolId !== null
+                    ? { kind: "broker_unavailable" as const, reason: "projection_unavailable" as const }
+                    : { kind: "broker_unavailable" as const }
                 : usageLimit
                     ? {
                         kind: "limit_reached" as const,
@@ -852,6 +855,8 @@ async function projectCatalogEntryInTx(
         : readiness.kind === "source_unavailable" ? "source_owner_action" as const
             : readiness.kind === "resource_corrupt" ? "source_owner_action" as const
                 : readiness.kind === "limit_reached" ? "retry" as const
+                : readiness.kind === "broker_unavailable"
+                    ? readiness.reason === undefined ? "source_owner_action" as const : "retry" as const
                     : "choose_another_resource" as const;
     let directMaterialState: "revoked" | "never_delivered" | "preparing" | "current" | "stale" = "revoked";
     // Retained first-disclosure history, kept apart from readiness: a

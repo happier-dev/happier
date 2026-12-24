@@ -3427,7 +3427,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
             }],
         });
         expect(response.json().resources.find((resource: { id: string }) => resource.id === brokerlessResource.id)).toMatchObject({
-            readiness: { kind: "source_unavailable" },
+            // Its source is there; no computer has been chosen to serve it.
+            readiness: { kind: "broker_unavailable" },
             recoveryAction: "source_owner_action",
             mayBroker: true,
             providerModels: [],
