@@ -212,7 +212,8 @@ sender at `apps/cli/src/api/pushContentProtection.ts`.
   `machineId`, `artifactId`, `permissionId`, `primarySessionId`, `updateKind`,
   `pluginNotification`, `activityEvent`), the action `categoryId`, `mutableContent` and generic
   visible text in clear. The fields a tap routes from also stay clear: for `account_notice`,
-  `plugin_session` and `guard_stop_warning` pushes, every key of that topic's schema in the
+  `plugin_session`, `guard_stop_warning`, `home_check` and
+  `connected_service_credential_health` pushes, every key of that topic's schema in the
   tap route table (`packages/protocol/src/push/pushTapRouteDataV1.ts`), so a phone that never
   opens the content (the default `status_only` ceiling) still opens the right screen and
   runs the right action. Route schemas therefore name things by id, never by a label the
