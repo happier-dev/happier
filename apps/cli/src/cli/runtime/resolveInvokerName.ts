@@ -1,4 +1,4 @@
-import { basename } from 'node:path';
+import { win32 } from 'node:path';
 
 /**
  * Resolve the user-facing invoker name (`happier`, `hdev`, `hprev`, or a
@@ -11,9 +11,10 @@ import { basename } from 'node:path';
  *
  * Resolution order:
  *  1. `HAPPIER_CLI_INVOKER_NAME` env var (set by shim wrappers when known).
- *  2. `process.argv[1]` basename (the path to the CLI entry).
- *  3. `process.argv[0]` basename (the runtime — usually `node`, but on
- *     packaged single-executable builds it's the shim).
+ *  2. `process.argv[1]` basename: the package shim. An installed binary has
+ *     its internal `index.mjs` here, which nobody can run by name.
+ *  3. `process.argv0` basename: what was typed, for an installed binary the
+ *     shim (`process.argv[0]` is the resolved binary, always `happier`).
  *
  * Returns `null` when none of the candidates produce a usable name.
  * Callers typically default to `'happier'` when null, since that's the
@@ -23,7 +24,7 @@ export function resolveInvokerName(): string | null {
   const envInvokerName = sanitizeInvokerName(process.env.HAPPIER_CLI_INVOKER_NAME);
   if (envInvokerName) return envInvokerName;
 
-  for (const candidate of [process.argv[1] ?? '', process.argv[0] ?? '']) {
+  for (const candidate of [process.argv[1], process.argv0]) {
     const normalized = sanitizeInvokerName(candidate);
     if (normalized) return normalized;
   }
@@ -39,9 +40,9 @@ export function resolveInvokerName(): string | null {
 function sanitizeInvokerName(raw: string | undefined | null): string | null {
   const value = String(raw ?? '').trim();
   if (!value) return null;
-  const normalized = basename(value)
+  const normalized = win32.basename(value)
     .replace(/\.exe$/i, '')
     .replace(/\.m?js$/i, '')
     .trim();
-  return normalized || null;
+  return !normalized || normalized === 'index' || normalized === 'node' ? null : normalized;
 }
