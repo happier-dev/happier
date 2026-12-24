@@ -59,6 +59,10 @@ export type SeoOverviewHistory =
       /** Null until the first crawl finishes. */
       health: SeoHealth | null;
       healthLine: string;
+      /** Set while the finished crawl behind `health` is being read, or when that read failed. */
+      healthRead?: Readonly<{ kind: 'loading' }> | Readonly<{ kind: 'failed'; details: string; onRetry: () => unknown }>;
+      /** The site crawls again after each deploy of its Environment. */
+      crawlsAfterDeploy?: boolean;
       crawls: readonly SeoCrawlRow[];
     }>;
 
@@ -606,7 +610,7 @@ function HealthSection(
     Readonly<{ ready: Extract<SeoOverviewHistory, { kind: 'ready' }> }>,
 ) {
   const theme = usePluginTheme();
-  const { health, offlineCrawlMachine } = props.ready;
+  const { health, healthRead, offlineCrawlMachine } = props.ready;
   const running = props.running;
   if (!health && offlineCrawlMachine !== undefined) return <OfflineHealth machine={offlineCrawlMachine} />;
   return (
@@ -693,6 +697,10 @@ function HealthSection(
             ]}
           />
         </Stack>
+      ) : healthRead?.kind === 'loading' ? (
+        <LoadingState title="Reading the latest crawl" rows={2} />
+      ) : healthRead?.kind === 'failed' ? (
+        <ErrorState title="The latest crawl could not be read" details={healthRead.details} onRetry={healthRead.onRetry} />
       ) : (
         <Item
           title="No finished crawl yet"
@@ -743,7 +751,7 @@ function CrawlsSection(
   return (
     <ItemGroup
       title="Crawls and deploys"
-      description="Each deploy starts a crawl."
+      description={props.ready.crawlsAfterDeploy ? 'Each deploy starts a crawl.' : undefined}
       testID="seo-crawls"
     >
       {props.ready.crawls.map((crawl) => (

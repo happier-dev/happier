@@ -400,6 +400,9 @@ export function SeoSiteSurface(
         markers: deployMarkers(chartReport, days, { now }),
         finalThrough: chartReport.latestFinalDate ? formatDay(chartReport.latestFinalDate) : null,
         health: audit ? siteHealth(audit, issues) : null,
+        ...(auditRead.kind === 'failed' ? { healthRead: { kind: 'failed' as const, details: auditRead.code, onRetry: retryAudit } }
+          : auditRead.kind === 'loading' ? { healthRead: { kind: 'loading' as const } } : {}),
+        crawlsAfterDeploy: Boolean(site.environmentId && site.crawlAfterDeploy),
         ...(offline ? { offlineCrawlMachine: machineName } : {}),
         healthLine: latest ? `From the crawl of ${formatMoment(latest.startedAt, now).toLowerCase()}. ${latest.pagesTotal} pages.`
           : offline ? '' : 'No finished crawl yet.',

@@ -199,7 +199,9 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
           <TextField label="Conversion goal event" value={conversionGoal} onChange={setConversionGoal}
             autoCapitalize="none" autoCorrect={false} />
         </Field> : null}
-        {environmentId ? <Toggle label="Crawl after each deploy" value={crawlAfterDeploy} onChange={setCrawlAfterDeploy} /> : null}
+        {environmentId ? <Field label="Crawl after each deploy">
+          <Toggle label="Crawl after each deploy" value={crawlAfterDeploy} onChange={setCrawlAfterDeploy} />
+        </Field> : null}
         <TextField label="Project directory" value={directory} onChange={setDirectory} placeholder="~/code/example"
           autoCapitalize="none" autoCorrect={false} />
         <Field label="Search Console property"

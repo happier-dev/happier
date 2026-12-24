@@ -1178,6 +1178,37 @@ describe('the site surface', () => {
     expect(removeRequests).toEqual([{ siteId: 'site-fathom' }]);
   });
 
+  it('never says there was no crawl while the finished crawl is being read or could not be read', async () => {
+    const boundary = handlers(false, []);
+    let failAudit!: () => void;
+    let recovered = false;
+    const firstRead = new Promise<never>((_, reject) => {
+      failAudit = () => reject(new PluginError({ code: 'machine_rpc_timeout' }));
+    });
+    mounted = await mountSeo(
+      () => <SeoSiteSurface siteId="site-fathom" now={NOW} />,
+      { ...boundary, executeAction: async (call: { action: unknown }) => {
+        if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.audit && !recovered) return firstRead;
+        return boundary.executeAction(call);
+      } } as never,
+    );
+    await settle(mounted, 'Site health');
+    const health = () => mounted!.byTestId('seo-site-health')?.textContent;
+    expect(mounted.byTestId('seo-site-health')?.querySelector('[aria-label="Reading the latest crawl"]')).not.toBeNull();
+    expect(health()).not.toContain('No finished crawl yet');
+    // This site has no Environment, so no deploy starts a crawl.
+    expect(mounted.byTestId('seo-crawls')?.textContent).not.toContain('Each deploy starts a crawl.');
+
+    await act(async () => failAudit());
+    await settle(mounted, 'The latest crawl could not be read');
+    expect(health()).toContain('The latest crawl could not be read');
+    expect(health()).not.toContain('No finished crawl yet');
+    recovered = true;
+    await mounted.pressByName('Retry');
+    await settle(mounted, 'indexable');
+    expect(health()).toContain('indexable');
+  });
+
   it('shows the placed Cloud GSC report when the history Machine is offline', async () => {
     const boundary = handlers(true, []);
     mounted = await mountSeo(
@@ -1375,6 +1406,8 @@ describe('the site surface', () => {
         expect(destinations).toHaveLength(2);
         await mounted!.kit.press(destinations[0]!);
       });
+      // The switch says what it does to people who see it, not only to a screen reader.
+      expect.soft(mounted.text()).toContain('Crawl after each deploy');
       await act(async () => mounted!.kit.press(await mounted!.getByRole('switch', { name: 'Crawl after each deploy' })));
       expect.soft(mounted.text()).toContain('Enter the project directory to crawl after each deploy.');
       expect.soft(await mounted.queryByRole('button', { name: 'Add site', state: { disabled: true } })).toBeDefined();
