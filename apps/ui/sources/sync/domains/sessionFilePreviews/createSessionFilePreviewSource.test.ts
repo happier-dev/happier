@@ -234,7 +234,7 @@ describe('createSessionFilePreviewSource', () => {
         }
     });
 
-    it('cancels workspace download preparation when the preview caller retires', async () => {
+    it('gives a preview caller that left nothing from the download it started', async () => {
         harness = await createWorkspaceFileDownloadHarness({ name: 'hero.png', bytes: new Uint8Array([1, 2, 3, 4]) });
         const preparation = harness.deferNextDownloadPreparation();
         const controller = new AbortController();
@@ -247,7 +247,7 @@ describe('createSessionFilePreviewSource', () => {
             const request = harness.requests.find(request => request.url.endsWith('/v1/actions/daemon.filesystem.download'));
             expect(request?.signal?.aborted).toBe(false);
             controller.abort();
-            expect(request?.signal?.aborted).toBe(true);
+            // An issued Action settles on its own; the caller that left gets no preview from it.
             preparation.release();
             expect(await pending).toMatchObject({ ok: false });
             expect(createObjectURL).not.toHaveBeenCalled();

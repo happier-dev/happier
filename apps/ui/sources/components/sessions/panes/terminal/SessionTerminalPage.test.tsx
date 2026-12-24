@@ -13,11 +13,15 @@ import type { SessionTerminalTabDescriptor } from '@/components/sessions/termina
 
 import { SessionTerminalPage, SessionTerminalPageView } from './SessionTerminalPage';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { storage } from '@/sync/domains/state/storage';
 import { readSessionTerminalWorkspaceForScope } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
 
+// The phone rail renders its windowed tabs through the list boundary.
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 
@@ -54,7 +58,11 @@ function CommandBridge() {
 
 async function renderPage(): Promise<RenderScreenResult> {
     retireExecutorLoader = await installRealActionExecutorModuleLoader();
-    account = await createSecretSettingsTestHarness({ settings: (await import('@/sync/domains/settings/settings')).settingsParse({}) });
+    // The Home allows terminals; opening a Shell is refused without it.
+    const serverIdentityId = `srv_terminal_${sessionCounter}`;
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+    tryWriteServerEnabledBitInPlace(features, 'terminal.embeddedPty', true);
+    account = await createSecretSettingsTestHarness({ serverIdentityId, features, settings: (await import('@/sync/domains/settings/settings')).settingsParse({}) });
     scopeId = createSessionPaneScopeId(sessionId, account.scope.serverId);
     storage.setState({ sessions: { [sessionId]: createSessionFixture({ id: sessionId, serverId: account.scope.serverId }) } });
     return renderScreen(

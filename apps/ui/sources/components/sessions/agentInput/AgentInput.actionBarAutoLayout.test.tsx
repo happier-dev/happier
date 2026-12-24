@@ -28,6 +28,21 @@ const layoutMockState = vi.hoisted(() => ({
     height: 800,
 }));
 
+// The shared pointer owner keeps one subscription, opened by the first mounted reader, so a case changes the
+// pointer the way a browser does: through the media query's own change event.
+const primaryPointer = vi.hoisted(() => {
+    const isPrimaryPointerQuery = (query: string) => query.startsWith('(pointer:') || query.startsWith('(hover:');
+    const listeners = new Set<(event: Readonly<{ matches: boolean }>) => void>();
+    let finger = false;
+    globalThis.matchMedia = ((query: string) => ({
+        media: query,
+        get matches() { return finger && (query === '(pointer: coarse)' || query === '(hover: none)'); },
+        addEventListener: (_type: string, listener: () => void) => { if (isPrimaryPointerQuery(query)) listeners.add(listener); },
+        removeEventListener: (_type: string, listener: () => void) => { listeners.delete(listener); },
+    })) as unknown as typeof globalThis.matchMedia;
+    return { setFinger: (next: boolean) => { finger = next; for (const listener of [...listeners]) listener({ matches: next }); } };
+});
+
 const createAgentInputReactNativeModule = async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeNativeMock({ platformOS: 'ios' }, {
@@ -71,6 +86,20 @@ function findNearestHostParent(node: ReactTestInstance | null | undefined): Reac
     return parent;
 }
 
+function findHostAncestor(node: ReactTestInstance | null | undefined, matches: (style: Record<string, unknown>) => boolean): ReactTestInstance | null {
+    let host = findNearestHostParent(node);
+    while (host && !matches(flattenStyle(host.props.style))) host = findNearestHostParent(host);
+    return host;
+}
+
+/** The measured box around the field: the nearest ancestor that reports its own layout. */
+function findFieldContainer(input: ReactTestInstance): ReactTestInstance {
+    let node = input.parent;
+    while (node && typeof node.props.onLayout !== 'function') node = node.parent;
+    if (!node) throw new Error('Expected the composer field to have a measured container');
+    return node;
+}
+
 async function renderAgentInput(element: React.ReactElement) {
     const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
     storage.setState({ settings: storageSettings });
@@ -99,7 +128,7 @@ const runtime = installSessionPaneRuntimeTestHarness({ sessionId: 'session-1' })
 let restoreViewport: (() => void) | undefined;
 let activeAccountScope: Awaited<ReturnType<typeof activateStorageAccountScope>> | undefined;
 afterEach(() => {
-    vi.unstubAllGlobals();
+    act(() => { primaryPointer.setFinger(false); });
     restoreViewport?.();
     restoreViewport = undefined;
     activeAccountScope?.dispose();
@@ -123,12 +152,8 @@ describe('AgentInput (action bar auto layout)', () => {
         // owner first, rather than relabeling a stylesheet created for native.
         layoutMockState.platform = 'web';
         layoutMockState.width = 430;
-        // The shared hit-area owner reads the primary pointer once, on first use; a phone browser's finger
-        // is what gives Send its hit area.
-        vi.stubGlobal('matchMedia', (query: string) => ({
-            matches: query === '(pointer: coarse)' || query === '(hover: none)',
-            media: query,
-        }));
+        // A phone browser's finger is what gives Send its hit area.
+        act(() => { primaryPointer.setFinger(true); });
         storageSettings = { ...storageSettings, agentInputActionBarLayout: 'wrap' };
         const { AgentInput } = await import('./AgentInput');
         const { VoiceComposerPlanet } = await import('@/components/voice/composer/VoiceComposerPlanet');
@@ -144,7 +169,7 @@ describe('AgentInput (action bar auto layout)', () => {
         ))[0];
         if (!submit) throw new Error('Expected the real submit target');
         const circle = findNearestHostParent(submit);
-        const shape = findNearestHostParent(circle);
+        const shape = findHostAncestor(circle, style => style.overflow === 'hidden');
         if (!shape) throw new Error('Expected the real submit shape');
         const geometry = flattenStyle(shape.props.style);
         // A phone browser: the finger is the primary pointer, so Send carries a hit area. The web draws it
@@ -183,7 +208,8 @@ describe('AgentInput (action bar auto layout)', () => {
         const voiceEndMargin = Number(voiceGeometry.marginRight ?? voiceGeometry.marginHorizontal ?? 0);
         const sendFlowStart = Number(geometry.paddingLeft ?? geometry.paddingHorizontal ?? 0)
             + Number(geometry.marginLeft ?? geometry.marginHorizontal ?? 0);
-        expect(hitSlop.left).toBeGreaterThan(0);
+        // Send reaches upward only: sideways is Voice's own room.
+        expect(hitSlop.left).toBe(0);
         const targetSeparation = gap + voiceEndMargin + Math.min(0, sendFlowStart - hitSlop.left);
         expect(targetSeparation).toBeGreaterThanOrEqual(0);
     });
@@ -207,7 +233,7 @@ describe('AgentInput (action bar auto layout)', () => {
         expect(findAllHostTestInstances(screen.tree.root, node => node.props.testID === 'agent-input-prompt-library')).toHaveLength(1);
     });
 
-    it('does not subscribe to passive keyboard height while rendering the native composer', async () => {
+    it('lets only the keyboard accessory follow the passive keyboard height in the native composer', async () => {
         layoutMockState.platform = 'ios';
         const viewport = Object.assign(new EventTarget(), {
             width: 420, height: 480, offsetTop: 0,
@@ -238,7 +264,9 @@ describe('AgentInput (action bar auto layout)', () => {
             />,
         );
 
-        expect(subscribe.mock.calls.filter(([event]) => event === 'resize' || event === 'scroll')).toEqual([]);
+        // One small leaf shows and hides the keyboard's own controls; the composer around it never listens.
+        expect(subscribe.mock.calls.map(([event]) => event).filter(event => event === 'resize' || event === 'scroll').sort())
+            .toEqual(['resize', 'scroll']);
     });
 
     it.each(['ios', 'web'] as const)('keeps explicit scroll Session controls on one track on %s', async (platform) => {
@@ -446,7 +474,7 @@ describe('AgentInput (action bar auto layout)', () => {
 
         const panel = screen.tree.root.findByType(WebDropTargetView);
         const input = screen.tree.root.findByProps({ testID: 'new-session-composer-input' });
-        const inputContainer = input.parent;
+        const inputContainer = findFieldContainer(input);
         const actionFooter = screen.tree.root.findAll((node) => {
             const style = Array.isArray(node?.props?.style)
                 ? node.props.style
@@ -467,12 +495,13 @@ describe('AgentInput (action bar auto layout)', () => {
 
         await act(async () => {
             onPanelLayout(createLayoutChangeEvent({ x: 0, y: 0, width: layoutMockState.width, height: 640 }));
-            inputContainer?.props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: layoutMockState.width, height: 520 }));
+            inputContainer.props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: layoutMockState.width, height: 520 }));
             actionFooter?.props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: layoutMockState.width, height: 80 }));
             variableContentBeforeInput?.props.onLayout?.(createLayoutChangeEvent({ x: 0, y: 0, width: layoutMockState.width, height: 70 }));
         });
 
-        expect(screen.tree.root.findByProps({ testID: 'new-session-composer-input' }).props.maxHeight).toBe(468);
+        // The host's 640 less the footer (80), the attachment rail (70) and the card's and field's own paddings.
+        expect(screen.tree.root.findByProps({ testID: 'new-session-composer-input' }).props.maxHeight).toBe(467);
     });
 
     it('caps native input to the measured space remaining in the host panel', async () => {
@@ -501,7 +530,7 @@ describe('AgentInput (action bar auto layout)', () => {
         if (!onPanelLayout) throw new Error('Expected the composer panel to report its layout');
         await act(async () => {
             onPanelLayout(createLayoutChangeEvent({ x: 0, y: 0, width: 420, height: 300 }));
-            input.parent?.props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: 420, height: 200 }));
+            findFieldContainer(input).props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: 420, height: 200 }));
         });
         const availableInputHeight = screen.tree.root.findByProps({ testID: 'new-session-composer-input' }).props.maxHeight;
         expect(availableInputHeight).toBeGreaterThan(0);
@@ -813,13 +842,13 @@ describe('AgentInput (action bar auto layout)', () => {
 
         const panel = screen.tree.root.findByType(WebDropTargetView);
         const input = screen.tree.root.findByProps({ testID: 'session-composer-input' });
-        const inputContainer = input.parent;
+        const inputContainer = findFieldContainer(input);
         const onPanelLayout = panel.props.onLayout;
         if (!onPanelLayout) throw new Error('Expected the composer panel to report its layout');
 
         await act(async () => {
             onPanelLayout(createLayoutChangeEvent({ x: 0, y: 0, width: layoutMockState.width, height: 220 }));
-            inputContainer?.props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: layoutMockState.width, height: 60 }));
+            inputContainer.props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: layoutMockState.width, height: 60 }));
         });
 
         expect(screen.tree.root.findByProps({ testID: 'session-composer-input' }).props.maxHeight).toBe(245);
@@ -848,13 +877,13 @@ describe('AgentInput (action bar auto layout)', () => {
 
         const panel = screen.tree.root.findByType(WebDropTargetView);
         const input = screen.tree.root.findByProps({ testID: 'new-session-composer-input' });
-        const inputContainer = input.parent;
+        const inputContainer = findFieldContainer(input);
         const onPanelLayout = panel.props.onLayout;
         if (!onPanelLayout) throw new Error('Expected the composer panel to report its layout');
 
         await act(async () => {
             onPanelLayout(createLayoutChangeEvent({ x: 0, y: 0, width: layoutMockState.width, height: 436 }));
-            inputContainer?.props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: layoutMockState.width, height: 358 }));
+            inputContainer.props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: layoutMockState.width, height: 358 }));
         });
 
         expect(screen.tree.root.findByProps({ testID: 'new-session-composer-input' }).props.maxHeight).toBe(614);
@@ -884,6 +913,7 @@ describe('AgentInput (action bar auto layout)', () => {
 
     it('bounds every rail chip by its real gaps, so wrapped phone rails and the machine rail never overlap', async () => {
         layoutMockState.width = 390;
+        act(() => { primaryPointer.setFinger(true); });
         storageSettings = { ...storageSettings, agentInputActionBarLayout: 'wrap' };
         const { AgentInput } = await import('./AgentInput');
         const { NATIVE_ACTION_CHIP_GAP_Y } = await import('./components/agentInputChromeStyles');
@@ -902,8 +932,9 @@ describe('AgentInput (action bar auto layout)', () => {
             const node = host(testID)();
             if (!node) throw new Error(`Expected the real ${testID}`);
             const style = flattenStyle(typeof node.props.style === 'function' ? node.props.style({ pressed: false }) : node.props.style);
-            // Native chips state the rail's column gap as their own trailing margin.
-            const columnGap = Number(style.marginRight);
+            // Native chips state the rail's column gap as their own trailing margin; a web rail states it itself.
+            const columnGap = Number(style.marginRight
+                ?? flattenStyle(findHostAncestor(node, rail => rail.columnGap !== undefined)?.props.style).columnGap);
             expect(columnGap).toBeGreaterThan(0);
             // A narrow drawn box needs reach on both axes, so only the rail's bounds can keep it in its gaps.
             const area = await layoutHitArea(host(testID), { width: 24, height: 32 });

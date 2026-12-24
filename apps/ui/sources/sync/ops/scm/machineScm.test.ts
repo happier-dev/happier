@@ -522,7 +522,7 @@ describe('machineScm', () => {
                 scmGitRepoPreferredBackend: 'git',
             },
         });
-        machineRpcWithServerScopeMock.mockResolvedValue({ success: true, stdout: '', stderr: '', worktreePath: '/repo/.dev/worktree/feature-auth', branchName: 'feature-auth' });
+        machineRpcWithServerScopeMock.mockResolvedValue({ success: true, stdout: '', stderr: '', reused: false, worktreePath: '/repo/.dev/worktree/feature-auth', branchName: 'feature-auth' });
 
         const { machineScmWorktreeCreate, machineScmWorktreePrune, machineScmWorktreeRemove } = await import('./machineScm');
         const createResponse = await machineScmWorktreeCreate('machine-1', {
@@ -592,7 +592,7 @@ describe('machineScm', () => {
                 scmGitRepoPreferredBackend: 'git',
             },
         });
-        machineRpcWithServerScopeMock.mockResolvedValue({ success: true, stdout: '', stderr: '', worktreePath: '/repo/.dev/worktree/feature-auth', branchName: 'feature-auth' });
+        machineRpcWithServerScopeMock.mockResolvedValue({ success: true, stdout: '', stderr: '', reused: false, worktreePath: '/repo/.dev/worktree/feature-auth', branchName: 'feature-auth' });
 
         const { machineScmWorktreeCreate } = await import('./machineScm');
         const response = await machineScmWorktreeCreate(
@@ -622,7 +622,7 @@ describe('machineScm', () => {
                 scmGitRepoPreferredBackend: 'git',
             },
         });
-        machineRpcWithServerScopeMock.mockResolvedValue({ success: true, stdout: '', stderr: '', worktreePath: '/repo/.dev/worktree/feature-auth', branchName: 'feature-auth' });
+        machineRpcWithServerScopeMock.mockResolvedValue({ success: true, stdout: '', stderr: '', reused: false, worktreePath: '/repo/.dev/worktree/feature-auth', branchName: 'feature-auth' });
 
         const { machineScmBranchCreate } = await import('./machineScm');
         const response = await machineScmBranchCreate(
@@ -654,7 +654,7 @@ describe('machineScm', () => {
                 scmGitRepoPreferredBackend: 'git',
             },
         });
-        machineRpcWithServerScopeMock.mockResolvedValue({ success: true, stdout: '', stderr: '', worktreePath: '/repo/.dev/worktree/feature-auth', branchName: 'feature-auth' });
+        machineRpcWithServerScopeMock.mockResolvedValue({ success: true, stdout: '', stderr: '', reused: false, worktreePath: '/repo/.dev/worktree/feature-auth', branchName: 'feature-auth' });
 
         const module = await import('./machineScm');
         const machineScmRemoteAdd = (module as unknown as {

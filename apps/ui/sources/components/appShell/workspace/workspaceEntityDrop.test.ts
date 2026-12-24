@@ -96,7 +96,8 @@ describe('workspace entity Action admission', () => {
         const ref = resolveDestinationRefFromHref(h.catalog, '/session/existing/info');
         if (!ref) throw new Error('Registered Session info destination required');
         h.workspace.dispatch({ type: 'setTarget', tabId: 'anchor', target: ref });
-        h.workspace.dispatch({ type: 'setFallbackTitle', tabId: 'anchor', title: t('tabs.sessions') });
+        h.workspace.dispatch({ type: 'setFallbackTitle', tabId: 'anchor',
+            title: h.catalog.find(destination => destination.id === 'sessions')!.title });
         const scene = (title: string | null) => createWorkspaceDropScene(h.workspace.state, h.catalog, {
             paneId: 'group:1', destinationTitles: { anchor: { ref, title, source: 'page' } },
         });
