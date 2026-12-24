@@ -122,6 +122,18 @@ const expoNodeModuleStubsPlugin = {
             ?? workspaceSourcesPlugin.resolveId(id, importer)
             ?? resolveExpoNodeModuleStub(id, importer);
     },
+    transform(code: string, id: string) {
+        // The Plugin UI host table reads `@happier-dev/plugin-ui` with a literal `require`, which Metro
+        // keeps lazy. Here that call is Node's own loader: it reaches React Native's Flow sources and
+        // would be a second copy beside the host's. Read the same modules from the test's module graph.
+        if (!/[\\/]plugins[\\/]reactNative[\\/]hostModules\.ts(?:\?.*)?$/.test(id)) return undefined;
+        const imports: string[] = [];
+        const body = code.replace(/\brequire\(('@happier-dev\/plugin-ui(?:\/[^']+)?')\)/g, (_call, specifier: string) => {
+            imports.push(`import * as hostPluginUi${imports.length} from ${specifier};`);
+            return `hostPluginUi${imports.length - 1}`;
+        });
+        return { code: `${imports.join(' ')} ${body}`, map: null };
+    },
 };
 
 export default defineConfig({

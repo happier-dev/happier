@@ -49,7 +49,8 @@ describe('happier hardware keyboard shortcuts local Expo module config', () => {
         expect(swift).toMatch(/UIKeyboardHIDUsage.keyboardDownArrow:[\s\S]*?return "ArrowDown"/);
         expect(android).toContain('KeyEvent.KEYCODE_DPAD_UP -> "ArrowUp"');
         expect(android).toContain('KeyEvent.KEYCODE_DPAD_DOWN -> "ArrowDown"');
-        expect(android).toMatch(/!shouldEmit\(key, modifiers\) && !module.shouldConsumeHardwareKey\(payload\)/);
+        expect(android).toContain('val consumed = module.shouldConsumeHardwareKey(key, shift, ctrl, meta, alt)');
+        expect(android).toMatch(/!shouldEmit\([^)]*\) && !consumed\) return false/);
     });
     it('leaves marked iOS text to the original responder before emitting or consuming any shortcut', () => {
         const source = readFileSync(join(moduleRoot, 'ios/HappierHardwareKeyboardShortcutsModule.swift'), 'utf8');
@@ -57,7 +58,8 @@ describe('happier hardware keyboard shortcuts local Expo module config', () => {
         // Static native-boundary proof; UIKit IME delivery still needs the hardware release check.
         expect(handler).toMatch(/receiver as\? UITextInput[\s\S]*?markedTextRange != nil[\s\S]*?return false/);
         expect(handler.indexOf('markedTextRange')).toBeLessThan(handler.indexOf('makePayload'));
-        expect(handler.indexOf('markedTextRange')).toBeLessThan(handler.indexOf('onHardwareKey(payload)'));
+        expect(handler.indexOf('markedTextRange')).toBeLessThan(handler.indexOf('onHardwareKey(matched.payload)'));
+        expect(handler).toContain('onHardwareKey(matched.payload)');
     });
     it('declares an iOS and Android app-local module package for autolinking', () => {
         const packageJson = readJson(join(moduleRoot, 'package.json'));
@@ -112,10 +114,11 @@ describe('happier hardware keyboard shortcuts local Expo module config', () => {
             'utf8',
         );
 
-        expect(swiftSource).toContain('isSupportedEnterModifier');
+        // iOS emits only a configured signature or the legacy pure Shift+Enter.
+        expect(swiftSource).toMatch(/guard genericMatch \|\| legacyMatch else/);
         expect(swiftSource).not.toContain('key.hasPrefix("Arrow")');
         expect(swiftSource).not.toContain('key == "Tab"');
-        expect(androidBridgeSource).toContain('isSupportedEnterModifier');
+        expect(androidBridgeSource).toContain('key == "Enter" -> shift || ctrl || meta');
         expect(androidBridgeSource).not.toContain('key.startsWith("Arrow")');
         expect(androidBridgeSource).not.toContain('key == "Tab"');
     });
@@ -147,12 +150,9 @@ describe('happier hardware keyboard shortcuts local Expo module config', () => {
 
         expect(swiftSource).toContain('HardwareKeyboardShortcutMode');
         expect(swiftSource).toContain('setLegacyShiftEnterEnabled');
-        expect(swiftSource).toContain('shouldConsumeLegacyShiftEnter');
-        expect(swiftSource).toContain('shouldConsumeGenericHardwareKey');
-        const shouldEmitFunction = swiftSource.match(/private func shouldEmit\(key: String, modifiers: \[String: Bool\]\) -> Bool \{[\s\S]*?\n  \}/)?.[0] ?? '';
-        expect(swiftSource).toContain('nativeConsumableEventSignatures.contains(signatureForKey(key: key, modifiers: modifiers))');
-        expect(swiftSource).toContain('if activeModes.contains(.legacyShiftEnter)');
-        expect(shouldEmitFunction).not.toContain('return isSupportedEnterModifier(modifiers)');
+        expect(swiftSource).toContain('let hasLegacyShiftEnter = activeModes.contains(.legacyShiftEnter)');
+        expect(swiftSource).toContain('hasLegacyShiftEnter && normalizedKey == "Enter" && shift && !ctrl && !meta && !alt');
+        expect(swiftSource).toMatch(/hasGenericMode && isConsumableSignature\(/);
     });
 
     it('does not consume generic iOS hardware keys unless the registry configured a matching native-consumable signature', () => {
@@ -162,8 +162,9 @@ describe('happier hardware keyboard shortcuts local Expo module config', () => {
         );
 
         expect(swiftSource).toContain('nativeConsumableEventSignatures');
-        expect(swiftSource).toContain('signatureForPayload');
-        expect(swiftSource).toContain('nativeConsumableEventSignatures.contains(signatureForPayload(payload: payload))');
+        expect(swiftSource).toContain('Self.compileConsumableSignatures(nativeConsumableEventSignatures)');
+        // The configured set decides both ways: its parsed key masks, or the signature it could not parse.
+        expect(swiftSource).toMatch(/func isConsumableSignature\([\s\S]*?consumableKeyMasks\[key\][\s\S]*?return unparsedConsumableSignatures\.contains\(/);
         expect(swiftSource).not.toContain('if key == "Escape" {\n      return true');
     });
 
@@ -183,10 +184,11 @@ describe('happier hardware keyboard shortcuts local Expo module config', () => {
         expect(androidModuleSource).toContain('setHardwareKeyConsumableEventSignatures');
         expect(androidBridgeSource).toContain('!module.canReceiveHardwareKeyEvents()');
         expect(androidBridgeSource).toContain('val module = moduleRef?.get() ?: return false');
+        expect(androidBridgeSource).toContain('val payload = HashMap<String, Any>');
         expect(androidBridgeSource.indexOf('val module = moduleRef?.get() ?: return false'))
-            .toBeLessThan(androidBridgeSource.indexOf('val payload = payloadFromEvent(event, focusedView, module) ?: return false'));
+            .toBeLessThan(androidBridgeSource.indexOf('val payload = HashMap<String, Any>'));
         expect(androidBridgeSource).toContain('module.emitHardwareKey(payload)');
-        expect(androidBridgeSource).toContain('module.shouldConsumeHardwareKey(payload)');
+        expect(androidBridgeSource).toMatch(/val consumed = module\.shouldConsumeHardwareKey\([\s\S]*?return consumed/);
         expect(androidBridgeSource).not.toContain('if (key == "Escape") return true');
     });
 

@@ -28,7 +28,8 @@ describe('Machine reachability through the authenticated socket ingress', () => 
         const socket = boundary.socketBoundaries.at(-1)!;
         const scope = { serverId: home.id, accountId: 'account-a' };
         const now = Date.now();
-        const machines = Array.from({ length: 65 }, (_, index) => ({
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit');
+        const machines = Array.from({ length: 65 }, (_, index) => createAnsweredMachineFixture({
             id: `machine-${index}`, active: index < 2, activeAt: index < 2 ? now : now - 97_000,
             presenceProtocolVersion: 1 as const,
         }));
@@ -48,12 +49,12 @@ describe('Machine reachability through the authenticated socket ingress', () => 
         const socket = boundary.socketBoundaries.at(-1)!;
         const scope = { serverId: home.id, accountId: 'account-a' };
         const now = Date.now();
-        const { createMachineFixture } = await import('@/dev/testkit');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit');
         const { storage } = await import('@/sync/domains/state/storage');
         const { flushMachineActivityUpdates } = await import('@/sync/engine/socket/socket');
         const { resolveServerScopedMachine } = await import('@/sync/domains/machines/resolveServerScopedMachine');
         const previousState = storage.getState();
-        let machine = createMachineFixture({ id: 'machine', active: true, activeAt: now, presenceProtocolVersion: 1 });
+        let machine = createAnsweredMachineFixture({ id: 'machine', active: true, activeAt: now, presenceProtocolVersion: 1 });
         storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId });
         const unsubscribe = apiSocket.onMessage('ephemeral', (raw) => {
             const { success, data } = EphemeralUpdateSchema.safeParse(raw);
@@ -96,10 +97,10 @@ describe('Machine reachability through the authenticated socket ingress', () => 
     });
     describe('intentional visibility pause', () => {
         async function presenceFixture() {
-            const { createMachineFixture } = await import('@/dev/testkit');
+            const { createAnsweredMachineFixture } = await import('@/dev/testkit');
             const { storage } = await import('@/sync/domains/state/storage');
             const scope = { serverId: home.id, accountId: 'account-a' };
-            const machine = createMachineFixture({ id: 'machine', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+            const machine = createAnsweredMachineFixture({ id: 'machine', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
             const previousState = storage.getState();
             storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId });
             disposers.push(() => storage.setState(previousState, true));
@@ -124,11 +125,18 @@ describe('Machine reachability through the authenticated socket ingress', () => 
             const { scope, machine } = await presenceFixture();
             apiSocket.disconnect({ visibilityPause: true });
             await reconnect();
+            const { flushMachineActivityUpdates } = await import('@/sync/engine/socket/socket');
+            disposers.push(apiSocket.onMessage('ephemeral', (raw) => {
+                const { success, data } = EphemeralUpdateSchema.safeParse(raw);
+                if (success && data.type === 'machine-activity') {
+                    flushMachineActivityUpdates({ updates: new Map([[data.id, data]]), sourceServerId: scope.serverId });
+                }
+            }));
             boundary.socketBoundaries.at(-1)!.trigger('ephemeral', { type: 'machine-activity', id: machine.id, active: false, activeAt: Date.now() });
             const { resolveServerScopedMachine } = await import('@/sync/domains/machines/resolveServerScopedMachine');
             const { storage } = await import('@/sync/domains/state/storage');
             const fresh = resolveServerScopedMachine(storage.getState(), scope.serverId, machine.id) ?? machine;
-            expect(owner.resolveMachineReachability(scope, { ...fresh, active: false })).toBe('unreachable');
+            expect(owner.resolveMachineReachability(scope, fresh)).toBe('unreachable');
         });
         it('keeps the admitted Account mode through a pause and revalidates it once fresh transport arrives', async () => {
             const { getAccountEncryptionModeCacheRevision } = await import('@/sync/api/account/apiAccountEncryptionMode');
@@ -161,7 +169,8 @@ describe('Machine reachability through the authenticated socket ingress', () => 
             payload: {}, preferScoped: true, onIssued: () => {} });
         await expect(call(RPC_METHODS.CAPABILITIES_DESCRIBE)).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
         expect(owner.readMachineRequestReachabilityObservation(scope, 'machine')).toBeNull();
-        expect(owner.isMachineReachable(scope, { id: 'machine', active: true })).toBe(true);
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit');
+        expect(owner.isMachineReachable(scope, createAnsweredMachineFixture({ id: 'machine', active: true, activeAt: Date.now() }))).toBe(true);
         await expect(call(RPC_METHODS.DAEMON_MEMORY_STATUS)).resolves.toEqual({ available: true });
         expect(owner.readMachineRequestReachabilityObservation(scope, 'machine')?.outcome).toBe('succeeded');
     });
@@ -219,7 +228,8 @@ describe('Machine reachability through the authenticated socket ingress', () => 
         await waitForHomeGovernance(() => expect(boundary.socketBoundaries.at(-1)?.socket.connected).toBe(true));
         const socket = boundary.socketBoundaries.at(-1)!;
         const scope = { serverId: home.id, accountId: 'account-a' };
-        expect(owner.resolveMachineReachability(scope, { id: 'unaffected', active: true })).toBe('reachable');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit');
+        expect(owner.resolveMachineReachability(scope, createAnsweredMachineFixture({ id: 'unaffected', active: true, activeAt: Date.now() }))).toBe('reachable');
         owner.recordMachineRequestFailed({ ...scope, machineId: 'machine' });
         socket.trigger('ephemeral', { type: 'machine-activity', id: 'machine', active: true, activeAt: 100, reconnected: true });
         socket.trigger('disconnect', 'transport close');

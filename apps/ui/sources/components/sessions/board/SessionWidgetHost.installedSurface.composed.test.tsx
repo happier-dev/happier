@@ -124,12 +124,10 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
             files: nativeArtifactGraph.files.map((file) => ({ ...file, bytesBase64: encodeBase64(nativeBytes) })),
         });
     };
-    const nativeArtifacts = createPluginArtifactTransferBoundary(readArtifact);
-    const hostedArtifacts = createPluginArtifactTransferBoundary(readArtifact, { homeId: state.serverIdentityId, accountId: 'viewer' });
+    const artifacts = createPluginArtifactTransferBoundary(readArtifact, { homeId: state.serverIdentityId, accountId: 'viewer' });
     return {
     machineRpcWithServerScope: async (request: { method: string; machineId: string; payload?: { pluginId?: string } }) => {
         if (state.hostedArtifact) state.projectionRequests.push(`${request.machineId}:${request.method}`);
-        const artifacts = state.hostedArtifact ? hostedArtifacts : nativeArtifacts;
         if (artifacts.handles(request.method)) return artifacts.request({ ...request, payload: request.payload });
         if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) {
             const pluginId = request.payload?.pluginId ?? '';
