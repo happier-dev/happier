@@ -67,7 +67,7 @@ const migrationBoundary = vi.hoisted(() => ({ credentials: null as StoredCredent
   list: vi.fn(), get: vi.fn(), reconcile: vi.fn(), readCredentials: vi.fn() }));
 const freshSpawnBoundary = vi.hoisted(() => vi.fn());
 const socketIoBoundary = vi.hoisted(() => vi.fn());
-const heartbeatBoundary = vi.hoisted(() => ({ stalled: false }));
+const heartbeatBoundary = vi.hoisted(() => ({ stalled: false, leaseExpiresAt: 0 }));
 
 function startCapacityAutomationWorker(params: Parameters<typeof startAutomationWorker>[0]) {
   migrationBoundary.credentials = params.credentials;
@@ -124,7 +124,8 @@ vi.mock('axios', async importOriginal => {
           throw new Error('Missing heartbeat lease duration');
         }
         if (heartbeatBoundary.stalled) return new Promise(() => {});
-        return Promise.resolve({ data: { ok: true, leaseExpiresAt: Date.now() + body.leaseDurationMs } });
+        heartbeatBoundary.leaseExpiresAt = Date.now() + body.leaseDurationMs;
+        return Promise.resolve({ data: { ok: true, leaseExpiresAt: heartbeatBoundary.leaseExpiresAt } });
       }
       return mockPost(url, ...args);
     },
@@ -1957,6 +1958,139 @@ describe('automationWorker', () => {
       await vi.advanceTimersByTimeAsync(30_000);
       await vi.waitFor(() => expect(attempts).toEqual([1, 2]));
     } finally { heartbeatBoundary.stalled = false; worker.stop(); vi.useRealTimers(); }
+  });
+
+  it.each(['present', 'withdrawn'] as const)('claims a guest Run left without an outcome only with the guest sign-in (%s)', async signIn => {
+    mockPost.mockClear();
+    const now = Date.now();
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-guest-lease-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const runId = '00000000-0000-4000-8000-000000000062';
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine-1', installationId: 'installation' };
+    await retainWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir, scopeId: runId,
+      attribution, credentials: { token: 'guest-token', encryption: null }, homeServerIdentityId: 'srv_guest_home' });
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+      : url.endsWith('/currentness') ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+      // The computer's own Account is never told about a guest's Run.
+      : { assignments: [], directRunClaimDeadlines: [], settings: DEFAULT_WORKER_SETTINGS } }));
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    let attempt = 0;
+    heartbeatBoundary.leaseExpiresAt = 0;
+    let claims = 0;
+    let installedClaims = 0;
+    mockPost.mockImplementation(async (url: string, _body: unknown, options: { headers: { Authorization: string } }) => {
+      if (url.endsWith('/workflow-storage')) return { data: { runs: [] } };
+      if (!url.endsWith('/v3/automations/runs/claim')) return { data: { ok: true } };
+      claims += 1;
+      if (options.headers.Authorization === 'Bearer custodian-token') installedClaims += 1;
+      if (options.headers.Authorization !== 'Bearer guest-token' || Date.now() < heartbeatBoundary.leaseExpiresAt) {
+        return { data: { run: null, automation: null, accountCurrentness: null } };
+      }
+      attempt += 1;
+      heartbeatBoundary.leaseExpiresAt = Date.now() + 30_000;
+      return { data: { run: { id: runId, automationId: null, leaseExpiresAt: heartbeatBoundary.leaseExpiresAt, attempt, revision: 1, recipeKind: 'workflow-v2',
+        origin: { kind: 'direct' }, workflowAcceptedSnapshotEnvelope: '{}', triggerId: null, triggerRetired: false },
+        automation: null, accountCurrentness: V3_CLAIM_CURRENTNESS } };
+    });
+    // The guest's sign-in is read from disk, so real time has to pass too.
+    const pass = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      for (let turn = 0; turn < 5; turn += 1) { await pauseForHttp(10); await vi.advanceTimersByTimeAsync(0); }
+    };
+    const attempts: number[] = [];
+    let fail = (_error: Error) => {};
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId: 'machine-1', requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' }, requesterHomeServerIdentityId: 'srv_guest_home',
+      recoverWorkflowRuns: async () => {},
+      coordinateWorkflowRun: async claim => {
+        attempts.push(claim.attempt);
+        return await new Promise((_, reject) => { fail = reject; });
+      } });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      worker.handleServerUpdate({ id: 'guest-start', seq: 1, createdAt: now, body: {
+        t: 'automation-run-updated', runId, automationId: null, requesterScope: { kind: 'workflow_trigger', id: runId },
+        state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null,
+        updatedAt: now, machineId: null, targetMachineId: 'machine-1',
+      } } satisfies Update);
+      await pass(0);
+      expect(attempts).toEqual([1]);
+      // The lease is renewed before the executor stops.
+      await pass(20_000);
+      expect(heartbeatBoundary.leaseExpiresAt).toBeGreaterThan(now + 31_000);
+      fail(new Error('The connection broke while the step was sent'));
+      await pass(0);
+      if (signIn === 'withdrawn') await retireWorkflowRequesterCredentials({ ...attribution, happyHomeDir: configuration.happyHomeDir, scopeId: runId });
+      await pass(heartbeatBoundary.leaseExpiresAt - Date.now() - 1);
+      expect(attempts).toEqual([1]);
+      const claimsWhileLeased = claims;
+      const installedClaimsWhileLeased = installedClaims;
+      await pass(1);
+      expect(attempts).toEqual(signIn === 'present' ? [1, 2] : [1]);
+      if (signIn === 'withdrawn') {
+        // Nobody claims it in the guest's place, and the Home learns why it doesn't go on.
+        await pass(60_000);
+        expect(installedClaims).toBe(installedClaimsWhileLeased);
+        expect(claims).toBe(claimsWhileLeased);
+        expect(mockPost.mock.calls.some(([url]) => String(url).endsWith(`/runs/${runId}/requester-custody-unavailable`))).toBe(true);
+      }
+      // Waiting for the lease doesn't ask again and again.
+      expect(claimsWhileLeased).toBeLessThanOrEqual(4);
+    } finally { worker.stop(); vi.useRealTimers(); }
+  });
+
+  it('claims a guest Run that became due while every place was taken, once a place is free', async () => {
+    mockPost.mockClear();
+    const now = Date.now();
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-guest-capacity-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const [ownRunId, guestRunId] = ['00000000-0000-4000-8000-000000000063', '00000000-0000-4000-8000-000000000064'];
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine-1', installationId: 'installation' };
+    await retainWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir, scopeId: guestRunId,
+      attribution, credentials: { token: 'guest-token', encryption: null }, homeServerIdentityId: 'srv_guest_home' });
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+      : url.endsWith('/currentness') ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+      : { assignments: [], directRunClaimDeadlines: [], settings: { maxActiveRunsPerMachine: 1 } } }));
+    const waiting = new Map([['Bearer custodian-token', ownRunId], ['Bearer guest-token', guestRunId]]);
+    let guestClaims = 0;
+    mockPost.mockImplementation(async (url: string, _body: unknown, options: { headers: { Authorization: string } }) => {
+      if (!url.endsWith('/v3/automations/runs/claim')) return { data: { ok: true } };
+      const bearer = options.headers.Authorization;
+      if (bearer === 'Bearer guest-token') guestClaims += 1;
+      const id = waiting.get(bearer);
+      waiting.delete(bearer);
+      return { data: id ? { run: { id, automationId: null, leaseExpiresAt: Date.now() + 30_000, attempt: 1, revision: 1, recipeKind: 'workflow-v2',
+        origin: { kind: 'direct' }, workflowAcceptedSnapshotEnvelope: '{}', triggerId: null, triggerRetired: false },
+        automation: null, accountCurrentness: V3_CLAIM_CURRENTNESS } : { run: null, automation: null, accountCurrentness: null } };
+    });
+    const started: string[] = [];
+    const finishOwnRun = createDeferred<void>();
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId: 'machine-1', requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' }, requesterHomeServerIdentityId: 'srv_guest_home',
+      recoverWorkflowRuns: async () => {},
+      coordinateWorkflowRun: async claim => {
+        started.push(claim.runId);
+        if (claim.runId === ownRunId) await finishOwnRun.promise;
+        return { state: 'succeeded' };
+      } });
+    const queued = (runId: string, requesterScope?: { kind: 'workflow_trigger'; id: string }) => worker.handleServerUpdate({ id: `queued-${runId}`, seq: 1,
+      createdAt: now, body: { t: 'automation-run-updated', runId, automationId: null, ...(requesterScope ? { requesterScope } : {}),
+        state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: 'machine-1' } } satisfies Update);
+    try {
+      await worker.refreshAssignments();
+      queued(ownRunId);
+      await waitForCondition(() => started.length === 1);
+      queued(guestRunId, { kind: 'workflow_trigger', id: guestRunId });
+      await pauseForHttp(100);
+      expect(guestClaims).toBe(0);
+      finishOwnRun.resolve();
+      await waitForCondition(() => started.length === 2);
+      expect(started).toEqual([ownRunId, guestRunId]);
+    } finally { finishOwnRun.resolve(); worker.stop(); }
   });
 
   it('keeps a claimed Run when the reconnect replays its queued row from before the claim', async () => {

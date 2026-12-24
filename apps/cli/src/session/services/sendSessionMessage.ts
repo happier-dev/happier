@@ -99,7 +99,6 @@ import {
   deriveSessionInputEqualityTagV1,
   sealSessionStoredContent,
   resolveSessionTransportContextFromMaterial,
-  tryDecryptSessionOwnerMetadataView,
   type SessionStoredContentCryptoContext,
   type SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -120,6 +119,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import { resolveSessionTransportContext, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
 import { rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, resolveSessionInputTargetMachineId, supportsAccountPendingForCliSessionInput } from './sessionInputAdmissionIdentity';
 import { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
+import { readSessionOwnerMetadata } from '@/daemon/workflows/heldWorkflowStepSession';
 import {
   resolveSessionMessageModel,
   type SessionMessageModelSelectionInput,
@@ -1691,8 +1691,11 @@ export async function sendSessionMessage(
     }
   }
   const usesScopedSessionKey = params.exactSessionMaterial?.proof === 'stored_metadata';
-  const decryptedMetadata = usesScopedSessionKey || !accountEncryptionCurrentness ? null : tryDecryptSessionOwnerMetadataView({
+  // No step is named here: the Session's key was opened above, and for an encrypted guest's Run only
+  // a Session of that Run has a key that follows from the Run key.
+  const decryptedMetadata = usesScopedSessionKey || !accountEncryptionCurrentness ? null : await readSessionOwnerMetadata({
     credentials: params.credentials,
+    sessionId,
     rawSession: sessionTarget.rawSession,
     accountEncryptionMode: accountEncryptionCurrentness.mode,
     ...(sessionTarget.ctx ? { ctx: sessionTarget.ctx } : {}),

@@ -483,9 +483,13 @@ export async function requestSessionStop(params: Readonly<{
       };
     }
     phase = 'read_account_currentness';
-    const { accountCurrentness, owningMachine } = await readStopOwningMachine({ credentials: params.credentials, rawSession,
-      ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-      ...(signal ? { signal } : {}) });
+    const localStop = params.localOwningMachineStop;
+    // An encrypted guest's Run can't open its Session's private facts; its recovery already proved the Session is this Machine's.
+    const { accountCurrentness, owningMachine } = localStop && params.credentials.heldWorkflowRun
+      ? { accountCurrentness: null, owningMachine: { ok: true as const, machineId: localStop.machineId, stopRefusal: undefined } }
+      : await readStopOwningMachine({ credentials: params.credentials, rawSession,
+        ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+        ...(signal ? { signal } : {}) });
     if (!owningMachine.ok) {
       return {
         ok: true,
@@ -498,7 +502,6 @@ export async function requestSessionStop(params: Readonly<{
       };
     }
     const machineId = owningMachine.machineId;
-    const localStop = params.localOwningMachineStop;
     if (localStop && (params.stopIntent !== 'lifecycle_control' || localStop.machineId !== machineId)) {
       return { ok: false, code: 'unsupported' };
     }

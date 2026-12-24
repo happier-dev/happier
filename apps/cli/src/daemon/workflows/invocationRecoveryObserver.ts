@@ -37,10 +37,10 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import { requestSessionStop } from '@/session/services/requestSessionStop';
+import { stopDaemonSession } from '@/daemon/controlClient';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
-import { readHeldWorkflowStepSessionMetadata } from './heldWorkflowStepSession';
+import { isHeldWorkflowStepSession, readSessionOwnerMetadata } from './heldWorkflowStepSession';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
 import { classifyWorkflowSessionInputResult, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn } from './stepExecution';
 import { observeWorkflowDetachedRunRecovery } from './detachedRunRecovery';
@@ -105,8 +105,10 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
     return null;
   }
   const heldRun = params.credentials.heldWorkflowRun !== undefined;
-  const metadata = heldRun ? await readHeldWorkflowStepSessionMetadata(params) : tryDecryptSessionOwnerMetadataView({
+  const metadata = await readSessionOwnerMetadata({
     credentials: params.credentials,
+    sessionId: params.sessionId,
+    ...(params.creationKey === undefined ? {} : { creationKey: params.creationKey }),
     accountEncryptionMode: target.accountEncryptionCurrentness.mode,
     rawSession: target.rawSession,
   });
@@ -492,6 +494,10 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
     if (hasLostWorkflowActionOperation(input.progress)) return { kind: 'outcome_uncertain', code: LOST_ACTION_OPERATION_CODE };
     const stopCreatedSession = async (sessionId: string): Promise<WorkflowInvocationRecoveryObservation> => {
       if (!input.run || !input.index) return { kind: 'unresolved', code: 'workflow_execution_correspondence_missing' };
+      const heldRun = params.credentials.heldWorkflowRun;
+      if (heldRun && !isHeldWorkflowStepSession(heldRun, sessionId, `workflow:${input.run.id}:${input.index.id}`)) {
+        return { kind: 'unresolved', code: 'workflow_startup_session_stop_unconfirmed' };
+      }
       // Physical Stop cannot retire a durable queued input: it could otherwise
       // be delivered when this Session resumes. Fence the exact admitted input
       // first, including when its admission acknowledgement was lost.
@@ -511,7 +517,12 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       // Stop owns both physical termination and the confirmed-already-stopped
       // receipt. Never use the interrupted claim's observation signal here.
       const stopped = await requestSessionStop({ credentials: params.credentials, idOrPrefix: sessionId,
-        stopIntent: 'lifecycle_control' });
+        stopIntent: 'lifecycle_control',
+        // Only the guest can read which computer runs the Session. Its id proves that this one started it for this step.
+        ...(heldRun ? { localOwningMachineStop: { machineId: params.machineId, stop: async (id: string) => {
+          const result = await stopDaemonSession(id);
+          return result.status === 'not_sent' ? { status: 'not_found' as const } : result;
+        } } } : {}) });
       if (!stopped.ok || stopped.sessionId !== sessionId || !isSessionStopConfirmed(stopped)) {
         return { kind: 'unresolved', code: 'workflow_startup_session_stop_unconfirmed' };
       }
@@ -701,13 +712,16 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
                 || Array.isArray(result) || !('sessionId' in result) || typeof result.sessionId !== 'string' || !result.sessionId) {
                 throw new Error('action_operation_correspondence_mismatch');
               }
+              const stopping = !input.observationOnly && (input.terminalParent || input.cancellationRequested);
+              // Stop proves an encrypted guest's step Session by its id alone, also when its process left no record here.
+              if (stopping && params.credentials.heldWorkflowRun) return await stopCreatedSession(result.sessionId);
               const authorized = await resolveWorkflowAuthorizedSession({ credentials: params.credentials,
                 sessionId: result.sessionId, machineId: params.machineId, creationKey: execution.actionRequestId,
                 sessionCreationTag: deriveWorkflowSessionCreationTag(observedOperations[0]!.target.serverId,
                   input.run.id, execution.actionRequestId),
                 ...(input.signal ? { signal: input.signal } : {}) });
               if (!authorized) return { kind: 'unresolved', code: 'workflow_startup_session_unavailable' };
-              if (input.observationOnly || (!input.terminalParent && !input.cancellationRequested)) {
+              if (!stopping) {
                 // A lost admission acknowledgement can leave startup correspondence
                 // even though the exact Workflow input reached this Session. Startup
                 // success alone is never its result: reuse the exact input observer.

@@ -374,6 +374,20 @@ describe('Workflow Session step execution', () => {
 
 
 
+  it.each([['chosen model', 'guest'], ['chosen model', 'owner'], ['no model', 'guest'], ['no model', 'owner']] as const)(
+    'gives a step its message with %s in the plain Account of a %s', async (model, person) => {
+    const previousGet = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string) => url.endsWith(`/v2/sessions/${sessionId}`)
+      ? { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain', machineId: 'machine-1',
+          metadata: JSON.stringify({ machineId: 'machine-1', flavor: 'opencode' }) }) } } : previousGet(url));
+    await expect(enqueueWorkflowSessionInput({ credentials: { token: `${person}-token`, encryption: null }, sessionId, text: 'Work',
+      workflow: { purpose: 'invocation', runId: 'run-1', invocationRecordId: 'chosen-model' }, targetMachineId: 'machine-1',
+      ...(model === 'chosen model' ? { modelSelectionInput: { agentTargetKey: 'agent:happier.agent.opencode/opencode',
+        providerConnectionId: null, modelId: 'opencode/big-pickle' } } : {}),
+      machineAdmissionTransport: async request => ({ status: 'accepted', localId: request.localId }),
+    })).resolves.toMatchObject({ status: 'accepted' });
+  });
+
   it('carries an explicit current Team V2 choice into the active Session raw input', async () => {
     const previousGet = http.get.getMockImplementation()!;
     http.get.mockImplementation(async (url: string) => url.endsWith(`/v2/sessions/${sessionId}`)

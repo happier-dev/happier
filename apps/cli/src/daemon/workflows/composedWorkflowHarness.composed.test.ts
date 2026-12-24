@@ -3170,6 +3170,39 @@ describe('composed Workflow front door and claimed execution', () => {
     } finally { coordinator.dispose(); }
   });
 
+  it.each(['a refusal', 'the Home being away'] as const)('settles a step for good before anything reached the Agent only for a fault that stays (%s)', async fault => {
+    const runId = '18181818-1818-4818-8818-181818181818';
+    const directory = await projectDirectory();
+    const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition: { version: 1, inputs: [],
+      defaults: { ...retainedConversationDefaults(), modelSelection: { v: 1, updatedAt: 1, ref: {
+        agentTargetKey: `agent:${agentTarget.identity.pluginId}/${agentTarget.identity.localId}`, providerConnectionId: null,
+        modelId: 'chosen-model' } } }, blocks: [step('work')] } });
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    // From the step's admission on, the Session no longer says which Agent it runs, so the chosen model can't be matched to it.
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const sending = rowFor(kit, 'work')?.lifecycle === 'admitting';
+      if (sending && fault === 'the Home being away') throw Object.assign(new Error('Home is away'), { code: 'ECONNREFUSED' });
+      if (sending) freshSessionRecords.set(sessionId, createSessionRecordFixture({ id: sessionId,
+        active: true, encryptionMode: 'plain', machineId, metadata: JSON.stringify({ machineId, path: directory }) }));
+      return readSessionReadiness(url);
+    });
+    const coordinated = workflowDaemonProcess({ storage: kit, directory, readActualConversation: true,
+      machineAdmissionTransport: async () => { throw new Error('Nothing may reach the Agent'); },
+    })({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope });
+    if (fault === 'the Home being away') {
+      // Unsettled: the Run stays claimable and recovery takes it up again.
+      await expect(coordinated).rejects.toMatchObject({ code: 'server_unreachable' });
+      expect(rowFor(kit, 'work')?.lifecycle).toBe('admitting');
+      return;
+    }
+    const result = await coordinated;
+    expect(rowFor(kit, 'work')?.lifecycle).toBe('failed');
+    expect(openRowProgress(kit, rowFor(kit, 'work')!).reason).toMatchObject({
+      failureCause: { errorCode: 'model_selection_agent_target_unknown' } });
+    // The same Run state as after any other failed step.
+    expect(result).toMatchObject({ state: 'interrupted' });
+  });
+
   it('settles a successful Run with no selected final output while origin delivery remains unacknowledged', async () => {
     const runId = '10101010-1010-4010-8010-101010101010';
     const directory = await projectDirectory();

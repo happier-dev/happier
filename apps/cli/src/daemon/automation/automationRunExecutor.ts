@@ -205,6 +205,8 @@ export async function executeClaimedRun(params: {
   actionExecutor?: Readonly<{ execute: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult> }>;
   /** Worker-owned currentness signal for this exact claimed Run attempt. */
   signal?: AbortSignal;
+  /** The expiry Home confirmed at each renewal: an unsettled Run can be claimed again from then on. */
+  onLeaseRenewed?: (leaseExpiresAt: number) => void;
   /** Origin-neutral workflow coordinator supplied by daemon bootstrap. */
   coordinateWorkflowRun?: ReturnType<typeof createProductionWorkflowRunCoordinator>;
   registerReviewHoldRefresh?: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]['registerReviewHoldRefresh'];
@@ -273,16 +275,20 @@ export async function executeClaimedRun(params: {
 
   try {
     if (!isCurrent()) return { custodySettled: false };
-    const renewLease = async (onProgress: (progress: AutomationLeaseRenewalProgress) => void, renewalDeadlineAtMs: number, signal: AbortSignal) => await claimClient.heartbeatRun({
-      protocol: claimed.protocol,
-      runId: claimed.run.id,
-      machineId,
-      attempt,
-      leaseDurationMs,
-      renewalDeadlineAtMs,
-      signal,
-      onProgress,
-    });
+    const renewLease = async (onProgress: (progress: AutomationLeaseRenewalProgress) => void, renewalDeadlineAtMs: number, signal: AbortSignal) => {
+      const leaseExpiresAt = await claimClient.heartbeatRun({
+        protocol: claimed.protocol,
+        runId: claimed.run.id,
+        machineId,
+        attempt,
+        leaseDurationMs,
+        renewalDeadlineAtMs,
+        signal,
+        onProgress,
+      });
+      params.onLeaseRenewed?.(leaseExpiresAt);
+      return leaseExpiresAt;
+    };
     // Claim delivery and receipt replay consume the server-granted lease.
     // The same heartbeat owner handles every renewal, including the first.
     const leaseExpiresAtMs = claimed.run.leaseExpiresAt;

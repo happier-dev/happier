@@ -1,5 +1,5 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
-import axios from 'axios';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -40,8 +40,9 @@ import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 import { prepareHeldWorkflowSessionStart } from './heldWorkflowSessionStart';
-import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
+import { createWorkflowInvocationRecoveryObserver, resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
 import { createWorkflowActionContextResolver } from './workflowActionContext';
+import { enqueueWorkflowSessionInput } from './stepExecution';
 import { deriveWorkflowSessionCreationTag, runObservedWorkflowSessionStartup } from './workflowSessionStartup';
 
 type LaunchOptions = Parameters<typeof commitDaemonLaunchSession>[0]['options'];
@@ -128,6 +129,9 @@ async function createFixture(homeNames: keyof typeof secrets,
       home.grants.push(body);
       return { status: 200, data: { ok: true, grants: [] } };
     }
+    // The Agent never got the step's message, so nothing waits in the Session.
+    if (path.includes('/pending')) throw new AxiosError('Not found', 'ERR_BAD_REQUEST', undefined, undefined,
+      { status: 404, data: { error: 'not-found' }, statusText: '', headers: {}, config: { headers: new AxiosHeaders() } });
     throw new Error(`Unexpected POST ${path}`);
   });
   vi.spyOn(axios, 'put').mockImplementation(async () => ({ status: 409, data: { error: 'machine-envelope-already-set' } }));
@@ -135,6 +139,7 @@ async function createFixture(homeNames: keyof typeof secrets,
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee',
       contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(45)), ...homeProof }) };
+    if (path.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
     const row = [...rows.values()].find(({ id }) => path === `/v2/sessions/${id}`);
     if (!row) throw new Error(`Unexpected GET ${path}`);
     order.push('attach');
@@ -236,6 +241,66 @@ describe('prepareHeldWorkflowSessionStart', () => {
       expect(await resolve(`workflow:${runId}:other-step`)).toBeNull();
       await runsFor('carol');
       expect(await resolve()).toBeNull();
+    });
+  });
+
+  it.each([['a chosen model', 'the guest', true], ['no chosen model', 'the guest', false],
+    ['a chosen model', 'the Account itself on its own computer', true], ['no chosen model', 'the Account itself on its own computer', false]] as const)(
+    'gives the step its message with %s for %s, while only that Account can open the Session\'s private facts', async (_name, who, chosen) => {
+    await withGuestRun('guest', async f => {
+      const launched = await f.launch(await f.prepare());
+      if (!launched.ok) throw new Error(JSON.stringify(launched.result));
+      const { sessionId } = launched.session;
+      const row = [...f.rows.values()][0]!;
+      const owner = createSessionOwnerMetadataV1({ metadata: { machineId, path: '/repo', flavor: 'claude' } });
+      if (!owner.ok) throw new Error('No owner facts');
+      Object.assign(row, { active: true, ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { ...owner.ownerMetadata, sessionId }, randomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
+        material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secrets.guest) } }) });
+      f.home.servesKeyCopy = true;
+      // What the Session's own process reported to this computer when it started.
+      await writeSessionMarker({ trackingKey: mintSessionTrackingKey(), pid: process.pid, happySessionId: sessionId, startedBy: 'daemon',
+        metadata: { machineId, path: '/repo', flavor: 'claude' },
+        scopedSessionRequester: { homeServerIdentityId: homeId, attribution: { serverId: homeId, accountId: 'bob', machineId, installationId: f.installation.installationId } } });
+      const send = (localId: string) => runWithServerHttpBaseUrl('http://home.test', () => enqueueWorkflowSessionInput({ sessionId,
+        credentials: who === 'the guest' ? f.held : { token: f.guest.token, encryption: { type: 'legacy', secret: secrets.guest } },
+        workflow: { purpose: 'invocation', runId, invocationRecordId: 'step' }, text: 'Summarize the changes', targetMachineId: machineId,
+        ...(chosen ? { modelSelectionInput: { agentTargetKey: `agent:${localId}`, providerConnectionId: null, modelId: 'claude-sonnet' } } : {}),
+        machineAdmissionTransport: async request => ({ status: 'accepted', localId: request.localId }) }));
+      expect(await send('happier.agent.claude/claude')).toMatchObject({ status: 'accepted' });
+      // A model of another Agent stays refused.
+      if (chosen) expect(await send('happier.agent.codex/codex')).toMatchObject({ status: 'rejected',
+        failureCause: { errorCode: 'model_selection_agent_target_unknown' } });
+    });
+  });
+
+  it.each([['its process is gone', false, 'cancelled'], ['its process still runs', true, 'unresolved']] as const)(
+    'ends a stopped guest step when %s', async (_name, active, kind) => {
+    await withGuestRun('guest', async f => {
+      const launched = await f.launch(await f.prepare());
+      if (!launched.ok) throw new Error(JSON.stringify(launched.result));
+      const { sessionId } = launched.session;
+      Object.assign([...f.rows.values()][0]!, { active });
+      const creationKey = `workflow:${runId}:step`;
+      const stop = (created: string) => {
+        const operation = { version: 1, operationId: 'startup', revision: 3, actionId: 'session.spawn_new', requestId: creationKey,
+          scope: { accountId: 'bob', machineId }, title: 'Create', state: 'succeeded', cancellation: 'supported',
+          createdAt: 1, startedAt: 1, settledAt: 2, result: { sessionId: created } };
+        const observe = createWorkflowInvocationRecoveryObserver({ credentials: f.held, machineId,
+          actionExecutor: { execute: async () => { throw new Error('Stop starts nothing'); } },
+          nativeActionOperations: { get: async () => ({ kind: 'found', operation }),
+            cancel: async () => { throw new Error('The start already ended'); }, wait: async () => { throw new Error('The start already ended'); } } });
+        return runWithServerHttpBaseUrl('http://home.test', () => observe({ run: { id: runId, state: 'cancelled' }, index: { id: 'step', lifecycle: 'admitting' },
+          progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'step', scope: [] }, attempt: '0',
+            logicalInvocationRecordId: 'step', execution: { kind: 'action', actionId: 'session.spawn_new', actionRequestId: creationKey,
+              localInputId: creationKey, input: { creationKey }, output: { operation },
+              awaitedOperations: [{ key: 'startup', serverId: homeId, machineId, operationId: 'startup' }] } },
+          terminalParent: true, cancellationRequested: true }));
+      };
+      expect(await stop(sessionId)).toMatchObject({ kind });
+      // A Session this step didn't start is never stopped for it.
+      Object.assign([...f.rows.values()][0]!, { active: false, id: 'another-session' });
+      expect(await stop('another-session')).toMatchObject({ kind: 'unresolved' });
     });
   });
 

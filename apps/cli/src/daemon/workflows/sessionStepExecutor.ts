@@ -1188,7 +1188,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           ...(modelSelection === null ? {} : { modelSelectionUpdatedAt: selectedControls?.modelSelection?.updatedAt ?? modelSelection.updatedAt }) }),
       ...(params.signal ? { signal: params.signal } : {}),
     });
-    if (admission.status === 'rejected') return { kind: 'failed', code: admission.code };
+    if (admission.status === 'rejected') return { kind: 'failed', code: admission.code,
+      ...(admission.failureCause ? { failureCause: admission.failureCause } : {}) };
     if (admission.status === 'outcomeUnknown') return { kind: 'outcome_uncertain', code: admission.code };
     try {
       await params.onInputAccepted({

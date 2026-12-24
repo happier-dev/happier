@@ -435,7 +435,6 @@ export function startAutomationWorker(params: {
     return pendingQueuedWake
       || pendingKnownQueuedRunIds.size > 0
       || hasUnknownQueueDepth
-      || requesterWakes.size > 0
       || (nextClaimAt !== null && nextClaimAt <= Date.now());
   }
 
@@ -953,6 +952,7 @@ export function startAutomationWorker(params: {
       const execution = (async () => {
         let custodySettled = false;
         let wasAtCapacity = false;
+        let leaseExpiresAt = claimed.run.leaseExpiresAt;
         try {
           const executionResult = await executeClaimedRun({
             machineId: params.machineId,
@@ -993,6 +993,7 @@ export function startAutomationWorker(params: {
             }),
             ...(params.finishOwnCreationSetup ? { finishOwnCreationSetup: params.finishOwnCreationSetup } : {}),
             signal: executionController.signal,
+            onLeaseRenewed: renewedUntil => { leaseExpiresAt = renewedUntil; },
             claimed,
           });
           custodySettled = executionResult.custodySettled;
@@ -1008,6 +1009,11 @@ export function startAutomationWorker(params: {
             publishActivity();
           }
 
+          if (admittedRequester && !custodySettled) {
+            // The installed Account is never told about another person's Run. Its unsettled
+            // lease wakes a claim with that person's own sign-in.
+            requesterWakes.set(claimed.run.id, { key: claimed.run.id, scope: claimedScope, runId: claimed.run.id, nextClaimAt: leaseExpiresAt });
+          }
           if (claimed.run.automationId !== null) {
             const { automationId, cause } = claimed.run;
             if (backupFreshnessAutomationIds.has(automationId)) publishBackupFreshness([automationId]);
@@ -1018,10 +1024,10 @@ export function startAutomationWorker(params: {
               || !custodySettled || typeof assignment?.nextClaimAt === 'number') {
               await reconcileAssignments([automationId]);
             }
-          } else if (!custodySettled) {
+          } else if (!custodySettled && !admittedRequester) {
             // A direct Run has no assignment row to wake it, so its unsettled lease does.
             // An empty claim then reads the server's own deadline.
-            directRunClaimDeadlines.set(claimed.run.id, claimed.run.leaseExpiresAt);
+            directRunClaimDeadlines.set(claimed.run.id, leaseExpiresAt);
           }
 
         } catch (error) {
@@ -1064,7 +1070,7 @@ export function startAutomationWorker(params: {
           }
           if (!releasedRequester) await releaseRequester(releaseClaimedScope, claimed.run.id);
           if (!stopped && !paused) {
-            if ((wasAtCapacity || pendingQueuedWake || pendingKnownQueuedRunIds.size > 0 || hasUnknownQueueDepth || requesterWakes.size > 0)
+            if ((wasAtCapacity || pendingQueuedWake || pendingKnownQueuedRunIds.size > 0 || hasUnknownQueueDepth)
               && hasClaimCapacity()) {
               // This is the same bounded map's capacity continuation. The
               // server still chooses the next durable Run. A null claim backs
@@ -1293,7 +1299,7 @@ export function startAutomationWorker(params: {
       }
       if (body.t === 'automation-run-updated' && body.targetMachineId === params.machineId
         && isTerminalAutomationRunStateV3(body.state) && params.requesterWorkAttributionV1) {
-        if (body.automationId === null || requesterScope?.kind === 'automation') requesterWakes.delete(body.runId);
+        requesterWakes.delete(body.runId);
         const host = params.requesterWorkAttributionV1;
         const binding = { happyHomeDir: configuration.happyHomeDir, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
           serverId: host.serverId, machineId: params.machineId, installationId: host.installationId,

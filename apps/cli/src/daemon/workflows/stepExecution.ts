@@ -1,7 +1,8 @@
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import type { StoredCredentials } from '@/persistence';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
@@ -361,30 +362,43 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
         }
       : {}),
   };
-  const result = await sendSessionMessage({
-    explicitMessageSend: true,
-    credentials: params.credentials,
-    idOrPrefix: params.sessionId,
-    message: params.text,
-    wait: false,
-    timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
-    localId,
-    requestedAction: { v: 1, kind: 'enqueue' },
-    ...(params.executionRunTarget
-      ? {
-          recipient: { kind: 'execution_run' as const, runId: params.executionRunTarget.runId },
-          resultContract: params.executionRunTarget.resultContract,
-        }
-      : {}),
-    ...(Object.keys(messageMeta).length > 0 ? { messageMeta } : {}),
-    ...(params.modelSelectionInput === undefined ? {} : { modelSelectionInput: params.modelSelectionInput }),
-    ...(params.modelSelectionUpdatedAt === undefined ? {} : { modelSelectionUpdatedAt: params.modelSelectionUpdatedAt }),
-    ...(params.incomingResumeOptions ? { incomingResumeOptions: params.incomingResumeOptions } : {}),
-    inputAdmission,
-    ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
-    machineAdmissionTransport: params.machineAdmissionTransport,
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
+  let offered = false;
+  const machineAdmissionTransport: typeof params.machineAdmissionTransport = (...args) => {
+    offered = true;
+    return params.machineAdmissionTransport(...args);
+  };
+  let result: Awaited<ReturnType<typeof sendSessionMessage>>;
+  try {
+    result = await sendSessionMessage({
+      explicitMessageSend: true,
+      credentials: params.credentials,
+      idOrPrefix: params.sessionId,
+      message: params.text,
+      wait: false,
+      timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
+      localId,
+      requestedAction: { v: 1, kind: 'enqueue' },
+      ...(params.executionRunTarget
+        ? {
+            recipient: { kind: 'execution_run' as const, runId: params.executionRunTarget.runId },
+            resultContract: params.executionRunTarget.resultContract,
+          }
+        : {}),
+      ...(Object.keys(messageMeta).length > 0 ? { messageMeta } : {}),
+      ...(params.modelSelectionInput === undefined ? {} : { modelSelectionInput: params.modelSelectionInput }),
+      ...(params.modelSelectionUpdatedAt === undefined ? {} : { modelSelectionUpdatedAt: params.modelSelectionUpdatedAt }),
+      ...(params.incomingResumeOptions ? { incomingResumeOptions: params.incomingResumeOptions } : {}),
+      inputAdmission,
+      ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
+      machineAdmissionTransport,
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+  } catch (error) {
+    // Nothing was offered to the Session yet, so this refusal is certain and the same input would be refused again.
+    if (offered || params.signal?.aborted || classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable) throw error;
+    return { status: 'rejected', code: 'session_input_target_unavailable',
+      failureCause: projectActionFailureCauseV1(error, 'session.message.send', { allowUnknownErrorCode: true }) };
+  }
   return (!result.ok && result.settlementResult?.status === 'held' ? result.settlementResult : result.admissionResult)
     ?? { status: 'outcomeUnknown', localId, code: 'session_input_admission_result_missing' };
 }
