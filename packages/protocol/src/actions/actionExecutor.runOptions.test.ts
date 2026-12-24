@@ -130,7 +130,7 @@ const RUN_START_BASE = {
   ioMode: 'request_response',
 } as const;
 
-function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only'; crewId?: string; model?: false;
+function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only' | 'yolo'; crewId?: string; model?: false;
   connectedAccounts?: unknown; approvalProfileId?: string; secret?: 'personal' | 'stored' | 'deleted' | 'unbound' }>) {
   return createProfileActionExecuteV1({ operations: createProfileOperations({
     readCatalog: () => {
@@ -2700,6 +2700,25 @@ it.each([
   }
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
   expect(vi.mocked(deps.executionRunStart!).mock.calls.map(call => call[1])).toMatchObject([{ permissionMode: testCase.started }]);
+});
+
+it.each([
+  { name: 'takes a Plan Run\'s mode from its Preset', actionId: 'execution.run.start', errorCode: 'permission_mode_not_granted' },
+  { name: 'needs the mode itself on ensure-or-start', actionId: 'execution.run.ensure_or_start', errorCode: 'invalid_parameters' },
+  { name: 'reads the named mode on ensure-or-start', actionId: 'execution.run.ensure_or_start', permissionMode: 'yolo', errorCode: 'permission_mode_not_granted' },
+] as const)('refuses a read-only API token before the Run starts: $name', async testCase => {
+  const executionRunEnsureOrStart = vi.fn(async () => ({}));
+  const deps = createDeps({ executionRunEnsureOrStart, profileActionExecute: createRunPresetActionPort(MODE_LIMITED_PRESET_ID,
+    () => ({ agentTargetKey: START_TARGET_KEY, permission: 'yolo' })) });
+  const { permissionMode: _mode, sessionId, ...start } = { ...RUN_START_BASE, intent: 'plan' };
+  const result = await createActionExecutorWithEmptyAutomationPort(deps).execute(testCase.actionId, testCase.actionId === 'execution.run.start'
+    ? { ...start, sessionId, presetId: MODE_LIMITED_PRESET_ID }
+    : { sessionId, start: { ...start, launchProfileId: MODE_LIMITED_PRESET_ID,
+      ...('permissionMode' in testCase ? { permissionMode: testCase.permissionMode } : {}) } },
+  tokenContext(testCase.actionId, { permissionModes: ['read-only'] }));
+  expect(result).toMatchObject({ ok: false, errorCode: testCase.errorCode });
+  expect(deps.executionRunStart).not.toHaveBeenCalled();
+  expect(executionRunEnsureOrStart).not.toHaveBeenCalled();
 });
 
 it.each([
