@@ -144,10 +144,12 @@ it('runs a guest\'s API key on the computer they manage as the guest, never as i
   const foreign = await f.readSession(guest.token, 'machine-owner');
   expect(foreign, JSON.stringify(foreign)).toMatchObject({ status: 200, body: { execution: { ok: true, result: { found: false } } } });
   // Work of the computer's own code would run as its owner's system user, so a key can't ask for it.
-  for (const actionId of ['session.list', 'skills.list'] as const) {
-    const local = await f.call(guest.token, actionId, {});
-    expect(local.body, JSON.stringify(local)).toMatchObject({ execution: { ok: false } });
-  }
+  const local: unknown[] = [];
+  for (const actionId of ['session.list', 'skills.list'] as const) local.push((await f.call(guest.token, actionId, {})).body);
+  expect(local, JSON.stringify(local)).toMatchObject([
+    { actionId: 'session.list', execution: { ok: false, errorCode: 'requester_account_context_unavailable' } },
+    { actionId: 'skills.list', execution: { ok: false, errorCode: 'requester_account_context_unavailable' } },
+  ]);
   expect(f.ownerExecute).not.toHaveBeenCalled();
   // The computer's own sign-in asks one thing: whether its owner's Account is plain. It reads nothing for the guest.
   expect(f.readByOwner().filter(url => !['GET /v1/account/profile?projection=self', 'GET /v1/account/encryption/currentness'].includes(url))).toEqual([]);
