@@ -6,6 +6,7 @@ import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
+import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -36,7 +37,7 @@ afterEach(() => {
     launches.mockClear();
 });
 
-it.each(['custodian', 'foreign-requester'] as const)('checks the retained startup failure under %s Account custody before respawn', async (account) => {
+it.each(['custodian', 'foreign-requester', 'gives-up'] as const)('checks the retained startup failure under %s Account custody before respawn', async (account) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-startup-failure-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
@@ -51,6 +52,8 @@ it.each(['custodian', 'foreign-requester'] as const)('checks the retained startu
             machineId: 'machine-startup-failure', installationId: 'foreign-installation',
         } } : {}),
     };
+    const waitingMessage = { requestId: 'waiting-message', requestedAt: 1050 };
+    const { installationId } = readOrCreateInstallationIdentitySync();
     const trackedSessions = new Map([[legacyPidSessionTrackingKey(pid), tracked]]);
     const sessionResponse = V2SessionByIdResponseSchema.parse({ session: {
         id: sessionId, seq: 1, createdAt: 1000, updatedAt: 1100, active: false, activeAt: 1000,
@@ -61,14 +64,26 @@ it.each(['custodian', 'foreign-requester'] as const)('checks the retained startu
             failureCause: { phase: 'client_start', failureReason: 'unknown', providerErrorCode: 'EACCES',
                 providerErrorMessage: 'PRIVATE_RETAINED_STARTUP_RESPONSE' },
         },
+        ...(account === 'gives-up' ? { pendingCount: 1, pendingVersion: 1, pendingActivationAuthorization: { ...waitingMessage, status: 'waiting',
+            admittedTarget: { homeId: 'home-startup-failure', accountId: 'custodian-account', sessionId,
+                machineId: 'machine-startup-failure', installationId } } } : {}),
     } });
+    let exited = false;
     const homeReads = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
         if (String(url).endsWith('/v1/account/encryption/currentness')) {
             return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
                 contentKeyFingerprint: null, updatedAt: 1 } };
         }
+        // The Home is out of reach for the one allowed try, and back when the daemon gives up.
+        if (exited && account === 'gives-up' && !warnings.mock.calls.some(([message]) => String(message).includes('max_restarts_exceeded'))) {
+            throw new Error('Home out of reach');
+        }
         if (String(url).endsWith('/v2/sessions/' + sessionId)) return { status: 200, data: sessionResponse };
         throw new Error('Unexpected Home read: ' + String(url));
+    });
+    const reports = vi.spyOn(axios, 'post').mockImplementation(async (url) => {
+        if (String(url).endsWith('/pending/activation/fail')) return { status: 200, data: { ok: true, didFail: true } };
+        throw new Error('Unexpected Home write: ' + String(url));
     });
     const diagnostics = vi.spyOn(logger, 'debug');
     const warnings = vi.spyOn(logger, 'warn');
@@ -81,6 +96,7 @@ it.each(['custodian', 'foreign-requester'] as const)('checks the retained startu
         credentials, daemonSessionMutationCustody: mutationCustody,
         connectedServicesMaterializationBaseDir: join(home, 'connected-services'),
         api: {} as never,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home-startup-failure', machineId: 'machine-startup-failure' }),
         getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
         trackedSessionsByKey: trackedSessions, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
         spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null,
@@ -94,6 +110,7 @@ it.each(['custodian', 'foreign-requester'] as const)('checks the retained startu
     try {
         launches.mockClear();
         await runtime.onChildExited(pid, { reason: 'process-exited', code: 1, signal: null });
+        exited = true;
         expect(trackedSessions.has(legacyPidSessionTrackingKey(pid))).toBe(false);
         if (account === 'custodian') {
             await vi.waitFor(() => expect(warnings.mock.calls.some(([message]) => (
@@ -106,6 +123,10 @@ it.each(['custodian', 'foreign-requester'] as const)('checks the retained startu
                 String(url).endsWith('/v2/sessions/' + sessionId)
                 && options?.headers?.Authorization === 'Bearer fixture-custodian'
             ))).toBe(true);
+        } else if (account === 'gives-up') {
+            // The message nobody took reads why, and can be sent again.
+            await vi.waitFor(() => expect(reports.mock.calls.filter(([url]) => String(url).endsWith('/v2/sessions/' + sessionId + '/pending/activation/fail'))
+                .map(([, body]) => body)).toEqual([{ ...waitingMessage, failureCode: 'runtime_start_failed' }]));
         } else {
             await vi.waitFor(() => expect(warnings.mock.calls.some(([message]) => (
                 String(message).includes(`Session ${sessionId} crashed; respawn suppressed (max_restarts_exceeded`)
@@ -115,6 +136,7 @@ it.each(['custodian', 'foreign-requester'] as const)('checks the retained startu
                 && error instanceof Error && error.message === 'requester_session_not_current'
             ))).toBe(true);
             expect(homeReads.mock.calls.some(([url]) => String(url).includes('/sessions/'))).toBe(false);
+            expect(reports).not.toHaveBeenCalled();
         }
         expect(launches).not.toHaveBeenCalled();
     } finally {

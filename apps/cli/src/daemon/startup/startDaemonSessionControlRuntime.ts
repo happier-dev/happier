@@ -108,6 +108,7 @@ import { createSessionFollowOccurrenceDispatcher } from '@/agent/runtime/session
 import { createObservedAccountRunFollowRoutes } from '@/agent/runtime/session/follow/accountRunFollowRoutes';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
+import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { readTrackedSessionInputLiveWorkRequired } from '../lifecycle/readTrackedSessionInputLiveWork';
 import { endRunnerForItsPerson } from '../plannedRunnerRestart/endRunnerForItsPerson';
 import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
@@ -5936,6 +5937,41 @@ export async function startDaemonSessionControlRuntime(
       throw error;
     }
   };
+  /** Puts the reason on the message this computer was asked to start the Session for. */
+  const reportWaitingStartFailure = async (input: Readonly<{
+    sessionId: string;
+    context: Parameters<Parameters<typeof withSessionProcessContext>[1]>[0];
+    attribution: Parameters<typeof assertSessionProcessCurrent>[2];
+    pending: PendingActivationAuthorizationV1 | null | undefined;
+    failureDetails: PendingActivationFailureDetailsV1;
+  }>): Promise<void> => {
+    const { sessionId, context, pending } = input;
+    const target = pending?.admittedTarget;
+    if (pending?.status !== 'waiting' || target?.sessionId !== sessionId
+      || target.accountId !== (context?.bootstrap.attribution.accountId ?? params.externalActionAccountId)
+      || target.machineId !== params.machineId
+      || target.installationId !== readInstallationIdentityIfExistsSync()?.installationId) return;
+    const origin = await params.resolveCurrentMachineExecutionOriginContext?.();
+    if (origin?.serverIdentityId !== target.homeId || origin.machineId !== target.machineId) return;
+    await assertSessionProcessCurrent(sessionId, context, input.attribution);
+    // Home keeps the managed-compute running guard and request CAS.
+    await withSessionAccountHome(context, () => reportPendingSessionActivationFailure({
+      token: context?.bootstrap.credentials.token ?? params.credentials.token,
+      sessionId, requestId: pending.requestId, requestedAt: pending.requestedAt,
+      failureCode: 'runtime_start_failed', failureDetails: input.failureDetails,
+    }));
+  };
+  /** The daemon starts this runner no more: a message no runner took says so, and can be sent again. */
+  const reportGivenUpStart = async (sessionId: string, tracked: TrackedSession | undefined): Promise<void> => {
+    const attribution = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
+    await withSessionProcessContext(sessionId, async context => {
+      const rawSession = await withSessionAccountHome(context, () => fetchSessionByIdCompat({ reason: 'session-control',
+        token: context?.bootstrap.credentials.token ?? params.credentials.token, sessionId }));
+      // Not `spawn-rejected`: Home shows that as a setting to change, and nothing was refused here.
+      await reportWaitingStartFailure({ sessionId, context, attribution, pending: rawSession?.pendingActivationAuthorization,
+        failureDetails: { reason: 'ineligible' } });
+    }, attribution);
+  };
   const readStartupFailure: NonNullable<Parameters<typeof createSessionRunnerRespawnManager>[0]['readStartupFailure']> =
     async ({ sessionId, trackedSession: tracked, runnerExitCode }) => {
       if (typeof tracked.processStartTimeMs !== 'number'
@@ -5959,27 +5995,13 @@ export async function startDaemonSessionControlRuntime(
         }
         const execution = tracked.spawnOptions?.executionAuthorization;
         const pending = rawSession?.pendingActivationAuthorization;
-        const target = pending?.admittedTarget;
         if (isCurrentDefiniteSessionStartupFailure(issue, tracked.processStartTimeMs, runnerExitCode)
           && execution?.provenance === 'user_request' && typeof execution.requestedAt === 'number'
-          && pending?.status === 'waiting' && pending.requestId === execution.requestId
-          && pending.requestedAt === execution.requestedAt && target?.sessionId === sessionId
-          && target.accountId === (context?.bootstrap.attribution.accountId ?? params.externalActionAccountId)
-          && target.machineId === params.machineId
-          && target.installationId === readInstallationIdentityIfExistsSync()?.installationId) {
-          const origin = await params.resolveCurrentMachineExecutionOriginContext?.();
-          if (origin?.serverIdentityId === target.homeId && origin.machineId === target.machineId) {
-            await assertSessionProcessCurrent(sessionId, context, attribution);
-            // The webhook admitted process custody before Agent construction. Its
-            // later definite refusal still owns this exact retained activation.
-            // Home keeps the managed-compute running guard and request CAS.
-            await withSessionAccountHome(context, () => reportPendingSessionActivationFailure({
-              token: context?.bootstrap.credentials.token ?? params.credentials.token,
-              sessionId, requestId: execution.requestId, requestedAt: execution.requestedAt!,
-              failureCode: 'runtime_start_failed',
-              failureDetails: { reason: 'spawn-rejected', spawnErrorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED },
-            }));
-          }
+          && pending?.requestId === execution.requestId && pending.requestedAt === execution.requestedAt) {
+          // The webhook admitted process custody before Agent construction. Its
+          // later definite refusal still owns this exact retained activation.
+          await reportWaitingStartFailure({ sessionId, context, attribution, pending,
+            failureDetails: { reason: 'spawn-rejected', spawnErrorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED } });
         }
         return issue;
       }, attribution);
@@ -6099,6 +6121,11 @@ export async function startDaemonSessionControlRuntime(
       await sparedHeldAgents.end(sessionId);
       runnerRespawnScheduledSessions.delete(previousTrackingKey);
       params.connectedServicesRestartRequestedSessions.delete(previousTrackingKey);
+      if (reason === 'no_restart' && detail?.startsWith('max_')) {
+        await reportGivenUpStart(sessionId, runnerTerminalCycleBySessionId.get(sessionId)?.entriesByKey.get(previousTrackingKey)?.tracked)
+          .catch(error => logger.warn('[DAEMON RUN] The waiting message could not be told that its Session is not started again', {
+            sessionId, error: serializeAxiosErrorForLog(error) }));
+      }
       await settleCapturedRunnerTerminal({ sessionId, previousTrackingKey, reason });
       await clearSessionMarkerConnectedServiceRestartIntent(previousTrackingKey);
       settleVersionRuntimeRefreshCompletion(
@@ -15057,6 +15084,7 @@ export async function startDaemonSessionControlRuntime(
                 ...(operation.openedRuntimeDescriptor ? { openedRuntimeDescriptor: operation.openedRuntimeDescriptor } : {}),
                 onRecorded: (recorded, openedRuntimeDescriptor) => {
                   if (operation.phase === 'commit') {
+                    sessionRunnerRespawnManager.observeAgentOpened(sessionId);
                     admittedBinding = tracked.admittedProviderBindingMetadata;
                     // A later identity commit repeats no start. Seal the facts of this commit in one owner update.
                     const start = !operation.awaitProviderSessionIdPersistence

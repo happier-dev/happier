@@ -1547,6 +1547,7 @@ describe('createSessionRunnerRespawnManager', () => {
     await vi.advanceTimersByTimeAsync(50);
     expect(spawnSession).toHaveBeenCalledTimes(1);
 
+    manager.observeAgentOpened('sess-stable');
     await vi.advanceTimersByTimeAsync(100);
     expect(manager.handleUnexpectedExit(
       tracked(222),
@@ -1555,6 +1556,30 @@ describe('createSessionRunnerRespawnManager', () => {
     await vi.advanceTimersByTimeAsync(50);
 
     expect(spawnSession).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['never', 'before the launch settled', 'too late'] as const)('counts the stable time from the Agent opening (opened: %s)', async opened => {
+    vi.useFakeTimers();
+    let settleLaunch!: () => void;
+    const spawnSession = vi.fn(() => new Promise<{ type: 'success' }>(resolve => { settleLaunch = () => resolve({ type: 'success' }); }));
+    const onRespawnTerminal = vi.fn();
+    const manager = createSessionRunnerRespawnManager({ enabled: true, maxRestarts: 1, stabilityWindowMs: 100,
+      baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0, isSessionAlreadyRunning: async () => false, spawnSession,
+      onRespawnTerminal, random: () => 0, logDebug: () => {}, logWarn: () => {} });
+    const tracked = (pid: number): TrackedSession => ({ trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon', pid,
+      happySessionId: 'sess-slow-start', spawnOptions: { directory: '/tmp' } });
+    manager.handleUnexpectedExit(tracked(111), { reason: 'process-exited', code: 1, signal: null });
+    await vi.advanceTimersByTimeAsync(50);
+    if (opened === 'before the launch settled') manager.observeAgentOpened('sess-slow-start');
+    settleLaunch();
+    // On a slow computer a start that fails lives far longer than the stable time.
+    await vi.advanceTimersByTimeAsync(1_000);
+    if (opened === 'too late') { manager.observeAgentOpened('sess-slow-start'); await vi.advanceTimersByTimeAsync(99); }
+    const next = manager.handleUnexpectedExit(tracked(222), { reason: 'process-exited', code: 1, signal: null });
+    expect(next).toBe(opened === 'before the launch settled' ? 'scheduled' : 'terminal');
+    expect(onRespawnTerminal.mock.calls.map(([input]) => input.detail))
+      .toEqual(opened === 'before the launch settled' ? [] : ['max_restarts_exceeded:1']);
+    manager.markStopRequested('sess-slow-start', { reason: 'daemon_stop_session', requestedAtMs: 1 });
   });
 
   it('discards retained crash state when stop is requested during the stability window', async () => {

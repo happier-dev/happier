@@ -35,6 +35,8 @@ export type SessionRunnerRespawnManager = Readonly<{
   hasPendingIntendedRestarts: (sessionId?: string) => boolean;
   /** This owner holds the Session: a respawn is scheduled or in flight, or its terminal settlement is pending. */
   hasPendingRespawn: (sessionId: string) => boolean;
+  /** The runner opened its Agent: from here on it counts as stable once it survives the window. */
+  observeAgentOpened: (sessionId: string) => void;
   markStopRequested: (sessionId: string, request: StopRequest) => void;
   prepareAutomaticResumeAdmission: (sessionId: string) => () => boolean;
   prepareFreshExplicitResumeAdmission: (sessionId: string) => Readonly<{
@@ -155,7 +157,8 @@ function toTerminationEvent(exit: DaemonChildExit): TerminationEvent {
 }
 
 // A runner webhook proves startup reached the session boundary, but not that the replacement
-// process is stable. Keep the existing crash budget until the replacement survives this window.
+// process is stable. Keep the existing crash budget until the replacement survives this window
+// after its Agent opened: on a slow computer a start that fails can outlive the window by itself.
 const DEFAULT_RESPAWN_STABILITY_WINDOW_MS = 60_000;
 
 function buildRespawnOptions(params: Readonly<{
@@ -223,7 +226,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
   maxIntendedRestarts?: number | null;
   /** Rolling window for intended-restart accounting across SUCCESSFUL cycles (RR-2 cross-cycle). */
   intendedRestartWindowMs?: number;
-  /** Time a successful generic respawn must remain alive before its crash budget resets. */
+  /** Time a respawned runner must remain alive after its Agent opened before its crash budget resets. */
   stabilityWindowMs?: number;
   baseDelayMs: number;
   maxDelayMs: number;
@@ -259,7 +262,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
     return stop?.active ? stop.request : undefined;
   };
   type TerminalSettlement = { previousPid: number; completion: Promise<void>; status: 'pending' | 'failed' };
-  type RespawnState = { controller: RestartController; timer: NodeJS.Timeout | null; intended: boolean;
+  type RespawnState = { controller: RestartController; timer: NodeJS.Timeout | null; intended: boolean; agentOpened?: boolean;
     retire?: () => void; terminalSettlement?: TerminalSettlement };
   const stateBySessionId = new Map<string, RespawnState>();
 
@@ -388,16 +391,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
     return terminal.completion;
   };
 
-  const observeRespawnSuccess = (sessionId: string) => {
-    const existing = stateBySessionId.get(sessionId);
-    if (!existing) return;
-    delete existing.retire;
-
-    if (existing.intended) {
-      endRespawnCycle(sessionId);
-      return;
-    }
-
+  const beginStabilityWindow = (sessionId: string, existing: RespawnState) => {
     clearTimer(sessionId);
     const stabilityWindowMs = Math.max(
       0,
@@ -411,6 +405,28 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
     }, stabilityWindowMs) as unknown as { unref?: () => void };
     timer.unref?.();
     existing.timer = timer as NodeJS.Timeout;
+  };
+
+  const observeRespawnSuccess = (sessionId: string) => {
+    const existing = stateBySessionId.get(sessionId);
+    if (!existing) return;
+    delete existing.retire;
+
+    if (existing.intended) {
+      endRespawnCycle(sessionId);
+      return;
+    }
+    if (existing.agentOpened) beginStabilityWindow(sessionId, existing);
+  };
+
+  const observeAgentOpened = (sessionIdRaw: string) => {
+    const sessionId = normalizeSessionId(sessionIdRaw);
+    const existing = stateBySessionId.get(sessionId);
+    // No unexpected exit is being counted, or a later opening of the same runner.
+    if (!existing || existing.agentOpened) return;
+    existing.agentOpened = true;
+    // Until the launch settles, the timer still belongs to it.
+    if (!existing.retire && !existing.intended && !existing.terminalSettlement) beginStabilityWindow(sessionId, existing);
   };
 
   const scheduleRetryFromTermination = (
@@ -468,6 +484,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       beginTerminalSettlement({ sessionId, previousPid, previousTrackingKey: trackedSession.trackingKey, reason: 'stop_requested' });
     };
     existing.retire = reportStopRetirement;
+    existing.agentOpened = false;
     const timer = setTimeout(() => {
       void (async () => {
         const finishIfCycleRetired = (): boolean => {
@@ -651,6 +668,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       const state = stateBySessionId.get(normalizeSessionId(sessionIdRaw));
       return state !== undefined && (state.retire !== undefined || state.terminalSettlement?.status === 'pending');
     },
+    observeAgentOpened,
     markStopRequested,
     prepareAutomaticResumeAdmission: (sessionIdRaw: string) => {
       const sessionId = normalizeSessionId(sessionIdRaw);
