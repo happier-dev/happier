@@ -389,7 +389,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
 
     /** What the Session's process decides about a change to the owner's Account while it answers the input. */
     const refusalWhileAnswering = (input: ReturnType<typeof storedInput>) => readAccountChangeRefusalV1({
-      runtimeAccountId: ownerAccountId, actionCaller: { kind: 'session', sessionId },
+      runtimeAccountId: ownerAccountId, actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
       actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: input.localId,
         persona: { serverId: homeId, sessionId }, messageRole: input.messageRole, inputAdmissionReceipt: input.inputAdmissionReceipt,
         inputAuthority: readSessionInputAuthority((input.content as { v: { meta?: unknown } }).v.meta, 'stored'), origin: null }),
@@ -499,10 +499,10 @@ describe('continueSessionAfterUsageLimitReset', () => {
         expect(readSessionInputRequest(meta, 'stored')).toMatchObject({ actionRequestAttributionV1 });
       });
 
-      it.each([
+      it.each<[string, SessionMessageV1[], Partial<SessionMessageV1>]>([
         ['closing row', [], storedInput(guestAccountId)],
         ['starting event', [storedInput(guestAccountId, 1, { messageRole: 'event' })], {}],
-      ] as const)('doesn\u2019t take a %s another person sent for the Session\u2019s own', async (_case, inputs, { inputAdmissionReceipt }: Partial<SessionMessageV1>) => {
+      ])('doesn\u2019t take a %s another person sent for the Session\u2019s own', async (_case, inputs, { inputAdmissionReceipt }) => {
         expect(await continueSessionAfterUsageLimitReset(stoppedWithoutMessage({}, inputs, inputAdmissionReceipt ? { inputAdmissionReceipt } : {})))
           .toEqual({ status: 'suppressed' });
         expect(postedModes()).toEqual(['queued_user_input_only']);

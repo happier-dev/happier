@@ -32,7 +32,7 @@ async function readFailedTurnRequester(steps: readonly Step[], requiresDurableTu
   const runtime = { ...base.runtime,
     readActiveTurnAdmissionWitness: () => admission,
     subscribeRuntimeEvents: (handler: RuntimeTurnMessageHandler) => { emit = handler; return () => undefined; },
-  } as unknown as SessionLoopLifecycleParams['runtime'];
+  } as unknown as SessionLoopLifecycleParams['runtime'] & SessionLoopLifecycleParams['hookRuntime'];
   await runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials: { ...base.opts.credentials!, token } }, runtime, hookRuntime: runtime, deps: { ...base.deps,
     runPermissionModePromptLoopFn: vi.fn(async ({ runtime: turns }) => {
       for (const [index, { turnId, inputs = [], goesOnFor }] of steps.entries()) {
@@ -115,7 +115,7 @@ it('names the guest who typed last on the row that closes a turn the Agent start
   native.setSelfStartedTurnLimit!(turnRequester.limit);
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`;
   const runtime = { ...base.runtime, sendTurnPrompt: native.sendTurnPrompt, subscribeRuntimeEvents: native.subscribeRuntimeEvents,
-    readActiveTurnAdmissionWitness: native.readActiveTurnAdmissionWitness } as unknown as SessionLoopLifecycleParams['runtime'];
+    readActiveTurnAdmissionWitness: native.readActiveTurnAdmissionWitness } as unknown as SessionLoopLifecycleParams['runtime'] & SessionLoopLifecycleParams['hookRuntime'];
   await runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials: { ...base.opts.credentials!, token } }, runtime, hookRuntime: runtime, deps: { ...base.deps,
     runPermissionModePromptLoopFn: vi.fn(async ({ runtime: turns }) => {
       for (const [turnId, person] of [['owner-turn', owner], ['guest-turn', guest]] as const) {
