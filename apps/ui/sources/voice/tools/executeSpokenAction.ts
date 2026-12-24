@@ -130,7 +130,8 @@ export async function executeSpokenAction(
     return recordResult(await prepared.invocation.run());
   }
   if (operation.irreversible || operation.safety === 'danger') {
-    if (!playHostText) return recordResult(await prepared.invocation.run());
+    // The question of an open request was read out in full before its answer could count.
+    if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 || !playHostText) return recordResult(await prepared.invocation.run());
     carrier.prepare();
     const readBack = carrier.readPending();
     let playback: Awaited<ReturnType<VoiceHostTextPlayback>>;

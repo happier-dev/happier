@@ -733,17 +733,22 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
 
         draft.readOut();
         await draft.personSpeaks();
-        expect(await draft.answer(asked.artifactId)).toMatchObject({ ok: false, errorCode: holds === 'has control' ? 'human_interrupted' : 'policy_denied' });
+        const refused = await draft.tool('approval_request_decide', { artifactId: asked.artifactId, decision: 'approve' });
+        expect(refused).toMatchObject({ status: 'error', errorCode: holds === 'has control' ? 'human_interrupted' : 'policy_denied' });
         expect(sent).toEqual([]);
         // Nothing was clicked, so the card doesn't leave the outcome open.
-        expect(work.read()).toMatchObject({ phase: 'refused' });
-        expect(await draft.fill('#subject', 'Kickoff notes')).toMatchObject({ ok: false });
+        expect(work.read()).toMatchObject(holds === 'has control' ? { phase: 'working', hold: 'taken', review: null } : { phase: 'refused' });
+        // Typing by hand took the page, which a person who looks away can't see: the call says so, and what gives it back.
+        if (holds === 'has control') expect(draft.asksAloud()).toBe(t('voicePresence.browserWork.youHaveControl'));
+        else expect(await draft.fill('#subject', 'Kickoff notes')).toMatchObject({ ok: false });
         expect(value('#subject')).toBe('');
         expect(draft.asks).toEqual([]);
 
         // Once the person is done, the form is read again for the review and that reading is enough to send it.
-        if (holds === 'has control') await machine.handBack({ ...page, authority: 'present_user' });
-        else expect(machine.getInputControl(page).clearConfidentialityHold()).toBe(true);
+        if (holds === 'has control') {
+            await draft.feature.controlSharedWork('continue');
+            expect(work.read()).toMatchObject({ phase: 'review', hold: null });
+        } else expect(machine.getInputControl(page).clearConfidentialityHold()).toBe(true);
         const again = await draft.askToSend();
         draft.readOut();
         await draft.personSpeaks();

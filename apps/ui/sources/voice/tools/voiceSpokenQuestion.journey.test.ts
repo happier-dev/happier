@@ -96,6 +96,8 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     }
 
     const told: string[] = [];
+    const readBacks: string[] = [];
+    let speaksExactWords = false;
     registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
         sendContextualUpdate() {}, sendTextMessage(message: Parameters<typeof readVoiceHostText>[0], _context?: string, admit?: () => boolean) {
             if (admit?.() !== false) told.push(readVoiceHostText(message).text);
@@ -117,7 +119,11 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             open: async ({ onControl }) => { deliver = onControl; }, close: async () => {}, sendControl: async () => {} } }),
         isSelectionCurrent: () => true, onCanonicalEvent: async () => {},
         createToolBarrier: ({ decisionLedger }) => createRealtimeToolBarrierForVoiceHandlers({
-            handlers: createVoiceToolHandlers({ playHostText: async () => ({ status: 'unavailable', code: 'host_text_playback_unavailable' }),
+            handlers: createVoiceToolHandlers({ playHostText: async ({ text }) => {
+                if (!speaksExactWords) return { status: 'unavailable', code: 'host_text_playback_unavailable' };
+                readBacks.push(text);
+                return { status: 'completed' };
+            },
                 resolveSessionId: () => null, currentServerId: serverId, decisionLedger }),
             readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
             submitResults: async (_id, results) => { answer(results); },
@@ -132,10 +138,12 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     const artifacts = home.artifacts(serverId);
     const requests = () => artifacts.list().map(({ id }) => ({ id, ...ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(id)!)) }));
     return {
-        serverId, told, requests,
+        serverId, told, readBacks, requests,
         waiting: () => feature.waitingRequests.read(),
         saved: () => version - 1,
         stored: () => JSON.stringify(content),
+        /** From here on the voice service can say the App's exact words. */
+        speakExactWords: () => { speaksExactWords = true; },
         personSpeaks: () => { deliver({ type: 'input_transcript_finished' }); },
         /** The reply in which the model calls this tool. The next reply says what came back. */
         async calls(toolName: string, args: Record<string, unknown>): Promise<Record<string, any>> { // Untyped tool-result JSON.
@@ -228,10 +236,13 @@ describe('What Voice asks aloud before it does something', () => {
         expect(call.requests()).toHaveLength(1);
         await call.reads();
         call.personSpeaks();
+        call.speakExactWords();
         expect(await says(artifactId)).toMatchObject({ status: 'success' });
         expect(call.saved()).toBe(1);
         expect(call.requests()).toMatchObject([{ id: artifactId, status: 'executed' }]);
         expect(call.stored()).toContain('1100');
+        // The yes was the answer to the question. Nothing more is read out before it counts.
+        expect(call.readBacks).toEqual([]);
         // Voice has the answer from its own call. It is not told a second time.
         await vi.waitFor(() => expect(call.waiting()).toEqual([]));
         await new Promise(resolve => setTimeout(resolve, 50));

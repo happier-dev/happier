@@ -21687,6 +21687,7 @@ const voicePresenceTranslations = { 'zh-Hant': {
             hidden: "已隱藏", empty: "空白", sayOrTap: "說「傳送」，或點一下", tap: "點一下即可傳送",
             sending: "正在傳送…", sent: "已傳送", notSent: "未傳送", draftKept: "草稿仍在頁面中。",
             unconfirmed: "無法確認是否已傳送", checkPage: "請先檢查頁面，再重試。", cancelled: "已停止",
+            youHaveControl: "頁面由你控制，所以我沒有傳送任何內容。說「繼續」即可把控制權交還給我。",
         },
         containerA11y: ({ status }) => `語音，${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "zh-Hant">;

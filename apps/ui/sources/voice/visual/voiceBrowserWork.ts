@@ -213,6 +213,12 @@ export function createVoiceBrowserWork(host: Readonly<{
                 details: { status: 'not_sent', pageMessages: interaction.messages } };
         }
         if (allowReview && !result.ok && PAGE_CHANGED.has(result.errorCode)) return readAndAsk(next, true, by === 'voice');
+        if (allowReview && !result.ok && result.errorCode === 'human_interrupted') {
+            // Typing by hand took the page. Once it is handed back, the draft is read and asked again.
+            holdNextStep();
+            patch({ phase: 'working', hold: 'taken', review: null, messages: [] });
+            return result;
+        }
         if (!result.ok && NOT_CLICKED.has(result.errorCode)) {
             patch({ phase: 'refused', review: null, messages: describeFailure(result) });
             return result;

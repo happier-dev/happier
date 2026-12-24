@@ -21727,6 +21727,7 @@ const voicePresenceTranslations = { ja: {
             hidden: "非表示", empty: "空欄", sayOrTap: "「送信して」と言うか、タップしてください", tap: "タップして送信",
             sending: "送信中…", sent: "送信しました", notSent: "送信されていません", draftKept: "下書きはページに残っています。",
             unconfirmed: "送信を確認できませんでした", checkPage: "もう一度試す前にページを確認してください。", cancelled: "停止しました",
+            youHaveControl: "ページはあなたが操作中なので、何も送信していません。「続けて」と言うと、操作を私に戻せます。",
         },
         containerA11y: ({ status }) => `音声、${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "ja">;

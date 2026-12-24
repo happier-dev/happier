@@ -65,7 +65,7 @@ export type VoicePresenceTranslation = Readonly<{
         | 'working' | 'paused' | 'pause' | 'next' | 'ready' | 'changed'
         | 'destination' | 'button' | 'hidden' | 'empty' | 'sayOrTap' | 'tap'
         | 'sending' | 'sent' | 'notSent' | 'draftKept' | 'unconfirmed' | 'checkPage'
-        | 'cancelled',
+        | 'cancelled' | 'youHaveControl',
         string
     >>;
     containerA11y: (params: Readonly<{ status: string }>) => string;
@@ -130,6 +130,7 @@ export const voicePresenceTranslationsEnglish = { en: {
             hidden: "Hidden", empty: "Empty", sayOrTap: "Say “send it”, or tap", tap: "Tap to send",
             sending: "Sending…", sent: "Sent", notSent: "Not sent", draftKept: "The draft is still in the page.",
             unconfirmed: "Couldn’t confirm it was sent", checkPage: "Check the page before you try again.", cancelled: "Stopped",
+            youHaveControl: "I haven’t sent anything, because you have control of the page. Say “continue” to hand it back to me.",
         },
         containerA11y: ({ status }) => `Voice, ${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "en">;

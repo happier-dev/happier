@@ -21791,6 +21791,7 @@ const voicePresenceTranslations = { it: {
             hidden: "Nascosto", empty: "Vuoto", sayOrTap: "Di’ “invia” o tocca", tap: "Tocca per inviare",
             sending: "Invio in corso…", sent: "Inviato", notSent: "Non inviato", draftKept: "La bozza è ancora nella pagina.",
             unconfirmed: "Invio non confermato", checkPage: "Controlla la pagina prima di riprovare.", cancelled: "Interrotto",
+            youHaveControl: "Non ho inviato nulla perché hai tu il controllo della pagina. Di’ “continua” per ridarmelo.",
         },
         containerA11y: ({ status }) => `Voce, ${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "it">;

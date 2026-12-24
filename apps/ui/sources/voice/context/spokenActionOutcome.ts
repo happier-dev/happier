@@ -115,6 +115,9 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     if (owner === SESSION_MESSAGE_SEND_ACTION_ID_V1) return t('session.askRecord.notSent');
     if (owner === SESSION_SPAWN_NEW_ACTION_ID_V1 && typeof envelope?.errorMessage === 'string'
       && envelope.errorMessage.trim()) return envelope.errorMessage.trim();
+    if (owner === approvalRequestDecideActionId && envelope?.errorCode === 'human_interrupted') {
+      return t('voicePresence.browserWork.youHaveControl');
+    }
     if (owner === approvalRequestDecideActionId && record(envelope?.details)?.status === 'not_sent') {
       return t('voicePresence.browserWork.notSent');
     }

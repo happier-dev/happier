@@ -21667,6 +21667,7 @@ const voicePresenceTranslations = { 'zh-Hans': {
             hidden: "已隐藏", empty: "空", sayOrTap: "说“发送”，或点按", tap: "点按发送",
             sending: "正在发送…", sent: "已发送", notSent: "未发送", draftKept: "草稿仍在页面中。",
             unconfirmed: "无法确认是否已发送", checkPage: "请先检查页面，再重试。", cancelled: "已停止",
+            youHaveControl: "页面由你控制，所以我没有发送任何内容。说“继续”即可把控制权交还给我。",
         },
         containerA11y: ({ status }) => `语音，${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "zh-Hans">;

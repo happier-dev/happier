@@ -96,7 +96,7 @@ type EffectOutcomeRecord = {
   result: RetainedToolResult | null;
 };
 
-const ANSWER_MISSING_CODES: ReadonlySet<string | undefined> = new Set(['spoken_decision_required', 'present_user_required']);
+const PERSON_NEEDED_CODES: ReadonlySet<string | undefined> = new Set(['spoken_decision_required', 'present_user_required', 'human_interrupted']);
 const SAFE_ERROR_CODE_PATTERN = /^[a-z][a-z0-9_]{0,127}$/;
 
 function isJsonArray(value: VoiceRealtimeJsonValue): value is readonly VoiceRealtimeJsonValue[] {
@@ -113,10 +113,10 @@ function sortCalls(calls: readonly VoiceRealtimeToolCallV1[]): VoiceRealtimeTool
   return [...calls].sort((left, right) => left.order - right.order || left.callId.localeCompare(right.callId));
 }
 
-/** While the person's own answer is missing, nothing has happened: the model may not say otherwise, so the host asks. */
+/** While the person's own answer or the page's controls are missing, nothing has happened: the model may not say otherwise, so the host does. */
 function readHostText(results: readonly RetainedToolResult[]): string | undefined {
   return results.find(({ result, awaitingApproval }) => result.summary && (awaitingApproval
-    || result.status !== 'success' && ANSWER_MISSING_CODES.has(result.errorCode)))?.result.summary;
+    || result.status !== 'success' && PERSON_NEEDED_CODES.has(result.errorCode)))?.result.summary;
 }
 
 function effectFingerprint(call: VoiceRealtimeToolCallV1): string {

@@ -21830,6 +21830,7 @@ const voicePresenceTranslations = { ru: {
             hidden: "Скрыто", empty: "Пусто", sayOrTap: "Скажите «отправь» или нажмите", tap: "Нажмите, чтобы отправить",
             sending: "Отправка…", sent: "Отправлено", notSent: "Не отправлено", draftKept: "Черновик остался на странице.",
             unconfirmed: "Не удалось подтвердить отправку", checkPage: "Проверьте страницу, прежде чем пробовать снова.", cancelled: "Остановлено",
+            youHaveControl: "Ничего не отправлено, потому что страницей управляете вы. Скажите «продолжай», чтобы вернуть управление мне.",
         },
         containerA11y: ({ status }) => `Голос, ${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "ru">;
