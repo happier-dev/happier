@@ -2170,14 +2170,15 @@ export function startConcurrentSessionCacheSync(): void {
     applyingActiveServerId = '';
     startPushTokenReconciliation();
     homeAccountDemandUnsubscribe = subscribeHomeAccountChangeDemand(scheduleReconcile);
-    const reconnectHomeOnLease = (leaseId: string) => {
-        const entry = [...managedServers.values()].find((candidate) => candidate.irohLease?.leaseId === leaseId);
-        if (!entry) return;
-        stopManagedServer(entry.id);
+    // Homes reached through one gateway address share its certificate connection.
+    const reconnectHomesOnLease = (leaseId: string) => {
+        const entries = [...managedServers.values()].filter((candidate) => candidate.irohLease?.leaseId === leaseId);
+        if (entries.length === 0) return;
+        for (const entry of entries) stopManagedServer(entry.id);
         scheduleReconcile();
     };
-    const stopIrohRecovery = subscribeIrohHomeTunnelRecoveryRequired((event) => reconnectHomeOnLease(event.leaseId));
-    const stopCertificateRecovery = subscribeHomeClientCertificateEndpointRecovery(reconnectHomeOnLease);
+    const stopIrohRecovery = subscribeIrohHomeTunnelRecoveryRequired((event) => reconnectHomesOnLease(event.leaseId));
+    const stopCertificateRecovery = subscribeHomeClientCertificateEndpointRecovery(reconnectHomesOnLease);
     carrierRecoveryUnsubscribe = () => { stopIrohRecovery(); stopCertificateRecovery(); };
     let lastAppliedActiveServerId = normalizeServerId(getAppliedActiveServerId());
 

@@ -1,8 +1,10 @@
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
-import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
+import { canonicalizeServerUrl, resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { retrySessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import {
     commitVerifiedHomeClientCertificate,
+    isHomeClientCertificateConnected,
     isManagedHomeClientCertificateLocked,
     prepareHomeClientCertificateEndpoint,
     removeHomeClientCertificate,
@@ -10,6 +12,7 @@ import {
 import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { observeHomeAddressReadiness } from './connectHomeAtAddress';
 
@@ -17,6 +20,15 @@ function readHomeForCertificateChange(address: string) {
     const entered = canonicalizeServerUrl(address);
     if (!entered) return null;
     return listServerProfiles().find(profile => canonicalizeServerUrl(resolveHomeConnectionAddress(profile)) === entered) ?? null;
+}
+
+/** Homes that couldn't open with the old certificate hold no connection that its replacement would renew. */
+function retryHomesBehind(address: string): void {
+    const origin = resolveHomeClientCertificateOrigin(address);
+    for (const profile of listServerProfiles()) {
+        if (resolveHomeClientCertificateOrigin(resolveHomeConnectionAddress(profile)) !== origin) continue;
+        fireAndForget(retrySessionListQueryHome(profile.id), { tag: 'replaceSavedHomeCertificate.retry' });
+    }
 }
 
 export async function removeSavedHomeCertificate(address: string): Promise<HomeClientCertificateFailure | null> {
@@ -33,6 +45,7 @@ export async function replaceSavedHomeCertificate(
     const profile = readHomeForCertificateChange(address);
     if (!profile) return { code: 'client_certificate_unavailable' };
     const entered = canonicalizeServerUrl(address);
+    const wasConnected = isHomeClientCertificateConnected(address);
 
     try {
         const prepared = await prepareHomeClientCertificateEndpoint(address, attempt, signal);
@@ -57,7 +70,9 @@ export async function replaceSavedHomeCertificate(
             if (readHomeForCertificateChange(entered)?.id !== profile.id) {
                 return { code: 'client_certificate_unavailable' };
             }
-            return await commitVerifiedHomeClientCertificate(entered, attempt);
+            const failure = await commitVerifiedHomeClientCertificate(entered, attempt);
+            if (!failure && !wasConnected) retryHomesBehind(entered);
+            return failure;
         } finally {
             await prepared.endpoint.release();
         }
