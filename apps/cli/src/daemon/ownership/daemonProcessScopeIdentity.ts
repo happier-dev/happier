@@ -134,6 +134,9 @@ export function daemonProcessMatchesCurrentScope(
   if (!processEnvValueMatchesCurrent(env.HAPPIER_ACTIVE_SERVER_ID, currentFallbackScope)) {
     return false;
   }
+  // `daemon start` with a saved Home gives its daemon neither a server id nor an address: both come
+  // from the home folder matched above. A daemon still waiting for its Home must stay stoppable.
+  if (requireRecordedScopeFacts && !processActiveServerId && !normalizeScopeValue(env.HAPPIER_SERVER_URL)) return true;
 
   if (!processServerUrlMatchesCurrent(env.HAPPIER_SERVER_URL, requireScopeIdentity)) return false;
 

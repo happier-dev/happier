@@ -21,7 +21,7 @@ it('binds a published standalone owner to its recorded home and endpoint without
       { HAPPIER_HOME_DIR: `${configuration.happyHomeDir}-foreign` },
       { HAPPIER_SERVER_URL: 'https://foreign.invalid' },
       { HAPPIER_HOME_DIR: '' },
-      { HAPPIER_SERVER_URL: '' },
+      { HAPPIER_SERVER_URL: '', HAPPIER_ACTIVE_SERVER_ID: configuration.activeServerId },
       { HAPPIER_ACTIVE_SERVER_ID: 'foreign' },
       { HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: 'foreign' },
     ]) {
@@ -29,7 +29,12 @@ it('binds a published standalone owner to its recorded home and endpoint without
         ...candidate.daemonOwnershipEnvironmentVariables, ...mismatch,
       } }, { requireRecordedScopeFacts: true })).toBe(false);
     }
+    // `happier daemon start` with a saved Home records only the home folder.
+    const startedByHand = { ...candidate, daemonOwnershipEnvironmentVariables: { HAPPIER_HOME_DIR: configuration.happyHomeDir } };
+    expect(daemonProcessMatchesCurrentScope(startedByHand, { requireRecordedScopeFacts: true })).toBe(true);
+    expect(daemonProcessMatchesCurrentScope(startedByHand, { requireScopeIdentity: true })).toBe(false);
     scope.patch({ HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: 'explicit-caller' });
+    expect(daemonProcessMatchesCurrentScope(startedByHand, { requireRecordedScopeFacts: true })).toBe(false);
     expect(daemonProcessMatchesCurrentScope(candidate, { requireRecordedScopeFacts: true })).toBe(false);
   } finally {
     scope.restore();
