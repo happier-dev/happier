@@ -202,6 +202,8 @@ it.each([
         expect(value).toEqual({
           errorCode: 'native_agent_privileged_effect_authority_unavailable',
           error: 'native_agent_privileged_effect_authority_unavailable',
+          failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null },
+          requestId: expect.any(String),
         });
         expect(daemonAuthority.actionRequestCount).toBe(0);
         expect(machineRequests).toEqual([]);

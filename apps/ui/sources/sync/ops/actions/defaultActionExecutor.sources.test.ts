@@ -23,8 +23,7 @@ import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/acc
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
 import { MachineAccessGrantSetInputV1Schema, MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -112,15 +111,6 @@ function answerMoveMachine(serverId: string, machineId: string) {
     }) });
 }
 
-function answerMoveEncryptedCurrentness(serverId: string, secret: Uint8Array) {
-    homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
-        mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-fingerprint',
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint),
-        updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
-    } });
-}
-
 async function requireMoveReview(serverId: string, secret?: Uint8Array) {
     await homes.requireUiApproval(serverId, 'projects.sources.moveToTeam');
     if (secret) homes.answer(serverId, '/v2/account/settings', { body: { version: 2, content: { t: 'encrypted',
@@ -193,13 +183,18 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     } }; } });
     homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}/deployments`, { body: { ok: true, items: [], nextCursor: null } });
     const custodian = { accountId: 'other-machine-owner', displayName: 'Machine owner' };
-    homes.answer(serverId, 'GET /v1/machines/machine-a/access', { body: MachineAccessGrantsListResponseV1Schema.parse({
+    const machineAccess = MachineAccessGrantsListResponseV1Schema.parse({
         machineId: 'machine-a', custodian, access: { custodian, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
         canManage: true, grants: [{ machineId: 'machine-a', principal: { kind: 'account', accountId: 'account-owner' }, level: 'admin',
             display: { name: 'Owner' }, readiness: 'ready', audience: [{ accountId: 'account-owner', displayName: 'Owner',
                 readiness: 'ready', reason: null, canPrepareKeys: false }], removal: { losesAccessAccountIds: ['account-owner'] } }],
         ownDirectGrant: true, ownAccessSources: [{ principal: { kind: 'account', accountId: 'account-owner' }, displayName: 'Owner' }],
-    }) });
+    });
+    // The Machine belongs to somebody else and the mover has their own Manage grant, wherever the App reads it.
+    const answerSharedMachine = (boundary: Awaited<ReturnType<typeof answerExternalActionAccountForHome>>) => {
+        homes.answer(serverId, 'GET /v1/machines/machine-a/access', { body: machineAccess });
+        homes.answer(serverId, 'GET /v1/machines/machine-a', { body: { machine: { ...boundary.machine, access: machineAccess.access } } });
+    };
     homes.answer(serverId, 'PUT /v1/machines/machine-a/access', { select: raw => {
         const input = MachineAccessGrantSetInputV1Schema.parse({ serverId, machineId: 'machine-a',
             ...(raw && typeof raw === 'object' ? raw : {}) });
@@ -331,7 +326,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     } });
     if (mode === 'e2ee') {
         const kv = createAccountKvHttpFixture();
-        for (const [method, path] of [['GET', `/v1/kv/${encodeURIComponent(buildItemSharesKvKeyV1('saved_secret'))}`], ['POST', '/v1/kv']]) {
+        for (const [method, path] of [['GET', `/v1/kv/${encodeURIComponent(buildItemSharesKvKeyV1('saved_secret'))}`], ['POST', '/v1/kv'], ['POST', '/v1/kv/bulk']]) {
             homes.answer(serverId, `${method} ${path}`, { select: async (_raw, request) => {
                 const response = await kv.handleFetch(request.url, request.init);
                 if (!response) throw new Error('Expected the Account key-value boundary');
@@ -366,7 +361,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     }
     // The canonical daemon HTTP boundary preserves the Account's plain/E2EE
     // codec; CLI composed tests own preparation beneath that remote boundary.
-    await answerExternalActionAccountForHome(homes, serverId, {
+    answerSharedMachine(await answerExternalActionAccountForHome(homes, serverId, {
         machineId: 'machine-a', actionId: 'deployments.bindings.set', tokenEpoch: 0,
         execute: async raw => {
             const input = DeploymentBindingsSetInputV1Schema.parse(raw);
@@ -390,7 +385,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
                 preparedArtifact: { contentArtifactId: candidate.artifactId, contentHeaderVersion: candidate.revision.headerVersion,
                     contentBodyVersion: candidate.revision.bodyVersion } };
         },
-    });
+    }));
     const token = (tokenId: string, parentTokenId: string | null) => {
         return AccountApiTokenSummaryV1Schema.parse({ tokenId,
             label: accountTokenLabel(tokenId, parentTokenId ? 'CI child' : 'CI root', 'account-owner', encryption),
@@ -515,7 +510,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
         } finally { policyAccount.dispose(); }
     } else if (options.reviewPolicy === 'waived') await homes.setActionPolicy(serverId, 'projects.sources.moveToTeam', 'ui', 'allowed');
     else if (options.reviewPolicy !== 'default') await requireMoveReview(serverId, mode === 'e2ee' ? accountSecret : undefined);
-    return { serverId, detail, binding, effects, materials, original, workflow, preparedArtifactIds, preparedSecretIds, source: () => source,
+    return { serverId, answerSharedMachine, detail, binding, effects, materials, original, workflow, preparedArtifactIds, preparedSecretIds, source: () => source,
         activeTokens, createdBearers, rootTokenId: root.tokenId, childTokenId: child.tokenId,
         clearFailures: () => { failTokenUnknown = false; failTriggerRefused = false; },
         originalArtifactIds: [detail.environment.contentArtifactId, ...detail.targetLinks.map(link => link.targetLink.contentArtifactId)],
@@ -868,11 +863,10 @@ describe('Source admission through the default Account Action host', () => {
 
     it.each(['plain', 'e2ee'] as const)('prepares populated Move review for %s and cancels without effects through the default executor', async mode => {
         const secret = new Uint8Array(32).fill(11);
-        const serverId = await homes.addHome({ name: 'Move Home', serverUrl: 'https://source-move.test', accountId: 'account-owner',
-            accountEncryptionMode: mode,
-            ...(mode === 'e2ee' ? { credentials: { token: createAccountTokenForTests('account-owner'), secret: encodeBase64(secret, 'base64url') } } : {}),
-        });
-        if (mode === 'e2ee') answerMoveEncryptedCurrentness(serverId, secret);
+        const home = { name: 'Move Home', serverUrl: 'https://source-move.test', serverIdentityId: 'srv_source_move', accountId: 'account-owner' };
+        const serverId = mode === 'e2ee' ? (await addSealingAccountHomeForTests(homes, { ...home, credentials: {
+            token: createAccountTokenForTests(home.accountId), secret: encodeBase64(secret, 'base64url') } })).serverId
+            : await homes.addHome({ ...home, accountEncryptionMode: mode });
         const source = { id: 'source-app', revision: 4, name: 'App', createdByAccountId: 'account-owner',
             owner: { kind: 'account', accountId: 'account-owner' }, audience: [] } as const;
         answerMoveDefaults(serverId, source.id, source.revision);
@@ -880,7 +874,7 @@ describe('Source admission through the default Account Action host', () => {
         const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId,
             controllerMachineId: 'controller', buildMachineId: 'builder', ingress: { kind: 'edgeCaddy', edgeMachineId: 'edge' } }) });
         const binding = createDeploymentSecretVariableBindingV1({ name: 'DATABASE_PASSWORD', phase: 'runtime', resourceId: 'used-secret', resourceRevision: 2 });
-        detail.content.bindings = [binding, { ...binding, name: 'BUILD_PASSWORD', phase: 'build' }];
+        detail.content.bindings = [binding, createDeploymentSecretVariableBindingV1({ name: 'BUILD_PASSWORD', phase: 'build', resourceId: 'used-secret', resourceRevision: 2 })];
         const retained = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId, id: 'retained-env',
             deletedAtMs: 2000, contentArtifactId: 'retained-content', runtimeTargetLinkId: 'retained-link',
             controllerMachineId: 'decommissioned-controller', buildMachineId: 'decommissioned-builder' }), targetLinks: [{
@@ -1195,13 +1189,13 @@ it.each(['same-home', 'other-home', 'other-account'] as const)(
         const triggerInventory = WorkflowTriggerListResultV1Schema.parse(triggerRead.result);
         // The agent's inventory read crosses its installed host boundary. Reuse
         // the real Account owner's opened result beneath Home minting and crypto.
-        await answerExternalActionAccountForHome(homes, scenario.serverId, {
+        scenario.answerSharedMachine(await answerExternalActionAccountForHome(homes, scenario.serverId, {
             machineId: 'machine-a', actionId: 'workflow.trigger.list', tokenEpoch: 0,
             execute: raw => {
                 expect(raw).toEqual({ scope: 'account_all' });
                 return triggerInventory;
             },
-        });
+        }));
         await homes.requireActionApproval(scenario.serverId, 'projects.sources.moveToTeam', 'agent');
         const { getServerProfileById, listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
         const { seedPersistedHomeProfilesForTests } = await import('@/dev/testkit/fixtures/persistedHomeProfiles');
@@ -1288,8 +1282,10 @@ it.each(['same-home', 'other-home', 'other-account'] as const)(
             expect(scenario.effects).toEqual(['machine-team', 'secret-copy', 'bindings', 'source-owner',
                 'token-root-create', 'token-child-create', 'token-child-revoke', 'token-root-revoke',
                 'trigger', 'machine-withdraw', 'source-audience']);
-            expect(readApproval()).toMatchObject({ actionArgs: creatorInput,
-                executionOriginV1: pending.executionOriginV1, preview: pending.preview });
+            // A settled approval keeps where it came from, not what it carried.
+            const settled = readApproval();
+            expect(settled).toMatchObject({ status: 'executed', actionArgs: null, executionOriginV1: pending.executionOriginV1 });
+            expect(settled).not.toHaveProperty('preview');
             await decideApprovalAsInbox(receiverProfile.id, artifactId, 'approve');
             expect(scenario.effects.filter(effect => effect === 'source-owner')).toHaveLength(1);
         } finally {
