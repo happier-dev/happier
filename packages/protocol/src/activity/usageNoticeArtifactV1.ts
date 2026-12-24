@@ -206,6 +206,8 @@ export const AccountNoticeArtifactHeaderV1Schema = lazyZodSchema(() => z.strictO
   ...accountNoticeContent, kind: z.literal(ACCOUNT_NOTICE_ARTIFACT_KIND_V1), title: z.string().check(z.minLength(1)),
   status: z.enum(['open', 'dismissed']), readAt: z.optional(z.number().check(z.int(), z.nonnegative())), excerpt: z.optional(z.string()),
   remindAt: z.optional(AttentionRemindAtV1Schema),
+  /** When a reused notice last changed phase. Absent until then: the notice is as old as its Artifact. */
+  phaseAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
 }).check(z.refine(validNoticeContent)));
 export type AccountNoticeArtifactHeaderV1 = z.infer<typeof AccountNoticeArtifactHeaderV1Schema>;
 
@@ -289,7 +291,7 @@ export function projectAccountNoticeInboxItemV1(input: Readonly<{
   return { key: `notice:${serverId}:${artifactId}`, producer: 'notice' as const, type: header.type,
     view: scheduled ? 'updates' as const : inboxItemViewV1(header.type), title: header.title, context: header.body ?? null,
     ...(scheduled ? { remindAt: reminder.remindAt } : {}),
-    createdAt: input.createdAt, read: header.readAt !== undefined,
+    createdAt: header.phaseAtMs ?? input.createdAt, read: header.readAt !== undefined,
     focus: { kind: 'notice' as const, id: artifactId, serverId }, pageRoute: input.pageRoute,
     // The generic Artifact excerpt contains the serialized notice envelope.
     author: null, excerpt: header.body ?? null,

@@ -69,7 +69,7 @@ import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachine
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
-import { AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema, ServiceHealthNoticeSourceV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema, ServiceHealthNoticeSourceV1Schema, projectAccountNoticeInboxItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -1043,7 +1043,13 @@ describe('createAccountArtifactStore', () => {
     expect(mockPost).not.toHaveBeenCalled();
     expect(await store.writeNotice({ ...input, body: 'Connection refused' })).toMatchObject({ artifactId, changed: true });
     expect(decodePlainArtifactStoredContent(stored.header)).toMatchObject({ readAt: 123 });
+    const rowAge = () => projectAccountNoticeInboxItemV1({ artifactId, serverId: 'home', createdAt: stored.createdAt, pageRoute: '/inbox',
+      header: AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(stored.header)) })?.createdAt;
+    expect(rowAge(), 'more evidence for the same outage keeps its age').toBe(1);
+    const recoveredFrom = Date.now();
     expect(await store.writeNotice({ ...input, healthPhase: 'recovered', body: 'Healthy' })).toMatchObject({ artifactId, changed: true });
+    const recoveredAge = rowAge();
+    expect(recoveredAge, 'the reused alert is as old as its change').toBeGreaterThanOrEqual(recoveredFrom);
     const recovered = AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(stored.header));
     expect(recovered).toMatchObject({ healthPhase: 'recovered', type: 'update', resolved: false, status: 'open' });
     expect(recovered).not.toHaveProperty('readAt');
@@ -1054,6 +1060,7 @@ describe('createAccountArtifactStore', () => {
     stored.header = encodePlainArtifactStoredContent({ ...recovered, resolved: true, status: 'dismissed', readAt: 456 });
     stored.body = encodePlainArtifactStoredContent({ body: JSON.stringify({ ...content, healthPhase: 'recovered', body: 'Healthy', resolved: true }) });
     await store.writeNotice({ ...input, healthPhase: 'recovered', body: 'Healthy with new native evidence' });
+    expect(decodePlainArtifactStoredContent(stored.header)).toMatchObject({ phaseAtMs: recoveredAge });
     expect(decodePlainArtifactStoredContent(stored.header)).toMatchObject({ healthPhase: 'recovered', resolved: true,
       status: 'dismissed', readAt: 456 });
     expect(await store.writeNotice(input)).toMatchObject({ artifactId, changed: true });
