@@ -14,6 +14,8 @@ const SAFE_PROVIDER_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
 const SAFE_PROVIDER_IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,255}$/u;
 /** Pi's own refusals of a prompt when nobody is signed in (observed: Pi 1.11.0 `core/auth-guidance.js`). */
 const PI_SIGNED_OUT_PATTERN = /^No (?:API key found for [^\r\n]+|model selected)\.(?:\r?\n|$)/u;
+/** Pi's own words when renewing a native sign-in was refused; a 429 or 5xx answer there is an outage. */
+const PI_SIGN_IN_RENEWAL_REFUSED_PATTERN = /^\s*OAuth refresh failed for [^:\r\n]+:\s*40[013]\s*:?(?:\s|\{)/u;
 const PI_RESPONSES_STATUS_PATTERN = new RegExp(
   String.raw`^\s*(?:OpenAI|${PI_PROVIDER_ID}) API error \(([1-5]\d{2})\):`, 'u',
 );
@@ -171,6 +173,7 @@ function readProviderFailureFields(
   message: string | null;
   parsed: Readonly<Record<string, unknown>> | null;
   httpStatus: number | null;
+  signInRenewalRefused: boolean;
 }> {
   const raw = [
     message?.happierRequestAuthProviderDiagnostic,
@@ -180,12 +183,14 @@ function readProviderFailureFields(
     record.error_message,
   ].find((value): value is string => typeof value === 'string' && value.trim().length > 0);
   const parsed = raw ? parseProviderError(raw) : null;
+  const signInRenewalRefused = raw !== undefined && PI_SIGN_IN_RENEWAL_REFUSED_PATTERN.test(raw);
   const parsedError = isRecord(parsed?.error) ? parsed.error : null;
   const vendorFacts = readProviderErrorDiagnosticFacts(parsed);
   const nestedError = isRecord(record.error) ? record.error : null;
   const nestedData = isRecord(record.data) ? record.data : null;
   return Object.freeze({
-    code: [
+    signInRenewalRefused,
+    code: signInRenewalRefused ? 'provider_endpoint_auth_required' : [
       vendorFacts.code,
       parsedError?.code,
       parsed?.code,
@@ -218,6 +223,10 @@ function projectDecodedProviderFailureCause(
   phase: 'turn' | 'turn_start',
   retryable: boolean,
 ) {
+  if (fields.signInRenewalRefused) {
+    return { phase: 'authentication' as const, failureReason: 'authentication_required' as const,
+      ...(fields.httpStatus === null ? {} : { httpStatus: fields.httpStatus }) };
+  }
   // Project the decoded code/status, never the provider body or prompt echo.
   const evidence = {
     ...record,

@@ -3256,9 +3256,12 @@ describe('createPiRuntimeOperations', () => {
       });
       await project(failure);
       expect(writes).toContainEqual(expect.objectContaining({ meta: expect.objectContaining({ runtimeIssueV1:
-        expect.objectContaining({ source: 'auth_error',
+        expect.objectContaining({ source: 'auth_error', code: 'provider_endpoint_auth_required',
           failureCause: expect.objectContaining({ httpStatus: 403 }) }),
       }) }));
+      // The person is sent to the sign-in, never to their plan or region.
+      expect(JSON.stringify(writes)).toContain('Sign in to Pi');
+      expect(JSON.stringify(writes)).not.toContain('region');
       expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
     } finally { await runtime.dispose(); }
   });

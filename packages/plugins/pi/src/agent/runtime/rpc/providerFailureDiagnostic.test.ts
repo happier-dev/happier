@@ -72,19 +72,27 @@ describe('readPiProviderFailureDiagnostic', () => {
   it.each([
     ['github-copilot', 403, 'Forbidden: 403 Forbidden. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service).'],
     ['openai-codex', 401, 'Unauthorized'],
-  ] as const)('retains the native HTTP status inside the %s OAuth exchange wrapper', (provider, status, detail) => {
+    ['anthropic', 400, 'invalid_grant'],
+  ] as const)('reports a refused %s sign-in renewal as a sign-in fault with its HTTP status', (provider, status, detail) => {
     // Row38's sanitized native refusal: Pi wraps the upstream response before RPC delivery.
     const errorMessage = `OAuth refresh failed for ${provider}: ${status} ${detail}`;
     const diagnostic = readPiProviderFailureDiagnostic({ type: 'message_end', message: {
       role: 'assistant', provider, stopReason: 'error', errorMessage,
     } });
-    expect(diagnostic).toMatchObject({ piRetryable: false,
-      sanitizedPreview: errorMessage,
-      failureCause: { httpStatus: status },
-    });
-    expect(readPiPromptRejectionDiagnostic(errorMessage)).toMatchObject({
-      piRetryable: false, failureCause: { httpStatus: status },
-    });
+    const signInFault = { code: 'provider_endpoint_auth_required', piRetryable: false,
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: status } };
+    expect(diagnostic).toMatchObject({ ...signInFault, sanitizedPreview: errorMessage });
+    expect(readPiPromptRejectionDiagnostic(errorMessage)).toMatchObject(signInFault);
+  });
+
+  it.each([[429, 'rate_limit'], [503, 'unknown']])('does not call a sign-in renewal answered with HTTP %s a sign-in fault', (status, failureReason) => {
+    const errorMessage = `OAuth refresh failed for github-copilot: ${status} Try again later`;
+    const outage = { code: 'pi_provider_session_error',
+      failureCause: { failureReason, httpStatus: status } };
+    expect(readPiProviderFailureDiagnostic({ type: 'message_end', message: {
+      role: 'assistant', provider: 'github-copilot', stopReason: 'error', errorMessage,
+    } })).toMatchObject(outage);
+    expect(readPiPromptRejectionDiagnostic(errorMessage)).toMatchObject(outage);
   });
 
   it('preserves and classifies provider timeouts as retryable', () => {
