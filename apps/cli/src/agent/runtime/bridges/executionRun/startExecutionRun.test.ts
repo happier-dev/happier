@@ -878,7 +878,7 @@ describe('startExecutionRun', () => {
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();
     const createRuntime = vi.fn((_options: Parameters<Parameters<typeof startExecutionRun>[0]['createRuntime']>[0]) => createProvisioningRuntime());
-    const voiceAgentManager = new VoiceAgentManager({ createRuntime });
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Voice is unused'); } });
     try {
       const started = await startExecutionRun({
         params: { sessionId: 'parent_session_1', intent: 'delegate', backendTarget, ...params,
