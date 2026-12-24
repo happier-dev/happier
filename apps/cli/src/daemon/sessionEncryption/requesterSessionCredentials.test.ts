@@ -3223,16 +3223,16 @@ describe('requester Session lifecycle custody', () => {
     } finally { await prepared.cleanupOnFailure(); }
   });
 
-  it.each([['plain', 'started'], ['e2ee', 'started'], ['e2ee', 'refused']] as const)('gives a Session that a Workflow step opens its own requester custody after the Run ends (%s, %s)', async (mode, launch) => {
+  it.each([['plain', 'start', 'app'], ['e2ee', 'start', 'app'], ['plain', 'resume', 'app'], ['e2ee', 'resume', 'app'],
+    // This computer claims a Run that the person's API token started with its own sign-in.
+    ['plain', 'start', 'token']] as const)('opens a Session of the person signed in here from their own Workflow step like their own click (%s, %s, started from their %s)', async (mode, intent, startedFrom) => {
     const secret = new Uint8Array(32).fill(23);
     const host = await home({ custodianAccountId: 'bob', ...(mode === 'e2ee' ? { encryptionSecret: secret } : {}) });
     vi.stubEnv('HAPPIER_HOME_DIR', directory!);
     reloadConfiguration();
     onTestFinished(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
-    const requesterCredentials = { ...credentials, encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null };
-    const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials: requesterCredentials, attribution, sessionId: 'session',
-      serverHttpBaseUrl: origin, boundary: host.boundary });
-    let child: SpawnSessionOptions['requesterSessionBootstrap'];
+    const own = { ...credentials, encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null };
+    const launched: SpawnSessionOptions[] = [];
     const receiver = new RpcHandlerManager({ scopePrefix: attribution.machineId, encryptionMode: 'plain', logger: () => {},
       authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: attribution.machineId,
         resolveInstallationId: () => attribution.installationId, resolveCustodianAccountId: async () => 'bob',
@@ -3240,6 +3240,65 @@ describe('requester Session lifecycle custody', () => {
         readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' } }),
         verifyMachineAdmission: async () => true }) });
     sessionLifecycleRpc.registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager: receiver,
+      requesterBootstrapBoundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
+        getObservedServerIdentityId: () => 'srv_workflow_home', installedCredentials: own },
+      spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ serverId: attribution.serverId,
+        spawnSession: async options => { launched.push(options); return { type: 'success', sessionId: 'session' }; },
+        // A resumed Session counts as started once its Agent opened.
+        awaitAgentSessionOpen: async ({ sessionId }) => ({ status: 'opened', request: { sessionId, cwd: '/workspace', kind: 'resume',
+          providerSessionId: 'native-session' } }),
+        stopSession: async () => { throw new Error('An opened runner must not be retired'); } }) });
+    const cancellation = new AbortController();
+    const run = createWorkflowRunMachineTransport({ runId: 'own-run', credentials: own, requesterWorkAttributionV1: attribution,
+      machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'bob', machineId: attribution.machineId,
+        installationId: attribution.installationId, role: 'manage', encryptionMode: mode },
+      boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
+        getObservedServerIdentityId: () => 'srv_workflow_home' },
+      isCurrent: async () => !cancellation.signal.aborted,
+      transport: { machineId: attribution.machineId, invoke: (method, input, options) => receiver.invokeLocal(method, input, options) } });
+    const correspondence = { ...host.correspondence, recipe: { ...host.correspondence.recipe, identity: undefined,
+      allowedTools: ['Read'], unlistedTools: 'deny' as const } };
+    const open = () => run.transport.invoke(RPC_METHODS.SPAWN_HAPPY_SESSION, { directory: '/workspace', machineId: attribution.machineId,
+      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }, permissionMode: 'read-only',
+      ...(intent === 'resume' ? { type: 'resume-session', sessionId: 'session', resume: 'native-session' }
+        : { type: 'spawn-in-directory', sessionCreationTag: correspondence.sessionCreationTag, sessionCreationCorrespondence: correspondence }) },
+    { localActionContext: { executionRunWorkflowRunId: 'own-run', requesterWorkAttributionV1: attribution,
+      ...(startedFrom === 'token' ? { actionCaller: { kind: 'workflowRun', runId: 'own-run', authorization: { admittedPermissionCeiling: 'default',
+        principal: { kind: 'api', accountId: 'bob', principalId: 'bob', credentialId: 'token-of-bob' } } } } : {}) } });
+    try {
+      expect(await open()).toMatchObject({ type: 'success' });
+      expect(launched).toHaveLength(1);
+      expect(launched[0]!.requesterSessionBootstrap).toBeUndefined();
+      // Who asked, and what the step allows.
+      expect(launched[0]).toMatchObject({ requesterWorkAttributionV1: attribution, permissionMode: 'read-only',
+        ...(intent === 'start' ? { allowedTools: ['Read'], unlistedTools: 'deny', sessionCreationCorrespondence: correspondence } : { existingSessionId: 'session' }) });
+      // A stopped Run starts nothing more.
+      cancellation.abort();
+      expect(await open()).not.toMatchObject({ type: 'success' });
+      expect(launched).toHaveLength(1);
+    } finally { await run.dispose(); }
+  });
+
+  it.each(['started', 'refused'] as const)('gives a Session that a Workflow step of a guest opens its own requester custody after the Run ends (%s)', async launch => {
+    const custodianAccountId = 'alice';
+    const host = await home({ custodianAccountId });
+    vi.stubEnv('HAPPIER_HOME_DIR', directory!);
+    reloadConfiguration();
+    onTestFinished(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
+    const requesterCredentials = credentials;
+    const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials: requesterCredentials, attribution, sessionId: 'session',
+      serverHttpBaseUrl: origin, boundary: host.boundary });
+    let child: SpawnSessionOptions['requesterSessionBootstrap'];
+    const receiver = new RpcHandlerManager({ scopePrefix: attribution.machineId, encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: attribution.machineId,
+        resolveInstallationId: () => attribution.installationId, resolveCustodianAccountId: async () => custodianAccountId,
+        resolveHomeServerIdentityId: async () => 'srv_workflow_home',
+        readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' } }),
+        verifyMachineAdmission: async () => true }) });
+    const installed = { token: createOtherComputerSignInToken(custodianAccountId, attribution.machineId), encryption: null };
+    sessionLifecycleRpc.registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager: receiver,
+      requesterBootstrapBoundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
+        getObservedServerIdentityId: () => 'srv_workflow_home', installedCredentials: installed },
       spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ serverId: attribution.serverId,
         // The Agent process is the boundary. Its launch binds the custody it was given, as the daemon's launch does.
         spawnSession: async options => {
@@ -3250,14 +3309,14 @@ describe('requester Session lifecycle custody', () => {
             : { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'The Agent did not start' };
         } }) });
     const run = createWorkflowRunMachineTransport({ runId: 'ending-run', credentials: requesterCredentials, requesterWorkAttributionV1: attribution,
-      machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'bob', machineId: attribution.machineId,
-        installationId: attribution.installationId, role: 'manage', encryptionMode: mode },
+      machineAdmission: { actorAccountId: 'bob', custodianAccountId, machineId: attribution.machineId,
+        installationId: attribution.installationId, role: 'manage', encryptionMode: 'plain' },
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
         getObservedServerIdentityId: () => 'srv_workflow_home' },
       isCurrent: async () => true,
       transport: { machineId: attribution.machineId, invoke: (method, input, options) => receiver.invokeLocal(method, input, options) } });
     const recover = () => resolveRequesterSessionBootstrap({ happyHomeDir: directory!, sessionId: 'session', attribution,
-      readInstalledAccountCredentials: async () => requesterCredentials,
+      readInstalledAccountCredentials: async () => installed,
       serverHttpBaseUrl: origin, machineAdmissionBoundary: host.boundary });
     try {
       expect(await run.transport.invoke(RPC_METHODS.SPAWN_HAPPY_SESSION, { type: 'spawn-in-directory', directory: '/workspace', machineId: attribution.machineId,

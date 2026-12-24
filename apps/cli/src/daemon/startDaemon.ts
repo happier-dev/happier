@@ -222,6 +222,7 @@ import { listOwnServerTemporaryDomainRoutesForHost } from '@/deployments/targets
 import type { LocalServicePublicPreviewRoutes } from './local/services/public/routes';
 import type { createProductionDaemonWorkflowRuntime } from './workflows/daemonRuntime';
 import { prepareWorkflowSessionRequester, runObservedWorkflowSessionStartup } from './workflows/workflowSessionStartup';
+import { startsOnInstalledSignIn } from './sessionEncryption/ownMachineAccountKeys';
 import { createMachineSessionSpawnRpcHandler } from '@/session/actions/sessionLifecycleActions';
 import { createRequesterAccountOperationContext } from './externalActions/executionAdmission';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
@@ -5135,12 +5136,17 @@ export async function startDaemon(
                     });
                     const handler = createMachineSessionSpawnRpcHandler({ handlers: { spawnSession, stopSession },
                       serverId: stamp.serverId, awaitAgentSessionOpen });
+                    let startedAsOwn = false;
                     return await runObservedWorkflowSessionStartup(held ? { ...request, actionAdmission: held.admission } : request, { serverId: stamp.serverId, machineId: input.machineId,
                       machineActionDirectTargetTransport: input.machineActionDirectTargetTransport,
                       readMachineMetadataSnapshot: () => client.getMachineMetadataSnapshot(),
                       managedMachineAction: managedMachinePolicyAdapter,
                       ...(installation ? { sessionCreationInstallation: installation } : {}),
-                      observeExecution: observed => client.observeActionExecution(observed),
+                      observeExecution: observed => client.observeActionExecution({ ...observed, execute: async operation => {
+                        try { return await observed.execute(operation); }
+                        // The rest of the start still reads the prepared settings; no Session took them over.
+                        finally { if (startedAsOwn) await prepared?.cleanupOnFailure().catch(error => logger.warn('[WORKFLOW] Could not release a started step', { error })); }
+                      } }),
                       runActionOperation: input.runActionOperation,
                       rpcContext: prepared ? { requesterSessionBootstrap: prepared.admitted }
                         : held ? createRequesterAccountOperationContext({ machineId: input.machineId, custodianAccountId: externalActionAccountId,
@@ -5150,8 +5156,11 @@ export async function startDaemon(
                           if (held && await current()) return await spawnSession({ ...spawnRequest, ...options,
                             spawnActionContext: { ...options?.localActionContext, ...operation }, projectSetupOperation: operation });
                           if (!prepared || !await current()) throw new Error('project_requester_credentials_unavailable');
+                          // The person's own step starts as their click does, so the prepared custody goes to no Session.
+                          startedAsOwn = await startsOnInstalledSignIn(credentials, prepared.admitted);
                           return await handler(spawnRequest, { ...options, signal: operation.signal,
-                            requesterSessionBootstrap: prepared.admitted, localActionContext: { ...options?.localActionContext, ...operation } });
+                            ...(startedAsOwn ? {} : { requesterSessionBootstrap: prepared.admitted }),
+                            localActionContext: { ...options?.localActionContext, ...operation } });
                         },
                         resolveSpawnSessionByNonce: async (spawnNonce, options) => normalizeSpawnSessionNonceResolution(
                           await input.machineActionDirectTargetTransport.invoke(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE,

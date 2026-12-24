@@ -1,6 +1,8 @@
 import { configuration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isAdmittedRequesterSessionBootstrapCurrent, prepareRequesterSessionBootstrap, type AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { startsOnInstalledSignIn } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
+import { readStoredCredentialsForServerId } from '@/persistence';
 import { readRequesterHomeWithinActionLifetime } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { SessionLifecycleActionHandler, SessionLifecycleMachineDeps, SessionLifecycleMachineHandlers } from './sessionLifecycleTypes';
@@ -63,11 +65,13 @@ export async function runRequesterSessionLifecycle<T>(params: Readonly<{
         spawnSession: startupSpawnSession, isCurrent: async () => !params.context?.signal?.aborted });
     const isCurrent = () => isRequesterSessionLifecycleCurrent(params.sessionId, params.context);
     if (!await isCurrent()) return params.refused();
-    const spawnSession: SessionLifecycleMachineHandlers['spawnSession'] = options => startSessionWithOwnRequester<SpawnSessionResult>({
-        parent: requester, context: params.context, isCurrent,
-        unavailable: () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-            errorMessage: 'Requester Session authority is unavailable' }),
-        start: own => startupSpawnSession({ ...options, requesterSessionBootstrap: own, requesterWorkAttributionV1: own.attribution }) });
+    const ordinary = await startsOnInstalledSignIn(await readStoredCredentialsForServerId(requester.attribution.serverId), requester);
+    const spawnSession: SessionLifecycleMachineHandlers['spawnSession'] = options => ordinary
+        ? startupSpawnSession({ ...options, requesterWorkAttributionV1: requester.attribution })
+        : startSessionWithOwnRequester<SpawnSessionResult>({ parent: requester, context: params.context, isCurrent,
+            unavailable: () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
+                errorMessage: 'Requester Session authority is unavailable' }),
+            start: own => startupSpawnSession({ ...options, requesterSessionBootstrap: own, requesterWorkAttributionV1: own.attribution }) });
     return await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl,
         () => params.run({ requester, spawnSession, isCurrent }));
 }

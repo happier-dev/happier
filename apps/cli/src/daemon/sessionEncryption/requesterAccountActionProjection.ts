@@ -10,7 +10,6 @@ import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { ScopedRequesterSessionCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { requesterTelemetryArtifact, type RequesterAccountActionContext, type TelemetryArtifactAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import axios from '@/api/client/credentialAxios';
 import { AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokensServerErrorV1Schema,
   ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -52,7 +51,7 @@ import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import type { ProvenRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { admitOwnMachineAccount, admitRotatedAccountContent, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, readOlderSourceCredentials, type ProvenOwnLimitedToken } from './ownMachineAccountKeys';
+import { admitOwnMachineAccount, admitRotatedAccountContent, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, installedSignInCarriesAccount, readOlderSourceCredentials, type ProvenOwnLimitedToken } from './ownMachineAccountKeys';
 import { createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { bindHeldWorkflowRun, bindRequesterSessionCredentialScope, decodeStoredCredentials,
   withoutHistoricalAccountKeys, type Credentials, type StoredCredentials, type TokenOnlyCredentials } from '@/persistence';
@@ -1429,8 +1428,8 @@ export async function startsOnComputerSignIn(
   stored: StoredCredentials, signal?: AbortSignal,
 ): Promise<boolean> {
   const { binding } = requester.authorization;
-  if (!isOriginalOwnAccountActionCustody(binding) || readAccountIdFromToken(stored.token) !== binding.accountId) return false;
-  return await admitRotatedAccountContent(requester.accountEncryptionCurrentness, stored, 'exclude', signal) !== null;
+  return isOriginalOwnAccountActionCustody(binding)
+    && await installedSignInCarriesAccount(stored, binding.accountId, { published: requester.accountEncryptionCurrentness }, signal);
 }
 
 /** An admitted Session-origin enrollment child consumes the enrolled guest's own Account custody.

@@ -5,7 +5,7 @@ import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { admitOwnMachineAccount, requireOwnMachineAccountKeyProof } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
+import { admitOwnMachineAccount, requireOwnMachineAccountKeyProof, startsOnInstalledSignIn } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readProvenMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { configuration } from '@/configuration';
@@ -830,7 +830,10 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
                 }
             }
         }
-        // Custody that reaches this private receiver belongs to the local caller: a Run, or a Session.
+        // Custody that reaches this private receiver belongs to the local caller: a Run, or a Session. The work of the
+        // person signed in here starts or resumes a Session as their own click does, without it.
+        const brought = resumeContext?.requesterSessionBootstrap;
+        if (brought && await startsOnInstalledSignIn(installed, brought)) resumeContext = { ...resumeContext!, requesterSessionBootstrap: undefined };
         const lent = admittedSpawnData.type === 'resume-session' ? undefined : resumeContext?.requesterSessionBootstrap;
         const response = lent ? await runWithServerHttpBaseUrl(lent.serverHttpBaseUrl, () => startSessionWithOwnRequester<unknown>({
             parent: lent, context: resumeContext, isCurrent: () => lent.isCurrent(),

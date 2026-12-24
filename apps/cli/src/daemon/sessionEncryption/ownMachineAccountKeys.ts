@@ -29,6 +29,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { preserveStoredCredentialsHostContext, readAccountE2eeCustody,
   type AccountEncryptionCredentials,
   type StoredCredentials } from '@/persistence';
+import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
 
 /** The installed keys without the recovery secret, which stays with the installed sign-in. */
 function projectInstalledAccountKeys(installed: StoredCredentials, custody: AccountE2eeCustody = 'active'):
@@ -81,6 +82,40 @@ export function admitOwnMachineAccount(
     });
   }
   return localAccountId === requesterAccountId && signedInAccountId === requesterAccountId;
+}
+
+/**
+ * Whether this computer's own sign-in can carry a start for this Account: it is the same Account and holds the same keys.
+ * The caller decides whose work it is. Keys are compared with the ones the work holds, or with the ones the Home publishes.
+ */
+export async function installedSignInCarriesAccount(
+  installed: StoredCredentials, accountId: string,
+  keys: Readonly<{ held: StoredCredentials; mode: AdmittedRequesterSessionBootstrap['accountEncryptionMode'] }>
+    | Readonly<{ published: Parameters<typeof admitRotatedAccountContent>[0] }>,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!admitOwnMachineAccount(installed, accountId, undefined)) return false;
+  if ('published' in keys) return await admitRotatedAccountContent(keys.published, installed, 'exclude', signal) !== null;
+  if (keys.mode === 'plain') return true;
+  const [held, own] = [keys.held, installed].map(credentials => {
+    const account = projectInstalledAccountKeys(credentials);
+    return account && (account.type === 'rotatedContent' ? account.contentRoot : account.machineKey);
+  });
+  return !!held && !!own && held.length === own.length && timingSafeEqual(held, own);
+}
+
+/**
+ * Whether the work that starts a Session belongs to the person signed in on this computer, so the Session runs on the
+ * installed sign-in like one they start by hand. Work that carries an API token itself keeps that token's custody.
+ */
+export async function startsOnInstalledSignIn(
+  installed: StoredCredentials | null | undefined,
+  work: Pick<AdmittedRequesterSessionBootstrap, 'credentials' | 'attribution' | 'accountEncryptionMode' | 'allowNativeAccountCredentials'>,
+): Promise<boolean> {
+  if (!installed || !work.allowNativeAccountCredentials) return false;
+  const kind = readAuthTokenProvenance(decodeJwtPayload(work.credentials.token), { allowLegacyHome: true })?.provenance.kind;
+  return (kind === 'account' || kind === 'terminal')
+    && await installedSignInCarriesAccount(installed, work.attribution.accountId, { held: work.credentials, mode: work.accountEncryptionMode });
 }
 
 /** An encrypted Machine can confirm a request against only its installed Account credential. */
