@@ -360,70 +360,27 @@ describe('workflow trigger draft', () => {
         expect(created.calls).toEqual([['add', { workflow: 'wf-1', project: other, trigger: { ...schedule('0 2 * * *'), enabled: true }, inputs: { version: '0.3' } }]]);
     });
 
-    it('dispatches independent removes and independent adds concurrently instead of sequentially', async () => {
-        const t1 = AutomationTriggerIdSchema.parse('t1');
-        const t2 = AutomationTriggerIdSchema.parse('t2');
-        const t3 = AutomationTriggerIdSchema.parse('t3');
-        const set = triggerSet(7, [
-            savedTrigger('t1', '0 1 * * *'),
-            savedTrigger('t2', '0 2 * * *'),
-            savedTrigger('t3', '0 3 * * *'),
-        ]);
-        let draft: WorkflowTriggerDraft = EMPTY_WORKFLOW_TRIGGER_DRAFT;
-        draft = editWorkflowTriggerDraft(draft, { kind: 'remove', triggerId: t1 });
-        draft = editWorkflowTriggerDraft(draft, { kind: 'remove', triggerId: t2 });
-        draft = editWorkflowTriggerDraft(draft, { kind: 'remove', triggerId: t3 });
-        draft = editWorkflowTriggerDraft(draft, { kind: 'add', clientId: 'a1', trigger: { ...schedule('0 4 * * *'), enabled: true } });
-        draft = editWorkflowTriggerDraft(draft, { kind: 'add', clientId: 'a2', trigger: { ...schedule('0 5 * * *'), enabled: true } });
-        draft = editWorkflowTriggerDraft(draft, { kind: 'add', clientId: 'a3', trigger: { ...schedule('0 6 * * *'), enabled: true } });
-
-        let inFlightRemoves = 0;
-        let maxConcurrentRemoves = 0;
-        let inFlightAdds = 0;
-        let maxConcurrentAdds = 0;
+    it('saves several removed and several new triggers although each write replaces the set', async () => {
+        const removed = ['t1', 't2', 't3'].map(id => AutomationTriggerIdSchema.parse(id));
+        let draft: WorkflowTriggerDraft = { ...EMPTY_WORKFLOW_TRIGGER_DRAFT, removes: removed };
+        for (const [index, clientId] of ['a1', 'a2', 'a3'].entries()) {
+            draft = editWorkflowTriggerDraft(draft, { kind: 'add', clientId, trigger: { ...schedule(`0 ${index + 4} * * *`), enabled: true } });
+        }
+        // Home accepts one write for each revision of the set and refuses another that started from the same one.
         let revision = 7;
-        const removeGates: Array<() => void> = [];
-        const addGates: Array<() => void> = [];
-        const writer: WorkflowTriggerWriter = {
-            remove: async () => {
-                inFlightRemoves += 1;
-                maxConcurrentRemoves = Math.max(maxConcurrentRemoves, inFlightRemoves);
-                await new Promise<void>((resolve) => {
-                    removeGates.push(resolve);
-                    if (removeGates.length === 3) removeGates.forEach((fn) => fn());
-                    else setTimeout(resolve, 25);
-                });
-                inFlightRemoves -= 1;
-                revision += 1;
-                return { set: triggerSet(revision, []) };
-            },
-            update: async () => ({ set: triggerSet(++revision, []) }),
-            add: async () => {
-                inFlightAdds += 1;
-                maxConcurrentAdds = Math.max(maxConcurrentAdds, inFlightAdds);
-                await new Promise<void>((resolve) => {
-                    addGates.push(resolve);
-                    if (addGates.length === 3) addGates.forEach((fn) => fn());
-                    else setTimeout(resolve, 25);
-                });
-                inFlightAdds -= 1;
-                revision += 1;
-                return { set: triggerSet(revision, []), triggerId: AutomationTriggerIdSchema.parse(`added-${revision}`) };
-            },
+        const write = async () => {
+            const from = revision;
+            await Promise.resolve();
+            if (revision !== from) throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
+            revision += 1;
+            return { set: triggerSet(revision, []), triggerId: AutomationTriggerIdSchema.parse(`trigger-${revision}`) };
         };
-
         const acknowledged: string[] = [];
-        const result = await saveWorkflowTriggerDraft({
-            workflow: 'wf-1',
-            project: PROJECT,
-            set,
-            draft,
-            writer,
-            onAcknowledged: (edit) => { acknowledged.push(edit.kind); },
-        });
-        expect(result.kind).toBe('saved');
-        expect(maxConcurrentRemoves).toBe(3);
-        expect(maxConcurrentAdds).toBe(3);
+        const result = await saveWorkflowTriggerDraft({ workflow: 'wf-1', project: PROJECT, draft,
+            set: triggerSet(7, [savedTrigger('t1', '0 1 * * *'), savedTrigger('t2', '0 2 * * *'), savedTrigger('t3', '0 3 * * *')]),
+            writer: { add: write, update: write, remove: write },
+            onAcknowledged: (edit) => { acknowledged.push(edit.kind); } });
+        expect(result).toMatchObject({ kind: 'saved', set: { revision: 13 } });
         expect(acknowledged).toEqual(['remove', 'remove', 'remove', 'add', 'add', 'add']);
     });
 

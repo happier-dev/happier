@@ -397,40 +397,12 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
     let set = params.set;
     let remaining = params.draft;
     try {
-        const adoptLatestSet = (next: WorkflowTriggerSetV1 | null) => {
-            if (next === null) return;
-            if (set === null || next.revision >= set.revision) set = next;
-        };
-        if (params.draft.removes.length > 0) {
+        for (const triggerId of params.draft.removes) {
             if (params.isCurrent?.() === false) return { kind: 'stale', set };
-            if (set === null) {
-                for (const triggerId of params.draft.removes) {
-                    remaining = { ...remaining, removes: remaining.removes.filter((id) => id !== triggerId) };
-                    params.onAcknowledged?.({ kind: 'remove', triggerId }, undefined, set, undefined);
-                }
-            } else {
-                const automationId = set.automationId;
-                const settled = await Promise.allSettled(
-                    params.draft.removes.map(async (triggerId) => ({
-                        triggerId,
-                        receipt: await params.writer.remove({ automationId, triggerId }),
-                    })),
-                );
-                let firstError: unknown = undefined;
-                let hasError = false;
-                for (const outcome of settled) {
-                    if (outcome.status === 'fulfilled') {
-                        const { triggerId, receipt } = outcome.value;
-                        adoptLatestSet(receipt.set);
-                        remaining = { ...remaining, removes: remaining.removes.filter((id) => id !== triggerId) };
-                        params.onAcknowledged?.({ kind: 'remove', triggerId }, undefined, set, receipt.postWriteFailure);
-                    } else if (!hasError) {
-                        hasError = true;
-                        firstError = outcome.reason;
-                    }
-                }
-                if (hasError) throw firstError;
-            }
+            const receipt = set === null ? undefined : await params.writer.remove({ automationId: set.automationId, triggerId });
+            if (receipt) set = receipt.set;
+            remaining = { ...remaining, removes: remaining.removes.filter((id) => id !== triggerId) };
+            params.onAcknowledged?.({ kind: 'remove', triggerId }, undefined, set, receipt?.postWriteFailure);
         }
         for (const [triggerId, update] of Object.entries(params.draft.updates)) {
             if (params.isCurrent?.() === false) return { kind: 'stale', set };
@@ -478,78 +450,40 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
         }
         const sharedKind = (add: WorkflowTriggerDraft['adds'][number]) =>
             environmentTriggerKind(add.trigger, params.scheduleEnvironment, params.shareDeployTrigger);
-        const buildAddRequest = (add: WorkflowTriggerDraft['adds'][number], currentSet: WorkflowTriggerSetV1 | null) => {
+        for (const add of params.draft.adds) {
+            if (params.isCurrent?.() === false) return { kind: 'stale', set };
             const project = params.lifetimeSession === undefined
-                ? currentSet?.project ?? context?.project ?? params.project
+                ? set?.project ?? context?.project ?? params.project
                 : context?.project;
             if ((project === null || project === undefined) && params.lifetimeSession === undefined) {
                 throw Object.assign(new Error('trigger_project_required'), { code: 'trigger_project_required' });
             }
-            const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(params.scheduleEnvironment, sharedKind(add), currentSet,
+            const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(params.scheduleEnvironment, sharedKind(add), set,
                 params.draft.adds.some(row => sharedKind(row) !== 'schedule'));
-            return {
+            const result = await params.writer.add({
                 workflow: params.workflow,
                 ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
                 ...(project === null || project === undefined ? {} : { project }),
                 ...(params.lifetimeSession === undefined ? {} : { lifetimeSession: params.lifetimeSession }),
                 trigger: add.trigger,
-                ...(currentSet === null && context?.inputs !== undefined ? { inputs: { ...context.inputs } } : {}),
-                ...(currentSet === null && context?.roleOverrides !== undefined ? { roleOverrides: [...context.roleOverrides] } : {}),
-                ...(currentSet === null && context?.visibleTeamId !== undefined ? { visibleTeamId: context.visibleTeamId } : {}),
-                ...(currentSet === null && context?.priority !== undefined ? { priority: context.priority } : {}),
-                ...(currentSet === null && context?.maxActiveRuns !== undefined ? { maxActiveRuns: context.maxActiveRuns } : {}),
-                ...(currentSet === null && context?.postSummaryToSource !== undefined ? { postSummaryToSource: context.postSummaryToSource } : {}),
-            };
-        };
-        let pendingAdds = params.draft.adds;
-        // When no trigger set exists yet, the first add creates it and seeds set-level context.
-        if (set === null && pendingAdds.length > 0) {
-            if (params.isCurrent?.() === false) return { kind: 'stale', set };
-            const firstAdd = pendingAdds[0]!;
-            const result = await params.writer.add(buildAddRequest(firstAdd, null));
+                ...(set === null && context?.inputs !== undefined ? { inputs: { ...context.inputs } } : {}),
+                ...(set === null && context?.roleOverrides !== undefined ? { roleOverrides: [...context.roleOverrides] } : {}),
+                ...(set === null && context?.visibleTeamId !== undefined ? { visibleTeamId: context.visibleTeamId } : {}),
+                ...(set === null && context?.priority !== undefined ? { priority: context.priority } : {}),
+                ...(set === null && context?.maxActiveRuns !== undefined ? { maxActiveRuns: context.maxActiveRuns } : {}),
+                ...(set === null && context?.postSummaryToSource !== undefined ? { postSummaryToSource: context.postSummaryToSource } : {}),
+            });
             set = result.set;
             const refusal = readWorkflowTriggerWebhookRefusal(result);
-            params.onAcknowledged?.({ kind: 'add', ...firstAdd },
+            params.onAcknowledged?.({ kind: 'add', ...add },
                 result.triggerId === undefined ? undefined : AutomationTriggerIdSchema.parse(result.triggerId), set, readWorkflowTriggerPostWriteFailure(result));
-            remaining = { ...remaining, adds: remaining.adds.filter((item) => item.clientId !== firstAdd.clientId) };
+            remaining = { ...remaining, adds: remaining.adds.filter((item) => item.clientId !== add.clientId) };
             if (remaining.context !== undefined && set !== null) {
                 const { context: _seeded, ...rest } = remaining;
                 remaining = rest;
                 if (context) params.onAcknowledged?.({ kind: 'setContext', context }, undefined, set);
             }
             if (refusal) throw refusal;
-            pendingAdds = pendingAdds.slice(1);
-        }
-        if (pendingAdds.length > 0) {
-            if (params.isCurrent?.() === false) return { kind: 'stale', set };
-            const currentSet = set;
-            const requests = pendingAdds.map((add) => ({ add, request: buildAddRequest(add, currentSet) }));
-            const settled = await Promise.allSettled(
-                requests.map(async ({ add, request }) => ({
-                    add,
-                    result: await params.writer.add(request),
-                })),
-            );
-            let firstError: unknown = undefined;
-            let hasError = false;
-            for (const outcome of settled) {
-                if (outcome.status === 'fulfilled') {
-                    const { add, result } = outcome.value;
-                    adoptLatestSet(result.set);
-                    const refusal = readWorkflowTriggerWebhookRefusal(result);
-                    params.onAcknowledged?.({ kind: 'add', ...add },
-                        result.triggerId === undefined ? undefined : AutomationTriggerIdSchema.parse(result.triggerId), set, readWorkflowTriggerPostWriteFailure(result));
-                    remaining = { ...remaining, adds: remaining.adds.filter((item) => item.clientId !== add.clientId) };
-                    if (refusal && !hasError) {
-                        hasError = true;
-                        firstError = refusal;
-                    }
-                } else if (!hasError) {
-                    hasError = true;
-                    firstError = outcome.reason;
-                }
-            }
-            if (hasError) throw firstError;
         }
         return { kind: 'saved', set };
     } catch (error) {

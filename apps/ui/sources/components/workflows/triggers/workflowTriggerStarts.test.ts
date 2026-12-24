@@ -32,7 +32,8 @@ const start = (id: string, previous?: TriggerWhenValue): TriggerWhenValue => {
 
 const savedId = AutomationTriggerIdSchema.parse('trigger-saved');
 // Lab round 1116c "Add a trigger, grouped once": Time, Sessions ("A session starts" first), …, Actions last.
-const lifecycleKinds = ['sessionStarts', 'turnStarts', 'turnEnds', 'needsYou', 'sessionArchived', 'usageLimitOrAuthFailed', 'sessionIdle'];
+const lifecycleKinds = ['sessionStarts', 'turnStarts', 'turnEnds', 'needsYou', 'sessionArchived', 'contextNearLimit',
+  'usageLimitOrAuthFailed', 'sessionIdle', 'costThresholdReached', 'sessionPrUpdated', 'planProposed'];
 
 it('prebinds Environment backup and specific Health check Event sources', async () => {
   const { HEALTH_CHECK_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
@@ -249,10 +250,10 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
     expect(options.at(-1)).toMatchObject({ id: 'event:gone.plugin/evt', title: 'Old event' });
     expect(buildWorkflowTriggerStartOptions([], { when: { kind: 'sessionStarts' }, title: 'x' })
       .some((option) => option.id === 'session:sessionStarts')).toBe(true);
-    const savedLifecycle = { kind: 'planProposed' } as const;
-    expect(buildWorkflowTriggerStartOptions([], { when: savedLifecycle, title: 'Saved plan proposal' })
-      .some((option) => option.id === 'session:planProposed')).toBe(false);
-    expect(createWorkflowTriggerStartWhen('session:planProposed', null)).toBeNull();
+    const savedLifecycle = { kind: 'turnTestsFailed' } as const;
+    expect(buildWorkflowTriggerStartOptions([], { when: savedLifecycle, title: 'Saved failed tests' })
+      .some((option) => option.id === 'session:turnTestsFailed')).toBe(false);
+    expect(createWorkflowTriggerStartWhen('session:turnTestsFailed', null)).toBeNull();
   });
 
   it('reads every trigger kind as the start it is edited with', () => {
@@ -318,6 +319,13 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
         },
       },
     ]);
+  });
+
+  it('starts a cost or context trigger at an amount instead of at the first reading', () => {
+    expect(createWorkflowTriggerStartWhen('session:costThresholdReached')).toEqual({ kind: 'costThresholdReached',
+      filter: { v: 1, all: [{ field: '/costUsd', op: 'gte', value: 5 }] } });
+    expect(createWorkflowTriggerStartWhen('session:contextNearLimit', { kind: 'turnEnds', nextTimeOnly: true })).toEqual({
+      kind: 'contextNearLimit', nextTimeOnly: true, filter: { v: 1, all: [{ field: '/contextUsagePercent', op: 'gte', value: 80 }] } });
   });
 
   it('switching a session event keeps the chosen Session and How often', () => {

@@ -333,8 +333,10 @@ export function createWorkflowTriggerStartWhen(id: string, previous?: TriggerWhe
     if (kind !== undefined) {
         const kept = previous && isSessionLifecycleWhen(previous) ? previous : null;
         if (kept?.kind === kind) return kept;
+        const initial = createDefaultWhen(kind);
+        if (!isSessionLifecycleWhen(initial)) return initial;
         return {
-            kind,
+            ...initial,
             ...(kept === null ? context?.session === undefined ? {} : { subject: context.session.subject }
                 : kept.subject === undefined ? {} : { subject: kept.subject }),
             ...(kept?.nextTimeOnly === undefined ? {} : { nextTimeOnly: kept.nextTimeOnly }),
