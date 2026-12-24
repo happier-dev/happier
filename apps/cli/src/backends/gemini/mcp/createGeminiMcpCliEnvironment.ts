@@ -1,6 +1,6 @@
-import { accessSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { resolveGeminiConfigPaths } from '@/backends/gemini/utils/resolveGeminiConfigPaths';
 import { logger } from '@/ui/logger';
@@ -139,44 +139,8 @@ function scrubCopiedGeminiSettingsMcpServers(targetEnv: EnvLike): void {
   writeFileSync(targetPaths.userSettingsPath, JSON.stringify(nextSettings, null, 2), 'utf8');
 }
 
-class GeminiJournalUnavailableError extends Error {
-  readonly code = 'gemini_journal_unavailable';
-
-  constructor(readonly journalRoot: string, cause: unknown) {
-    super(`Gemini needs a writable conversation journal at ${journalRoot}. Check the selected Gemini home and try again.`, { cause });
-    this.name = 'GeminiJournalUnavailableError';
-  }
-}
-
-function projectGeminiJournal(sourceEnv: EnvLike, targetEnv: EnvLike): void {
-  const { geminiDir: sourceDir } = resolveGeminiConfigPaths(sourceEnv);
-  const { geminiDir: targetDir } = resolveGeminiConfigPaths(targetEnv);
-  const journalRoot = resolve(sourceDir, 'tmp');
-
-  try {
-    mkdirSync(journalRoot, { recursive: true, mode: 0o700 });
-    accessSync(journalRoot, constants.W_OK);
-    mkdirSync(targetDir, { recursive: true });
-    symlinkSync(journalRoot, join(targetDir, 'tmp'), process.platform === 'win32' ? 'junction' : 'dir');
-  } catch (error) {
-    throw new GeminiJournalUnavailableError(journalRoot, error);
-  }
-
-  // Gemini atomically replaces its launch registry. Seed existing mappings and keep newer
-  // project ownership in the native .project_root markers inside the retained journal.
-  try {
-    copyFileSync(join(sourceDir, 'projects.json'), join(targetDir, 'projects.json'));
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT') {
-      logger.warnFile('[Gemini] Could not seed the launch project registry. Gemini can recover mappings from retained project markers.', code);
-    }
-  }
-}
-
 export function createGeminiMcpCliEnvironment(params: {
   processEnv?: EnvLike;
-  retainNativeJournal?: boolean;
 }): Readonly<{
   cliHomeDir: string;
   env: Readonly<Record<string, string>>;
@@ -194,7 +158,6 @@ export function createGeminiMcpCliEnvironment(params: {
   try {
     copyKnownGeminiConfigFiles({ sourceEnv, targetEnv: env });
     scrubCopiedGeminiSettingsMcpServers(env);
-    if (params.retainNativeJournal) projectGeminiJournal(sourceEnv, env);
   } catch (error) {
     cleanup();
     throw error;

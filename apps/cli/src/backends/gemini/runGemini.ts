@@ -514,6 +514,14 @@ export async function runGemini(opts: {
   let shouldExit = false;
   let geminiBackend: GeminiBackendResult['backend'] | null = null;
   const providerTurnEventSubscription: { unsubscribe: (() => void) | null } = { unsubscribe: null };
+  const disposeGeminiBackend = async (): Promise<void> => {
+    const backend = geminiBackend;
+    if (!backend) return;
+    providerTurnEventSubscription.unsubscribe?.();
+    providerTurnEventSubscription.unsubscribe = null;
+    await backend.dispose();
+    if (geminiBackend === backend) geminiBackend = null;
+  };
   let providerInputConsumer: SessionProviderInputConsumer<GeminiMode, string> | null = null;
   let providerInputAdmissionClosed = false;
   let providerInputDispatchDrain: Promise<void> = Promise.resolve();
@@ -676,19 +684,14 @@ export async function runGemini(opts: {
           reconnectionHandle.cancel();
         }
 
+        // A newly inactive Session can be resumed immediately, so finish the journal first.
+        await disposeGeminiBackend().catch((error) => logger.warnFile('[Gemini] Backend teardown failed.', error));
         try {
           session.sendSessionDeath();
           await session.flush();
           await session.close();
         } catch (e) {
           logger.debug('[gemini]: Error while closing session', e);
-        }
-
-        if (geminiBackend) {
-          const backendToDispose = geminiBackend;
-          providerTurnEventSubscription.unsubscribe?.();
-          providerTurnEventSubscription.unsubscribe = null;
-          await backendToDispose.dispose();
         }
 
         happierMcpServer.stop();
@@ -898,18 +901,13 @@ export async function runGemini(opts: {
         permissionHandler.reset();
         
         // Dispose old backend and create new one with new model
-        if (geminiBackend) {
-          const backendToDispose = geminiBackend;
-          providerTurnEventSubscription.unsubscribe?.();
-          providerTurnEventSubscription.unsubscribe = null;
-          await backendToDispose.dispose();
-          geminiBackend = null;
-        }
+        await disposeGeminiBackend();
 
         // Create new backend with new model
         const modelToUse = message.mode?.model === undefined ? undefined : (message.mode.model || null);
         const backendResult = await createGeminiBackendInstance({
           cwd: process.cwd(),
+          happierSessionId: session.sessionId,
           processEnv: resolveGeminiProviderProcessEnv(),
           mcpServers,
           permissionHandler,
@@ -1018,6 +1016,7 @@ export async function runGemini(opts: {
             const modelToUse = message.mode?.model === undefined ? undefined : (message.mode.model || null);
             const backendResult = await createGeminiBackendInstance({
               cwd: process.cwd(),
+              happierSessionId: session.sessionId,
               processEnv: resolveGeminiProviderProcessEnv(),
               mcpServers,
               permissionHandler,
@@ -1363,19 +1362,13 @@ export async function runGemini(opts: {
       reconnectionHandle.cancel();
     }
 
+    await disposeGeminiBackend().catch((error) => logger.warnFile('[Gemini] Backend teardown failed.', error));
     try {
       session.sendSessionDeath();
       await session.flush();
       await session.close();
     } catch (e) {
       logger.debug('[gemini]: Error while closing session', e);
-    }
-
-    if (geminiBackend) {
-      const backendToDispose = geminiBackend;
-      providerTurnEventSubscription.unsubscribe?.();
-      providerTurnEventSubscription.unsubscribe = null;
-      await backendToDispose.dispose();
     }
 
     happierMcpServer.stop();

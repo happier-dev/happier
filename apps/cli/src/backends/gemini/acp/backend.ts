@@ -26,7 +26,8 @@ import {
   getGeminiModelSource
 } from '@/backends/gemini/utils/config';
 import { createGeminiMcpCliEnvironment } from '@/backends/gemini/mcp/createGeminiMcpCliEnvironment';
-import { wrapBackendDisposeWithCleanup } from '@/backends/gemini/mcp/wrapBackendDisposeWithCleanup';
+import { bindGeminiLaunchLifetime } from '@/backends/gemini/runtime/bindGeminiLaunchLifetime';
+import { resolveGeminiConfigPaths } from '@/backends/gemini/utils/resolveGeminiConfigPaths';
 import {
   GEMINI_ACP_AUTH_METHOD_ENV,
   GEMINI_ACP_AUTH_META_ENV,
@@ -100,8 +101,8 @@ export interface GeminiBackendOptions extends AgentFactoryOptions {
   /** Discover controls with existing authentication without opening an OAuth browser. */
   readinessOnly?: boolean;
 
-  /** Use the selected native Gemini home's journal for an interactive Happier session. */
-  retainNativeJournal?: boolean;
+  /** Identifies an interactive Happier session eligible for local native resume. */
+  happierSessionId?: string;
 
   /** API key for Gemini (defaults to GEMINI_API_KEY or GOOGLE_API_KEY env var) */
   apiKey?: string;
@@ -265,7 +266,6 @@ export function createGeminiBackend(options: GeminiBackendOptions): GeminiBacken
   }
   const preparedGeminiCliEnvironment = createGeminiMcpCliEnvironment({
     processEnv: mergedSourceEnv,
-    retainNativeJournal: options.retainNativeJournal === true && !hasExactConnectedGeminiSelection,
   });
 
   const unsetEnv = [
@@ -327,7 +327,14 @@ export function createGeminiBackend(options: GeminiBackendOptions): GeminiBacken
   });
 
   return {
-    backend: wrapBackendDisposeWithCleanup(new AcpBackend(backendOptions), preparedGeminiCliEnvironment.cleanup),
+    backend: bindGeminiLaunchLifetime({
+      backend: new AcpBackend(backendOptions),
+      launch: preparedGeminiCliEnvironment,
+      cwd: options.cwd,
+      nativeSession: options.happierSessionId && !hasExactConnectedGeminiSelection
+        ? { happierSessionId: options.happierSessionId, configHome: resolveGeminiConfigPaths(mergedSourceEnv).geminiDir }
+        : undefined,
+    }),
     model: reportedModel,
     modelSource,
   };

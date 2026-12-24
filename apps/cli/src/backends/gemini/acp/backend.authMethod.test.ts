@@ -14,6 +14,7 @@ import {
   serializeConnectedServiceChildSelections,
 } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { FakePermissionSession } from '@/testkit/backends/permissionHandler';
+import { configuration, reloadConfiguration } from '@/configuration';
 
 import { createGeminiBackend } from './backend';
 import { probeAcpCatalogs } from '@/capabilities/probes/probeAcpCatalogs';
@@ -32,6 +33,7 @@ type AcpBackendLike = {
 describe('createGeminiBackend auth method', () => {
   const envKeys = [
     'HOME',
+    'HAPPIER_HOME_DIR',
     'CI',
     'NO_BROWSER',
     'HAPPIER_GEMINI_PATH',
@@ -50,6 +52,7 @@ describe('createGeminiBackend auth method', () => {
 
   afterEach(() => {
     envScope.restore();
+    reloadConfiguration();
     envScope = createEnvKeyScope(envKeys);
   });
 
@@ -82,7 +85,7 @@ describe('createGeminiBackend auth method', () => {
         dir,
         fileName: 'gemini',
         contents: `#!/usr/bin/env node
-const { appendFileSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { Readable, Writable } = require('node:stream');
@@ -186,12 +189,12 @@ async function main() {
       return { sessionId };
     })
     .onRequest('session/load', async ({ params }) => {
-      const projectDir = join(process.env.GEMINI_CLI_HOME, '.gemini', 'tmp', projectSlug);
-      if (readFileSync(join(projectDir, '.project_root'), 'utf8') !== params.cwd) {
-        throw new Error('Invalid project');
-      }
-      const chat = join(projectDir, 'chats', 'session-test-' + params.sessionId.slice(0, 8) + '.jsonl');
-      if (JSON.parse(readFileSync(chat, 'utf8')).sessionId !== params.sessionId) {
+      const geminiDir = join(process.env.GEMINI_CLI_HOME, '.gemini');
+      const slug = JSON.parse(readFileSync(join(geminiDir, 'projects.json'), 'utf8')).projects[params.cwd];
+      const chatsDir = join(geminiDir, 'tmp', slug, 'chats');
+      if (!readdirSync(chatsDir).some((name) =>
+        JSON.parse(readFileSync(join(chatsDir, name), 'utf8').split('\\n', 1)[0]).sessionId === params.sessionId
+      )) {
         throw new Error('Invalid session identifier');
       }
       return {};
@@ -853,13 +856,15 @@ main().catch((error) => {
     });
   }, 15_000);
 
-  it('reopens a project journal written by a Gemini ACP child after its isolated home is disposed', async () => {
+  it('reopens two cleanly stopped conversations without sharing the native journal', async () => {
     await withTempDir('happier-gemini-home-', async (homeDir) => {
       await withTempDir('happier-gemini-project-', async (cwd) => {
         await withFakeGeminiAcpCli({
           newSessionLogPath: join(cwd, 'new-session-log.jsonl'),
           projectSlug: 'custom-workspace-slug',
         }, async () => {
+          envScope.patch({ HAPPIER_HOME_DIR: join(homeDir, 'happier') });
+          reloadConfiguration();
           const options = {
             cwd,
             processEnv: { GEMINI_CLI_HOME: homeDir },
@@ -870,14 +875,21 @@ main().catch((error) => {
             permissionMode: 'default' as const,
             model: null,
           };
-          const first = await createGeminiBackendInstance(options);
-          const { sessionId } = await first.backend.startSession().finally(() => first.backend.dispose());
-          const reopened = await createGeminiBackendInstance(options);
-          try {
-            await expect(reopened.backend.loadSession(sessionId)).resolves.toMatchObject({ sessionId });
-          } finally {
-            await reopened.backend.dispose();
-          }
+          const sessions = await Promise.all(['first', 'second'].map(async (happierSessionId) => {
+            const { backend } = await createGeminiBackendInstance({ ...options, happierSessionId });
+            const { sessionId } = await backend.startSession().finally(() => backend.dispose());
+            return { happierSessionId, sessionId };
+          }));
+          expect(existsSync(join(homeDir, '.gemini', 'tmp'))).toBe(false);
+
+          await Promise.all(sessions.map(async ({ happierSessionId, sessionId }) => {
+            const reopened = await createGeminiBackendInstance({ ...options, happierSessionId });
+            try {
+              await expect(reopened.backend.loadSession(sessionId)).resolves.toMatchObject({ sessionId });
+            } finally {
+              await reopened.backend.dispose();
+            }
+          }));
         });
       });
     });
@@ -890,12 +902,15 @@ main().catch((error) => {
           newSessionLogPath: join(cwd, 'new-session-log.jsonl'),
           projectSlug: 'workspace',
         }, async () => {
+          envScope.patch({ HAPPIER_HOME_DIR: join(homeDir, 'happier') });
+          reloadConfiguration();
           const permissionHandler = new ProviderEnforcedPermissionHandler(new FakePermissionSession().asApiSessionClient(), {
             logPrefix: '[Gemini journal fixture]',
           });
           const backend = launch === 'a connected session'
             ? (await createGeminiBackendInstance({
                 cwd,
+                happierSessionId: 'connected',
                 processEnv: {
                   GEMINI_CLI_HOME: homeDir,
                   [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelections(new Map([
@@ -914,9 +929,8 @@ main().catch((error) => {
                 permissionHandler,
                 isolation: { env: { GEMINI_CLI_HOME: homeDir } },
               });
-          const { sessionId } = await backend.startSession().finally(() => backend.dispose());
-          const persistedChat = join(homeDir, '.gemini', 'tmp', 'workspace', 'chats', `session-test-${sessionId.slice(0, 8)}.jsonl`);
-          expect(existsSync(persistedChat)).toBe(false);
+          await backend.startSession().finally(() => backend.dispose());
+          expect(existsSync(join(configuration.activeServerDir, 'gemini-journals'))).toBe(false);
         });
       });
     });

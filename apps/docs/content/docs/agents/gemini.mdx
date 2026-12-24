@@ -55,6 +55,16 @@ For the shared user guide, see [Provider authentication](/agents/provider-authen
 happier gemini
 ```
 
+## Resume a Gemini conversation
+
+In development builds with local journal retention, you can reopen an interactive
+session that stopped normally on the same machine and with the same local Gemini
+profile. Happier and standalone Gemini CLI keep separate histories.
+
+After an abrupt stop, if Gemini cannot reopen the conversation, you can use a
+[Replay fork](/sessions/session-forking) to bring the synced transcript into a
+new conversation.
+
 ## Authentication (connected services)
 
 Gemini auth is managed through Happier connected services (`gemini`):
