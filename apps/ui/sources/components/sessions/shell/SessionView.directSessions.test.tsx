@@ -6658,11 +6658,24 @@ describe('SessionView (direct sessions)', () => {
     const connectionId = installBlockedProviderBindingFixture(latestTurnStatus);
     storageState.sessionPending.s1 = { messages: [], discarded: [] };
     providerBindingStatusReply = { status: 'changed', nextBindingSecurityFingerprint: 'binding-security:v1:next' };
+    pendingRestartReceipt = createDeferred<unknown>();
+    pendingRestartReceipt.resolve({ ok: true, status: 'restarted', sessionId: 's1' });
+    getSessionRunnerRuntimeStatusSpy.mockResolvedValue({
+      state: { ...buildSessionRunnerRuntimeStatus({ sessionId: 's1', machineId: 'machine-1', versionState: 'current' }),
+        plannedRestart: { supported: true, eligible: true } },
+      runnerProcessIdentity: { pid: 123, processStartTimeMs: 1_000 },
+    });
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1', pendingRowsBySessionId: { s1: [{
       localId: 'blocked-input', messageRole: 'user',
       content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Blocked input' } } },
-      status: 'queued', deliveryStatus: { status: 'blocked', reason: 'provider_rejected_before_acceptance' },
+      status: 'queued', deliveryStatus: { status: 'blocked', reason: 'provider_rejected_before_acceptance',
+        runtimeIssueV1: storageState.sessions.s1.lastRuntimeIssue },
       position: 0, createdAt: 1, updatedAt: 2,
+    }, {
+      localId: 'otherwise-blocked-input', messageRole: 'user',
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Blocked for another cause' } } },
+      status: 'queued', deliveryStatus: { status: 'blocked', reason: 'provider_rejected_before_acceptance' },
+      position: 1, createdAt: 3, updatedAt: 4,
     }] } });
     await act(async () => { await sync.fetchPendingMessages('s1'); });
     await waitForHomeGovernance(() => expect(externalRpcRequests.some(request => request.method === 'daemon.providers.binding.status')).toBe(true));
@@ -6678,8 +6691,8 @@ describe('SessionView (direct sessions)', () => {
       .toBe('settingsProviders.errors.actions.reviewAndRestart');
     const { t } = await import('@/text');
     expect(findAgentInput(screen).props.connectionStatus.text)
-      .toBe(`${getSessionStatus(storage.getState().sessions.s1).statusText} · ${t('session.pendingMessages.indicator', { count: 1 })}`);
-    expect(storage.getState().sessionPending.s1.messages).toHaveLength(1);
+      .toBe(`${getSessionStatus(storage.getState().sessions.s1).statusText} · ${t('session.pendingMessages.indicator', { count: 2 })}`);
+    expect(storage.getState().sessionPending.s1.messages).toHaveLength(2);
     await act(async () => { await findAgentInput(screen).props.connectionStatus.action.onPress(); });
     expect(actionExecuteSpy).toHaveBeenCalledWith('session.runtime.refresh', expect.objectContaining({
       sessionId: 's1', machineId: 'machine-1', mode: 'force_current_cli',
@@ -6689,6 +6702,9 @@ describe('SessionView (direct sessions)', () => {
         nextBindingSecurityFingerprint: 'binding-security:v1:next',
       },
     }), expect.objectContaining({ surface: 'ui' }));
+    // The restart answers the refusal, so the message it held goes out; one held for another cause stays.
+    expect(actionExecuteSpy.mock.calls.filter(([id]) => id === 'session.pending.sendNow').map(([, input]) => input))
+      .toEqual([expect.objectContaining({ sessionId: 's1', localId: 'blocked-input' })]);
   });
 
   it('counts only the messages still waiting in the queue, not the one being delivered', async () => {

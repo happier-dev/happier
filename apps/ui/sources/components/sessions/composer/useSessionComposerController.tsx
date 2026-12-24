@@ -6513,13 +6513,28 @@ export function useSessionComposerController({
                 Modal.alert(t('common.error'), t('session.sharing.noEditPermission'));
                 return;
             }
-            await restartSessionRunnerOnRequestedRoute();
+            if (!await restartSessionRunnerOnRequestedRoute() || !sessionAccountLifetime?.isCurrent()) return;
+            // The restart answers this refusal, so the message it held goes out as its row's Send now would send it.
+            for (const message of pendingMessages) {
+                if (message.pendingDeliveryStatus !== 'blocked'
+                    || message.pendingDeliveryRuntimeIssue?.code !== 'provider_binding_changed') continue;
+                await sendPendingMessageWithIntent({ sessionId, serverId: sessionRouteServerId ?? undefined,
+                    session: storage.getState().sessions[sessionId] ?? session, message,
+                    executor: actionExecutor, expectedAccountId: sessionAccountLifetime.scope.accountId,
+                    deliveryIntent: 'steer_now', isCurrent: () => sessionAccountLifetime.isCurrent() });
+            }
         }, [
+            actionExecutor,
             hasWriteAccess,
             openSessionModelPicker,
+            pendingMessages,
             providerBindingBanner,
             providerBindingStatus.refresh,
             restartSessionRunnerOnRequestedRoute,
+            session,
+            sessionAccountLifetime,
+            sessionId,
+            sessionRouteServerId,
         ]);
         const keepSessionStopped = useEventCallback(async () => {
             const lifetime = sessionAccountLifetime;
