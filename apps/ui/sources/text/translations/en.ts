@@ -1764,7 +1764,6 @@ const enInbox = {
     read: 'Mark read',
     dismiss: 'Dismiss',
     readUnavailable: 'No unread sessions selected.',
-    confirmDismiss: ({ count }: { count: number }) => `Dismiss ${count} ${plural({ count, singular: 'selected notice', plural: 'selected notices' })}? Approval requests will not be answered.`,
   },
   pluginDisabled: ({ name }: { name: string }) => `${name} is turned off. Its items stay; their pages open again when it’s back.`,
   pluginEnableFailed: 'Couldn’t turn it on. Try again.',

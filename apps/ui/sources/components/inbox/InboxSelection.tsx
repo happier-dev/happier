@@ -4,7 +4,6 @@ import { createHappierListMultiSelectionStore, type HappierListMultiSelectionSto
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 import { CollectionRowSelectionContext } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
-import { Modal } from '@/modal';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
@@ -76,8 +75,6 @@ export function InboxSelectionBar({ store, model, placement }: { store: HappierL
     const label = t('inbox.bulk.selected', { count });
     const dismiss = async () => {
         const notices = targets.notices;
-        if (!await Modal.confirm(t('inbox.actionOperations.dismiss'), t('inbox.bulk.confirmDismiss', { count: notices.length }),
-            { confirmText: t('inbox.actionOperations.dismiss'), destructive: true })) return;
         setBusy(true);
         try {
             const results = await Promise.allSettled(notices.map(({ entry }) => model.dismissAccountNotice(entry)));

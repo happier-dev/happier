@@ -2925,7 +2925,6 @@ export const es: TranslationStructure = {
       read: 'Marcar como leído',
       dismiss: 'Descartar',
       readUnavailable: 'No hay sesiones sin leer seleccionadas.',
-      confirmDismiss: ({ count }: { count: number }) => `¿Descartar ${count} ${plural({ count, singular: 'aviso seleccionado', plural: 'avisos seleccionados' })}? No se responderán las solicitudes de aprobación.`,
     },
         work: inboxWorkTranslations.es,
         ...actionOperationInboxTranslations,

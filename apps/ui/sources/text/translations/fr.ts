@@ -2755,7 +2755,6 @@ export const fr: TranslationStructure = {
       read: 'Marquer comme lu',
       dismiss: 'Ignorer',
       readUnavailable: 'Aucune session non lue sélectionnée.',
-      confirmDismiss: ({ count }: { count: number }) => `Ignorer ${count} ${plural({ count, singular: 'notification sélectionnée', plural: 'notifications sélectionnées' })} ? Les demandes d’approbation ne seront pas traitées.`,
     },
         work: inboxWorkTranslations.fr,
         ...actionOperationInboxTranslations,

@@ -2905,7 +2905,6 @@ export const ja: TranslationStructure = {
       read: '既読にする',
       dismiss: '非表示',
       readUnavailable: '未読のセッションが選択されていません。',
-      confirmDismiss: ({ count }: { count: number }) => `選択した通知 ${count} 件を非表示にしますか？承認リクエストには回答しません。`,
     },
         work: inboxWorkTranslations.ja,
         ...actionOperationInboxTranslations,

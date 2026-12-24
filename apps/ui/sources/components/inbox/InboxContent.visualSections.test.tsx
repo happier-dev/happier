@@ -1191,10 +1191,10 @@ it('marks every unread update read, notices too, and keeps no room for recovery 
     expect(opened).toEqual(['notice:new', 'notice:new']);
 });
 
-it('confirms bulk notice dismissal and leaves approval requests out of its targets', async () => {
+it('dismisses the selected notices at once and leaves approval requests selected and unanswered', async () => {
     const { InboxContent } = await import('./InboxContent');
     const { Modal } = await import('@/modal');
-    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
     const artifact = createAccountNoticeArtifactFixture();
     const entry = { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.header) };
     const notice: InboxItem = { key: 'notice:selected', producer: 'notice', type: 'blocked', view: 'needs_you',
@@ -1208,9 +1208,10 @@ it('confirms bulk notice dismissal and leaves approval requests out of its targe
     await screen.pressByTestIdAsync('inbox.approval.approval-1');
     expect(isChecked(screen, 'inbox.approval.approval-1')).toBe(true);
     await screen.pressByTestIdAsync('inbox.selection.dismiss');
-    expect(confirm).toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
     expect(dismiss).toHaveBeenCalledTimes(1);
     expect(dismiss).toHaveBeenCalledWith(entry);
+    expect(isChecked(screen, 'inbox.approval.approval-1')).toBe(true);
     confirm.mockRestore();
 });
 
@@ -1257,7 +1258,6 @@ it('retains eligible hidden picks while narrowing and removes them when the scop
 it('keeps refused notices selected, removes successes, and presents the typed refusal', async () => {
     const { InboxContent } = await import('./InboxContent');
     const { Modal } = await import('@/modal');
-    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
     const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
     const notices = ['success', 'refused'].map(id => {
         const artifact = createAccountNoticeArtifactFixture({ id });
@@ -1282,25 +1282,5 @@ it('keeps refused notices selected, removes successes, and presents the typed re
     expect(detailButton).toBeDefined();
     detailButton!.onPress?.();
     expect(alert.mock.calls.at(-1)?.[1]).toContain('permission_denied');
-    confirm.mockRestore(); alert.mockRestore();
-});
-
-it('does not dismiss or clear selected notices when destructive confirmation is cancelled', async () => {
-    const { InboxContent } = await import('./InboxContent');
-    const { Modal } = await import('@/modal');
-    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
-    const artifact = createAccountNoticeArtifactFixture();
-    const entry = { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.header) };
-    const item: InboxItem = { key: 'notice:cancelled', producer: 'notice', type: 'blocked', view: 'needs_you',
-        title: 'Notice', context: null, createdAt: NOW, read: false,
-        focus: { kind: 'notice', id: artifact.id, serverId: 'server-a' }, pageRoute: '/inbox',
-        source: { kind: 'account_notice', id: artifact.id, serverId: 'server-a' } };
-    const dismiss = vi.fn(async () => {});
-    const screen = await renderScreen(<InboxContent model={{ ...createModel({ extraItems: [item] }),
-        accountNotices: [entry], dismissAccountNotice: dismiss }} />, { wrapper: PagePresentation });
-    await startSelection(screen, 'inbox.item.notice:cancelled');
-    await screen.pressByTestIdAsync('inbox.selection.dismiss');
-    expect(dismiss).not.toHaveBeenCalled();
-    expect(isChecked(screen, 'inbox.item.notice:cancelled')).toBe(true);
-    confirm.mockRestore();
+    alert.mockRestore();
 });

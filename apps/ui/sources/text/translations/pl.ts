@@ -2759,7 +2759,6 @@ export const pl: TranslationStructure = {
       read: 'Oznacz jako przeczytane',
       dismiss: 'Odrzuć',
       readUnavailable: 'Nie wybrano nieprzeczytanych sesji.',
-      confirmDismiss: ({ count }: { count: number }) => `Odrzucić wybrane powiadomienia (${count})? Prośby o zatwierdzenie nie zostaną rozpatrzone.`,
     },
         work: inboxWorkTranslations.pl,
         ...actionOperationInboxTranslations,
