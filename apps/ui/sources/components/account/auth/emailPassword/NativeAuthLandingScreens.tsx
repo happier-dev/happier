@@ -44,6 +44,7 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { teamDetailPath } from '@/components/settings/teams/teamsRoutes';
+import { resolveTeamJoinPresentation } from '@/components/teams/join/teamJoinOutcome';
 
 import { PasswordField } from './PasswordField';
 import { EmailPasswordAuthPanel } from './EmailPasswordAuthPanel';
@@ -254,6 +255,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
     const [problem, setProblem] = React.useState<EmailPasswordProblem | null>(null);
     const [admissionOpen, setAdmissionOpen] = React.useState(false);
     const [authenticationOpen, setAuthenticationOpen] = React.useState(false);
+    const [seatPending, setSeatPending] = React.useState(false);
     const [authActions, setAuthActions] = React.useState<NativeAuthLandingActions | null | undefined>(undefined);
     const previewRead = useLandingReadRetry();
     const authenticationRead = useLandingReadRetry();
@@ -470,7 +472,9 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                                     serverId: resolveServerProfileScopeIdForIdentifier(landingTarget.serverId),
                                     teamId,
                                 }))
-                                : undefined,
+                                : verificationContinuation?.admission
+                                    ? () => setSeatPending(true)
+                                    : undefined,
                         );
                     }}
                     onBack={() => moveLandingStep('back', () => setAdmissionOpen(false))}
@@ -543,6 +547,15 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                 escape
                 onPress={() => router.replace('/')}
             />
+        </LandingShell>;
+    }
+
+    if (seatPending) {
+        const waiting = resolveTeamJoinPresentation({ outcome: 'seat_pending' });
+        return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-verify-seat-pending"
+            stepId="seat-pending" title={waiting.title} subtitle={waiting.body ?? undefined} mark={waiting.glyph}
+            primary={{ testID: 'native-auth-verify-return', label: t('teams.entry.returnToHappier'), onPress: () => router.replace('/') }}>
+            {null}
         </LandingShell>;
     }
 

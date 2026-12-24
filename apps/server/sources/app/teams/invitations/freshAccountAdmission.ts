@@ -98,6 +98,14 @@ export async function requireTeamInvitationFreshAccountAdmissionReferenceInTx(
     return result;
 }
 
+/**
+ * The Team a sign-up answer names: `null` while the new Account's seat waits
+ * for approval, because it is not a member yet.
+ */
+export function readAdmittedTeamId(accepted: AcceptedTeamInvitation): string | null {
+    return accepted.outcome === "seat_pending" ? null : accepted.teamId;
+}
+
 export class TeamInvitationFreshAccountAdmissionAbort extends Error {
     constructor() {
         super("team_invitation_fresh_account_admission_denied");

@@ -111,10 +111,17 @@ function readAuthToken(payload: unknown): string {
     return token;
 }
 
+/** An older Home names no Team; `null` says the invited Account's seat waits for approval. */
+function readAdmittedTeamId(payload: unknown): string | null | undefined {
+    const teamId = (payload as { teamId?: unknown }).teamId;
+    return teamId === null || typeof teamId === 'string' ? teamId : undefined;
+}
+
 type RedeemedKeyProof = Readonly<{ homeId: string; suite: KeyChallengeProofSuite }>;
 
 async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
     credentials: AuthCredentials;
+    admittedTeamId?: string | null;
     proof?: RedeemedKeyProof;
 }>> {
     const authPaths = resolveKeyAuthPaths(params.credentialTarget);
@@ -300,6 +307,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
     const payload: unknown = await response.json();
     return {
         credentials: { token: readAuthToken(payload) },
+        admittedTeamId: readAdmittedTeamId(payload),
         ...(supportsKeyChallengeV2 && readyServerFeaturesSnapshot
             ? { proof: { homeId: params.resolveAudience(readyServerFeaturesSnapshot).serverIdentityId, suite } }
             : {}),
@@ -337,6 +345,8 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
     issuedChallenge?: KeyChallengeV2IssueResponse;
     proofSuite?: KeyChallengeProofSuite | 'discover';
     onRedeemedKeyProof?: (proof: RedeemedKeyProof) => void;
+    /** What the invitation in `admission` came to: the joined Team, or `null` while its seat waits for approval. */
+    onAdmittedTeam?: (teamId: string | null) => void;
     secret: Uint8Array;
     locator?: Uint8Array;
     requireKeyChallengeV2: boolean;
@@ -486,8 +496,9 @@ export async function authGetTokenAtEndpoint(
     } else {
         authResult = await runAuthCore(liveProbe);
     }
-    const { credentials, proof } = authResult;
+    const { credentials, proof, admittedTeamId } = authResult;
     assertCurrent();
+    if (admittedTeamId !== undefined) params.onAdmittedTeam?.(admittedTeamId);
     if (proof) params.onRedeemedKeyProof?.(proof);
     return credentials;
 }

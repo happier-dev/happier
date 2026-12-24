@@ -280,6 +280,55 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         harness.resetEnv();
     });
 
+    it.each([
+        { answer: "joined a Team without paid seats", paidSeats: 0, admitted: true },
+        { answer: "waits for approval of a paid seat", paidSeats: 1, admitted: false },
+    ])("names the Team only to a fresh invited Account that joined it: $answer", async ({ paidSeats, admitted }) => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_PLANS__ENABLED: "true",
+            HAPPIER_PLANS__CONFIG: "cloud",
+            POLAR_ACCESS_TOKEN: "test-token",
+        });
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Paid key Team", admissionMode: "invite_only", paidSeats } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const invitationToken = mintTeamInvitationToken();
+        const invitation = await db.teamInvitation.create({ data: {
+            teamId: team.id, tokenHash: Buffer.from(digestTeamInvitationToken(invitationToken)), role: "member",
+            historyAccess: "from_membership", createdByAccountId: owner.id, expiresAt: new Date(Date.now() + 60_000),
+        } });
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        await app.ready();
+        try {
+            const signing = tweetnacl.sign.keyPair();
+            const contentKey = tweetnacl.box.keyPair();
+            const challenge = crypto.randomBytes(32);
+            const response = await app.inject({ method: "POST", url: "/v1/auth", payload: {
+                publicKey: privacyKit.encodeBase64(ownedBytes(signing.publicKey)),
+                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
+                signature: privacyKit.encodeBase64(ownedBytes(tweetnacl.sign.detached(challenge, signing.secretKey))),
+                contentPublicKey: privacyKit.encodeBase64(ownedBytes(contentKey.publicKey)),
+                contentPublicKeySig: privacyKit.encodeBase64(ownedBytes(signAccountContentKeyBindingV1({
+                    accountSigningSecretKey: signing.secretKey, contentPublicKey: contentKey.publicKey,
+                }))),
+                admission: { kind: "team_invitation", token: invitationToken },
+            } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ success: true, token: expect.any(String), teamId: admitted ? team.id : null });
+            const account = await db.account.findUniqueOrThrow({
+                where: { publicKey: privacyKit.encodeHex(ownedBytes(signing.publicKey)) },
+            });
+            expect(await db.teamMembership.count({ where: { teamId: team.id, accountId: account.id } })).toBe(admitted ? 1 : 0);
+            expect(await db.teamSeatRequest.count({ where: {
+                teamId: team.id, accountId: account.id, invitationId: invitation.id, status: "pending_approval",
+            } })).toBe(admitted ? 0 : 1);
+        } finally {
+            await app.close();
+            harness.resetEnv();
+        }
+    });
+
     it("preserves absent-Account provisioning but rejects a later inconsistent E2EE login without touching updatedAt", async () => {
         const app = createTestApp();
         registerKeyChallengeAuthRoute(app);

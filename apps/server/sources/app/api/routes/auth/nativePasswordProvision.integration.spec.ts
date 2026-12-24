@@ -500,6 +500,32 @@ describe("native fresh Account admission through the registered method", () => {
         }
     });
 
+    it("names no Team while the invited Account's seat waits for approval", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_PLANS__ENABLED: "true",
+            HAPPIER_PLANS__CONFIG: "cloud",
+            POLAR_ACCESS_TOKEN: "test-token",
+        });
+        const invited = await invitation();
+        await db.team.update({ where: { id: invited.team.id }, data: { paidSeats: 1 } });
+        const server = app();
+        try {
+            const result = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
+                v: 1, email: "invited@example.test", admission: { kind: "team_invitation", token: invited.token },
+                account: { mode: "plain", password },
+            } });
+            expect(result.statusCode, result.statusCode >= 400 ? result.body : undefined).toBe(200);
+            expect(result.json()).toEqual({ token: expect.any(String), accountId: expect.any(String), teamId: null });
+            const { accountId } = result.json();
+            expect(await db.teamMembership.count({ where: { teamId: invited.team.id, accountId } })).toBe(0);
+            expect(await db.teamSeatRequest.findFirst({ where: { teamId: invited.team.id, accountId } }))
+                .toMatchObject({ status: "pending_approval", invitationId: invited.invitation.id });
+        } finally {
+            await server.close();
+            harness.resetEnv();
+        }
+    });
+
     it("does not require restricted Team qualification for structural invitation admission", async () => {
         const invited = await invitation();
         await db.team.update({ where: { id: invited.team.id }, data: { authenticationPolicy: {

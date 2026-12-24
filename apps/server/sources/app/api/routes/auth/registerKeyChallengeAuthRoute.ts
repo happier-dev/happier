@@ -42,6 +42,7 @@ import {
     TeamInvitationAcceptanceAbort,
 } from "@/app/teams/invitations/accept";
 import {
+    readAdmittedTeamId,
     requireTeamInvitationFreshAccountAdmissionInTx,
     resolveTeamInvitationFreshAccountAdmissionReferenceInTx,
     TeamInvitationFreshAccountAdmissionAbort,
@@ -564,9 +565,10 @@ function registerKeyChallengeAuthRoutesForPurpose(
         }
 
         let token: string | null;
+        let admittedTeamId: string | null | undefined;
         if (!existingAccount) {
             try {
-                token = await inTx(async (tx) => {
+                ({ token, teamId: admittedTeamId } = await inTx(async (tx): Promise<{ token: string; teamId?: string | null }> => {
                     if (purpose.tokenKind === "account") {
                         if (!teamInvitationAdmission && (shouldDenyPublicSignupProvisioningAction({
                             env: requestHomeEnv,
@@ -620,13 +622,16 @@ function registerKeyChallengeAuthRoutesForPurpose(
                             ...(invitation ? { teamInvitationTeamId: invitation.teamId } : {}),
                         });
                         await claimAccountProofInTx(tx, account.id);
-                        if (teamInvitationAdmission) {
-                            await requireTeamInvitationFreshAccountAdmissionInTx(tx, {
+                        const accepted = teamInvitationAdmission
+                            ? await requireTeamInvitationFreshAccountAdmissionInTx(tx, {
                                 token: teamInvitationAdmission.token,
                                 accountId: account.id,
-                            });
-                        }
-                        return mintSignInInTx(tx, account.id);
+                            })
+                            : null;
+                        return {
+                            token: await mintSignInInTx(tx, account.id),
+                            ...(accepted ? { teamId: readAdmittedTeamId(accepted) } : {}),
+                        };
                     }
                     const account = await provisionFreshAccountInTx(tx, {
                         insertSemantics: {
@@ -639,8 +644,8 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         directoryPreparation: sameServiceBootstrapPreparation,
                     });
                     await claimAccountProofInTx(tx, account.id);
-                    return mintSignInInTx(tx, account.id);
-                }, { isolationLevel: "Serializable" /* Account provisioning composes Home policy, invitation/Team admission and directory preferences. */ });
+                    return { token: await mintSignInInTx(tx, account.id) };
+                }, { isolationLevel: "Serializable" /* Account provisioning composes Home policy, invitation/Team admission and directory preferences. */ }));
             } catch (error) {
                 if (error instanceof FreshAccountProvisionAbort && error.code === 'terms_acceptance_required') {
                     return reply.code(403).send({ error: 'terms_acceptance_required' });
@@ -718,6 +723,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
         return reply.send({
             success: true,
             token,
+            ...(admittedTeamId !== undefined ? { teamId: admittedTeamId } : {}),
         });
     });
 }

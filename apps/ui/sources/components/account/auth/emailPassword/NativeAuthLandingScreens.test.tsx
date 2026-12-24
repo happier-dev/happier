@@ -113,13 +113,14 @@ async function waitForDestination() {
         screen!.getTextContent(),
     ).toBe(true));
 }
-async function createAccount(teamId: string | null = null) {
+async function createAccount(teamId: string | null = null, landsOn?: string) {
     homes.answer(savedHomeProfileId, PROVISION, { body: NativeEmailPasswordProvisionResponseV1Schema.parse({ token, accountId: 'account-a', teamId }) });
     await fill('email-password-email', 'person@example.test');
     await fill('email-password-password', PASSWORD);
     await fill('email-password-confirm', PASSWORD);
     await screen!.pressByTestIdAsync('email-password-create');
-    await waitForDestination();
+    if (landsOn) await waitForId(landsOn);
+    else await waitForDestination();
 }
 async function submitReset(wait = true) {
     await waitForId('native-auth-reset-password');
@@ -213,9 +214,19 @@ it('recovers sign-in discovery after a completed reset without resetting the pas
 it('resumes transferable invitation provision with the unchanged admission and exact mailbox bearer', async () => {
     const admission = { kind: 'team_invitation' as const, token: 'I'.repeat(43) };
     rememberNativeEmailVerificationContinuation({ homeServerIdentityId: SAVED_HOME_IDENTITY, normalizedEmail: 'person@example.test', admission });
-    await mountVerify(); await openProvision(); await createAccount();
+    await mountVerify(); await openProvision(); await createAccount('team-a');
     expect(NativeEmailPasswordProvisionRequestV1Schema.parse(homes.requestsFor(PROVISION)[0]?.input).admission).toEqual({ ...admission, emailVerificationToken: VERIFY });
     expect(currentContinuation()).toBeNull();
+});
+it('says the invited Account waits for its seat when the Home admitted it to no Team yet', async () => {
+    const admission = { kind: 'team_invitation' as const, token: 'I'.repeat(43) };
+    rememberNativeEmailVerificationContinuation({ homeServerIdentityId: SAVED_HOME_IDENTITY, normalizedEmail: 'person@example.test', admission });
+    await mountVerify(); await openProvision(); await createAccount(null, 'native-auth-verify-seat-pending');
+    expect(screen!.getTextContent()).toContain(t('teams.billing.requestedTitle'));
+    expect(screen!.getTextContent()).toContain(t('teams.seats.joinPending'));
+    expect(router.replace).not.toHaveBeenCalled();
+    await screen!.pressByTestIdAsync('native-auth-verify-return');
+    expect(router.replace).toHaveBeenCalledWith('/');
 });
 it('brings the mailbox it just verified back to self-service Account creation', async () => {
     rememberNativeEmailVerificationContinuation({ homeServerIdentityId: SAVED_HOME_IDENTITY, normalizedEmail: 'person@example.test' });

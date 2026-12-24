@@ -422,3 +422,60 @@ it.each([
     // the completed state and can never be how this journey reaches its Team.
     expect(home.requestsFor('/v1/auth/entry')).toHaveLength(1);
 });
+
+it.each(['key_challenge', 'email_password'] as const)('says a new Account waits for its seat instead of joined (%s)', async method => {
+    const identity = `srv_${method}_seat`;
+    const origin = `https://${method.replaceAll('_', '-')}-seat.test`;
+    const mode = method === 'key_challenge' ? 'keyed' : 'keyless';
+    const serverId = await home.addHome({ name: 'Acme', serverUrl: origin,
+        serverIdentityId: identity, accountId: null, accountEncryptionMode: 'plain', teamsEnabled: true });
+    await setServerProfileIdentityForUrl(origin, identity);
+    await setActiveServerId(identity, { scope: 'device' });
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+        serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: origin },
+    } });
+    tryWriteServerEnabledBitInPlace(features, 'teams', true);
+    home.answer(serverId, '/v1/features', { body: features });
+    const token = 'a'.repeat(43);
+    home.answer(serverId, '/v1/team-invitations/preview', { body: TeamInvitationPreviewResultV1Schema.parse({
+        outcome: 'ok', preview: teamInvitationPreviewFixture({ home: { serverId: identity } }),
+    }) });
+    home.answer(serverId, '/v1/auth/entry', { body: AuthEntryProjectionV1Schema.parse({
+        v: 1, state: 'admission_required', scope: { kind: 'invitation' },
+        home: { serverId: identity, displayName: 'Acme', storageMode: null },
+        team: { teamId: 'team-1', name: 'Acme Team', logo: null },
+        invitationEmailVerificationRequired: false,
+        actions: [{ kind: 'authenticate', methodId: method, action: 'provision',
+            mode, origin: 'home', presentation: { displayName: method === 'key_challenge' ? 'Device key' : 'Email and password' } }],
+        autoRedirect: null,
+    }) });
+    const accountToken = createAccountTokenForTests('new-account', { currentAccount: true });
+    home.answer(serverId, method === 'key_challenge' ? '/v1/auth' : '/v1/auth/email/provision', { select: () => {
+        const record = home.findByServerUrl(origin);
+        if (!record) throw new Error('The provisioning Home must exist');
+        record.accountId = 'new-account';
+        record.token = accountToken;
+        return { body: { token: accountToken, teamId: null, ...(method === 'key_challenge' ? {} : { accountId: 'new-account' }) } };
+    } });
+    const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+        <TeamJoinScreen token={token} homeTarget={identity} />
+    </AuthProvider>);
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`team-auth-entry-action:${method}`), screen.getTextContent()).not.toBeNull());
+    await screen.pressByTestIdAsync(`team-auth-entry-action:${method}`);
+    if (method === 'email_password') {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('email-password-email'), screen.getTextContent()).not.toBeNull());
+        await act(async () => {
+            screen.changeTextByTestId('email-password-email', 'person@example.test');
+            screen.changeTextByTestId('email-password-password', 'a calm sixteen plus password');
+            screen.changeTextByTestId('email-password-confirm', 'a calm sixteen plus password');
+        });
+        await screen.pressByTestIdAsync('email-password-create');
+    }
+    await waitForHomeGovernance(() => expect(screen.findByTestId('team-join-seat-pending'), screen.getTextContent()).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('teams.billing.requestedTitle'));
+    expect(screen.getTextContent()).toContain(t('teams.seats.joinPending'));
+    expect(screen.findByTestId('team-auth-entry-admission-complete-action')).toBeNull();
+    expect(screen.findByTestId('team-auth-entry-join')).toBeNull();
+    await screen.pressByTestIdAsync('team-join-return');
+    expect(navigation.replace).toHaveBeenCalledWith('/');
+});

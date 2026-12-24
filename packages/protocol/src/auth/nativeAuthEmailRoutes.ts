@@ -153,6 +153,7 @@ export type NativeEmailPasswordProvisionRequestV1 = z.infer<typeof NativeEmailPa
 export const NativeEmailPasswordProvisionResponseV1Schema = z.strictObject({
     token: z.string().check(z.minLength(1)),
     accountId: z.string().check(z.minLength(1)),
+    /** The Team this sign-up joined. `null` without an invitation, or while the invited Account's seat waits for approval. */
     teamId: z.nullable(z.string().check(z.minLength(1))),
 });
 export type NativeEmailPasswordProvisionResponseV1 = z.infer<typeof NativeEmailPasswordProvisionResponseV1Schema>;

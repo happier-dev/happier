@@ -32,6 +32,7 @@ import { resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiv
 import { resolveTeamInvitationAuthEntryContextInTx } from "@/app/teams/invitations/invitationService";
 import { TeamInvitationAcceptanceAbort } from "@/app/teams/invitations/accept";
 import {
+    readAdmittedTeamId,
     requireTeamInvitationFreshAccountAdmissionInTx,
     requireTeamInvitationFreshAccountAdmissionReferenceInTx,
     resolveTeamInvitationMailboxVerificationAdmissionInTx,
@@ -296,7 +297,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
                     token: body.admission.token,
                     accountId: account.id,
                 });
-                teamId = acceptedInvitation.teamId;
+                teamId = readAdmittedTeamId(acceptedInvitation);
             } else if (operation?.purpose === "verify_native_email" && operation.consumer.kind === "team_invitation") {
                 const acceptedInvitation = await requireTeamInvitationFreshAccountAdmissionReferenceInTx(tx, {
                     invitationId: operation.consumer.invitationId,
@@ -304,7 +305,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
                     teamId: operation.consumer.teamId,
                     accountId: account.id,
                 });
-                teamId = acceptedInvitation.teamId;
+                teamId = readAdmittedTeamId(acceptedInvitation);
             }
             const tokenKind = directoryCredential ? "account_directory"
                 : body.credentialKind === "terminal" ? "terminal" : "account";
