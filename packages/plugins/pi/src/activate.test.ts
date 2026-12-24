@@ -459,6 +459,8 @@ describe('activate', () => {
       turnId: 'pi-session-cancel-turn',
       reason: 'user',
     });
+    // Input Pi still has waiting is taken back before the running work stops.
+    await ack(capture, await waitForWrittenType(capture, 'clear_queue'));
     const abortIndex = await waitForWrittenType(capture, 'abort');
     await ack(capture, abortIndex);
 

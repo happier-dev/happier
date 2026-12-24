@@ -38,6 +38,8 @@ describe('Pi model catalog projection', () => {
         type: 'select',
         currentValue: 'high',
         options: [
+          { value: 'off', name: 'Off' },
+          { value: 'minimal', name: 'Minimal' },
           { value: 'low', name: 'Low' },
           { value: 'medium', name: 'Medium' },
           { value: 'high', name: 'High' },
@@ -71,6 +73,8 @@ describe('Pi model catalog projection', () => {
     })).toEqual({
       catalogConfidence: 'account_unverified',
       currentModelId: 'openai/gpt-4o-mini',
+      currentModelEvidence: 'provider_observed',
+      observedAt: expect.any(Number),
       models: [{
         id: 'openai/gpt-4o-mini',
         name: 'GPT-4o mini',

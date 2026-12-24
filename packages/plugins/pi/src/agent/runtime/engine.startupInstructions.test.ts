@@ -78,7 +78,7 @@ it('prepares only supplied MCP servers for a detached Pi execution run without S
   await expect(createPiAgentRuntime().sessions.executionRunContextV1!.openConversation(request, context)).rejects.toBe(spawnBoundaryFailure);
   expect(launches).toHaveLength(1);
   // Exact projections reject added Happier transport, bearer, Session or tool context.
-  expect(generatedConfig).toEqual({ v: 1, directory: request.cwd, systemPrompt: '', tools: [], mcpServers: request.mcpServers });
+  expect(generatedConfig).toEqual({ v: 1, directory: request.cwd, systemPrompt: '', tools: [], nativeTools: null, mcpServers: request.mcpServers });
   expect(launches[0]!.launch.env).toEqual({ DETACHED_INPUT: 'kept', NODE_ENV: 'production', DEBUG: '', CI: '1' });
   expect(launches[0]!.launch.args).not.toContain('--session');
   expect(existsSync(configPath!)).toBe(false);

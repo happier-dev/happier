@@ -64,7 +64,7 @@ describe('Pi extension user MCP', () => {
         launch: { executablePath: process.execPath, argsPrefix: [] }, mcpServersStrictMode: true,
         mcpServers: { happier: { command: process.execPath, args: [serverPath], env: { MCP_FIXTURE_PREFIX: '' } } } }));
       const extension = await import(pathToFileURL(extensionPath).href);
-      const bind = () => extension.default({ registerFlag() {}, getFlag: () => configPath, registerTool(tool: Tool) { tools.push(tool); },
+      const bind = () => extension.default({ registerFlag() {}, registerCommand() {}, getFlag: () => configPath, registerTool(tool: Tool) { tools.push(tool); },
         on(name: string, handler: (...args: unknown[]) => unknown) { handlers.set(name, [...(handlers.get(name) ?? []), handler]); },
         getActiveTools: () => [], setActiveTools() {} });
       bind();
@@ -129,7 +129,7 @@ describe('Pi extension user MCP', () => {
       const module = await import(pathToFileURL(extensionPath).href);
       let activeTools = ['read'];
       module.default({
-        registerFlag() {}, getFlag: () => configPath,
+        registerFlag() {}, registerCommand() {}, getFlag: () => configPath,
         registerTool(tool: Tool) { tools.push(tool); },
         getActiveTools: () => activeTools,
         setActiveTools: (names: string[]) => { activeTools = names; },
@@ -210,7 +210,7 @@ async function checkStartupFailure(stage: 'spawn' | 'initialize' | 'list', stric
     }));
     const module = await import(pathToFileURL(extensionPath).href);
     let activeTools: string[] = [];
-    module.default({ registerFlag() {}, getFlag: () => configPath,
+    module.default({ registerFlag() {}, registerCommand() {}, getFlag: () => configPath,
       registerTool(tool: Tool) { tools.push(tool); }, getActiveTools: () => activeTools,
       setActiveTools: (names: string[]) => { activeTools = names; },
       on(name: string, handler: (...args: unknown[]) => unknown) {

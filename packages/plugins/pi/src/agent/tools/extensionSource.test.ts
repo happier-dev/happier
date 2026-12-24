@@ -46,7 +46,7 @@ describe('Pi Happier tools extension', () => {
       const tools: Array<Readonly<{ execute: (...args: unknown[]) => Promise<Readonly<{
         content: readonly Readonly<{ text: string }>[];
       }>> }>> = [];
-      extension.default({ registerFlag() {}, getFlag: () => prepared.configPath,
+      extension.default({ registerFlag() {}, registerCommand() {}, getFlag: () => prepared.configPath,
         registerTool(tool: (typeof tools)[number]) { tools.push(tool); },
         on(name: string, handler: (event: unknown) => unknown) { handlers.set(name, handler); },
       });
@@ -150,10 +150,12 @@ describe('Pi Happier tools extension', () => {
         model: model.id,
         usage: expect.objectContaining({ totalTokens: 0 }),
       })));
-      expect(checkpointRecords).toEqual(assistantEntries.map(entry => ({
+      const userEntries = sessionManager.getEntries().filter(entry => entry.type === 'message' && entry.message.role === 'user');
+      expect(checkpointRecords).toEqual(assistantEntries.map((entry, index) => ({
         type: PI_TURN_CHECKPOINT_RECORD_TYPE,
         nativeSessionId: sessionManager.getSessionId(),
         entryId: entry.id,
+        userEntryId: userEntries[index]!.id,
       })));
       expect(observations.at(-1)).toEqual({ type: 'happy-pi-user-input', text: 'transform me' });
       expect(events).toEqual(['input', 'input', 'input', 'start', 'transformed by discovered extension']);
@@ -177,6 +179,7 @@ describe('Pi Happier tools extension', () => {
       const notifications: string[] = [];
       module.default({
         registerFlag() {},
+        registerCommand() {},
         getFlag: () => configPath,
         on(name: string, handler: (event: unknown, context: unknown) => unknown) { handlers.set(name, handler); },
       });
@@ -204,7 +207,7 @@ describe('Pi Happier tools extension', () => {
       const module = await import(pathToFileURL(extensionPath).href);
       const handlers = new Map<string, (event: unknown, context: unknown) => unknown>();
       const notifications: string[] = [];
-      module.default({ registerFlag() {}, getFlag: () => undefined,
+      module.default({ registerFlag() {}, registerCommand() {}, getFlag: () => undefined,
         on(name: string, handler: (event: unknown, context: unknown) => unknown) { handlers.set(name, handler); } });
       const context = { ui: { notify: (message: string) => notifications.push(message) } };
       await handlers.get('session_start')?.({}, context);
@@ -239,6 +242,7 @@ describe('Pi Happier tools extension', () => {
       const tools: Array<Readonly<{ name: string }>> = [];
       module.default({
         registerFlag() {},
+        registerCommand() {},
         getFlag(name: string) {
           return name === PI_HAPPIER_TOOLS_CONFIG_FLAG ? configPath : undefined;
         },
@@ -262,6 +266,7 @@ describe('Pi Happier tools extension', () => {
       const resumedHandlers = new Map<string, Array<(event: unknown) => unknown>>();
       module.default({
         registerFlag() {},
+        registerCommand() {},
         getFlag: () => configPath,
         registerTool() {},
         on(name: string, handler: (event: unknown) => unknown) {
@@ -310,6 +315,7 @@ describe('Pi Happier tools extension', () => {
       const handlers = new Map<string, Array<(event: unknown) => unknown>>();
       module.default({
         registerFlag() {},
+        registerCommand() {},
         getFlag(name: string) {
           return name === PI_HAPPIER_TOOLS_CONFIG_FLAG ? configPath : undefined;
         },
@@ -366,6 +372,7 @@ describe('Pi Happier tools extension', () => {
       }>> = [];
       module.default({
         registerFlag() {},
+        registerCommand() {},
         getFlag(name: string) {
           return name === PI_HAPPIER_TOOLS_CONFIG_FLAG ? configPath : undefined;
         },
@@ -415,6 +422,7 @@ describe('Pi Happier tools extension', () => {
       const tools: Array<Readonly<{ execute: (...args: unknown[]) => Promise<unknown> }>> = [];
       module.default({
         registerFlag() {},
+        registerCommand() {},
         getFlag(name: string) {
           return name === PI_HAPPIER_TOOLS_CONFIG_FLAG ? configPath : undefined;
         },
@@ -476,7 +484,7 @@ describe('Pi Happier tools extension', () => {
       const tools: Array<Readonly<{ execute: (...args: unknown[]) => Promise<Readonly<{
         content: readonly Readonly<{ text: string }>[];
       }>> }>> = [];
-      extension.default({ registerFlag() {}, getFlag: () => prepared.configPath,
+      extension.default({ registerFlag() {}, registerCommand() {}, getFlag: () => prepared.configPath,
         registerTool(tool: (typeof tools)[number]) { tools.push(tool); },
         on(name: string, handler: (event: unknown) => unknown) { handlers.set(name, handler); },
       });
@@ -538,6 +546,7 @@ describe('Pi Happier tools extension', () => {
       const tools: Array<Readonly<{ execute: (...args: unknown[]) => Promise<unknown> }>> = [];
       module.default({
         registerFlag() {},
+        registerCommand() {},
         getFlag(name: string) {
           return name === PI_HAPPIER_TOOLS_CONFIG_FLAG ? configPath : undefined;
         },

@@ -64,7 +64,7 @@ async function loadExtension(params: Parameters<typeof preparePiHappierToolsExte
   const getActiveTools = () => activeTools ?? tools.map(tool => tool.name);
   try {
     const extension = await import(pathToFileURL(prepared.extensionPath).href);
-    extension.default({ registerFlag() {}, getFlag: () => prepared.configPath,
+    extension.default({ registerFlag() {}, registerCommand() {}, getFlag: () => prepared.configPath,
       registerTool(tool: Tool) { tools.push(tool); observeTool?.(tool); },
       on(name: string, handler: (event: unknown) => unknown) { handlers.set(name, [...(handlers.get(name) ?? []), handler]); },
       getAllTools: () => tools,

@@ -13,7 +13,7 @@ describe('Pi AGENT_DEFINITION', () => {
       .toEqual(AGENT_DEFINITION.core.sessionCapabilities.compaction);
   });
   it('declares native-extension Happier tool delivery', () => {
-    expect(AGENT_DEFINITION.core.tools).toEqual({ delivery: 'native_extension', support: 'experimental',
+    expect(AGENT_DEFINITION.core.tools).toEqual({ delivery: 'native_extension', support: 'experimental', noTools: false,
       mcpToolControl: { off: 'hidden', approval: 'host' } });
   });
   it('probes every direct Pi provider credential, but no project, place or address that signs nobody in', () => {

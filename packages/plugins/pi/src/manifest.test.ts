@@ -17,8 +17,9 @@ describe('Pi plugin manifest', () => {
     expect(PLUGIN_MANIFEST.contributes.agents).toEqual([
       expect.objectContaining({
         id: 'pi',
+        // A running turn keeps its Account; a switch applies once that turn ends.
         connectedAccounts: PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.map(
-          ({ purpose, service, materializationKinds, credentialKinds }) => ({
+          ({ purpose, service, materializationKinds, credentialKinds }) => expect.objectContaining({
             purpose, service, materializationKinds, credentialKinds,
           }),
         ),
