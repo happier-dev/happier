@@ -830,6 +830,9 @@ export async function runPermissionModePromptLoop(opts: {
         const messageId = activeCheckpointMessageId;
         if (!messageId) return;
         const turnId = readCheckpointTurnId(message);
+        // Once this message's turn has ended, a turn that follows on its own must not take over its diff.
+        // Before that, a retried message may still get its real turn.
+        if (activeCheckpointFinalStatus !== 'unknown' && turnId !== activeCheckpointTurnId) return;
         if (message.type === 'task_started' && turnId) {
           activeCheckpointTurnId = turnId;
           // Register the native turn immediately so terminal publication can join

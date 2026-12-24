@@ -210,7 +210,8 @@ describe('host ready after a provider successor starts', () => {
     };
     const runtime = { ...createNativeAgentSessionOperations(provider, sessionId, undefined, undefined, undefined, undefined, undefined, {
       ...(takenOver ? { takeAdoptedTurnId: createSessionHolderAdoptedTurnReader() } : {}),
-      context: {} as AgentSessionRuntimeContext, cwd: checkpointRoot ?? '/tmp/ready-handoff', connectedAccounts: [],
+      // Placement controls read the runtime's own cancellation.
+      context: { signal: new AbortController().signal } as AgentSessionRuntimeContext, cwd: checkpointRoot ?? '/tmp/ready-handoff', connectedAccounts: [],
       ...(combinedCard ? { scmCommandRunner: createHostScmCommandRunner({ isCurrent: () => true }) } : {}),
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
       cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
