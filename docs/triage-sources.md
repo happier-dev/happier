@@ -1994,9 +1994,15 @@ again and the control stays disabled until the entry is reopened. A refusal
 before sending does neither. After a complete success the step closes with its
 result beside the publish entry.
 
+Each finding shows the comment it posts, from the Protocol owner that builds the
+posted text (`buildReviewCommentPublicationPartsV1`). The step's one bar (the last
+answer, the reason Publish waits, Cancel and Publish) stands at the foot of the
+detail through its page bar frame, and Cancel is the only way out. A summary is
+needed only when a comment or a request for changes has no finding checked.
+
 The Triage frame keeps whether the step is open (`publication` in the panel
 navigation), so the Review card on Overview opens it with "Publish to …" in
-whichever panel the forge keeps the form. The card offers it for a finished
+the forge's `actions` panel. The card offers it for a finished
 Review of the observed head while the forge offers publishing. A step opened
 from the card ends back on Overview, after Cancel and after a complete success;
 the frame keeps that success (`publication.published`) until the step opens

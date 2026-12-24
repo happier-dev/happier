@@ -1,12 +1,20 @@
+import { buildReviewCommentPublicationPartsV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { reviewFindingSeverityGroup } from '@happier-dev/protocol/reviews/reviewFindingSeverityGroup';
 import { memo, useCallback, useLayoutEffect, useRef, type ReactElement } from 'react';
+import { View } from 'react-native';
 
 import type { ReviewCommentProposalWithBodyV1 } from '../hostApi/reviewCommentProposals.public.js';
+import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
+import { HappierPageSheet } from '../presentation/layout/PageSection.js';
+import { HAPPIER_WORK_PAGE_ROW_METRICS } from '../presentation/work/WorkRow.js';
+import { resolveHappierWorkTheme } from '../presentation/work/workTheme.js';
 import { Checkbox } from './Checkbox.js';
+import { Markdown } from './Content.js';
+import { CountedDisclosureItem } from './CountedDisclosureItem.js';
 import { Field } from './Form.js';
+import { Divider } from './Foundation.js';
 import { Item } from './List.js';
-import { usePluginTranslation, type PluginTranslate } from './PluginUiProvider.js';
-import { Card } from './Surface.js';
+import { usePluginTheme, usePluginTranslation, type PluginTranslate } from './PluginUiProvider.js';
 
 function severityLabel(text: PluginTranslate, proposal: ReviewCommentProposalWithBodyV1): string | null {
   const severity = proposal.finding?.severity;
@@ -33,10 +41,23 @@ export function reviewPublicationFindingTitle(proposal: ReviewCommentProposalWit
   return proposal.finding?.title ?? proposal.body.split('\n', 1)[0] ?? proposal.body;
 }
 
+/** The comment stands on its row's title edge, so the checkbox column stays a column. */
+const COMMENT_STYLE = {
+  paddingLeft: HAPPIER_WORK_PAGE_ROW_METRICS.textInsetPx,
+  paddingRight: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
+  paddingBottom: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
+} as const;
+/** The fold is a row with its own padding: hung back by it, its word starts under the comment's. */
+const DETAILS_STYLE = { marginHorizontal: -HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx } as const;
+const DETAILS_TEXT_STYLE = { paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx } as const;
+const LEFT_OUT_COMMENT_STYLE = { ...COMMENT_STYLE, opacity: 0.6 } as const;
+
+/** One finding and the comment it posts: the row already says its severity and title, so only the words below follow. */
 const ReviewPublicationFinding = memo(function ReviewPublicationFinding(props: Readonly<{
   proposal: ReviewCommentProposalWithBodyV1;
   posted: boolean;
-  showDivider: boolean;
+  /** Set by the sheet: a hairline before the next finding. */
+  showDivider?: boolean;
   onIncludedChange: (id: string, included: boolean) => void;
 }>): ReactElement {
   const text = usePluginTranslation();
@@ -46,16 +67,25 @@ const ReviewPublicationFinding = memo(function ReviewPublicationFinding(props: R
     locationLabel(props.proposal),
     props.posted ? text('happier.plugin-ui.reviewPublication.inlineComment', 'inline comment') : text('happier.plugin-ui.reviewPublication.notPosted', 'not posted'),
   ];
-  return <Item
+  const comment = buildReviewCommentPublicationPartsV1(props.proposal);
+  return <><Item
     testID={`review-publication-finding-${props.proposal.id}`}
     title={title}
     subtitle={facts.filter((fact): fact is string => fact !== null).join(' · ')}
-    titleNumberOfLines={1}
-    showDivider={props.showDivider}
+    titleNumberOfLines={2}
+    showDivider={false}
     tone={props.posted ? undefined : 'secondary'}
     icon={<Checkbox checked={props.posted} accessibilityLabel={title}
       onChange={(included) => props.onIncludedChange(props.proposal.id, included)} />}
-  />;
+  />
+    <View testID={`review-publication-comment-${props.proposal.id}`} style={props.posted ? COMMENT_STYLE : LEFT_OUT_COMMENT_STYLE}>
+      <Markdown value={comment.bodyMarkdown} />
+      {comment.details ? <View style={DETAILS_STYLE}><CountedDisclosureItem title={comment.details.title}>
+        <View style={DETAILS_TEXT_STYLE}><Markdown value={comment.details.markdown} /></View>
+      </CountedDisclosureItem></View> : null}
+    </View>
+    {props.showDivider ? <Divider /> : null}
+  </>;
 });
 
 type ReviewPublicationFindingsProps = Readonly<{
@@ -68,6 +98,7 @@ export const ReviewPublicationFindings = memo(function ReviewPublicationFindings
   props: ReviewPublicationFindingsProps,
 ): ReactElement | null {
   const text = usePluginTranslation();
+  const { palette } = resolveHappierWorkTheme(usePluginTheme());
   // Rows receive one stable intent, not the whole changing selection. Resolve that intent against
   // the committed draft at the click, so consecutive choices never use a sibling's old selection.
   const draft = useRef(props);
@@ -87,10 +118,10 @@ export const ReviewPublicationFindings = memo(function ReviewPublicationFindings
       selected: props.selectedIds.length, total: props.proposals.length,
     })}
   >
-    <Card padding="none">
-      {props.proposals.map((proposal, index) => <ReviewPublicationFinding key={proposal.id}
-        proposal={proposal} posted={selected.has(proposal.id)} showDivider={index < props.proposals.length - 1}
+    <HappierPageSheet colors={palette}>
+      {props.proposals.map((proposal) => <ReviewPublicationFinding key={proposal.id}
+        proposal={proposal} posted={selected.has(proposal.id)}
         onIncludedChange={onIncludedChange} />)}
-    </Card>
+    </HappierPageSheet>
   </Field>;
 });

@@ -921,6 +921,7 @@
   "plugins.triage.prGlance.checks.passedAll": "Aprovadas",
   "plugins.triage.prGlance.checks.passed": "{count} aprovadas",
   "plugins.triage.prGlance.review.none": "Ainda sem revisão",
+  "plugins.triage.prGlance.review.noneOn": "no {forge}",
   "plugins.triage.prGlance.merge.into": "em {base}",
   "plugins.triage.prGlance.merge.merged": "Mesclada",
   "plugins.triage.prGlance.merge.closed": "Fechada",

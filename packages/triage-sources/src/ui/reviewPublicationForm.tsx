@@ -178,8 +178,10 @@ export function useTriageReviewPublicationFormV1({
   const body = summary.trim();
   // A moved or unreadable Review blocks the verdict on it, never comments posted on their own.
   const reviewBlocked = verdict === 'none' ? undefined : evidence.blockedReason;
+  // The posted review already lists its findings and an approval says itself; anything else needs words.
+  const summaryMissing = body === '' && selected.length === 0 && (verdict === 'comment' || verdict === 'requestChanges');
   const preview = React.useMemo(() => {
-    if (!open || reviewBlocked || read.status !== 'ready' || revision === undefined || verdict === 'none' || body === '') return null;
+    if (!open || reviewBlocked || read.status !== 'ready' || revision === undefined || verdict === 'none' || summaryMissing) return null;
     return buildReviewPublicationSummaryV1({
       verdict: { kind: verdict, body },
       headRevision: revision.headSha,
@@ -189,7 +191,7 @@ export function useTriageReviewPublicationFormV1({
       ...(range ? { range } : {}),
       ...(includeWalkthrough && walkthrough ? { walkthrough } : {}),
     });
-  }, [body, includeWalkthrough, open, quality, range, read.status, review?.reviewId, reviewBlocked, revision, selectedFindings, verdict, walkthrough]);
+  }, [body, includeWalkthrough, open, quality, range, read.status, review?.reviewId, reviewBlocked, revision, selectedFindings, summaryMissing, verdict, walkthrough]);
 
   const contentWith = (chosenVerdict: ReviewCommentPublicationVerdictV1 | null): TriageReviewPublicationContentV1 | null =>
     revision === undefined ? null
@@ -209,8 +211,8 @@ export function useTriageReviewPublicationFormV1({
     ?? (read.status === 'loading' ? 'proposalsLoading'
       : read.status === 'failed' ? 'proposalsFailed'
         : revision === undefined ? 'revisionUnknown'
-          : verdict !== 'none' && body === '' ? 'summaryMissing'
-            : publish.blocked ? 'noFindingChecked'
+          : publish.blocked ? 'noFindingChecked'
+            : summaryMissing ? 'summaryMissing'
               : nothingChosen ? 'nothingToPublish'
                 : planAccepted ? null : 'planRejected');
 
@@ -304,6 +306,7 @@ export function TriageReviewPublicationStep({
         walkthrough={form.walkthrough}
         preview={form.preview}
         inlineCommentCount={form.selected.length}
+        result={action.outcome}
         // One publish action, named for what the plan posts (UI refinements 2026-11-26 09:26Z).
         actions={<>
           {'unavailable' in submit ? submit.unavailable : <Action.Control title={form.publishTitle} variant="primary"
@@ -313,7 +316,6 @@ export function TriageReviewPublicationStep({
           {extraActions}
         </>}
       />
-      {action.outcome}
       {children}
     </Stack>
   );

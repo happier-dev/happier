@@ -21,7 +21,8 @@ afterEach(async () => {
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
 
-async function mount(header: Pick<TriageDetailHeaderV1, 'pullRequestFacts' | 'attention' | 'sourceStatus'>) {
+async function mount(input: Pick<TriageDetailHeaderV1, 'pullRequestFacts' | 'attention' | 'sourceStatus'> & { sourceLabel?: string }) {
+  const header = { sourceLabel: null, ...input };
   const fixture = await createPluginUiTestkit({
     identity: {
       instanceId: 'fixture-instance-facts',
@@ -62,6 +63,12 @@ describe('the detail header cells', () => {
     expect(cell('checks')?.getAttribute('aria-label')).toContain('1 failing');
     expect(cell('checks')?.getAttribute('aria-label')).toContain('typecheck');
     expect(cell('reviewers')?.getAttribute('aria-label')).toContain('coderabbitai +2');
+  });
+
+  it('says where nobody has reviewed yet, so a Review made here does not contradict it', async () => {
+    await mount({ pullRequestFacts: { ...UNKNOWN, review: { kind: 'none' } }, attention: null, sourceLabel: 'GitHub' });
+    expect(cell('reviewers')?.getAttribute('aria-label')).toContain('No review yet');
+    expect(cell('reviewers')?.getAttribute('aria-label')).toContain('on GitHub');
   });
 
   it('uses the contributor’s settled merge fact when the list observation disagrees', async () => {

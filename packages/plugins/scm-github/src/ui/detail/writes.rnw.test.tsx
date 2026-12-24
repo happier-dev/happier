@@ -1173,7 +1173,7 @@ describe('the mounted GitHub write controls', () => {
     expect(actionHost(detail).presentation('Publish 1 comment')).toBeUndefined();
   });
 
-  it('keeps submit-review inert until its comment verdict has a user-authored summary', async () => {
+  it('publishes checked findings without a summary, since the posted review already lists them', async () => {
     const detail = await mountDetail(
       { presentation: 'active', nativeLabel: 'Open' },
       'pull-request',
@@ -1182,11 +1182,8 @@ describe('the mounted GitHub write controls', () => {
     await waitForPublicationProposalRead(detail);
     await expect(detail.findByRole('checkbox', { name: 'The implementation is ready to merge.' }))
       .resolves.toMatchObject({ state: { checked: true } });
-    expect(actionHost(detail).presentation('Publish 1 comment')?.disabled).toBe(true);
-    // The reason stands beside the disabled control, with what to do.
-    await expect(detail.getByText('Write a summary to publish.')).resolves.toBeDefined();
-    await expect(act(async () => { await actionHost(detail).press('Publish 1 comment'); })).rejects.toThrow();
-    expect(recorded.filter((entry) => typeof entry.action === 'object')).toHaveLength(0);
+    await expect.poll(() => actionHost(detail).presentation('Publish 1 comment')?.disabled).toBe(false);
+    await expect(detail.queryByText('Write a summary to publish.')).resolves.toBeUndefined();
   });
 
   it.each(['range', 'full'] as const)('offers verdicts supported by the selected %s round', async coverage => {
@@ -1228,7 +1225,7 @@ describe('the mounted GitHub write controls', () => {
     expect(actionHost(detail).presentation('Publish review')?.disabled).toBe(true);
   });
 
-  it('keeps approve inert until its separate verdict summary is supplied', async () => {
+  it('approves without asking for words', async () => {
     const detail = await mountDetail(
       { presentation: 'active', nativeLabel: 'Open' },
       'pull-request',
@@ -1238,9 +1235,10 @@ describe('the mounted GitHub write controls', () => {
     await act(async () => {
       await detail.press(await detail.findByRole('radio', { name: 'Approve' }));
     });
-    expect(actionHost(detail).presentation('Publish 1 comment')?.disabled).toBe(true);
-    await expect(act(async () => { await actionHost(detail).press('Publish 1 comment'); })).rejects.toThrow();
-    expect(recorded.filter((entry) => typeof entry.action === 'object')).toHaveLength(0);
+    await expect.poll(() => actionHost(detail).presentation('Publish 1 comment')?.disabled).toBe(false);
+    await act(async () => { await actionHost(detail).press('Publish 1 comment'); });
+    const submitted = recorded.filter((entry) => typeof entry.action === 'object').at(-1);
+    expect(submitted?.input).toMatchObject({ publicationPlan: { verdict: { kind: 'approve', body: expect.stringContaining('**Approve') } } });
   });
 
   it('takes a multi-line Markdown summary in the shared Publish sheet and posts it as written', async () => {

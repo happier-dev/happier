@@ -921,6 +921,7 @@
   "plugins.triage.prGlance.checks.passedAll": "Passati",
   "plugins.triage.prGlance.checks.passed": "{count} passati",
   "plugins.triage.prGlance.review.none": "Nessuna revisione ancora",
+  "plugins.triage.prGlance.review.noneOn": "su {forge}",
   "plugins.triage.prGlance.merge.into": "in {base}",
   "plugins.triage.prGlance.merge.merged": "Unita",
   "plugins.triage.prGlance.merge.closed": "Chiusa",

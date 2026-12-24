@@ -2,6 +2,7 @@ import { act, useCallback, useState } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import type { ReviewCommentProposalWithBodyV1 } from '../hostApi/reviewCommentProposals.public.js';
+import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { PluginUiProviderInternal } from './PluginUiProvider.js';
@@ -18,6 +19,37 @@ function proposal(index: number): ReviewCommentProposalWithBodyV1 {
     threadId: id, edits: [], transitions: [], serverRevision: 1, createdAt: 1, updatedAt: 1,
   };
 }
+
+describe('ReviewPublicationSheet', () => {
+  it('shows the comment each finding posts under its title, with the folded part named', async () => {
+    const context = createSurfaceContext();
+    const written = proposal(1);
+    const finding = { ...written.finding!, summary: 'The total grows instead of shrinking.',
+      suggestion: 'Subtract the discount.', evidence: 'totals.py line 8 adds it.' };
+    const edited = { ...proposal(2), bodyVersion: 2, body: 'My own words for this one.' };
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProviderInternal context={context} hostApi={createHostApiStub(context)}>
+        <ReviewPublicationSheet forgeName="GitHub" summary={null} preview={null} inlineCommentCount={2} actions={null} blocked={null}
+          verdict={{ options: [{ value: 'comment', label: 'Comment' }], value: 'comment', onChange: () => {} }}
+          proposals={[{ ...written, finding }, edited]} selectedIds={['proposal-1', 'proposal-2']}
+          onSelectedIdsChange={() => {}} onCancel={() => {}} />
+      </PluginUiProviderInternal>,
+    );
+    try {
+      const row = (id: string) => view.container.querySelector(`[data-testid="review-publication-comment-${id}"]`)?.textContent;
+      expect(row('proposal-1')).toContain('The total grows instead of shrinking.');
+      expect(row('proposal-1')).toContain('Subtract the discount.');
+      expect(row('proposal-1')).toContain('Details');
+      expect(row('proposal-2')).toBe('My own words for this one.');
+      // The comment is indented for a page row, so its finding is one wherever a service shows the step.
+      const finding = view.container.querySelector('[data-testid="review-publication-finding-proposal-1"]')!;
+      const insets = [finding, ...finding.querySelectorAll('*')].map((element) => getComputedStyle(element).paddingLeft);
+      expect(insets).toContain(`${HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx}px`);
+    } finally {
+      view.unmount();
+    }
+  });
+});
 
 describe('ReviewPublicationSheet rendering cost', () => {
   it('leaves sibling findings untouched while editing the summary or toggling one of 204 proposals', async () => {

@@ -9,6 +9,7 @@ import { REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/a
 import {
   readReviewPublicationVerdictKindsV1, ReviewPublicationPreviewInputV1Schema, ReviewPublicationPreviewOutputV1Schema,
 } from '@happier-dev/protocol/reviews/reviewPublicationPreviewV1';
+import { HappierPageBarFrameProvider } from '../../../../../plugin-ui/src/presentation/layout/pageBarFrame.js';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import {
   TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
@@ -157,10 +158,10 @@ describe('mounted change-request header and Overview', () => {
     ['Azure DevOps without a linked Session', azureFixture, 'composer'],
     ['Azure DevOps with a linked Session', azureFixture, 'session'],
     ['GitLab with a finished Review', gitlabFixture, 'review'],
-    ['Azure DevOps with a finished Review', azureFixture, 'review'],
+    ['Azure DevOps with a finished Review on a phone', azureFixture, 'review', true],
     ['GitLab', gitlabFixture, null],
     ['Azure DevOps', azureFixture, null],
-  ] as const)('uses the settled %s detail facts and available actions', async (_name, fixture, automation) => {
+  ] as const)('uses the settled %s detail facts and available actions', async (_name, fixture, automation, pushed = false) => {
     const provider = fixture();
     const instance = { ...provider.instance, locator: { v: 1 as const, displayLabel: provider.route } };
     const source = instance.instance.source;
@@ -204,12 +205,12 @@ describe('mounted change-request header and Overview', () => {
       const [session, setSession] = React.useState<string | null>(null);
       const detail = useTriagePostMutationRow(null, lanes, selection);
       if (detail.row === null) return <Text value="Opening change request" />;
-      return <TriageDetailRegion row={detail.row} rows={[detail.row]} lanes={lanes}
+      return <HappierPageBarFrameProvider><TriageDetailRegion row={detail.row} pushed={pushed} rows={[detail.row]} lanes={lanes}
         completePostMutation={detail.completePostMutation} exactRead={detail.exactRead} connectionLabel="Fixture"
         tabSelection={{ value: tab, onChange: setTab }}
         sessionSelection={{ value: session, onChange: setSession, onAvailableSessionsChange() {}, onLoadMore() {} }}
         admittedInstance={instance} target={{ kind: 'entry', ...selection }} actions={actions} originComposer={null}
-        pin={{ row: projectTriageWindowRow(detail.row, new Map()), handlers: { busyKey: null, unavailableReason: null, onSetPinned() {} } }} />;
+        pin={{ row: projectTriageWindowRow(detail.row, new Map()), handlers: { busyKey: null, unavailableReason: null, onSetPinned() {} } }} /></HappierPageBarFrameProvider>;
     }
     let context!: Parameters<typeof renderAzure>[0];
     const surface = defineUiSurface(renderContext => { context = renderContext; return <Open />; });
@@ -303,17 +304,19 @@ describe('mounted change-request header and Overview', () => {
         await act(async () => { await view.press(await view.findByRole('button', { name: `Publish to ${forge}…` })); });
         await expect(view.findByRole('radio', { name: 'Approve' })).resolves.toBeDefined();
         await expect(view.getByText(`Nothing is posted to ${forge} until you press Publish.`)).resolves.toBeDefined();
+        // Publishing is one task with one way out, and its bar stays at the foot while everything above it scrolls.
+        expect(await view.queryByRole('button', { name: 'Done' })).toBeUndefined();
+        const scroller = document.querySelector('[data-testid="triage-detail-task-editor"]')!;
+        const cancel = [...document.querySelectorAll('[role="button"], button')].find(node => node.textContent === 'Cancel')!;
+        expect(scroller.contains(cancel)).toBe(false);
+        const facts = document.querySelector('[data-testid="triage-detail-facts"]')!;
+        expect(scroller.contains(facts), 'on a phone the pull request scrolls away with the form').toBe(pushed);
         await act(async () => { await view.press(await view.getByRole('button', { name: 'Cancel' })); });
         expect(await view.queryByText(`Nothing is posted to ${forge} until you press Publish.`)).toBeUndefined();
         // Cancel ends where the person started: the Overview with its Review card.
         await expect(view.findByRole('button', { name: `Publish to ${forge}…` })).resolves.toBeDefined();
         await act(async () => { await view.press(await view.getByRole('button', { name: `Publish to ${forge}…` })); });
         await act(async () => { await view.press(await view.findByRole('radio', { name: 'Approve' })); });
-        const summary = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Review summary"]')!;
-        await act(async () => {
-          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(summary, 'Ready.');
-          summary.dispatchEvent(new Event('input', { bubbles: true }));
-        });
         await expect.poll(() => document.body.textContent).toContain(`You confirm before anything is posted to ${forge}.`);
         await act(async () => { await publishing.press('Publish review'); });
         await expect.poll(() => document.body.textContent).toContain('Review published');

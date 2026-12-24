@@ -921,6 +921,7 @@
   "plugins.triage.prGlance.checks.passedAll": "已通过",
   "plugins.triage.prGlance.checks.passed": "{count} 项通过",
   "plugins.triage.prGlance.review.none": "尚无审查",
+  "plugins.triage.prGlance.review.noneOn": "在 {forge} 上",
   "plugins.triage.prGlance.merge.into": "合并到 {base}",
   "plugins.triage.prGlance.merge.merged": "已合并",
   "plugins.triage.prGlance.merge.closed": "已关闭",

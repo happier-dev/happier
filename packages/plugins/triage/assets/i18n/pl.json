@@ -921,6 +921,7 @@
   "plugins.triage.prGlance.checks.passedAll": "Udane",
   "plugins.triage.prGlance.checks.passed": "Udane: {count}",
   "plugins.triage.prGlance.review.none": "Brak recenzji",
+  "plugins.triage.prGlance.review.noneOn": "w {forge}",
   "plugins.triage.prGlance.merge.into": "do {base}",
   "plugins.triage.prGlance.merge.merged": "Scalony",
   "plugins.triage.prGlance.merge.closed": "Zamknięty",

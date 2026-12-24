@@ -13,6 +13,7 @@ import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { DetailPage, DetailsPane, DetailsPaneFooter, PushedDetailHeader, useDetailPageLead } from './DetailsPane.js';
 import { PluginUiProviderInternal, usePluginTheme, usePluginTranslation, useSurfaceContext } from './PluginUiProvider.js';
+import { ReviewPublicationSheet } from './ReviewPublicationSheet.js';
 import { Text } from './Text.js';
 import { ScrollArea } from './Layout.js';
 
@@ -466,5 +467,30 @@ describe('DetailPage (an item that is its own page)', () => {
     expect(view.container.querySelector('[role="heading"]')).toBeNull();
     expect(view.container.querySelector('[data-testid="entry-page:back"]')).toBeNull();
     view.unmount();
+  });
+
+  it('keeps the bar of a long form in reach: it stands under the detail, not at the end of what scrolls', async () => {
+    const context = createSurfaceContext();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProviderInternal context={context} hostApi={createHostApiStub(context)}>
+        <DetailPage title="Move cart totals to server-side rounding" onBack={() => {}} pushedBelowWidthPx={720}>
+          {() => (
+            <ScrollArea testID="long-form">
+              <ReviewPublicationSheet testID="publish" forgeName="GitHub" summary={null} preview={null} inlineCommentCount={0}
+                actions={<Text value="Publish" />} blocked={null} proposals={[]} selectedIds={[]}
+                verdict={{ options: [{ value: 'comment', label: 'Comment' }], value: 'comment', onChange: () => {} }}
+                onSelectedIdsChange={() => {}} onCancel={() => {}} />
+            </ScrollArea>
+          )}
+        </DetailPage>
+      </PluginUiProviderInternal>,
+    );
+    try {
+      const bar = view.container.querySelector('[data-testid="publish-bar"]');
+      expect(bar?.textContent).toContain('Publish');
+      expect(view.container.querySelector('[data-testid="long-form"]')?.contains(bar)).toBe(false);
+    } finally {
+      view.unmount();
+    }
   });
 });

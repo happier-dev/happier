@@ -921,6 +921,7 @@
   "plugins.triage.prGlance.checks.passedAll": "Superades",
   "plugins.triage.prGlance.checks.passed": "{count} superades",
   "plugins.triage.prGlance.review.none": "Encara sense revisió",
+  "plugins.triage.prGlance.review.noneOn": "a {forge}",
   "plugins.triage.prGlance.merge.into": "a {base}",
   "plugins.triage.prGlance.merge.merged": "Fusionada",
   "plugins.triage.prGlance.merge.closed": "Tancada",

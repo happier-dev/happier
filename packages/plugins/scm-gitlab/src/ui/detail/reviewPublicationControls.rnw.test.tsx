@@ -406,8 +406,8 @@ describe('mounted GitLab Review publication controls', () => {
     // Overview summary reads the shared host Resource once (9c4b59b7d30); no legacy Action scan runs.
     expect(reads()).toHaveLength(1);
     const afterOverview = reads().length;
-    const detail = await mountRenderedDetail({ ...input, panel: 'activity' });
-    // Activity summary + Publish proposals share one host Resource read on mount and on opening Publish.
+    const detail = await mountRenderedDetail({ ...input, panel: 'actions' });
+    // The changes panel's row and the open Publish step share one host Resource read on mount and on opening Publish.
     expect(reads().slice(afterOverview)).toHaveLength(1);
     await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
     expect(reads().slice(afterOverview)).toHaveLength(1);
@@ -438,16 +438,15 @@ describe('mounted GitLab Review publication controls', () => {
   });
   it('reaches all four controls through the real GitLab MR/issue surface compositions', async () => {
     const mergeRequest = await mountRenderedDetail(INPUT);
-    await act(async () => mergeRequest.press(await mergeRequest.getByRole('tab', { name: 'Reviews' })));
-    // Publishing is its own step: the Reviews panel offers it as one row, and the sheet opens from there.
+    // Publishing is its own step: the merge request's changes offer it as one row, and the sheet opens from there.
     expect(await mergeRequest.queryByRole('checkbox', { name: PROPOSAL.body })).toBeUndefined();
     await act(async () => mergeRequest.press(await mergeRequest.findByRole('button', { name: 'Publish review' })));
     await expect(mergeRequest.findByRole('checkbox', { name: PROPOSAL.body })).resolves.toMatchObject({
       state: { checked: true },
     });
-    for (const name of ['Publish 1 comment', 'Publish reply']) {
-      await expect(Promise.resolve(mergeRequest.controls.presentation(name))).resolves.toBeDefined();
-    }
+    expect(mergeRequest.controls.presentation('Publish 1 comment')).toBeDefined();
+    await act(async () => mergeRequest.press(await mergeRequest.getByRole('tab', { name: 'Reviews' })));
+    await expect.poll(() => mergeRequest.controls.presentation('Publish reply')).toBeDefined();
 
     const { reviewRevision: _reviewRevision, ...issueSnapshot } = INPUT.observation.snapshot;
     const issueInput = {
@@ -492,14 +491,11 @@ describe('mounted GitLab Review publication controls', () => {
     expect(completed).toBe(1);
   });
 
-  it('offers Request changes and requires a summary before publishing a verdict', async () => {
+  it('publishes a verdict on its findings without a summary, and asks for one when nothing else says why', async () => {
     const detail = await mountControl('merge-request');
     await act(async () => detail.press(await detail.getByRole('radio', { name: 'Request changes' })));
-    await expect(Promise.resolve(detail.controls.presentation('Publish 1 comment'))).resolves.toMatchObject({
-      disabled: true,
-    });
-    // The reason stands beside the disabled control, with what to do.
-    await expect(detail.getByText('Write a summary to publish.')).resolves.toBeDefined();
+    await expect.poll(() => detail.controls.presentation('Publish 1 comment')?.disabled).toBe(false);
+    await expect(detail.queryByText('Write a summary to publish.')).resolves.toBeUndefined();
   });
 
   it('offers a summary only with an answer that posts it, and keeps what was typed', async () => {

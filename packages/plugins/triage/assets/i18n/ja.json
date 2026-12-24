@@ -921,6 +921,7 @@
   "plugins.triage.prGlance.checks.passedAll": "成功",
   "plugins.triage.prGlance.checks.passed": "{count} 件成功",
   "plugins.triage.prGlance.review.none": "まだレビューなし",
+  "plugins.triage.prGlance.review.noneOn": "{forge}上",
   "plugins.triage.prGlance.merge.into": "{base} へ",
   "plugins.triage.prGlance.merge.merged": "マージ済み",
   "plugins.triage.prGlance.merge.closed": "クローズ",

@@ -263,25 +263,42 @@ function fencedDiff(patch: string): string {
   return `${fence}diff\n${patch.replace(/\n+$/u, '')}\n${fence}`;
 }
 
+/** What one comment posts: a finding's own words, folded evidence and signature, or the text a person rewrote as it is. */
+export function buildReviewCommentPublicationPartsV1(proposal: Readonly<
+  Pick<ReviewCommentV1, 'bodyVersion' | 'finding'> & { body: string }
+>): Readonly<{
+  headingMarkdown: string;
+  bodyMarkdown: string;
+  details: Readonly<{ title: string; markdown: string }> | null;
+  footerMarkdown: string;
+}> {
+  const { finding } = proposal;
+  if (!finding || proposal.bodyVersion !== 1) {
+    return { headingMarkdown: '', bodyMarkdown: proposal.body, details: null, footerMarkdown: '' };
+  }
+  const severity = finding.severity[0].toUpperCase() + finding.severity.slice(1);
+  const title = finding.title.replace(/[\r\n\u2028\u2029]+/gu, ' ').replace(/[\\*_`\[\]<>]/g, '\\$&');
+  const markdown = [finding.evidence, finding.patch && fencedDiff(finding.patch)].filter(Boolean).join('\n\n');
+  return {
+    headingMarkdown: `**${severity} · ${title}**`,
+    bodyMarkdown: [finding.summary, finding.whyItMatters, finding.suggestion].filter(Boolean).join('\n\n'),
+    details: markdown ? { title: 'Details', markdown } : null,
+    footerMarkdown: 'Reviewed with Happier',
+  };
+}
+
 export function buildReviewCommentPublicationEntryV1(proposal: Readonly<
   Pick<ReviewCommentV1, 'id' | 'serverRevision' | 'anchor' | 'bodyVersion' | 'finding'>
   & { snapshot: ReviewCommentSnapshotV1; body: string }
 >): ReviewCommentPublicationEntryV1 {
   const { finding } = proposal;
-  let body = proposal.body;
-  if (finding && proposal.bodyVersion === 1) {
-    const severity = finding.severity[0].toUpperCase() + finding.severity.slice(1);
-    const title = finding.title.replace(/[\r\n\u2028\u2029]+/gu, ' ').replace(/[\\*_`\[\]<>]/g, '\\$&');
-    const detail = [finding.evidence, finding.patch && fencedDiff(finding.patch)].filter(Boolean).join('\n\n');
-    body = [
-      `**${severity} · ${title}**`,
-      finding.summary,
-      finding.whyItMatters,
-      finding.suggestion,
-      detail && `<details>\n<summary>Details</summary>\n\n${detail}\n\n</details>`,
-      'Reviewed with Happier',
-    ].filter(Boolean).join('\n\n');
-  }
+  const { headingMarkdown, bodyMarkdown, details, footerMarkdown } = buildReviewCommentPublicationPartsV1(proposal);
+  const body = [
+    headingMarkdown,
+    bodyMarkdown,
+    details && `<details>\n<summary>${details.title}</summary>\n\n${details.markdown}\n\n</details>`,
+    footerMarkdown,
+  ].filter(Boolean).join('\n\n');
   return {
     happierCommentId: proposal.id,
     expectedServerRevision: proposal.serverRevision,

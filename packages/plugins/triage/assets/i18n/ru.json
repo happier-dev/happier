@@ -921,6 +921,7 @@
   "plugins.triage.prGlance.checks.passedAll": "Прошли",
   "plugins.triage.prGlance.checks.passed": "Прошло: {count}",
   "plugins.triage.prGlance.review.none": "Ревью ещё нет",
+  "plugins.triage.prGlance.review.noneOn": "в {forge}",
   "plugins.triage.prGlance.merge.into": "в {base}",
   "plugins.triage.prGlance.merge.merged": "Слит",
   "plugins.triage.prGlance.merge.closed": "Закрыт",

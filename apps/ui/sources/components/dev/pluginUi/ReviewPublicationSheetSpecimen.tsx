@@ -19,18 +19,20 @@ function proposal(
   title: string,
   filePath: string,
   line: number,
+  words: Readonly<{ summary: string; suggestion?: string; evidence?: string }>,
 ): ReviewCommentProposalWithBodyV1 {
   // A static fixture: the sheet reads only the id, body, anchor and finding of a proposal.
   return {
     id,
     body: `${title}.`,
+    bodyVersion: 1,
     anchor: { kind: 'line', filePath, line, side: 'after' },
     finding: {
       id: `finding-${id}`,
       severity,
       category: 'correctness',
       title,
-      summary: `${title}.`,
+      ...words,
     },
   } as unknown as ReviewCommentProposalWithBodyV1;
 }
@@ -42,6 +44,11 @@ const PROPOSALS = [
     'Timer survives a manual reconnect',
     'src/sync/reconnectPolicy.ts',
     57,
+    {
+      summary: 'A manual reconnect leaves the old backoff timer running, so the next attempt waits up to 30 s.',
+      suggestion: 'Clear the pending timer in `reconnectNow()`.',
+      evidence: 'The timer is only cleared in `onOpen()`.',
+    },
   ),
   proposal(
     'pub-2',
@@ -49,6 +56,7 @@ const PROPOSALS = [
     'Jitter can push the first retry past 2 s',
     'src/sync/jitter.ts',
     12,
+    { summary: 'Clamp jitter to the current step so the first retry stays under 1.5 s.' },
   ),
   proposal(
     'pub-3',
@@ -56,6 +64,7 @@ const PROPOSALS = [
     'README example uses the old option name',
     'README.md',
     88,
+    { summary: 'The example still says `retryDelay`; the option is `retry.delay` now.' },
   ),
 ];
 
@@ -92,7 +101,7 @@ export function ReviewPublicationSheetSpecimen() {
     selectedIds.includes(candidate.id),
   );
   const preview =
-    summary.trim() === ''
+    selected.length === 0
       ? null
       : buildReviewPublicationSummaryV1({
           verdict: { kind: verdict, body: summary.trim() },
@@ -118,7 +127,7 @@ export function ReviewPublicationSheetSpecimen() {
     <ReviewPublicationSheet
       forgeName="GitHub"
       testID="review-publication-sheet-specimen"
-      blocked={summary.trim() === '' ? 'summaryMissing' : publish.blocked ? 'noFindingChecked' : null}
+      blocked={publish.blocked ? 'noFindingChecked' : null}
       onCancel={() => setOpen(false)}
       verdict={{
         options: [

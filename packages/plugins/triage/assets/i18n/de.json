@@ -921,6 +921,7 @@
   "plugins.triage.prGlance.checks.passedAll": "Bestanden",
   "plugins.triage.prGlance.checks.passed": "{count} bestanden",
   "plugins.triage.prGlance.review.none": "Noch kein Review",
+  "plugins.triage.prGlance.review.noneOn": "auf {forge}",
   "plugins.triage.prGlance.merge.into": "in {base}",
   "plugins.triage.prGlance.merge.merged": "Gemergt",
   "plugins.triage.prGlance.merge.closed": "Geschlossen",

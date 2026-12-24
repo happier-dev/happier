@@ -477,9 +477,9 @@ function OverviewPanel({
           )}
         {input.observation.entryRef.kindId === 'merge-request' && (input.admittedReview || input.reviewSkip)
           ? <TriageHappierReviewSummary admittedReview={input.admittedReview} reviewSkip={input.reviewSkip} requestKind="mergeRequest"
-              observedHead={input.observation.snapshot.reviewRevision?.headSha} publish={{ forgeName: 'GitLab', panel: 'activity' }} />
+              observedHead={input.observation.snapshot.reviewRevision?.headSha} publish={{ forgeName: 'GitLab', panel: 'actions' }} />
           : null}
-        {story ? null : <GitlabMutationControls input={input} />}
+        {story ? null : <GitlabActionsPanel input={input} />}
         {story && controller.failure === null ? null : (
           <RefreshRow
             onRefresh={() => { void controller.refresh(); }}
@@ -720,7 +720,7 @@ function MergeRequestActivityPanel(props: Readonly<{ input: TriageDetailSurfaceI
       notes={notes}
       discussions={discussions}
       events={events}
-      header={<MergeRequestReviewHeader input={props.input} proposals={proposals} approvals={props.approvals} />}
+      header={<MergeRequestReviewHeader input={props.input} approvals={props.approvals} />}
     />
   );
 }
@@ -1253,20 +1253,37 @@ function DiscussionThread({ input, row, proposals }: Readonly<{
   );
 }
 
-/** The merge request's review state and its publication controls, above its Activity. */
-function MergeRequestReviewHeader({ input, proposals, approvals }: Readonly<{
+/** What the person can change on GitLab: publishing a review is one task, so its open step replaces the other changes. */
+function GitlabActionsPanel({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
+  return input.observation.entryRef.kindId === 'merge-request'
+    ? <MergeRequestActionsPanel input={input} /> : <GitlabMutationControls input={input} />;
+}
+
+function MergeRequestActionsPanel({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
+  const [publishing, setPublishing] = useTriageReviewPublicationOpenV1();
+  const proposals = useReviewCommentProposalsForEntry({
+    reviewId: input.admittedReview?.reviewId,
+    linkedSessionIds: input.linkedSessions.map((session) => session.sessionId),
+    entry: { kind: 'pullRequest', url: input.observation.locator.webUrl },
+  });
+  return (
+    <Stack gap="small">
+      {publishing ? null : <GitlabMutationControls input={input} />}
+      <GitlabMergeRequestPublicationControls input={input} proposals={proposals} open={publishing} onOpenChange={setPublishing} />
+    </Stack>
+  );
+}
+
+/** The merge request's review state above its Activity. */
+function MergeRequestReviewHeader({ input, approvals }: Readonly<{
   input: TriageDetailSurfaceInputV1;
-  proposals: ReviewCommentProposalReadV1;
   approvals?: GitlabApprovalsControllerV1;
 }>): React.ReactElement {
-  // Publishing a review is one task: while its step is open, the review summary and approvals step aside.
-  const [publishing, setPublishing] = useTriageReviewPublicationOpenV1();
   return (
     <Stack gap="large">
-      {input.admittedReview && !publishing ? <TriageHappierReviewSummary admittedReview={input.admittedReview}
+      {input.admittedReview ? <TriageHappierReviewSummary admittedReview={input.admittedReview}
         observedHead={input.observation.snapshot.reviewRevision?.headSha} /> : null}
-      <GitlabMergeRequestPublicationControls input={input} proposals={proposals} open={publishing} onOpenChange={setPublishing} />
-      {publishing ? null : approvals === undefined
+      {approvals === undefined
         ? <StandaloneApprovalsSection input={input} /> : <ApprovalsSection controller={approvals} />}
     </Stack>
   );
@@ -1293,7 +1310,7 @@ function ReviewsPanel({ input, locale, nowMs }: Readonly<{
       notes={null}
       discussions={discussions}
       events={NO_EVENT_WALKS}
-      header={<MergeRequestReviewHeader input={input} proposals={proposals} />}
+      header={<MergeRequestReviewHeader input={input} />}
     />
   );
 }
@@ -1455,7 +1472,7 @@ function GitlabDetailBody({
             activity: publishesStatus
               ? <MergeRequestActivityPanel input={input} locale={locale} nowMs={nowMs} approvals={approvals} /> : panels.activity,
             ...(kindId === 'merge-request' ? { files: panels.changes, checks: <PipelinesPanel locale={locale} nowMs={nowMs} controller={pipelines} />, review: panels.review } : {}),
-            actions: <GitlabMutationControls input={effectiveInput} />,
+            actions: <GitlabActionsPanel input={effectiveInput} />,
           }}
         />
       </Screen>

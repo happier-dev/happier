@@ -1,8 +1,10 @@
-import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useId, useLayoutEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import type { ReviewPublicationSummaryPartsV1 } from '@happier-dev/plugin-sdk/reviews';
 
 import type { ReviewCommentProposalWithBodyV1 } from '../hostApi/reviewCommentProposals.public.js';
+import { useHappierPageBarFrame } from '../presentation/layout/pageBarFrame.js';
 import { Button } from './Button.js';
+import { DetailsPaneFooter } from './DetailsPane.js';
 import { Heading } from './Foundation.js';
 import { Field, Select, Toggle } from './Form.js';
 import { Item } from './List.js';
@@ -14,6 +16,7 @@ import {
 import { ReviewPublicationSummaryPreview } from './ReviewPublicationSummaryPreview.js';
 import { ReviewPublicationFindings } from './ReviewPublicationFindings.js';
 import { SettingRow } from './Setting.js';
+import { usePluginUiSurfaceBridge } from './surfaceBridge.js';
 import { Card } from './Surface.js';
 import { Text } from './Text.js';
 
@@ -51,6 +54,8 @@ export type ReviewPublicationSheetProps = Readonly<{
   notices?: ReactNode;
   /** The forge's Publish control(s), titled by {@link reviewPublicationPublish}. */
   actions: ReactNode;
+  /** What the last press did, beside the control that did it. */
+  result?: ReactNode;
   /** Why the forge's Publish control is disabled, decided by the forge from its plan; null while it can publish. */
   blocked: ReviewPublicationBlockedCause | null;
   /** One line under the title about where the review goes, when the forge has more to say than its name. */
@@ -188,6 +193,21 @@ export function useReviewPublicationSelection(
 }
 
 /**
+ * The sheet's one action bar, at the foot of the page or pane that shows it, so Publish stays in reach however long the
+ * comments are. Outside such a frame (a dialog) it stands under the form.
+ */
+function PublicationBar({ children, testID }: Readonly<{ children: ReactNode; testID?: string | undefined }>): ReactElement | null {
+  const frame = useHappierPageBarFrame();
+  const bridge = usePluginUiSurfaceBridge();
+  const id = useId();
+  useLayoutEffect(() => {
+    frame?.setPortalNode(id, bridge(<DetailsPaneFooter testID={testID}>{children}</DetailsPaneFooter>));
+  });
+  useLayoutEffect(() => () => { frame?.removePortalNode(id); }, [frame, id]);
+  return frame === null ? <>{children}</> : null;
+}
+
+/**
  * The Publish sheet's body, shared by every forge (lab ideas-1118-reviews scene 4 "Publish sheet"): review type,
  * summary, the findings to post (the ones left out stay listed as not posted), the folded Walkthrough, and the
  * exact preview of what will be posted. It draws the forge's plan inputs and owns no selection of its own.
@@ -280,21 +300,26 @@ export function ReviewPublicationSheet(
           </Card>
         </Field>
       ) : null}
-      {/* The reason (or the confirmation to come) stands under the controls it is about. */}
-      <Stack gap="small" align="flex-end">
-        <Row gap="small" justify="flex-end" wrap>
-          <Button variant="plain" title={text('happier.plugin-ui.common.cancel', 'Cancel')} onPress={props.onCancel} />
-          {props.actions}
-        </Row>
-        <Text
-          variant="meta"
-          tone="secondary"
-          testID={props.testID === undefined ? undefined : `${props.testID}-publish-note`}
-          value={props.blocked === null
-            ? text('happier.plugin-ui.reviewPublication.confirmNote', 'You confirm before anything is posted to {forge}.', { forge: props.forgeName })
-            : reviewPublicationBlockedReason(text, props.blocked, props.forgeName)}
-        />
-      </Stack>
+      <PublicationBar testID={props.testID === undefined ? undefined : `${props.testID}-bar`}>
+        <Stack gap="small">
+          {props.result}
+          {/* The reason (or the confirmation to come) stands beside the controls it is about, above them on a phone. */}
+          <Row gap="small" align="center" justify="space-between" wrap>
+            <Text
+              variant="meta"
+              tone="secondary"
+              testID={props.testID === undefined ? undefined : `${props.testID}-publish-note`}
+              value={props.blocked === null
+                ? text('happier.plugin-ui.reviewPublication.confirmNote', 'You confirm before anything is posted to {forge}.', { forge: props.forgeName })
+                : reviewPublicationBlockedReason(text, props.blocked, props.forgeName)}
+            />
+            <Row gap="small" justify="flex-end" wrap>
+              <Button variant="plain" title={text('happier.plugin-ui.common.cancel', 'Cancel')} onPress={props.onCancel} />
+              {props.actions}
+            </Row>
+          </Row>
+        </Stack>
+      </PublicationBar>
     </Stack>
   );
 }

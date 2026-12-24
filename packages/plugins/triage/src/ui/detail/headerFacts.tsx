@@ -33,7 +33,7 @@ function cellTone(tone: TextTone): Pick<HappierFactStripFact, 'tone'> {
  * a linked fix PR is drawn once, by its own step in the story.
  */
 export function TriageDetailHeaderFacts(
-  props: Readonly<{ header: Pick<TriageDetailHeaderV1, 'pullRequestFacts' | 'attention' | 'sourceStatus'>; narrow?: boolean }>,
+  props: Readonly<{ header: Pick<TriageDetailHeaderV1, 'pullRequestFacts' | 'attention' | 'sourceStatus' | 'sourceLabel'>; narrow?: boolean }>,
 ): React.ReactElement | null {
   const text = usePluginTranslation();
   const { palette } = resolveHappierWorkTheme(usePluginTheme());
@@ -59,6 +59,9 @@ export function TriageDetailHeaderFacts(
     : source?.review ?? facts.review;
   const review = reviewStatus.kind === 'unknown' && reviewStatus.reading !== true
     ? { ...unavailable, person: null } : reviewFact(text, reviewStatus);
+  // A Review made in Happier stands on the same page, so an empty answer says whose reviewers it is about.
+  const nobodyYet = reviewStatus.kind === 'none' && props.header.sourceLabel !== null
+    ? text('plugins.triage.prGlance.review.noneOn', 'on {forge}', { forge: props.header.sourceLabel }) : null;
   const people = reviewStatus.kind === 'unknown' || reviewStatus.kind === 'none' ? [] : reviewStatus.people;
   // The reader's own requested review leads the header's meta line in amber (owner decision 4, polish-1130), so the
   // cell keeps the review's state and names "you" quietly beneath: one speaker for the fact that needs them.
@@ -69,7 +72,7 @@ export function TriageDetailHeaderFacts(
         ? text('plugins.triage.surface.detail.reviewers.more', '{names} +{count}', {
           names: people.slice(0, NAMES_SHOWN).join(', '), count: String(people.length - NAMES_SHOWN),
         })
-        : review.sub };
+        : nobodyYet ?? review.sub };
   const cells: HappierFactStripFact[] = [
     { key: 'status', testID: 'triage-detail-facts.status', label: text('plugins.triage.surface.detail.facts.status', 'Status'),
       ...(sourceMerge == null ? { value: status.value, ...cellTone(status.tone), detail: status.sub }

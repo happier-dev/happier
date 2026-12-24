@@ -21,6 +21,7 @@ import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 import { usePluginUiSurfaceBridge } from './surfaceBridge.js';
 import { useCollectionDetailHeadingBindingInternal } from './Focus.js';
 import { HappierColumnEdgeContext, useHappierColumnEdgePx } from '../presentation/layout/columnEdge.js';
+import { HappierPageBarFrameProvider } from '../presentation/layout/pageBarFrame.js';
 import { HappierContentInset, HappierContentInsetPaddingContext } from '../presentation/layout/ContentInset.js';
 import { HappierTextActionEdgeContext } from '../presentation/interaction/textActionEdge.js';
 import { useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
@@ -202,11 +203,12 @@ function PushedDetail(props: DetailsPaneProps): ReactElement {
  * nothing there and the body, the band and the story's title share one edge. The details pane (a new root, see
  * `usePluginUiSurfaceBridge`) and the detail beside its list (`Collection`) are columns of their own and start at `0`. Sheets, page states and headings inside keep their own edges
  * (`HappierColumnEdgeContext`); `DetailsPaneFooter` still spans the whole width.
+ * It is the frame a bar inside the detail stands at the bottom of, in the pane, beside its list or as the page.
  */
 export function DetailsPaneBody(props: Readonly<{ inset: boolean; children?: ReactNode }>): ReactElement {
   return (
     <HappierContentInset inset={props.inset} style={{ flex: 1, minHeight: 0 }}>
-      {props.children}
+      <HappierPageBarFrameProvider>{props.children}</HappierPageBarFrameProvider>
     </HappierContentInset>
   );
 }

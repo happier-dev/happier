@@ -1612,17 +1612,22 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const openTask = task.form !== null && !(isTask && composition.kind === 'whole') ? task.form
     : actionRegionShown && sourceChangesOpen && sourceActions !== undefined ? (
       // The section's own way out stands at its top, whatever the source draws inside (CONFIRM-274-A): each change
-      // there confirms on its own, so leaving is "Done", the action editor's word for the same close.
+      // there confirms on its own, so leaving is "Done", the action editor's word for the same close. The Publish step
+      // has its own bar, whose Cancel is the one way out.
       <Stack gap="small">
-        <Row justify="flex-end">
+        {publishing ? null : <Row justify="flex-end">
           <Button titleKey="plugins.triage.surface.actions.close" title="Done" variant="plain" size="small"
             onPress={actionsNavigation.close} />
-        </Row>
+        </Row>}
         {sourceActions}
       </Stack>
     ) : null;
   // Pushed with tabs, the title and facts ride at the top of the story that scrolls; elsewhere they keep their band.
   const headerInStory = props.pushed === true && composition.kind === 'tabs' && entryMount !== null && openTask === null;
+  // On a phone an open task has the page: the title and facts scroll away with it instead of squeezing it.
+  const headerInTask = props.pushed === true && openTask !== null;
+  // While the Publish step is open its bar holds the page's actions.
+  const publishTask = publishing && openTask !== null;
   const headerContents = (
     <>
       <TriageDetailHeaderView
@@ -1644,7 +1649,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         } : {})}
       />
 
-      {pinned ? null : actionRegion}
+      {pinned || publishTask ? null : actionRegion}
       {/* Without an action row (no workflow subject yet) the task's Status still leads its facts. */}
       {/* The task's Status keeps its own width at the start of the facts (lab t1 phone), never a bar. */}
       {sessionFocus || (actionRegionShown && !pinned) || task.lead === null ? null : task.lead()}
@@ -1653,6 +1658,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {sessionFocus || actionRegionShown ? null : sourceActions}
     </>
   );
+  const headerLead = <Stack gap="small"><TriageDetailPageTitle />{headerContents}</Stack>;
   return props.lastKnown === true ? (
     <Stack gap="small">
       <TriageDetailHeaderView headerHosted={props.headerHosted} header={header} pin={props.pin}
@@ -1669,7 +1675,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     <Stack style={DETAIL_FILL_STYLE_V1}>
     {/* The Collection's detail body owns the edge (given `detailHeader`); the footer below spans the detail. */}
     <Stack gap="medium" style={DETAIL_FILL_STYLE_V1}>
-      {headerInStory ? null : (
+      {headerInStory || headerInTask ? null : (
       <ScrollArea clipContentOverflow style={DETAIL_HEADER_SCROLL_STYLE_V1}>
       <Stack gap="small">{headerContents}</Stack>
       </ScrollArea>
@@ -1678,15 +1684,17 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           it back. The story stays mounted behind it, so the tab, scroll and source state it held return unchanged. */}
       <Stack style={openTask === null ? DETAIL_FILL_STYLE_V1 : DETAIL_PARKED_STYLE_V1}>
         {/* A pushed (phone) detail's title and facts lead the story and scroll away with it (lab merged-detail-*-phone). */}
-        <TriageDetailPageLeadProvider lead={headerInStory ? <Stack gap="small"><TriageDetailPageTitle />{headerContents}</Stack> : null}>
+        <TriageDetailPageLeadProvider lead={headerInStory ? headerLead : null}>
           {detailBody}
         </TriageDetailPageLeadProvider>
       </Stack>
       {openTask === null ? null : (
-        <ScrollArea style={DETAIL_FILL_STYLE_V1} testID={TRIAGE_DETAIL_TASK_EDITOR_TEST_ID_V1}>{openTask}</ScrollArea>
+        <ScrollArea style={DETAIL_FILL_STYLE_V1} testID={TRIAGE_DETAIL_TASK_EDITOR_TEST_ID_V1}>
+          <Stack gap="medium">{headerInTask ? headerLead : null}{openTask}</Stack>
+        </ScrollArea>
       )}
     </Stack>
-    {pinned ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}
+    {pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}
     </Stack>
   );
   };
