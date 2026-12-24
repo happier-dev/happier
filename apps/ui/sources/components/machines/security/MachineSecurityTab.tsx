@@ -109,6 +109,7 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
         needsManage={needsManage}
         back={back}
         onOpenAdminAccess={openAdminAccess}
+        onOpenSetup={openSetup}
       />
     );
   }
@@ -239,7 +240,7 @@ type PushedPageProps = Readonly<{
 
 /** Network leads with what its facts say (lab reachability: "shop-prod is open to the internet on 22, 80 and 443."). */
 function MachineSecurityNetworkPage(
-  props: PushedPageProps & Readonly<{ needsManage: boolean; onOpenAdminAccess: () => void }>,
+  props: PushedPageProps & Readonly<{ needsManage: boolean; onOpenAdminAccess: () => void; onOpenSetup: () => void }>,
 ) {
   // Share one Network observation tree between the page lead and MachineNetworkSection.
   const network = useMachineNetwork({
@@ -286,6 +287,7 @@ function MachineSecurityNetworkPage(
         network={network}
         providerTitle={providerTitle}
         onOpenSecurity={props.onOpenAdminAccess}
+        onOpenSetup={props.onOpenSetup}
         ownerName={
           props.machine.isShared === true
             ? props.machine.access?.custodian.displayName?.trim() || null

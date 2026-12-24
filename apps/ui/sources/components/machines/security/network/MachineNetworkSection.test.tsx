@@ -27,6 +27,7 @@ import {
 } from './networkSurface';
 import type { MachineNetworkExposureFacts } from './networkExposureFacts';
 import { projectMachineNetworkAccessFacts } from './networkAccessFacts';
+import { Switch } from '@/components/ui/forms/Switch';
 import type { MachineNetworkViewModel } from './MachineNetworkSection';
 import type { MachineNetworkReview } from './useMachineNetworkReview';
 import { ActionOperationFailureV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -101,6 +102,7 @@ async function render(
     onDraft: (next: MachineReachabilityPostureV1 | null) => void;
   }> = {},
   onOpenSecurity = vi.fn(),
+  onOpenSetup = vi.fn(),
 ) {
   const { MachineNetworkView } = await import('./MachineNetworkSection');
   const draft =
@@ -115,6 +117,7 @@ async function render(
       machineName: 'shop-prod',
       online,
       onOpenSecurity,
+      onOpenSetup,
       controls: {
         review,
         draft,
@@ -819,6 +822,38 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
     const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-network-settled' });
     expect(card?.props.kind).toBe('warning');
     expect(card?.props.reason).toBe('machineDetailPage.network.applyFirewallRecipe');
+    expect(card?.props.action?.label).toBe('machineDetailPage.network.turnOnFirewall');
+  });
+
+  it.each([['open', posture], ['closed', { ...posture, management: { ...posture.management, publicSsh: { kind: 'closed' as const } } }],
+    ['nothing', null]] as const)('leads closing SSH to the firewall step while Happier\'s firewall is off, with %s saved', async (_name, saved) => {
+    const nativeFirewall = { status: 'available' as const, ownedTable: 'absent' as const,
+      externalInterfaces: ['ens18'], privateInterfaces: [], retainedSshEndpoints: [] };
+    const read = { kind: 'settled' } as const;
+    const onOpenSetup = vi.fn(), onDraft = vi.fn(), onPrepareChange = vi.fn(), onApply = vi.fn(), onCancel = vi.fn();
+    const show = (nativeFacts: typeof nativeFirewall | undefined, review: MachineNetworkReview = { kind: 'idle' }) => {
+      const networkFacts = { posture: saved, selections: [],
+        observation: MachineReachabilityObservationV1Schema.parse({ ...observation, ...(nativeFacts ? { nativeFirewall: nativeFacts } : {}) }) };
+      return render({ ...model(read, true), ...presentMachineNetwork({ facts: networkFacts, read, reachable: true }) }, true, review,
+        { onDraft, onPrepareChange, onApply, onCancel }, vi.fn(), onOpenSetup);
+    };
+    const known = await show(nativeFirewall);
+    expect(findTestInstanceByTypeWithProps(known, Switch, { testID: 'machine-network-public-ssh-switch' })).toBeFalsy();
+    expect(findTestInstanceByTypeWithProps(known, RoundButton, { testID: 'machine-network-close-public-ssh' })).toBeFalsy();
+    const turnOn = findTestInstanceByTypeWithProps(known, RoundButton, { testID: 'machine-network-turn-on-firewall' });
+    expect(turnOn?.props.title).toBe('machineDetailPage.network.turnOnFirewall');
+    turnOn?.props.onPress();
+    expect(onOpenSetup).toHaveBeenCalledOnce();
+    // Without administrator access only the review can read it: it leads there too and offers nothing to apply.
+    const reviewed = await show(undefined, { kind: 'review', plan: { ...plan, basis: { ...plan.basis, nativeFirewall } } });
+    expect(findTestInstanceByTypeWithProps(reviewed, RoundButton, { testID: 'machine-network-apply' })).toBeFalsy();
+    const card = findTestInstanceByTypeWithProps(reviewed, SurfaceStateCard, { testID: 'machine-network-firewall-off' });
+    expect(card?.props.title).toBe('machineDetailPage.network.firewallOff');
+    card?.props.action.onPress();
+    expect(onOpenSetup).toHaveBeenCalledTimes(2);
+    card?.props.secondaryAction.onPress();
+    expect(onCancel).toHaveBeenCalledOnce();
+    for (const change of [onDraft, onPrepareChange, onApply]) expect(change).not.toHaveBeenCalled();
   });
 
   it('says a failed apply was rolled back and verified, from the firewall owner\'s closed result', async () => {

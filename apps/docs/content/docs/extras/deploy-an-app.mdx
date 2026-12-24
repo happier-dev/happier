@@ -459,9 +459,8 @@ will reach it.
   Machines need access to that network. Enter a host port. If Happier's firewall
   is on for the Machine, Happier lets only that network reach the port. Without it,
   anything that can route to that address on the Machine can reach the port, so
-  protect the service with its own password. If you turn the firewall on later, it
-  closes the shares you made while it was off; deploy their Environments again to
-  let them through.
+  protect the service with its own password. If you turn the firewall on later, the
+  shares you already made stay open to their own network.
 
 Review and save the share, then deploy the source Environment. On the database
 page, use **Connect to an app** to choose the destination Environment and save
@@ -659,7 +658,18 @@ later, Caddy keeps the old one and does not start. Remove the stopped
 `happier-caddy` container and set the public address up again; certificates and
 settings are kept. A
 firewall you or your hosting provider set up has to allow those ports; Happier
-only changes its own. The
+only changes its own.
+
+To turn on Happier's own firewall, add **Firewall** on the Machine's **Setup** tab. The
+review lists which open ports it closes and which stay open, with the program
+that uses each. SSH, WireGuard, a Happier Home on this computer, the addresses Happier
+serves and your private shares stay open. If your Home can't reach the computer afterwards,
+Happier undoes the change. Ports that Kubernetes forwards by itself are not listed.
+After you join another private network, apply Firewall again if you want to use SSH
+over it. If Happier may not use administrator access without asking, it can't check
+the open ports beforehand; the review says so and lets you change that.
+
+The
 Cloudflare tunnel controls let you choose the connection, zone, and tunnel;
 the connector must be available on the Environment's Machines.
 

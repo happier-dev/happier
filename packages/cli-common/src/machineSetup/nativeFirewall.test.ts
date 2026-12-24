@@ -5,7 +5,7 @@ import { MachineRecipeStepV1Schema, MachineRecipeFirewallStepV1Schema, MachineFi
 import { MachineReachabilityInspectResultV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { applyMachineSetupEffectPlan, applyMachineSetupEffectPlans, checkMachineSetupEffectPlan,
     createMachineFirewallTransitionObservationStepV1, readMachineFirewallTransitionFactsV1,
-    materializeMachineFirewallTransitionV1, reviewMachineFirewallClosureV1, readMachineSetupInitialPresenceV1, type MachineSetupStepObservationV1 } from './index.js';
+    materializeMachineFirewallTransitionV1, readMachineSetupInitialPresenceV1, type MachineSetupStepObservationV1 } from './index.js';
 import { MachineFirewallRecoveryV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineEffectInternalRecordSchema } from './effectInternalProtocol.js';
 import { createMachineSetupNativeBackend, type MachineSetupNativeCommand } from './nativeBackend.js';
@@ -156,7 +156,7 @@ async function fixture(listing?: Readonly<{ symbolic: string; numeric: string }>
     let nftAvailable = true, validate = true, bootVerification = true, active = false, enabled = false, table: string | undefined;
     let routes4: unknown = [{ dst: 'default', dev: 'ens18', gateway: '10.10.0.1' }], routes6: unknown = [];
     os.interfaces = { ens18: [nativeInterface('10.10.0.4')], tun42: [nativeInterface('100.96.0.4')] };
-    let udp4 = '', udp6 = '';
+    let udp4 = '', udp6 = '', connected = '';
     let listeners4 = '', listeners6 = '', networkReadable = true, nativePolicy: unknown;
     // Model nft JSON readback of generated SSH rules after each staged write.
     // Explicit native-policy fixtures below still supply unsupported/set forms.
@@ -181,7 +181,7 @@ async function fixture(listing?: Readonly<{ symbolic: string; numeric: string }>
             { match: { op: '==', left: { ct: { key: 'state' } }, right: 'new' } }, { drop: null },
         ] } },
     ] });
-    let socketUnits = '', socketServiceExecutable = '/usr/sbin/sshd', socketUnitsReadable = true;
+    let socketUnits = '', socketServiceExecutable = '/usr/sbin/sshd', socketUnitsReadable = true, perConnection = false;
     const calls: MachineSetupNativeCommand[] = [];
     const backend = createMachineSetupNativeBackend({ run: async command => {
         calls.push(command);
@@ -194,6 +194,7 @@ async function fixture(listing?: Readonly<{ symbolic: string; numeric: string }>
             if (!networkReadable) return { code: 1, stdout: '', stderr: 'kernel observation unavailable' };
             if (command.executable === 'ip') return { code: 0,
                 stdout: JSON.stringify(args.includes('-6') ? routes6 : routes4), stderr: '' };
+            if (args.includes('established')) return { code: 0, stdout: connected, stderr: '' };
             return { code: 0, stdout: args.some(arg => arg.includes('lun')) ? args.includes('-6') ? udp6 : udp4 : args.includes('-6') ? listeners6 : listeners4, stderr: '' };
         }
         if (command.executable === '/usr/sbin/nft') {
@@ -214,8 +215,9 @@ async function fixture(listing?: Readonly<{ symbolic: string; numeric: string }>
         }
         if (command.executable === 'systemctl') {
             if (args[0] === 'list-sockets') return { code: socketUnitsReadable ? 0 : 1, stdout: socketUnits, stderr: '' };
+            // systemd shows a template's command only for an instance of it, and nothing for an unknown unit.
             if (args[0] === 'show' && args.includes('--property=ExecStart')) return { code: 0,
-                stdout: `ExecStart={ path=${socketServiceExecutable} ; argv[]=${socketServiceExecutable} -D ; ignore_errors=no ; pid=0 ; code=(null) ; status=0/0 }\n`, stderr: '' };
+                stdout: perConnection !== /^remote-login@.+\.service$/.test(args.at(-1)!) ? '' : `ExecStart={ path=${socketServiceExecutable} ; argv[]=${socketServiceExecutable} -D ; ignore_errors=no ; pid=0 ; code=(null) ; status=0/0 }\n`, stderr: '' };
             if (args[0] === 'show') {
                 const present = await fs.lstat(disk(unitPath)).then(() => true, () => false);
                 return { code: 0, stdout: `LoadState=${present ? 'loaded' : 'not-found'}\nUnitFileState=${enabled && bootVerification ? 'enabled' : 'disabled'}\nActiveState=${active ? 'active' : 'inactive'}\n`, stderr: '' };
@@ -259,6 +261,16 @@ async function fixture(listing?: Readonly<{ symbolic: string; numeric: string }>
             listeners4 = `LISTEN 0 4096 0.0.0.0:${port} 0.0.0.0:* users:(("systemd",pid=1,fd=77))\n`;
             listeners6 = `LISTEN 0 4096 [::]:${port} [::]:* users:(("systemd",pid=1,fd=79))\n`;
             socketUnits = `0.0.0.0:${port} remote-login.socket remote-login.service\n[::]:${port} remote-login.socket remote-login.service\n`;
+        },
+        /** `Accept=yes`: systemd starts one sshd per connection and names no service for the socket. */
+        async listenPerConnectionSsh(port = 2205) {
+            await this.listenSocketSsh('/usr/sbin/sshd', true, port);
+            perConnection = true; listeners4 = '';
+            listeners6 = `LISTEN 0 4096 *:${port} *:* users:(("systemd",pid=1,fd=79))\n`;
+            socketUnits = `[::]:${port} remote-login.socket -\n`;
+        },
+        connectSsh(port: number) {
+            connected = `0 0 10.10.0.4:${port} 203.0.113.4:50000 users:(("sshd-session",pid=414,fd=4))\n0 0 10.10.0.4:41000 203.0.113.4:443 users:(("curl",pid=415,fd=4))\n`;
         },
         setUdp(ipv4: string, ipv6 = '') { udp4 = ipv4; udp6 = ipv6; },
         setNativePolicy(value: unknown) { nativePolicy = value; },
@@ -478,6 +490,27 @@ describe('native owned firewall', () => {
         expect(f.calls.filter(call => call.executable === 'systemctl' && call.args.includes('--property=ExecStart'))).toHaveLength(2);
     });
 
+    it('keeps SSH that systemd starts for each connection, for IPv4 too when one socket serves both families', async () => {
+        const f = await fixture();
+        await f.listenPerConnectionSsh();
+        f.setNetwork({ interfaces: { ens18: [nativeInterface('10.10.0.4'), nativeInterface('2001:db8::4')] } });
+        expect(readMachineFirewallTransitionFactsV1(await f.backend.observe(f.step))).toMatchObject({ status: 'available', retainedSshEndpoints: [
+            { interfaceName: 'ens18', hostAddress: '::', port: 2205 }, { interfaceName: 'ens18', hostAddress: '0.0.0.0', port: 2205 },
+        ] });
+    });
+
+    it('keeps the port people are connected to over SSH when its listener is another program', async () => {
+        const f = await fixture();
+        await f.listenNonSsh('LISTEN 0 128 0.0.0.0:2205 0.0.0.0:* users:(("service-proxy",pid=413,fd=3))\nLISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("service-proxy",pid=413,fd=4))\n');
+        await f.fs.mkdir(f.disk('/proc/414'), { recursive: true, mode: 0o755 });
+        await f.rootFile('/usr/sbin/sshd-session', 'system sshd executable fixture', 0o755);
+        await f.fs.symlink('/usr/sbin/sshd-session', f.disk('/proc/414/exe'));
+        f.connectSsh(2205);
+        expect(readMachineFirewallTransitionFactsV1(await f.backend.observe(f.step))).toMatchObject({ status: 'available', retainedSshEndpoints: [
+            { interfaceName: 'ens18', port: 2205 }, { interfaceName: 'tun42', port: 2205 },
+        ] });
+    });
+
     it('does not label another socket-activated service SSH and leaves unreadable activation facts unanswered', async () => {
         const other = await fixture();
         await other.listenSocketSsh('/usr/sbin/another-service');
@@ -517,11 +550,12 @@ describe('native owned firewall', () => {
         ] });
     });
 
-    it('stops when a listener that others can reach has no readable owner, because it may be SSH', async () => {
+    it('does not stop for a listener without a program, such as a file share the kernel serves itself', async () => {
         const f = await fixture();
-        await f.listenSsh('LISTEN 0 4096 0.0.0.0:2205 0.0.0.0:*\n');
-        expect(readMachineFirewallTransitionFactsV1(await f.backend.observe(f.step)))
-            .toMatchObject({ status: 'unavailable', requiredFact: 'sshListeners' });
+        await f.listenSsh('LISTEN 0 128 0.0.0.0:2205 0.0.0.0:* users:(("sshd",pid=412,fd=3))\nLISTEN 0 64 0.0.0.0:2049 0.0.0.0:*\n');
+        const facts = readMachineFirewallTransitionFactsV1(await f.backend.observe(f.step));
+        expect(facts).toMatchObject({ status: 'available', retainedSshEndpoints: [
+            { interfaceName: 'ens18', port: 2205 }, { interfaceName: 'tun42', port: 2205 }] });
     });
 
     it('does not turn a user-writable executable merely named sshd into a retained SSH allow', async () => {
@@ -1220,8 +1254,7 @@ describe('native firewall bounded transition owner', () => {
     const intent = boundedTransitionIntent({ kind: 'closed' });
     const native = readMachineFirewallTransitionFactsV1(await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent)));
     expect(native).toMatchObject({ status: 'available', retainedSshEndpoints: [] });
-    expect(reviewMachineFirewallClosureV1(intent, native)).toMatchObject({ status: 'closes', closes: [expect.objectContaining({ port: 9090 }), expect.objectContaining({ port: 19090 })] });
-    expect(f.calls.filter(call => call.executable === 'ss')).toHaveLength(4);
+    expect(f.calls.filter(call => call.executable === 'ss')).toHaveLength(3);
     const materialized = materializeMachineFirewallTransitionV1(intent, native);
     if (materialized.status !== 'ready') throw new Error(`Unexpected materialization ${materialized.reason}`);
     const plans = await Promise.all(materialized.steps.map(async step => ({ plan: await checkMachineSetupEffectPlan({ basis, steps: [step], backend: f.backend }) })));
@@ -1233,6 +1266,7 @@ describe('native firewall bounded transition owner', () => {
       expect(inputRows).toContain('ct state new drop');
       expect(inputRows).toContain('ct state established,related accept');
       expect(inputRows).toContain('iifname "lo" accept');
+      expect(inputRows).toContain('ip6 saddr fe80::/10 udp dport 546 accept');
       expect(forwardRows).toContain('ct state new ct direction original ct status dnat drop');
       const drops = forwardRows.filter(line => line.endsWith(' drop'));
       expect(drops.length).toBeGreaterThan(0);
@@ -1506,25 +1540,21 @@ describe('native firewall bounded transition owner', () => {
   });
 });
 
-it('J1 protected CHECK reports TCP and UDP closure and keeps retained SSH strictly SSH-only', async () => {
- const f = await fixture();
- await f.listenNonSsh('LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("service-proxy",pid=413,fd=3))\n');
- f.setUdp('UNCONN 0 0 0.0.0.0:27015 0.0.0.0:*\n');
- const intent = boundedTransitionIntent({ kind: 'closed' });
- const facts = readMachineFirewallTransitionFactsV1(await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent)));
- expect(facts).toMatchObject({ status: 'available', retainedSshEndpoints: [] });
- expect(reviewMachineFirewallClosureV1(intent, facts)).toMatchObject({ status: 'closes', turnsOn: true, closes: [expect.objectContaining({ protocol: 'tcp', port: 8080 }), expect.objectContaining({ protocol: 'udp', port: 27015 })] });
- expect(f.readEffectiveTable()).toBeUndefined();
+it('recognises its own rules on a computer where nft prints protocols as numbers', async () => {
+ const f = await fixture(undefined, table => table.replace(/l4proto tcp/g, 'l4proto 6').replace(/l4proto udp/g, 'l4proto 17'));
+ const step = { ...f.step, rules: f.step.rules.replace('    ct direction original', `    meta l4proto tcp ct original proto-dst 443 accept
+    meta l4proto udp ct original proto-dst 53 accept
+    ct direction original`) };
+ await f.backend.apply(step);
+ expect(await f.backend.observe(step)).toMatchObject({ status: 'satisfied' });
 });
 
-it('J1 reports native unrepresented permit endpoints without changing the table', async () => {
+it('leaves rules somebody else added to its table alone and says they are not readable', async () => {
  const f = await fixture();
  await f.backend.apply(f.step);
  const unmanaged = f.readEffectiveTable()!.replace('    iifname "lo" accept', '    iifname "lo" accept\n    udp dport 27015 accept');
  await f.backend.apply({ ...f.step, rules: unmanaged });
- const intent = boundedTransitionIntent({ kind: 'closed' });
- const observation = await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent));
- const facts = readMachineFirewallTransitionFactsV1(observation);
- expect(reviewMachineFirewallClosureV1(intent, facts), JSON.stringify(observation.facts)).toEqual({ status: 'refused', code: 'unmanaged_firewall_permits', permits: [{ protocol: 'udp', hostAddress: '0.0.0.0', port: 27015, kind: 'hostService' }, { protocol: 'udp', hostAddress: '::', port: 27015, kind: 'hostService' }] });
+ const observation = await f.backend.observe(createMachineFirewallTransitionObservationStepV1(boundedTransitionIntent({ kind: 'closed' })));
+ expect(readMachineFirewallTransitionFactsV1(observation)).toMatchObject({ status: 'unavailable' });
  expect(f.readEffectiveTable()).toBe(unmanaged);
 });

@@ -85,11 +85,17 @@ export function MachineSetupChangeGroupRow(
               </Text>
             ) : null;
             // Ports and restarts read as words; every other line is the exact operand, a removal marked.
-            if (line.publicPorts || line.note) {
+            if (line.publicPorts || line.openPorts || line.note) {
               const words = line.publicPorts
                 ? t('machinePresets.setup.review.fromOutside', { ports: joinList(line.publicPorts.map(String)) })
+                : line.openPorts
+                  ? t(line.openPorts.effect === 'closes' ? 'machinePresets.setup.review.closesPorts' : 'machinePresets.setup.review.staysOpenPorts',
+                    { ports: joinList(line.openPorts.ports.map(({ protocol, port, name }) =>
+                      `${protocol === 'udp' ? 'UDP ' : ''}${port}${name ? ` (${name})` : ''}`)) })
                 : line.note === 'reboot'
                   ? t('machinePresets.setup.review.restartsMachine')
+                : line.note === 'firewallUnread'
+                  ? t('machinePresets.setup.review.portsUnread')
                   : t('machinePresets.setup.review.firewallChanges');
               return (
                 <Text key={index} variant="body" style={{ color: theme.colors.text.primary }}>

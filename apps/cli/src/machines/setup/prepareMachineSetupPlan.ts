@@ -8,15 +8,17 @@ import { readMachineSetupAppOriginsV1, selectMachineSetupRecipeItemsV1 } from '@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginProjectedMachineRecipeEntryV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { MachineRecipeTargetFactUnavailableErrorV1, type MachineRecipeTargetFactsV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import { MachineFirewallClosureReviewV1Schema } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
+import { MachineRecipeTargetFactUnavailableErrorV1, type MachineRecipeTargetFactsV1, type MachineSetupStepObservationV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { MachineAdminAccessObservationV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
-import { captureNativeCaddyFirewallScope, createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1, machineSetupPlansRequireAdministratorV1,
+import { createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1, machineSetupPlansRequireAdministratorV1,
   type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import { readMachineSetupStepImpact } from './machineSetupImpacts';
 import { projectMachineSetupReviewedSteps } from './setupOperationSnapshot';
 import { readMachineSetupNativeImpact } from './machineSetupNativeEffects';
 import { resolveMachineSetupRecipeProgramV1 } from './prepareMachineSetupPreparation';
+import { captureMachineFirewallScope, readMachineDockerPublications } from './captureMachineFirewallScope';
 import { prepareMachineRecipeProgramV1 } from './prepareMachineRecipeProgram';
 import { canInspectMachineSetupRemovalRecipeV1, prepareMachineSetupRemovalsV1 } from './prepareMachineSetupRemovals';
 import { readProtectedMachineFirewall } from './readProtectedMachineFirewall';
@@ -40,6 +42,23 @@ const MachineSetupLocalPlanResultV1Schema = extendLocalSources(MachineSetupPlanR
 export type MachineSetupLocalPlanInputV1 = z.infer<typeof MachineSetupLocalPlanInputV1Schema>;
 export type MachineSetupLocalPlanResultV1 = z.infer<typeof MachineSetupLocalPlanResultV1Schema>;
 
+/** Docker's own forwarder holds a container's port, so the container says who uses it.
+ * The daemon asks its Docker; root does not know a rootless one. */
+async function nameContainerPorts(observation: MachineSetupStepObservationV1,
+  options: Readonly<{ runNative?: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>; signal?: AbortSignal }>): Promise<MachineSetupStepObservationV1> {
+  const review = MachineFirewallClosureReviewV1Schema.safeParse(observation.facts.firewallClosure);
+  if (!review.success) return observation;
+  const publications = await readMachineDockerPublications({ run: options.runNative, signal: options.signal });
+  if (!publications?.length) return observation;
+  const named = (list: typeof review.data.closes) => list.map(port => {
+    const publication = publications.find(item => item.protocol === port.protocol && item.hostPort === port.port);
+    const name = publication?.composeService ?? publication?.containerName;
+    return name ? { ...port, name } : port;
+  });
+  return { ...observation, facts: { ...observation.facts,
+    firewallClosure: { staysOpen: named(review.data.staysOpen), closes: named(review.data.closes) } } };
+}
+
 export function createReviewedMachineSetupBackend(params: Readonly<{
   machineId: string;
   desiredRevision: number;
@@ -60,7 +79,7 @@ export function createReviewedMachineSetupBackend(params: Readonly<{
       signal: params.signal, basis: { kind: 'setup', machineId: params.machineId, desiredRevision: params.desiredRevision },
       step, allowPrompt: false }, firewall.elevation());
     params.signal?.throwIfAborted();
-    if (result.outcome === 'checked' && result.plan.nativeFacts[0]?.stepId === step.id) return result.plan.nativeFacts[0];
+    if (result.outcome === 'checked' && result.plan.nativeFacts[0]?.stepId === step.id) return nameContainerPorts(result.plan.nativeFacts[0], params);
     const needsAdministrator = result.outcome === 'not_applied'
       && (result.reasonCode === 'not_preauthorized' || result.reasonCode === 'mode_none');
     return { stepId: step.id, status: 'unavailable', reason: needsAdministrator ? 'needs_admin_to_check' : 'required_fact_unavailable', facts: {} };
@@ -193,7 +212,7 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
       return resolved.ok ? [{ ...entry, recipe: resolved.program.recipe }] : [];
     })
     : [];
-  const readFirewallScope = () => captureNativeCaddyFirewallScope(
+  const readFirewallScope = () => captureMachineFirewallScope(
     params.privateNetworks?.filter(network => network.state === 'ready') ?? [],
     { ...(params.runNative ? { run: params.runNative } : {}), ...(params.signal ? { signal: params.signal } : {}) });
   const [executableOutcomes, candidateOutcomes, removalsOutcome] = await Promise.all([

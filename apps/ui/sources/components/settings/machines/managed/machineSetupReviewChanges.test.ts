@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { MachineSetupApplyTargetV1, MachineSetupRemoveInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineSetupEffectPlanV1, MachineRecipeStepV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { MachineSetupTargetSourcePresentations } from './machineSetupReview';
-import { countMachineSetupTargetChanges, groupMachineSetupChanges } from './machineSetupReviewChanges';
+import { countMachineSetupTargetChanges, groupMachineSetupChanges, hasUnreadFirewallPorts } from './machineSetupReviewChanges';
 
 const target = (overrides: Partial<MachineSetupApplyTargetV1> = {}): MachineSetupApplyTargetV1 => ({
     homeId: 'home', machineId: 'machine', desiredRevision: 0, sources: [], recipePlans: [], ...overrides,
@@ -47,6 +47,32 @@ describe('Machine setup review changes', () => {
             kind: 'files', added: 1, removed: 0,
             lines: [{ machineIds: ['machine'], operand: 'mise · '+config, removes: false }],
         }]);
+    });
+
+    describe('a firewall', () => {
+        const step: MachineRecipeStepV1 = { id: 'owned-firewall', kind: 'firewall', rules: 'x', exposures: [443, 22].map(hostPort =>
+            ({ requirementId: `open-${hostPort}`, hostAddress: '0.0.0.0', hostPort, protocol: 'tcp', exposure: 'public' })) };
+        const reviewed = (fact: Partial<MachineSetupEffectPlanV1['nativeFacts'][number]>) => {
+            const plan = effects([step]);
+            return target({ recipePlans: [{ sourceIndex: 0, itemIndex: 0,
+                plan: { ...plan, nativeFacts: plan.nativeFacts.map(value => ({ ...value, ...fact })) } }] });
+        };
+        it('says first which open ports close, then which stay, each with its program', () => {
+            const closes = [{ protocol: 'tcp', port: 5432, name: 'postgres' }], ssh = { protocol: 'tcp', port: 22, name: 'sshd' };
+            const plan = reviewed({ facts: { firewallClosure: { staysOpen: [ssh], closes } } });
+            expect(groupMachineSetupChanges([plan])).toEqual([{ kind: 'ports', added: 1, removed: 0, lines: [
+                { machineIds: ['machine'], removes: false, openPorts: { effect: 'closes', ports: closes } },
+                { machineIds: ['machine'], removes: false, openPorts: { effect: 'staysOpen', ports: [ssh, { protocol: 'tcp', port: 443 }] } },
+            ] }]);
+            expect(countMachineSetupTargetChanges(plan)).toBe(1);
+        });
+        it('says when administrator access hides the open ports', () => {
+            const plan = reviewed({ status: 'unavailable', reason: 'needs_admin_to_check' });
+            expect(hasUnreadFirewallPorts(plan)).toBe(true);
+            expect(groupMachineSetupChanges([plan])).toMatchObject([{ kind: 'ports', added: 1,
+                lines: [{ note: 'firewallUnread' }, { publicPorts: [22, 443] }] }]);
+            expect(hasUnreadFirewallPorts(reviewed({}))).toBe(false);
+        });
     });
 
     it('discloses a pending Coder package in the review', () => {

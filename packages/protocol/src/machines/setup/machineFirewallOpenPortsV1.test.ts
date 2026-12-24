@@ -9,6 +9,7 @@ describe('renderMachineFirewallOpenPortsV1', () => {
       '  # happier-opened-ports {"tcp":["22"]}',
       '  chain input {', '    type filter hook input priority filter - 10; policy accept;',
       '    ct state established,related accept', '    iifname "lo" accept',
+      '    ip6 saddr fe80::/10 udp dport 546 accept',
       '    meta nfproto ipv4 tcp dport 22 accept', '    meta nfproto ipv6 tcp dport 22 accept',
       '    ct state new drop', '  }',
       '  chain forward {', '    type filter hook forward priority filter - 10; policy accept;',

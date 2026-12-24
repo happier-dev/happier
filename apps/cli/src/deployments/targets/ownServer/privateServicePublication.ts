@@ -1,3 +1,5 @@
+import type { DockerPublication } from '@happier-dev/cli-common/machineSetup';
+import { readDeploymentEnvironmentIdFromSourcePathForHost } from './paths';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
@@ -40,6 +42,39 @@ export function assertIrohServicePublications(input: ServicePublications
     }
 }
 
+type PrivateBinding = NonNullable<MachineFirewallTransitionIntentV1['privateWorkloadBindings']>['bindings'][number];
+
+/** The one binding of a published port that is reached over a joined Network. */
+function privateBinding(network: MachinePrivateNetworkObservationV1, port: Readonly<{
+    requirementId: string; hostAddress: string | null | undefined; hostPort: number; containerPort: number }>): PrivateBinding | null {
+    if (network.state !== 'ready' || !network.networkIdentity || !network.interfaceName || !network.sourceRanges.length
+        || !port.hostAddress || !network.addresses.includes(port.hostAddress)) return null;
+    return { exposure: { requirementId: port.requirementId, exposure: 'privateNetwork',
+        providerId: 'kind' in network.provider ? network.provider.id : buildQualifiedPluginContributionKey(network.provider),
+        networkIdentity: network.networkIdentity, hostAddress: port.hostAddress, hostPort: port.hostPort,
+        containerPort: port.containerPort, protocol: 'tcp' },
+        interfaceName: network.interfaceName, sourceRanges: network.sourceRanges };
+}
+
+/** The private shares that Happier's own deployments serve now. Each keeps its
+ * Environment, so that its next deploy or removal replaces it. */
+export function projectServedPrivateShares(publications: readonly DockerPublication[],
+    privateNetworks: readonly MachinePrivateNetworkObservationV1[]): NonNullable<MachineFirewallTransitionIntentV1['privateWorkloadBindings']>[] {
+    const shares = new Map<string, PrivateBinding[]>();
+    for (const publication of publications) {
+        const environmentId = publication.protocol === 'tcp' && publication.composeWorkingDirectory
+            ? readDeploymentEnvironmentIdFromSourcePathForHost(publication.composeWorkingDirectory) : null;
+        if (!environmentId) continue;
+        const requirementId = `${publication.composeService ?? 'service'}-${publication.containerPort}`;
+        const bindings = privateNetworks.flatMap(network => privateBinding(network, { ...publication, requirementId }) ?? []);
+        if (bindings.length) shares.set(environmentId, [...(shares.get(environmentId) ?? []), ...bindings]);
+    }
+    // Docker lists containers by age; the declaration must not change with it.
+    const order = (binding: PrivateBinding) => `${binding.exposure.hostAddress} ${binding.exposure.hostPort}`;
+    return [...shares].sort(([left], [right]) => left < right ? -1 : 1).map(([environmentId, bindings]) =>
+        ({ environmentId, bindings: bindings.sort((left, right) => order(left) < order(right) ? -1 : 1) }));
+}
+
 /** Match saved export intent to effective Compose ports and observed Networks. */
 export function privateServicePublicationBindings(input: Readonly<{
     environmentId: string;
@@ -55,14 +90,9 @@ export function privateServicePublicationBindings(input: Readonly<{
         const { port, hostPort } = readServicePublication(input, exported);
         if (!DeploymentServiceExportV1Schema.shape.containerPort.safeParse(hostPort).success) return unavailable();
         const matched = input.privateNetworks.flatMap(network => {
-            if (network.state !== 'ready' || !exported.privateNetwork || network.networkIdentity !== exported.privateNetwork
-                || !network.interfaceName || !network.sourceRanges.length) return [];
-            if (!port.bindAddress || !network.addresses.includes(port.bindAddress)) return [];
-            return [{ exposure: { requirementId: exported.key, exposure: 'privateNetwork' as const,
-                providerId: 'kind' in network.provider ? network.provider.id : buildQualifiedPluginContributionKey(network.provider),
-                networkIdentity: network.networkIdentity, hostAddress: port.bindAddress, hostPort,
-                containerPort: exported.containerPort, protocol: 'tcp' as const },
-                interfaceName: network.interfaceName, sourceRanges: network.sourceRanges }];
+            if (!exported.privateNetwork || network.networkIdentity !== exported.privateNetwork) return [];
+            return privateBinding(network, { requirementId: exported.key, hostAddress: port.bindAddress, hostPort,
+                containerPort: exported.containerPort }) ?? [];
         });
         // Connect consumes one concrete address per declared export. Ambiguous
         // effective publications cannot supply that reference.

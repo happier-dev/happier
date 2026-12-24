@@ -34,6 +34,7 @@ import type {
 import {
   countMachineSetupTargetChanges,
   groupMachineSetupChanges,
+  hasUnreadFirewallPorts,
   readMachineSetupTargetOpenedSource,
 } from './machineSetupReviewChanges';
 import { MachineSetupChangeGroupRow } from './MachineSetupChangeGroupRow';
@@ -102,10 +103,10 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
           : 'unknown';
     },
   );
-  // Only the Machine's own setting is missing: it can be set right here.
+  // Only the Machine's own setting is missing, or hides which ports a firewall closes: it can be set right here.
   const accessOff = targets.flatMap((target) => {
     const reason = factsOf(target.machineId)?.review?.administratorUnavailable?.reasonCode;
-    if (describeActionExecutionPrerequisite(reason)?.recovery !== 'machine_security') return [];
+    if (describeActionExecutionPrerequisite(reason)?.recovery !== 'machine_security' && !hasUnreadFirewallPorts(target)) return [];
     const home = resolveServerProfileForPortableIdentity(target.homeId);
     return home.kind === 'resolved' ? [{ target, serverId: home.profile.id }] : [];
   });

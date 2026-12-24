@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest';
-import { inspectMachineReachabilityNativeFirewall } from './inspectMachineReachabilityNativeFirewall';
+import { createMachineFirewallTransitionObservationStepV1 } from '@happier-dev/cli-common/machineSetup';
+import { readProtectedMachineFirewall } from './readProtectedMachineFirewall';
 import type { MachineElevationDependencies } from '../adminAccess/runElevatedEffect';
 
-it('CHECK never asks for an administrator password when closure facts are unavailable', async () => {
+it('never asks for an administrator password only to show a review', async () => {
   const prompt = vi.fn();
   const elevation: MachineElevationDependencies = {
     installationId: 'installation', installedCli: '/missing-managed-cli',
@@ -12,7 +13,8 @@ it('CHECK never asks for an administrator password when closure facts are unavai
       daemonIdentity: 'nonRoot', rootEquivalentGroups: [], passwordlessSudoToRoot: 'denied',
       managedDropIn: 'unknown', tailscaledOperator: { authorization: 'unknown' }, reasonCode: 'needs_admin_to_check' }),
   };
-  expect(await inspectMachineReachabilityNativeFirewall({ machineId: 'machine', requestId: 'review', allowPrompt: false,
-    basis: { kind: 'setup', machineId: 'machine', desiredRevision: 0 } }, elevation)).toMatchObject({ ok: false });
+  expect(await readProtectedMachineFirewall({ machineId: 'machine', requestId: 'review', allowPrompt: false,
+    step: createMachineFirewallTransitionObservationStepV1({ caddy: {} }),
+    basis: { kind: 'setup', machineId: 'machine', desiredRevision: 0 } }, elevation)).not.toMatchObject({ outcome: 'checked' });
   expect(prompt).not.toHaveBeenCalled();
 });

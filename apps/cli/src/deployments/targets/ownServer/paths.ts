@@ -1,5 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isAbsolute, join, relative, resolve, sep, posix, win32 } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep, posix, win32 } from 'node:path';
 import { createHash } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
@@ -68,6 +68,15 @@ export function readOwnServerDeploymentEnvironmentIdForHost(homeServerIdentityId
     try {
         return resolveOwnServerDeploymentEnvironmentInstanceIdForHost(homeServerIdentityId, environmentId) === environmentInstanceId ? environmentId : null;
     } catch { return null; }
+}
+
+/** The Environment whose release Compose runs from this folder, whichever Home deployed it. */
+export function readDeploymentEnvironmentIdFromSourcePathForHost(sourcePath: string): string | null {
+    for (const deploymentRoot of [resolve(sourcePath, '../../..'), resolve(sourcePath, '../../../..')]) {
+        const instanceId = readDeploymentSourceIdentityForHost({ deploymentRoot, sourcePath })?.environmentInstanceId;
+        if (basename(deploymentRoot) === 'deployments' && instanceId && /^[0-9a-f]{64}--./u.test(instanceId)) return instanceId.slice(66);
+    }
+    return null;
 }
 
 /** Launch and cold reads consume the same native identity, without retained state. */

@@ -52,6 +52,10 @@ export const MachineCaddyFirewallObservationInputV1Schema = lazyZodSchema(() => 
   daemonBindings: MachineFirewallTransitionBindingsV1Schema.optional(),
   /** That Docker is rootless, so its answer counts even when it serves nothing. */
   daemonRootless: z.literal(true).optional(),
+  /** The ports of the Home this daemon uses. A program that listens there may be that Home. */
+  homePorts: z.array(z.number().int().min(1).max(65535)).optional(),
+  /** Private shares that are served now, for a firewall that is being turned on. */
+  privateWorkloads: z.array(MachineFirewallPrivateWorkloadBindingsV1Schema).optional(),
 }).strict());
 export type MachineCaddyFirewallObservationInputV1 = z.infer<typeof MachineCaddyFirewallObservationInputV1Schema>;
 /** The same native Caddy observation is carried by the existing protected CHECK. */
@@ -102,12 +106,11 @@ export const MachineFirewallTransitionFactsV1Schema = lazyZodSchema(() => {
       privateInterfaces: z.array(z.object({ providerId: name, networkIdentity: name, hostAddress: address, interfaceName: name }).strict()),
       retainedSshEndpoints: z.array(endpoint),
       openedPorts: MachineFirewallOpenPortsV1Schema.optional(),
-      tcpListeners: z.array(firewallTcpListener()).optional(),
-      listeners: z.array(firewallTcpListener().extend({ protocol: z.enum(['tcp', 'udp']), name: z.string().optional() })).optional(),
+      keptPorts: MachineFirewallKeptPortsV1Schema.optional(),
       privateWorkloadBindings: z.array(MachineFirewallPrivateWorkloadBindingsV1Schema).optional(),
       caddy: MachineCaddyFirewallObservationV1Schema.optional(),
     }).strict(),
-    z.object({ status: z.literal('unavailable'), requiredFact: name, remedy: name.optional(), unrepresentedPermits: z.array(firewallEndpoint()).optional(),
+    z.object({ status: z.literal('unavailable'), requiredFact: name, remedy: name.optional(),
       caddy: MachineCaddyFirewallObservationV1Schema.optional() }).strict(),
   ]);
 });
@@ -126,12 +129,23 @@ export const MachineFirewallOpenPortsV1Schema = lazyZodSchema(() => {
     from: z.array(z.union([z.cidrv4(), z.cidrv6()])).optional() }).strict();
 });
 export type MachineFirewallOpenPortsV1 = z.infer<typeof MachineFirewallOpenPortsV1Schema>;
+/** Ports that stay open without anyone having opened them: a Home's and WireGuard's on this computer. */
+const MachineFirewallKeptPortsV1Schema = lazyZodSchema(() => {
+  const ports = z.array(z.number().int().min(1).max(65535));
+  return z.object({ tcp: ports, udp: ports }).strict();
+});
+export type MachineFirewallKeptPortsV1 = z.infer<typeof MachineFirewallKeptPortsV1Schema>;
 type MachineFirewallExposureV1 = z.infer<typeof MachineFirewallExposureV1Schema>;
 
 /** The open-ports input schema a recipe declares; the same grammar the renderer parses. */
 export function getMachineFirewallOpenPortsInputSchemaV1(): PluginJsonSchemaV2 {
   return PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(MachineFirewallOpenPortsV1Schema, { target: 'draft-7' }));
 }
+
+/** What every table lets in first. A DHCPv6 server answers a question that went to a group address,
+ * so its answer is no established connection, and without it the computer loses its IPv6 address. */
+export const machineFirewallHostBaseRulesV1 = ['ct state established,related accept', 'iifname "lo" accept',
+  'ip6 saddr fe80::/10 udp dport 546 accept'] as const;
 
 /**
  * The one lowering from opened ports to the owned table the native firewall owner stages verbatim. Rule shapes are
@@ -142,7 +156,7 @@ export function getMachineFirewallOpenPortsInputSchemaV1(): PluginJsonSchemaV2 {
 export function renderMachineFirewallOpenPortsV1(value: unknown): Readonly<{ rules: string; exposures: MachineFirewallExposureV1[] }> {
   const open = MachineFirewallOpenPortsV1Schema.parse(value);
   const { host: permits, forward: forwarded, opened } = renderMachineFirewallOpenPortPermitsV1(open);
-  const host = ['ct state established,related accept', 'iifname "lo" accept', ...permits];
+  const host = [...machineFirewallHostBaseRulesV1, ...permits];
   const forward = ['ct state established,related accept', ...forwarded];
   host.push('ct state new drop');
   forward.push('ct state new ct direction original ct status dnat drop');
@@ -154,24 +168,18 @@ export function renderMachineFirewallOpenPortsV1(value: unknown): Readonly<{ rul
   };
 }
 
-const firewallTcpListener = () => z.object({ hostAddress: z.union([z.ipv4(), z.ipv6()]),
-    port: z.number().int().min(1).max(65535), family: z.union([z.literal(4), z.literal(6)]),
-    ssh: z.boolean().nullable(), interfaceName: z.string().min(1).optional() }).strict();
-
-const firewallEndpoint = () => z.object({ protocol: z.enum(['tcp', 'udp']), hostAddress: z.union([z.ipv4(), z.ipv6()]),
-  port: z.number().int().min(1).max(65535), kind: z.enum(['ssh', 'caddy', 'privateWorkload', 'openedPort', 'hostService', 'container']), name: z.string().optional() }).strict();
-/** Review-only evidence from the native transition owner; never an effect authorization. */
-export const MachineFirewallClosureReviewV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.object({ status: z.literal('noChange') }).strict(),
-  z.object({ status: z.literal('closes'), turnsOn: z.boolean(), staysOpen: z.array(firewallEndpoint()), closes: z.array(firewallEndpoint()) }).strict(),
-  z.object({ status: z.literal('unknown'), requiredFact: z.string().min(1) }).strict(),
-  z.object({ status: z.literal('refused'), code: z.literal('unmanaged_firewall_permits'), permits: z.array(firewallEndpoint()) }).strict(),
-]));
+const firewallEndpoint = () => z.object({ protocol: z.enum(['tcp', 'udp']), port: z.number().int().min(1).max(65535),
+  /** The program or container that uses the port. */
+  name: z.string().optional() }).strict();
+/** What a reviewed firewall does to the ports that are open now. Shown beside the
+ * plan, never part of what is approved: a program may start or stop meanwhile. */
+export const MachineFirewallClosureReviewV1Schema = lazyZodSchema(() => z.object({
+  staysOpen: z.array(firewallEndpoint()), closes: z.array(firewallEndpoint()) }).strict());
 export type MachineFirewallClosureReviewV1 = z.infer<typeof MachineFirewallClosureReviewV1Schema>;
 
 /** Both the recipe and transition render these exact permits. */
-export function renderMachineFirewallOpenPortPermitsV1(open: MachineFirewallOpenPortsV1) {
-  const sorted = (ports: readonly string[] | undefined) => [...new Set((ports ?? []).map(Number))].sort((a, b) => a - b);
+export function renderMachineFirewallOpenPortPermitsV1(open: MachineFirewallKeptPortsV1 & { from?: undefined } | MachineFirewallOpenPortsV1) {
+  const sorted = (ports: readonly (string | number)[] | undefined) => [...new Set((ports ?? []).map(Number))].sort((a, b) => a - b);
   const opened = [...sorted(open.tcp).map(port => ({ protocol: 'tcp' as const, port })),
     ...sorted(open.udp).map(port => ({ protocol: 'udp' as const, port }))];
   const sources = [...new Set(open.from ?? [])];
@@ -205,4 +213,14 @@ export function readMachineFirewallOpenedPortsV1(rules: string): MachineFirewall
   if (!lines.length) return undefined;
   if (lines.length !== 1) throw new Error('Invalid opened-port declarations');
   return MachineFirewallOpenPortsV1Schema.parse(JSON.parse(lines[0]!.slice(openedPortsMarker.length)));
+}
+const keptPortsMarker = '  # happier-kept-ports ';
+/** They stay with the rules, so that a later writer keeps them without having to find a Home or a tunnel again. */
+export function renderNativeFirewallKeptPortsV1(kept: MachineFirewallKeptPortsV1 | undefined): string {
+  return kept ? `${keptPortsMarker}${JSON.stringify(kept)}\n` : '';
+}
+/** Read only from the native owner's protected, reconciled saved rules. */
+export function readMachineFirewallKeptPortsV1(rules: string): MachineFirewallKeptPortsV1 | undefined {
+  const line = rules.split('\n').find(value => value.startsWith(keptPortsMarker));
+  return line ? MachineFirewallKeptPortsV1Schema.parse(JSON.parse(line.slice(keptPortsMarker.length))) : undefined;
 }

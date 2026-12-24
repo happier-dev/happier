@@ -13,9 +13,11 @@ const STATES: readonly MachineNetworkReviewSpecimenState[] = [
   'saved',
   'failed',
   'guest',
+  'firewallOff',
+  'firewallOffReview',
 ];
 
-/** Dev-only: Security → Network before its first review. `?state=never|review|applying|saved|failed|guest`. */
+/** Dev-only: Security → Network before its first review. `?state=never|review|applying|saved|failed|guest|firewallOff|firewallOffReview`. */
 export default function NetworkReviewDevScreen() {
   const params = useLocalSearchParams<{ state?: string }>();
   const state =

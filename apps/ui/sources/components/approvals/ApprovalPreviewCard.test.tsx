@@ -52,6 +52,23 @@ describe('ApprovalPreviewCard reviewed Machine scripts', () => {
         await screen.unmount();
     });
 
+    it('shows an approver the ports a firewall closes and keeps open, as the Setup page does', async () => {
+        const firewall = { ...plan, steps: [{ id: 'installer', kind: 'firewall', rules: 'x', exposures: [] }],
+            nativeFacts: [{ stepId: 'installer', status: 'drifted', facts: { firewallClosure: {
+                staysOpen: [{ protocol: 'tcp', port: 22, name: 'sshd' }], closes: [{ protocol: 'tcp', port: 5432, name: 'postgres' }] } } }] };
+        const actionArgs = MachineSetupApplyInputV1Schema.parse({ homeId: 'home', machineId: 'vps', targets: [{
+            homeId: 'home', machineId: 'vps', desiredRevision: 1,
+            sources: [{ kind: 'direct', setup: { items: [{ kind: 'setupRecipe', selection }] } }],
+            recipePlans: [{ sourceIndex: 0, itemIndex: 0, plan: firewall }],
+        }] });
+        const { t } = await import('@/text');
+        const screen = await renderScreen(<ApprovalPreviewCard preview={{ summary: 'Review setup' }}
+            request={{ actionId: 'machines.setup.apply', actionArgs }} />);
+        expect(screen.getTextContent()).toContain(t('machinePresets.setup.review.closesPorts', { ports: '5432 (postgres)' }));
+        expect(screen.getTextContent()).toContain(t('machinePresets.setup.review.staysOpenPorts', { ports: '22 (sshd)' }));
+        await screen.unmount();
+    });
+
     it('shows exactly the scripts the admitted Plan runs, naming a retained copy it cannot open', async () => {
         const actionArgs = MachineSetupApplyInputV1Schema.parse({ homeId: 'home', machineId: 'vps', targets: [{
             homeId: 'home', machineId: 'vps', desiredRevision: 4, recipePlans: [], sources: [

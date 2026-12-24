@@ -647,6 +647,31 @@ describe('MachineSetupPlanReview', () => {
     await screen.unmount();
   });
 
+  it('offers the administrator access choice where it hides the ports a firewall closes', async () => {
+    const { setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const homeId = `srv_${'8'.repeat(32)}`;
+    await upsertServerProfile({ serverUrl: 'https://firewall-review.test', name: 'Firewall Home' });
+    await setServerProfileIdentityForUrl('https://firewall-review.test', homeId);
+    const plan = reviewPlan('vps', [{ id: 'w', kind: 'firewall', rules: 'x', exposures: [] }]);
+    const prepared = (reviewed: typeof plan): MachineSetupPreparedReview => ({ ok: true,
+      input: MachineSetupApplyInputV1Schema.parse({ homeId, machineId: 'vps', targets: [{ ...target('vps'), homeId,
+        sources: [{ kind: 'direct', setup: {} }], recipePlans: [{ sourceIndex: 0, itemIndex: 0, plan: reviewed }] }] }),
+      facts: [{ homeId, machineId: 'vps', support: [] }] });
+    const { t } = await import('@/text');
+    const unread = await renderScreen(<MachineSetupPlanReview testID="review" nameOf={(id) => names[id] ?? id}
+      prepared={prepared({ ...plan, nativeFacts: [{ stepId: 'w', status: 'unavailable', reason: 'needs_admin_to_check', facts: {} }] })} />);
+    expect(unread.getTextContent()).toContain(t('machinePresets.setup.review.portsUnread'));
+    expect(row(unread, 'review.administrator.access.vps')).toBeDefined();
+    await unread.unmount();
+    const read = await renderScreen(<MachineSetupPlanReview testID="review" nameOf={(id) => names[id] ?? id}
+      prepared={prepared({ ...plan, nativeFacts: [{ stepId: 'w', status: 'drifted', facts: { firewallClosure: {
+        staysOpen: [{ protocol: 'tcp', port: 22, name: 'sshd' }], closes: [{ protocol: 'udp', port: 27015, name: 'srcds' }] } } }] })} />);
+    expect(read.getTextContent()).toContain(t('machinePresets.setup.review.closesPorts', { ports: 'UDP 27015 (srcds)' }));
+    expect(read.getTextContent()).toContain(t('machinePresets.setup.review.staysOpenPorts', { ports: '22 (sshd)' }));
+    expect(row(read, 'review.administrator.access.vps')).toBeUndefined();
+    await read.unmount();
+  });
+
   it('lists a change several Machines share once, names a Machine only for its own changes, and counts packages, not sources', async () => {
     const shared: MachineRecipeStepV1[] = [
       { id: 'src', kind: 'packageSource', manager: 'apt', path: '/etc/apt/sources.list.d/docker.list', keyPath: '/etc/apt/keyrings/docker.gpg',

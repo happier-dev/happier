@@ -476,11 +476,40 @@ table is loaded; it is off without saved rules, and after someone disabled the
 service and removed the table. The daemon asks this without root first, so a
 firewall that is off never asks for administrator access. The root helper asks the
 same owner again inside its one CHECK and answers a `preserveSsh` intent with no
-plans, before SSH, Caddy or private-network facts are read. Turning the firewall on is the Firewall recipe or a reviewed
-Network change. The recipe keeps live SSH and the addresses Happier's Caddy
-already serves; it refuses with `caddyFirewall` when it cannot read them. Private
-shares made while the firewall was off have no saved declaration, so they are
-closed until their source Environment is deployed again.
+plans, before SSH, Caddy or private-network facts are read. Only the Firewall recipe
+turns it on. The recipe keeps live SSH and the addresses Happier's Caddy
+already serves; it refuses with `caddyFirewall` when it cannot read them. While the
+table is absent it also takes the private shares that Happier's deployments serve
+now, instead of the saved ones. The daemon reads them in `captureMachineFirewallScope`
+and sends them with the step, and each share keeps its Environment, so that the next
+deploy or removal replaces it.
+
+The port of a Home on this computer stays open at every address. The daemon sends
+the ports of the Home it uses; root keeps those that a program here listens on, and
+every port of a running `happier-server`. No name is looked up. Ports that Happier's
+own Caddy serves are left to its addresses. The kept ports are saved in the rules
+(`# happier-kept-ports`), so a later deploy or another daemon does not drop them.
+They are cleared by removing the firewall and turning it on again.
+
+The UDP port of a WireGuard interface is kept and saved the same way, because
+someone may be connected through that tunnel. The kernel holds it, not a program,
+so while a WireGuard interface exists every UDP port without a program counts as
+its port, unless another tunnel interface names the port as its own.
+
+SSH is recognised by the listening program, or by the service that a systemd socket
+starts, including one service per connection (`Accept=yes`). When no listener is
+recognised, the port of an SSH connection that is open now counts as SSH. Another
+listener whose program can't be read, such as a kernel file share, does not stop the review. A network
+that the computer joins later has no SSH permit until the firewall is applied again.
+
+Setup applies a firewall plan after its other plans and through the same
+`executeRetainedSshTransition` as deploys and the Network page: apply, ask the Home
+whether it still reaches this daemon, then keep or undo. A daemon that is not reached
+returns `required_fact_unavailable` with the restoration. With Ask, one password covers
+both parts.
+
+The table also lets a DHCPv6 server's answer in (from the local network, to port 546). The
+question goes to a group address, so the answer is not an established connection.
 
 Domain Caddy reconciliation uses `preserveSsh`: both firewall stages preserve
 the observed SSH addresses, ports, interfaces and accepted source ranges.
@@ -502,7 +531,10 @@ Existing Domain permits survive; unavailable private scope refuses the change.
 Without confirmed independent recovery, the review warns that Happier may be
 the only management path and offers Keep SSH open. It consumes the reviewed
 native close intent even when saved metadata already declares SSH closed.
-Posture saves that need no native transition remain metadata writes. Opening a
+Posture saves that need no native transition remain metadata writes. While Happier's
+firewall is off, a closed choice is saved with `saved_not_enforced` and
+`nextStep: 'apply_firewall_recipe'`; the Network page leads to Machine setup instead
+of offering Close SSH. Opening a
 changed saved SSH posture remains unsupported rather than reporting a native
 effect it did not apply.
 

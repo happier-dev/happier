@@ -19,6 +19,7 @@ export { MachineSetupEffectPlanV1Schema } from '@happier-dev/protocol/machines/s
 
 export { createMachineSetupNativeBackend, runMachineSetupNativeCommand, type MachineSetupNativeCommand, type MachineSetupNativeCommandResult, type MachineSetupSecretGrantMaterial } from './nativeBackend.js';
 export { createDockerEngineSetupSteps } from './dockerEngine.js';
+export { readDockerPublications, type DockerPublication } from './dockerPublications.js';
 export { parseNativeDockerEngineInfo, type NativeDockerEngineFacts } from './nativeDockerEngine.js';
 export { observeNativeUpdates, createNativeUpdatesSteps, createNativeUpdateHoldStep,
     type NativeUpdatesObservation, type NativeUpdatesCandidates } from './nativeUpdates.js';
@@ -39,7 +40,7 @@ export function machineSetupStepChangesDaemonGroupsV1(step: MachineRecipeStepV1,
         : step.kind === 'user' && step.username === daemonUsername && step.supplementaryGroups !== undefined;
 }
 export { createMachineFirewallTransitionObservationStepV1, readMachineFirewallTransitionFactsV1,
-    materializeMachineFirewallTransitionV1, reviewMachineFirewallClosureV1, type MachineFirewallTransitionFactsV1,
+    materializeMachineFirewallTransitionV1, type MachineFirewallTransitionFactsV1,
     type MachineFirewallTransitionMaterializationV1 } from './nativeFirewallTransition.js';
 export { nativeCaddyProfile, createNativeCaddySetupInput, createCaddyContainerSetupSteps, ensureNativeCaddyContainer, readCaddyContainerFirewallExposures, nativeCaddyImage, nativeCaddyTelemetryNetwork,
     checkNativeCaddyPortAvailability, chooseNativeCaddyPublicAddress,

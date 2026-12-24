@@ -5,13 +5,12 @@ import type { MachineElevationDependencies } from '../adminAccess/runElevatedEff
 import { readProtectedMachineFirewall } from '../setup/readProtectedMachineFirewall';
 
 /** Read the native owner's protected facts through its existing root CHECK.
- * No posture, APPLY frame or native admission is needed; closure review disables administrator prompts with allowPrompt: false. */
+ * No posture, APPLY frame or native admission is needed. */
 export async function inspectMachineReachabilityNativeFirewall(input: Readonly<{
   machineId: string; requestId: string; signal?: AbortSignal;
   basis: MachineSetupEffectPlanV1['basis'];
   caddy?: MachineFirewallTransitionIntentV1['caddy'];
   privateWorkloadBindings?: MachineFirewallTransitionIntentV1['privateWorkloadBindings'];
-  allowPrompt?: false;
   caddyObservation?: MachineFirewallTransitionIntentV1['caddyObservation'];
 }>, elevation: MachineElevationDependencies): Promise<ActionExecuteFailure | Readonly<{ ok: true; facts: MachineFirewallTransitionFactsV1 }>> {
   const step = createMachineFirewallTransitionObservationStepV1({ caddy: input.caddy ?? {},

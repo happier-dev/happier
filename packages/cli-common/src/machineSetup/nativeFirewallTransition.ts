@@ -1,7 +1,8 @@
-import { renderMachineFirewallOpenPortPermitsV1, renderNativeFirewallOpenedPortsV1, type MachineFirewallOpenPortsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
+import { machineFirewallHostBaseRulesV1, renderMachineFirewallOpenPortPermitsV1, renderNativeFirewallKeptPortsV1, renderNativeFirewallOpenedPortsV1, type MachineFirewallKeptPortsV1, type MachineFirewallOpenPortsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import type { NativeTcpListener } from './nativeFirewallSshSockets.js';
 import type { MachineFirewallClosureReviewV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { isIP } from 'node:net';
+import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { MachineFirewallTransitionFactsV1Schema, type MachineFirewallTransitionIntentV1,
   type MachineFirewallTransitionFactsV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 export type { MachineFirewallTransitionFactsV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
@@ -51,7 +52,7 @@ export function createMachineFirewallTransitionObservationStepV1(intent: Pick<Ma
 }
 
 export type MachineFirewallTransitionMaterializationV1 =
-  | Readonly<{ status: 'ready'; steps: readonly [Firewall, Firewall]; tcpPermits: readonly TcpPermit[]; udpPermits: readonly TcpPermit[] }>
+  | Readonly<{ status: 'ready'; steps: readonly [Firewall, Firewall] }>
   | Readonly<{ status: 'review_required'; reason: 'required_fact_unavailable' | 'plan_changed'; requiredFact?: string }>;
 
 /** Sole pure lowering at P20, used by root CHECK and preauthorized Inspect.
@@ -130,9 +131,8 @@ export function materializeMachineFirewallTransitionV1(intent: MachineFirewallTr
       && renderMachineFirewallOpenPortPermitsV1(native.openedPorts).tcpPermits.some(permit => sshScopes.some(endpoint =>
         permit.port === endpoint.port && overlapsAddress(permit.hostAddress, endpoint.hostAddress))))
     return { status: 'review_required', reason: 'plan_changed' };
-  const candidate = renderTransition(intent.caddy, workloads, final, native.openedPorts);
-  return { status: 'ready', steps: [renderNativeFirewallTransitionStep(intent.caddy, workloads, retained, native.openedPorts),
-    candidate.step], tcpPermits: candidate.tcpPermits, udpPermits: candidate.udpPermits };
+  return { status: 'ready', steps: [retained, final].map(endpoints =>
+    renderNativeFirewallTransitionStep(intent.caddy, workloads, endpoints, native.openedPorts, native.keptPorts)) as [Firewall, Firewall] };
 }
 
 /** One renderer for effect candidates and native carryability evidence. */
@@ -140,17 +140,18 @@ type TcpPermit = Readonly<{ hostAddress: string; port: number; interfaceName?: s
 
 export function renderNativeFirewallTransitionStep(caddy: MachineFirewallTransitionBindingsV1,
   workloads: readonly MachineFirewallPrivateWorkloadBindingsV1[], sshEndpoints: readonly SshEndpoint[],
-  openedPorts?: MachineFirewallOpenPortsV1): Firewall {
-  return renderTransition(caddy, workloads, sshEndpoints, openedPorts).step;
+  openedPorts?: MachineFirewallOpenPortsV1, keptPorts?: MachineFirewallKeptPortsV1): Firewall {
+  return renderNativeFirewallTransition(caddy, workloads, sshEndpoints, openedPorts, keptPorts).step;
 }
 
-function renderTransition(caddy: MachineFirewallTransitionBindingsV1,
-  workloads: readonly MachineFirewallPrivateWorkloadBindingsV1[], sshEndpoints: readonly SshEndpoint[], openedPorts?: MachineFirewallOpenPortsV1) {
+export function renderNativeFirewallTransition(caddy: MachineFirewallTransitionBindingsV1,
+  workloads: readonly MachineFirewallPrivateWorkloadBindingsV1[], sshEndpoints: readonly SshEndpoint[], openedPorts?: MachineFirewallOpenPortsV1,
+  keptPorts?: MachineFirewallKeptPortsV1) {
     const tcpPermits: TcpPermit[] = [];
     const udpPermits: TcpPermit[] = [];
     const privateBindings = [...(caddy.privateBinding ? [caddy.privateBinding] : []), ...workloads.flatMap(item => item.bindings)];
     const exposures = [...readCaddyContainerFirewallExposures(caddy), ...workloads.flatMap(item => item.bindings.map(binding => binding.exposure))];
-    const host = ['ct state established,related accept', 'iifname "lo" accept'];
+    const host: string[] = [...machineFirewallHostBaseRulesV1];
     const forward = ['ct state established,related accept'];
     const permit = (exposure: (typeof exposures)[number], interfaceName?: string, source?: string) => {
       (exposure.protocol === 'tcp' ? tcpPermits : udpPermits).push({ hostAddress: exposure.hostAddress, port: exposure.hostPort, ...(interfaceName ? { interfaceName } : {}) });
@@ -180,8 +181,8 @@ function renderTransition(caddy: MachineFirewallTransitionBindingsV1,
     }
     // Machine closure is not a list of interfaces believed to be public.
     // Established/loopback/declared permits precede this one INPUT deny.
-    if (openedPorts) {
-      const permits = renderMachineFirewallOpenPortPermitsV1(openedPorts);
+    for (const open of [openedPorts, keptPorts]) if (open) {
+      const permits = renderMachineFirewallOpenPortPermitsV1(open);
       host.push(...permits.host); forward.push(...permits.forward);
       tcpPermits.push(...permits.tcpPermits);
       udpPermits.push(...permits.udpPermits);
@@ -194,43 +195,26 @@ function renderTransition(caddy: MachineFirewallTransitionBindingsV1,
     forward.push('ct state new ct direction original ct status dnat drop');
     const chain = (name: string, rules: readonly string[]) => `  chain ${name} {\n    type filter hook ${name} priority filter - 10; policy accept;\n${rules.map(rule => `    ${rule}\n`).join('')}  }\n`;
     const step: Firewall = { id: nativeFirewallTransitionStepId, kind: 'firewall', exposures,
-      rules: `table inet happier\ndelete table inet happier\ntable inet happier {\n${renderNativeFirewallOpenedPortsV1(openedPorts)}${renderNativeFirewallPrivateWorkloads(workloads)}${renderNativeFirewallCaddyBindings(caddy)}${chain('input', host)}${chain('forward', forward)}}\n` };
+      rules: `table inet happier\ndelete table inet happier\ntable inet happier {\n${renderNativeFirewallOpenedPortsV1(openedPorts)}${renderNativeFirewallKeptPortsV1(keptPorts)}${renderNativeFirewallPrivateWorkloads(workloads)}${renderNativeFirewallCaddyBindings(caddy)}${chain('input', host)}${chain('forward', forward)}}\n` };
     return { step, tcpPermits, udpPermits };
 }
 
-/** Review consumes FINAL's permit projection, produced while rendering those same rules. */
-export function reviewMachineFirewallClosureV1(intent: MachineFirewallTransitionIntentV1,
-  native: MachineFirewallTransitionFactsV1, listeners: readonly NativeTcpListener[] | undefined = native.status === 'available' ? native.listeners : undefined): MachineFirewallClosureReviewV1 {
-  const candidate = materializeMachineFirewallTransitionV1(intent, native);
-  if (candidate.status !== 'ready') return candidate.requiredFact === 'unrepresentedFirewallPermits'
-    ? { status: 'refused', code: 'unmanaged_firewall_permits', permits: native.status === 'unavailable' ? native.unrepresentedPermits ?? [] : [] }
-    : { status: 'unknown', requiredFact: candidate.requiredFact ?? candidate.reason };
-  if (!listeners) return { status: 'unknown', requiredFact: 'listeners' };
-  const staysOpen: Extract<MachineFirewallClosureReviewV1, { status: 'closes' }>['staysOpen'] = [];
-  const closes: typeof staysOpen = [];
-  const planned = [...readCaddyContainerFirewallExposures(intent.caddy), ...(intent.privateWorkloadBindings?.bindings.map(binding => binding.exposure) ?? [])];
-  const census = [...listeners];
-  for (const exposure of planned) if (!census.some(listener => (listener.protocol ?? 'tcp') === exposure.protocol && listener.hostAddress === exposure.hostAddress && listener.port === exposure.hostPort))
-    census.push({ protocol: exposure.protocol, hostAddress: exposure.hostAddress, port: exposure.hostPort, family: isIP(exposure.hostAddress) === 6 ? 6 : 4, ssh: false });
-  for (const listener of census) {
-    const address = listener.family === 6 ? new URL(`http://[${listener.hostAddress}]`).hostname.slice(1, -1) : listener.hostAddress;
-    if (address.startsWith('127.') || address === '::1' || address.startsWith('::ffff:7f')) continue;
+/** The one answer to what closes and what stays: the permits come from rendering the very rules under review. */
+export function reviewNativeFirewallClosure(permits: Pick<ReturnType<typeof renderNativeFirewallTransition>, 'tcpPermits' | 'udpPermits'>,
+  listeners: readonly NativeTcpListener[]): MachineFirewallClosureReviewV1 {
+  const review: MachineFirewallClosureReviewV1 = { staysOpen: [], closes: [] };
+  for (const listener of listeners) {
+    if (isLoopbackHostname(listener.hostAddress)) continue;
     const protocol = listener.protocol ?? 'tcp';
-    const matches = (permit: TcpPermit) => permit.port === listener.port && isIP(permit.hostAddress) === listener.family
-      && (!listener.interfaceName || !permit.interfaceName || listener.interfaceName === permit.interfaceName)
-      && (permit.hostAddress === '0.0.0.0' || permit.hostAddress === '::' || listener.hostAddress === permit.hostAddress
-        || listener.hostAddress === '0.0.0.0' || listener.hostAddress === '::');
-    const bindingMatches = (binding: MachineFirewallTransitionBindingsV1['publicBindings']) => binding?.some(exposure =>
-      exposure.protocol === protocol && matches({ hostAddress: exposure.hostAddress, port: exposure.hostPort }));
-    const effectiveCaddy = transitionCaddyBindings(intent, native);
-    const kind = listener.ssh && protocol === 'tcp' ? 'ssh' as const
-      : bindingMatches(readCaddyContainerFirewallExposures(effectiveCaddy)) ? 'caddy' as const
-      : bindingMatches(replaceNativeFirewallPrivateWorkloads(native.status === 'available' ? native.privateWorkloadBindings ?? [] : [], intent.privateWorkloadBindings).flatMap(item => item.bindings.map(binding => binding.exposure))) ? 'privateWorkload' as const
-      : native.status === 'available' && native.openedPorts && renderMachineFirewallOpenPortPermitsV1(native.openedPorts)[protocol === 'tcp' ? 'tcpPermits' : 'udpPermits'].some(matches) ? 'openedPort' as const
-      : 'hostService' as const;
-    const endpoint = { protocol, hostAddress: listener.hostAddress, port: listener.port, kind, ...(listener.name ? { name: listener.name } : {}) };
-    ((protocol === 'tcp' ? candidate.tcpPermits : candidate.udpPermits).some(matches) ? staysOpen : closes).push(endpoint);
+    // A permit for one address does not keep a program open that listens on every address.
+    const permitted = permits[protocol === 'tcp' ? 'tcpPermits' : 'udpPermits'].some(permit => permit.port === listener.port
+      && (permit.hostAddress === listener.hostAddress || isIP(permit.hostAddress) === listener.family
+        && (permit.hostAddress === '0.0.0.0' || permit.hostAddress === '::')
+        && (!listener.interfaceName || !permit.interfaceName || listener.interfaceName === permit.interfaceName)));
+    const list = review[permitted ? 'staysOpen' : 'closes'];
+    if (!list.some(known => known.protocol === protocol && known.port === listener.port && known.name === listener.name))
+      list.push({ protocol, port: listener.port, ...(listener.name ? { name: listener.name } : {}) });
   }
-  const turnsOn = native.status === 'available' && native.ownedTable === 'absent';
-  return turnsOn || closes.length ? { status: 'closes', turnsOn, staysOpen, closes } : { status: 'noChange' };
+  for (const list of [review.staysOpen, review.closes]) list.sort((a, b) => a.port - b.port);
+  return review;
 }

@@ -1,6 +1,7 @@
 import { mergeMachineSetupsV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { MachineSetupApplyInputV1, MachineSetupRemoveInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MachineSetupSourceEntryV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
+import { MachineFirewallClosureReviewV1Schema, type MachineFirewallClosureReviewV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import type { MachineSetupTargetSourcePresentations } from './machineSetupReview';
 
@@ -17,8 +18,10 @@ export type MachineSetupChangeLine = Readonly<{
     fileContent?: string;
     /** Public host ports the firewall leaves reachable from outside. */
     publicPorts?: readonly number[];
-    /** A firewall change that exposes nothing publicly, or a Machine restart: said in words, not as an operand. */
-    note?: 'firewall' | 'reboot';
+    /** What the firewall does to the ports that are open now, each with the program that uses it. */
+    openPorts?: Readonly<{ effect: 'closes' | 'staysOpen'; ports: MachineFirewallClosureReviewV1['closes'] }>;
+    /** A firewall change that exposes nothing publicly or whose open ports can't be read, or a Machine restart: said in words, not as an operand. */
+    note?: 'firewall' | 'firewallUnread' | 'reboot';
     removes: boolean;
 }>;
 
@@ -97,7 +100,7 @@ export function groupMachineSetupChanges(
     const add = (kind: MachineSetupChangeKind, { machineId, ...change }: LineFacts, weight = 1) => {
         const group = groups.get(kind) ?? { lines: new Map(), weights: new Map(), added: 0, removed: 0 };
         groups.set(kind, group);
-        const key = JSON.stringify([change.removes, change.operand, change.fileContent, change.publicPorts, change.note]);
+        const key = JSON.stringify([change.removes, change.operand, change.fileContent, change.publicPorts, change.openPorts, change.note]);
         const previousWeight = group.weights.get(key) ?? 0;
         const nextWeight = Math.max(previousWeight, weight);
         group.weights.set(key, nextWeight);
@@ -133,6 +136,12 @@ export function groupMachineSetupChanges(
             ? [{ kind, lines: [...group.lines.values()].map(({ seenMachineIds: _seen, ...line }) => line), added: group.added, removed: group.removed }]
             : [];
     });
+}
+
+/** The Machine's administrator access doesn't let Happier look at its open ports before this firewall change. */
+export function hasUnreadFirewallPorts(target: MachineSetupReviewChangeTarget): boolean {
+    return 'recipePlans' in target && target.recipePlans.some(({ plan }) => plan.steps.some((step, index) =>
+        step.kind === 'firewall' && plan.nativeFacts[index]?.reason === 'needs_admin_to_check'));
 }
 
 /** One projection of executable Plan facts; presentation never parses or resolves toolchain config. */
@@ -213,8 +222,24 @@ function visitMachineSetupTargetChanges(target: MachineSetupReviewChangeTarget,
                     add('users', line(`${step.agentUsername} → ${step.path}`));
                     break;
                 case 'firewall': {
-                    const ports = [...new Set((step.exposures ?? []).filter(exposure => exposure.exposure === 'public')
-                        .map(exposure => exposure.hostPort))].sort((a, b) => a - b);
+                    const opened = (step.exposures ?? []).filter(exposure => exposure.exposure === 'public');
+                    const fact = plan.nativeFacts[index];
+                    const review = removes ? undefined : MachineFirewallClosureReviewV1Schema.safeParse(fact?.facts.firewallClosure).data;
+                    if (review) {
+                        // A port opened here that no program uses yet is open afterwards too.
+                        const unused = opened.filter(exposure => !review.staysOpen.some(open =>
+                            open.port === exposure.hostPort && open.protocol === exposure.protocol));
+                        const staysOpen = [...review.staysOpen, ...unused.map(({ protocol, hostPort }) => ({ protocol, port: hostPort }))]
+                            .sort((a, b) => a.port - b.port);
+                        if (review.closes.length) add('ports', { machineId: target.machineId, removes,
+                            openPorts: { effect: 'closes', ports: review.closes } }, 0);
+                        add('ports', { machineId: target.machineId, removes, ...(staysOpen.length
+                            ? { openPorts: { effect: 'staysOpen', ports: staysOpen } } : { note: 'firewall' }) });
+                        break;
+                    }
+                    if (!removes && fact?.reason === 'needs_admin_to_check')
+                        add('ports', { machineId: target.machineId, note: 'firewallUnread', removes }, 0);
+                    const ports = [...new Set(opened.map(exposure => exposure.hostPort))].sort((a, b) => a - b);
                     add('ports', ports.length ? { machineId: target.machineId, publicPorts: ports, removes }
                         : { machineId: target.machineId, note: 'firewall', removes });
                     break;

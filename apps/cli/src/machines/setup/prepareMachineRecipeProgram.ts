@@ -240,7 +240,7 @@ export async function prepareMachineRecipeProgramV1(input: Readonly<{
     const step = await resolve(declaration);
     if (step.kind === 'kernel') throw invalidInputs();
     const caddyObservation = step.kind === 'firewall' && step.operation !== 'remove' ? await input.readFirewallScope?.() : undefined;
-    steps.push(step.kind === 'firewall' && (caddyObservation?.privateNetworks.length || caddyObservation?.daemonBindings)
+    steps.push(step.kind === 'firewall' && caddyObservation && Object.values(caddyObservation).some(value => value === true || value.length !== 0)
       ? { ...step, caddyObservation } : step);
     for (const checkId of branchChecks) selectedCheckIds.add(checkId);
   }

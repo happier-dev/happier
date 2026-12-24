@@ -25,7 +25,10 @@ export type MachineNetworkReviewSpecimenState =
   | 'applying'
   | 'saved'
   | 'failed'
-  | 'guest';
+  | 'guest'
+  /** Happier's firewall is off: closing SSH leads to turning it on, from the row and from a review. */
+  | 'firewallOff'
+  | 'firewallOffReview';
 
 const machine = 'shop-prod';
 
@@ -36,6 +39,10 @@ const observation = {
   privateNetworks: [],
   ingress: [],
 } as unknown as MachineReachabilityObservationV1;
+
+const nativeFirewall = {
+  status: 'available' as const, ownedTable: 'absent' as const, externalInterfaces: ['eth0'], privateInterfaces: [], retainedSshEndpoints: [],
+};
 
 const observedPosture: MachineReachabilityPostureV1 = {
   revision: 0,
@@ -84,7 +91,7 @@ function networkFor(
   const facts: MachineNetworkFacts = {
     posture: saved ? observedPosture : null,
     selections: [],
-    observation,
+    observation: state === 'firewallOff' ? { ...observation, nativeFirewall: nativeFirewall } : observation,
     exposure,
     lastAnsweredAtMs: Date.now() - 40_000,
   };
@@ -124,6 +131,10 @@ function reviewFor(
   state: MachineNetworkReviewSpecimenState,
 ): MachineNetworkReview {
   if (state === 'review') return { kind: 'review', plan };
+  if (state === 'firewallOffReview') {
+    return { kind: 'review', plan: { ...plan, basis: { ...plan.basis, nativeFirewall, change: { kind: 'posture',
+      posture: { ...observedPosture, management: { providers: [], publicSsh: { kind: 'closed' } } } } } } };
+  }
   if (state === 'applying') return { kind: 'applying', plan, approval: null };
   return { kind: 'idle' };
 }
@@ -148,6 +159,7 @@ export function MachineNetworkReviewSpecimen(
         online
         ownerName={props.state === 'guest' ? 'Maya' : null}
         onOpenSecurity={noop}
+        onOpenSetup={noop}
         controls={{
           review: reviewFor(props.state),
           draft: null,

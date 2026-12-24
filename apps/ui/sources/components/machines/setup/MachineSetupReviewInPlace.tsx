@@ -34,6 +34,9 @@ export function MachineSetupReviewInPlace(
           onChangeRemoval={(_machineId, removeItemKeys) => {
             void setup.prepare(review.intent, removeItemKeys);
           }}
+          onReplan={(removeItemKeys) => {
+            void setup.prepare(review.intent, removeItemKeys);
+          }}
         />
       ) : (
         <MachineSetupPlanReviewHeld testID="machine-setup-review-loading" />

@@ -31,7 +31,9 @@ import { MachineReachabilityInspectResultV1Schema, MachineReachabilityConfigureR
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, MachineConnectorSecretGrantInputV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { type MachineConnectorSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
-import type { MachineSetupEffectError, MachineSetupNativeCommand, MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
+import { createMachineFirewallTransitionObservationStepV1, createMachineSetupNativeBackend, materializeMachineFirewallTransitionV1,
+  readMachineFirewallTransitionFactsV1, type MachineSetupEffectError, type MachineSetupNativeCommand,
+  type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import { runMachineSetupEffectInternal } from '@/machines/setup/effectInternal';
 import { MachineEffectInternalRequestSchema, MachineEffectInternalRecordSchema } from '@/machines/setup/effectInternalProtocol';
 import type { MachineElevationSpawn } from '@/machines/adminAccess/runElevatedEffect';
@@ -1255,6 +1257,7 @@ export function createGenericHostNativeBoundary(params: Readonly<{
       }
       if (command.executable === 'ss') {
         if (args.includes('-lunp')) return ok(nativeServicePort && args[0] === '-4' ? `UNCONN 0 0 0.0.0.0:${nativeServicePort} *:*\n` : '');
+        if (args.includes('established')) return ok();
         expect(args).toEqual([expect.stringMatching(/^-([46])$/u), '-H', '-ltnp']);
         if (nativeSshPort === null) return ok();
         const address = args[0] === '-4' ? '0.0.0.0' : '[::]';
@@ -1411,6 +1414,16 @@ export function createGenericHostNativeBoundary(params: Readonly<{
       }
       params.filesystem.setSshProcessAvailable(true);
       nativeSshPort = port; socketActivatedSsh = socketActivated;
+    },
+    /** A person already turned Happier's firewall on; it keeps today's SSH access. */
+    async turnFirewallOn() {
+      const backend = createMachineSetupNativeBackend({ run: runNative });
+      const intent = { v: 1 as const, kind: 'preserveSsh' as const, caddy: {}, publicSsh: { kind: 'closed' as const } };
+      const rules = materializeMachineFirewallTransitionV1(intent, readMachineFirewallTransitionFactsV1(
+        await backend.observe(createMachineFirewallTransitionObservationStepV1(intent))));
+      if (rules.status !== 'ready') throw new Error('The OS fixture could not turn its firewall on');
+      await backend.apply(rules.steps[0]);
+      firewallStages.length = 0; calls.length = 0;
     },
     tailscaleMutations, tailscaleState: () => tailscaleState,
     setTailscaleProfileId(value: string) { tailscaleProfileId = value; },

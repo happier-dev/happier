@@ -18,7 +18,7 @@ import { MachineRecipeSelectionV1Schema, type MachineRecipeStepV1 } from '@happi
 import { machineSetupRecipeInputsAcceptedV1 } from '@happier-dev/protocol/machines/setup/machineSetupPreparationV1';
 import { buildMachineReachabilityConfigureInput, MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityPlanV1Schema, type MachineReachabilityChangeV1, type MachineReachabilityInspectInputV1, type MachineReachabilityConfigureInputV1, type MachineReachabilityConfigureResultV1, type MachineReachabilityPlanBasisV1, type MachineReachabilityPlanV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import type { MachineReachabilityObservationV1 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
-import { captureNativeCaddyFirewallScope, reviewMachineFirewallClosureV1, checkMachineSetupEffectPlan, createMachineSetupEffectPlan, createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1,
+import { captureNativeCaddyFirewallScope, checkMachineSetupEffectPlan, createMachineSetupEffectPlan, createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1,
   type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -338,9 +338,7 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
       basis: { kind: 'setup', machineId: deps.target.machineId, desiredRevision: setup.policy.revision } },
     { ...deps.elevation, verifyCurrent: deps.isCurrent });
     if (!native.ok) return native;
-    // Listener census belongs to closure review, never the SSH digest or daemon state.
-    const { listeners: _listeners, tcpListeners: _tcpListeners, ...facts } = native.facts.status === 'available'
-      ? native.facts : { ...native.facts, listeners: undefined, tcpListeners: undefined };
+    const facts = native.facts;
     if (facts.caddy?.status === 'ready') bindings = facts.caddy.bindings;
     if (reviewFirewall && facts.caddy?.status === 'ready') {
       dockerEngineIds = [...(await readNativeDockerEffectEngines({ io: deps.nativeEffects.environmentIo,
@@ -364,12 +362,14 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
           failure: { kind: 'native_check_unavailable', reason: 'required_fact_unavailable', phase: 'check', requiredFact: facts.requiredFact },
           ...(facts.remedy ? { remedy: facts.remedy } : {}),
         } };
-      const needsTransition = sshChanged || change.posture.management.publicSsh.kind === 'closed'
+      const enforce = sshChanged || change.posture.management.publicSsh.kind === 'closed'
         && facts.retainedSshEndpoints.some(endpoint => endpoint.sourceCidrs.length > 0);
+      // Turning the firewall on is the Firewall step's own review. While it is off this saves the choice.
+      const needsTransition = enforce && facts.ownedTable === 'present';
       // A reviewed settings-only save cannot be promoted to a firewall transition by drift.
       if (needsTransition && settingsOnlyFirstSave) return refuse('plan_changed', undefined, false);
       if (needsTransition) nativeFirewall = facts;
-      else if (!state.posture) {
+      else if (!state.posture || enforce) {
         // Caddy bounds an SSH transition. A settings-only first save uses the
         // same SSH basis as a review of the current posture, without Caddy facts.
         const { caddy: _caddy, ...sshFacts } = facts;
@@ -444,22 +444,6 @@ export async function inspectMachineReachability(input: MachineReachabilityInspe
   }
   const prepared = await prepare(input, deps, 'machines.reachability.inspect');
   if ('ok' in prepared) return prepared;
-  if (input.plannedShare) {
-    const requestId = deps.context.actionRequestId;
-    if (!requestId) return refuse('admission_unavailable');
-    const setup = await getMachineSetupDesiredV1(deps.port);
-    if (setup.status !== 'ready') return refuse(`machine_setup_content_${setup.status}`);
-    const intent = { ...input.plannedShare, caddyObservation: input.plannedShare.caddyObservation
-      ?? { privateNetworks: prepared.observation.privateNetworks } };
-    const native = await inspectMachineReachabilityNativeFirewall({ machineId: deps.target.machineId, requestId,
-      signal: deps.context.signal, allowPrompt: false, caddy: intent.caddy,
-      privateWorkloadBindings: intent.privateWorkloadBindings, caddyObservation: intent.caddyObservation,
-      basis: { kind: 'setup', machineId: deps.target.machineId, desiredRevision: setup.policy.revision } },
-    { ...deps.elevation, verifyCurrent: deps.isCurrent });
-    return { machineId: deps.target.machineId, ...prepared.state, observation: prepared.observation,
-      firewallClosureReview: native.ok ? reviewMachineFirewallClosureV1(intent, native.facts)
-        : { status: 'unknown' as const, requiredFact: native.errorCode } };
-  }
   const observation = await deps.publish(prepared.observation);
   return { machineId: deps.target.machineId, ...prepared.state, observation,
     ...(prepared.initialPostureReview ? { initialPostureReview: {
@@ -616,8 +600,12 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
           if (transition.intent.publicSsh.kind === 'closed') verifiedPublicSsh = 'closed';
         } else {
           const firstOpenPosture = currentState.posture === null && machineChange.posture.management.publicSsh.kind === 'open';
+          const { nativeFirewall } = plan.basis;
+          const firewallOff = nativeFirewall?.status === 'available' && nativeFirewall.ownedTable === 'absent'
+            && (machineChange.posture.management.publicSsh.kind === 'open'
+              || nativeFirewall.retainedSshEndpoints.some(endpoint => endpoint.sourceCidrs.length > 0));
           const written = await write(machineChange);
-          if (firstOpenPosture) status = 'saved_not_enforced';
+          if (firstOpenPosture || firewallOff) status = 'saved_not_enforced';
           else status = written === 'applied' ? 'applied' : 'unchanged';
         }
       } else {

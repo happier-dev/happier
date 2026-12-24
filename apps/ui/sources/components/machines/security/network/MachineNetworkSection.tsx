@@ -12,7 +12,7 @@ import {
   type MachineIngressCapabilityV1,
   type MachineReachabilityPostureV1,
 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
-import { MachineReachabilityConfigureFailureDetailsV1Schema, type MachineReachabilityChangeV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { MachineReachabilityConfigureFailureDetailsV1Schema, type MachineReachabilityChangeV1, type MachineReachabilityPlanV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { TailnetConnectionWarning } from '@/components/machines/TailnetConnectionWarning';
@@ -78,6 +78,8 @@ type MachineNetworkSectionProps = Readonly<{
   network: MachineNetworkModel;
   providerTitle: MachineNetworkProviderTitle;
   onOpenSecurity: () => void;
+  /** Machine setup, where Happier's firewall is turned on. */
+  onOpenSetup: () => void;
 }>;
 
 /**
@@ -143,6 +145,7 @@ export function MachineNetworkSection(props: MachineNetworkSectionProps) {
       ownerName={props.ownerName ?? null}
       controls={controls}
       onOpenSecurity={props.onOpenSecurity}
+      onOpenSetup={props.onOpenSetup}
       onConnectAccount={() => router.push(SETTINGS_ROUTES.connectedServices as never)}
     />
   );
@@ -162,6 +165,7 @@ export function MachineNetworkView(
     /** The existing Connected services entry, where a provider account is connected (lab "Connect Cloudflare"). */
     onConnectAccount?: () => void;
     onOpenSecurity: () => void;
+    onOpenSetup?: () => void;
   }>,
 ) {
   const { network, machineName: machine } = props;
@@ -249,6 +253,7 @@ export function MachineNetworkView(
         controls={props.controls}
         editable={editable}
         canReview={canReview}
+        onOpenSetup={props.onOpenSetup}
       />
       <IngressGroup
         providerTitle={providerTitle}
@@ -276,6 +281,7 @@ export function MachineNetworkView(
         network={network}
         machineName={machine}
         controls={props.controls}
+        onOpenSetup={props.onOpenSetup}
       />
     </View>
   );
@@ -351,6 +357,7 @@ function ManagementGroup(
     controls: ReviewControls;
     editable: boolean;
     canReview: boolean;
+    onOpenSetup?: () => void;
   }>,
 ) {
   const { posture, observation } = props.network.facts;
@@ -362,6 +369,9 @@ function ManagementGroup(
   const canReviewObservedClosure = props.canReview && savedSsh?.kind !== 'open'
     && observation.management.publicSsh === 'open'
     && props.controls.review.kind === 'idle' && props.controls.draft === null;
+  // Only a firewall that is on can close SSH; turning it on is its own step in Machine setup.
+  const turnOnFirewall = props.canReview && observation.management.publicSsh === 'open'
+    && isHappierFirewallOff(observation.nativeFirewall) ? props.onOpenSetup : undefined;
   const reviewObservedClosure = () => {
     props.controls.onPrepareChange({
       kind: 'posture',
@@ -442,8 +452,16 @@ function ManagementGroup(
           machine,
         )}
         showChevron={false}
-        accessoryLayout={canReviewObservedClosure ? 'adaptive' : undefined}
-        rightElement={
+        accessoryLayout={turnOnFirewall || canReviewObservedClosure ? 'adaptive' : undefined}
+        rightElement={turnOnFirewall ? (
+            <RoundButton
+              testID="machine-network-turn-on-firewall"
+              size="small"
+              display="secondary"
+              title={t('machineDetailPage.network.turnOnFirewall')}
+              onPress={turnOnFirewall}
+            />
+          ) :
           // A Use grantee reads the value in the subtitle; no switch that looks live.
           savedSsh?.kind === 'open' && draft && props.network.state !== 'needsManage' ? (
             <Switch
@@ -1040,6 +1058,7 @@ function NetworkReviewFoot(
     providerTitle: MachineNetworkProviderTitle;
     machineName: string;
     controls: ReviewControls;
+    onOpenSetup?: () => void;
   }>,
 ) {
   const { review, draft } = props.controls;
@@ -1083,6 +1102,8 @@ function NetworkReviewFoot(
           size="line"
           title={t(SETTLED_KEYS[review.result.status], { machine })}
           reason={review.result.nextStep === 'apply_firewall_recipe' ? t('machineDetailPage.network.applyFirewallRecipe') : undefined}
+          action={review.result.nextStep === 'apply_firewall_recipe' && props.onOpenSetup
+            ? { label: t('machineDetailPage.network.turnOnFirewall'), onPress: props.onOpenSetup } : undefined}
           diagnosticCode={review.result.errorCode ?? null}
         />
       </ItemGroup>
@@ -1171,6 +1192,24 @@ function NetworkReviewFoot(
   // first and which ways in remain afterwards, from the same observation the page shows (lab reachability/closeonly).
   const closingSsh = changes.some((entry) => entry.key === 'public-ssh')
     && (reviewedPublicSsh ?? (change?.kind === 'posture' ? change.posture.management.publicSsh : null))?.kind === 'closed';
+  // Saved as closed while SSH still answers: the review has no other change to show.
+  const stillClosingSsh = closingSsh || changes.length === 0 && change?.kind === 'posture' && change.posture.management.publicSsh.kind === 'closed';
+  if (review.kind === 'review' && stillClosingSsh && !plan?.basis.firewallTransition && isHappierFirewallOff(plan?.basis.nativeFirewall)) {
+    return (
+      <ItemGroup surface="none">
+        <SurfaceStateCard
+          testID="machine-network-firewall-off"
+          kind="warning"
+          layout="inline"
+          title={t('machineDetailPage.network.firewallOff', { machine })}
+          reason={t('machineDetailPage.network.applyFirewallRecipe')}
+          action={props.onOpenSetup
+            ? { label: t('machineDetailPage.network.turnOnFirewall'), onPress: props.onOpenSetup } : undefined}
+          secondaryAction={{ label: t('common.cancel'), onPress: props.controls.onCancel }}
+        />
+      </ItemGroup>
+    );
+  }
   const observation = props.network.facts.observation;
   const otherWaysIn = closingSsh && observation ? observation.management.providers
     .filter((provider) => provider.state === 'ready')
@@ -1320,6 +1359,11 @@ function NetworkDecision(props: Readonly<{ children: React.ReactNode }>) {
       {pinned ? props.children : <ItemGroup surface="none">{props.children}</ItemGroup>}
     </MachinePagePinned>
   );
+}
+
+/** Read on the Machine: its own firewall is not on. An unread firewall is not "off". */
+function isHappierFirewallOff(native: MachineReachabilityPlanV1['basis']['nativeFirewall']): boolean {
+  return native?.status === 'available' && native.ownedTable === 'absent';
 }
 
 function describePostureChanges(

@@ -7,7 +7,7 @@ import type { MachineElevatedResultV1, MachineFirewallRecoveryV1, MachineFirewal
 import type { MachineNativeEffectContext } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { OwnDaemonReachabilityProof } from './observeOwnDaemonReachability';
 import { mutateMachineMetadataFieldV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
-import { runElevatedMachineFirewallPlans } from '@/machines/adminAccess/runElevatedEffect';
+import { runElevatedMachineFirewallPlans, type RunElevatedEffectInput } from '@/machines/adminAccess/runElevatedEffect';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 
 export type RetainedSshTransitionInput = Readonly<{
@@ -27,6 +27,12 @@ export type RetainedSshTransitionInput = Readonly<{
   signal?: AbortSignal;
 }>;
 
+/** Firewall programs a person reviewed, which turn it on or change its opened ports. */
+type ReviewedFirewallPlansInput = Omit<RetainedSshTransitionInput, 'basis' | 'firewallIntent' | 'postureChange'> & Readonly<{
+  plans: readonly Readonly<{ plan: MachineSetupEffectPlanV1 }>[];
+  onSetupApplied?: RunElevatedEffectInput['onSetupApplied'];
+}>;
+
 type TransitionResult = Readonly<{
   status: 'applied' | 'unchanged' | 'rolledBack' | 'outcome_unknown' | 'recoveryRequired' | 'refused';
   /** Last confirmed field read/write, not a current-state assertion on unknown. */
@@ -41,10 +47,13 @@ type TransitionResult = Readonly<{
   restoration?: MachineFirewallRestorationV1;
 }>;
 
-/** Prepared for the posture branch of the one reachability host. Native staging,
+/** The one way Happier's firewall changes on a running computer: stage, ask the
+ * Home whether it still reaches this daemon, then keep or undo. Native staging,
  * validation and exact undo stay inside P10/P20; this owner settles posture. */
-export async function executeRetainedSshTransition(input: RetainedSshTransitionInput): Promise<TransitionResult> {
-  const postureChange = input.postureChange && { ...input.postureChange, posture: input.postureChange.current };
+export async function executeRetainedSshTransition(input: RetainedSshTransitionInput | ReviewedFirewallPlansInput): Promise<TransitionResult> {
+  const finalPlanIndex = 'plans' in input ? input.plans.length - 1 : 1;
+  const requestedPosture = 'postureChange' in input ? input.postureChange : undefined;
+  const postureChange = requestedPosture && { ...requestedPosture, posture: requestedPosture.current };
   let effectAttempted = false;
   let acceptedFinalStage = false, metadataUncertain = false, nativeRestored = false;
   let recovery: MachineFirewallRecoveryV1 | undefined, restoration: MachineFirewallRestorationV1 | undefined;
@@ -68,7 +77,9 @@ export async function executeRetainedSshTransition(input: RetainedSshTransitionI
     if (cancelled()) return result('refused', 'cancelled');
     const elevated = await machineNativeEffectAdmission.runStage(input.native, () =>
       runElevatedMachineFirewallPlans({ machineId: input.machineId, operationId: input.operationId,
-        signal: input.signal, basis: input.basis, firewallIntent: input.firewallIntent,
+        signal: input.signal, ...('plans' in input
+          ? { plans: [...input.plans], ...(input.onSetupApplied ? { onSetupApplied: input.onSetupApplied } : {}) }
+          : { basis: input.basis, firewallIntent: input.firewallIntent }),
         async onStage(stage) {
           recovery ??= stage.recovery;
           if (stage.planIndex === 0) input.elevation.emit?.({ type: 'machine.reachability.recovery', data: {
@@ -85,7 +96,7 @@ export async function executeRetainedSshTransition(input: RetainedSshTransitionI
           }
           if (!await stage.verifyNative()) { failureCode = 'enforcement_unknown'; return 'undo'; }
           if (cancelled()) { failureCode = 'cancelled'; return 'undo'; }
-          if (stage.planIndex === 0) return 'continue';
+          if (stage.planIndex < finalPlanIndex) return 'continue';
           if (postureChange) {
             const written = await mutateMachineMetadataFieldV1({ expectedMetadataVersion: postureChange.metadataVersion,
               expectedPolicy: postureChange.posture, policy: postureChange.desired, comparison: 'field' },

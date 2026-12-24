@@ -43,6 +43,7 @@ import { prepareMachineSetupUpdatesPlanV1 } from './machineSetupUpdatesAction';
 import { logger } from '@/ui/logger';
 import type { AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { observeOwnDaemonReachability } from '../reachability/observeOwnDaemonReachability';
 import { withReachabilityJoinCredential } from '../reachability/prepareReachabilityJoinCredential';
 import { builtinTailscaleMembershipSelection } from '../reachability/readMachineReachability';
 import { accessProviderRefsEqualV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
@@ -664,6 +665,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           },
           ...(input.preset ? { preset: input.preset } : creation ? { preset: creation.preset } : {}), requesterAccountId, userHomeDirectory: homedir(),
           ...(elevation ? { elevation } : {}), operation, signal: cancellationSignal, terminalSessions,
+          readDaemonProof: () => observeOwnDaemonReachability({ client: params.apiMachine, custodianAccountId, signal: cancellationSignal }),
           settleNative: () => custody.release(),
           onScriptCompleted: index => { completedScripts.add(index); },
           onSetupApplied: (plans, result) => {

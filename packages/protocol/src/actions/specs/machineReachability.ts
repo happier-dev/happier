@@ -32,7 +32,7 @@ function createMachineReachabilityActionSpecsV1() {
     bindings: { mcpToolName: 'machines_reachability_inspect', voiceClientToolName: 'machines_reachability_inspect', rpcMethod: RPC_METHODS.MACHINES_REACHABILITY_INSPECT },
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'reachability', 'inspect'], visibility: 'canonical' }] },
     inputSchema: MachineReachabilityInspectInputV1Schema, outputSchema: MachineReachabilityInspectResultV1Schema,
-    inputHints: { description: 'See current network reachability and a suggested setup when none has been saved.', fields: [...fields, { path: 'change', title: 'Proposed change', widget: 'json', required: false }, { path: 'plannedShare', title: 'Planned firewall transition (share or Domain)', widget: 'json', required: false }] },
+    inputHints: { description: 'See current network reachability and a suggested setup when none has been saved.', fields: [...fields, { path: 'change', title: 'Proposed change', widget: 'json', required: false }] },
   },
   { id: 'machines.reachability.configure', title: 'Configure Machine reachability',
     description: 'Apply the exact reviewed reachability change on this Machine.',

@@ -153,7 +153,7 @@ export type MachineFirewallStageCallbacks = Readonly<{
 
 /** One P10 invocation binds the complete reviewed list before Stage A. The
  * original undo remains held until FINAL verification and the caller's CAS. */
-export type RunElevatedMachineFirewallPlansInput = Pick<RunElevatedEffectInput, 'machineId' | 'operationId' | 'signal'>
+export type RunElevatedMachineFirewallPlansInput = Pick<RunElevatedEffectInput, 'machineId' | 'operationId' | 'signal' | 'onSetupApplied'>
     & MachineFirewallStageCallbacks & (Readonly<{
         plans: Extract<MachineElevatedEffectV1, { kind: 'setupOperation' }>['plans'];
     }> | Readonly<{

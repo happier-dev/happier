@@ -2,7 +2,7 @@ import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/pro
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import type { ActionOperationDomainRefV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { MachineSudoPasswordPromptV1Schema, type MachineSudoPasswordPromptV1 } from '@happier-dev/protocol/machines/adminAccessV1';
+import { MachineSudoPasswordPromptV1Schema, type MachineElevationFailureV1, type MachineSudoPasswordPromptV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import { createMachineSetupEffectPlan, createMachineSetupNativeBackend, applyMachineSetupEffectPlans, machineSetupPlansRequireAdministratorV1,
   runMachineSetupNativeCommand, buildUserManagerGroupRefreshStep,
@@ -14,6 +14,7 @@ import type { MachineSetupEffectPlanV1, MachineSetupBoundTargetBasisV1 } from '@
 import { selectMachineSetupRecipeItemsV1,
   machineSetupItemKeyV1, projectMachineSetupSourceChangeExecutionV1,
   type MachineSetupExclusionV1, type MachineSetupSourceV1, type MachineSetupSourceFactsMapV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
+import { executeRetainedSshTransition, type RetainedSshTransitionInput } from '../reachability/retainedSshTransition';
 import { runElevatedEffect, runElevatedMachineSetupIntent, type MachineElevationDependencies } from '../adminAccess/runElevatedEffect';
 import { resolveMachineSetupNativeEffects } from './machineSetupNativeEffects';
 import { createSetupOperationSnapshot, machineSetupScriptStepId } from './setupOperationSnapshot';
@@ -76,6 +77,8 @@ export type ApplyMachineSetupInput = Readonly<{
     currentExclusions: readonly MachineSetupExclusionV1[]; sources: MachineSetupSourceV1; mode?: 'update' | 'recovery';
     candidateSourceIndex?: number }>;
   elevation?: MachineElevationDependencies;
+  /** Whether the Home still reaches this daemon, asked while a firewall change can be undone. */
+  readDaemonProof?: RetainedSshTransitionInput['readDaemonProof'];
   groupRefreshNative?: DaemonGroupRefreshNative;
   operation: ProjectSetupOperationContext;
   terminalSessions?: Pick<TerminalPtySessionManager, 'ensure' | 'waitForExit' | 'requestStop' | 'observeOutput'>;
@@ -286,7 +289,7 @@ async function applyMachineSetupWithNativeAdmission(input: AdmittedMachineSetupI
       try {
         await input.onAdmitted?.();
         return await machineNativeEffectAdmission.runStage(context,
-          () => applyAdmittedMachineSetup(input, () => machineNativeEffectAdmission.markUnsettled(context)));
+          () => applyAdmittedMachineSetup(input, () => machineNativeEffectAdmission.markUnsettled(context), context));
       } catch (error) {
         if (error instanceof ProjectNativeToolchainUncertainError
           || error && typeof error === 'object' && 'code' in error && error.code === 'plugin_exec_termination_incomplete') {
@@ -312,7 +315,12 @@ async function applyMachineSetupWithNativeAdmission(input: AdmittedMachineSetupI
   }
 }
 
-async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUnsettledNativeProcess: () => void): Promise<MachineSetupExecutionResult> {
+/** Which reviewed programs switch the firewall on or change what it lets through. Taking it away closes nothing. */
+const changesFirewall = ({ steps: [step, ...others] }: MachineSetupEffectPlanV1) =>
+  step?.kind === 'firewall' && step.operation !== 'remove' && !others.length;
+
+async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUnsettledNativeProcess: () => void,
+  native?: MachineNativeEffectContext): Promise<MachineSetupExecutionResult> {
   const fail = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
   const environmentIo = input.boundTarget ? { ...input.environmentIo, run: input.boundTarget.run } : input.environmentIo;
   const targetPath = input.boundTarget ? posix : { basename, dirname, join, resolve };
@@ -344,20 +352,63 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
     if (input.boundTarget && requiresAdministrator && !input.boundTarget.administrator) return fail('admin_access_unavailable');
     if (requiresAdministrator && !input.boundTarget) {
       if (!input.elevation) return fail('admin_access_unavailable');
-      const elevated = await runElevatedEffect({ machineId: input.machineId, operationId, signal,
-        effect: { kind: 'setupOperation', plans: elevatedPlans },
-        ...(input.onTailnetMembershipDispatch ? { onTailnetMembershipDispatch: input.onTailnetMembershipDispatch } : {}),
-        onSetupApplied: result => { daemonRestartRequired = result.daemonRestartRequired;
-          input.onSetupApplied?.(elevatedPlans.map(({ plan }) => plan), result); },
-      }, input.elevation);
-      if (elevated.outcome !== 'applied') {
-        const code = elevated.outcome === 'not_applied'
-          ? elevated.reasonCode === 'plan_stale' ? 'plan_changed' : elevated.reasonCode : elevated.outcome;
+      const { elevation, readDaemonProof } = input;
+      const refusedAdministrator = (reason: string, failure?: MachineElevationFailureV1): ActionExecuteFailure => {
+        const code = reason === 'plan_stale' ? 'plan_changed' : reason;
         return { ok: false, errorCode: code,
           error: code === 'mode_none'
             ? 'Machine administrator access is disabled. Configure administrator access on this Machine, then review and retry.' : code,
-          ...('failure' in elevated && elevated.failure
-            ? { details: { kind: 'machineSetup', failure: elevated.failure } } : {}) };
+          ...(failure ? { details: { kind: 'machineSetup', failure } } : {}) };
+      };
+      const firewallPlans = elevatedPlans.filter(({ plan }) => changesFirewall(plan));
+      const ordinaryPlans = elevatedPlans.filter(entry => !firewallPlans.includes(entry));
+      // One wish asks for the password once: the firewall's part gets the answer that the first part worked with.
+      let answer: ReturnType<NonNullable<typeof elevation.prompt>> | undefined;
+      const prompt: typeof elevation.prompt = elevation.prompt && (question => answer = elevation.prompt!(question));
+      const promptAgain: typeof elevation.prompt = elevation.prompt && (question => {
+        const given = answer ?? elevation.prompt!(question);
+        answer = undefined;
+        return given;
+      });
+      // Both parts report their steps at the place the reviewed list gives them.
+      const elevationFor = (part: typeof elevatedPlans): typeof elevation => part.length === elevatedPlans.length ? elevation : { ...elevation,
+        prompt: part === firewallPlans ? promptAgain : prompt,
+        emit(event) {
+          const data = event.data as { planIndex?: unknown } | undefined;
+          elevation.emit?.(typeof data?.planIndex === 'number' && part[data.planIndex]
+            ? { ...event, data: { ...data, planIndex: elevatedPlans.indexOf(part[data.planIndex]!) } } : event);
+        } };
+      const applied: MachineSetupApplyResultV1[] = [];
+      const elevated = ordinaryPlans.length ? await runElevatedEffect({ machineId: input.machineId, operationId, signal,
+        effect: { kind: 'setupOperation', plans: ordinaryPlans },
+        ...(input.onTailnetMembershipDispatch ? { onTailnetMembershipDispatch: input.onTailnetMembershipDispatch } : {}),
+        onSetupApplied: result => { applied.push(result); },
+      }, elevationFor(ordinaryPlans)) : { outcome: 'applied' as const };
+      if (elevated.outcome === 'applied' && firewallPlans.length) {
+        const changed = await executeRetainedSshTransition({ machineId: input.machineId, installationId: elevation.installationId,
+          operationId, signal, native: native!, plans: firewallPlans, readDaemonProof: readDaemonProof!,
+          elevation: elevationFor(firewallPlans), onSetupApplied: result => { applied.push(result); } });
+        if (changed.status !== 'applied' && changed.status !== 'unchanged') {
+          const failure = changed.failure;
+          if (failure?.kind !== 'daemon_reachability_unavailable') return refusedAdministrator(changed.errorCode ?? changed.status, failure);
+          return { ok: false, errorCode: failure.reason, error: failure.reason, details: { status: changed.status, failure,
+              ...(changed.recovery ? { recovery: changed.recovery } : {}), ...(changed.restoration ? { restoration: changed.restoration } : {}),
+              remedy: changed.status === 'rolledBack'
+                ? 'With the firewall on, your Home could not reach this computer. The firewall change was undone. Check this computer’s connection to your Home, then try again.'
+                : 'With the firewall on, your Home could not reach this computer, and undoing the change is not confirmed. Check the firewall on this computer before you try again.' } };
+        }
+      }
+      if (elevated.outcome === 'applied' && applied.length) {
+        // The firewall comes last, so the ordinary programs keep their places in the one result.
+        const result = applied.reduce((first, last) => ({ ...first, daemonRestartRequired: first.daemonRestartRequired || last.daemonRestartRequired,
+          completedStepIds: [...first.completedStepIds, ...last.completedStepIds],
+          initialPresence: [...first.initialPresence ?? [], ...last.initialPresence ?? []] }));
+        daemonRestartRequired = result.daemonRestartRequired;
+        input.onSetupApplied?.([...ordinaryPlans, ...firewallPlans].map(({ plan }) => plan), result);
+      }
+      if (elevated.outcome !== 'applied') {
+        return refusedAdministrator(elevated.outcome === 'not_applied' ? elevated.reasonCode : elevated.outcome,
+          'failure' in elevated ? elevated.failure : undefined);
       }
     }
     const localPlans = requiresAdministrator && !input.boundTarget ? daemonUpdates : plans;

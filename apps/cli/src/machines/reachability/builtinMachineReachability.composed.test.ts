@@ -34,15 +34,6 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     return { f, api, selected };
   }
 
-  it('reads a planned-share closure through the Inspect contract without applying a firewall', async () => {
-    const f = await journey('external', [], { authoredProvider: createDockerNetworkAuthoredProvider(false, true) });
-    const input = MachineReachabilityInspectInputV1Schema.parse({ serverId: 'generic-home', machineId,
-      plannedShare: { v: 1, kind: 'preserveSsh', caddy: {}, publicSsh: { kind: 'closed' } } });
-    const result = parseReachabilityInspectResult(await inspectMachineReachability(input, f.dependencies(f.context())));
-    expect(result).toHaveProperty('firewallClosureReview.status');
-    expect(f.hostNative.firewallStages).toEqual([]);
-  });
-
   it.each([false, true])('saves a restricted first SSH posture and returns the firewall apply step (lost reply: %s)', async lostReply => {
     const f = await journey('external', [], {
       authoredProvider: createDockerNetworkAuthoredProvider(false, true),
@@ -64,8 +55,6 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     const configureInput = f.configureInput(review);
     // A non-SSH service arriving after review must not invalidate the SSH plan.
     f.hostNative.setNativeServicePort(27015);
-    expect(review.observation.nativeFirewall).not.toHaveProperty('listeners');
-    expect(review.observation.nativeFirewall).not.toHaveProperty('tcpListeners');
     if (!lostReply) {
       const before = f.metadata.read();
       const unreviewed = await executeMachineReachabilityTransition({
@@ -134,6 +123,30 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     expect(f.hostNative.tailscaleMutations).toEqual([['logout']]);
     expect(configured).toMatchObject({ status: 'outcome_unknown', errorCode: 'native_effect_failed',
       observation: { privateNetworks: [{ provider: selected.provider, state: 'needsAuth', networkIdentity: null }] } });
+  });
+
+  it('saves closing public SSH without turning on a firewall that is off, and leads to the firewall step', async () => {
+    const f = await journey('external', [], {
+      authoredProvider: createDockerNetworkAuthoredProvider(false, true), providerSelection: builtin(false), builtinTailscale: true,
+    });
+    await f.hostNative.setNativeSshPort(22);
+    const current = MachineReachabilityPostureV1Schema.parse(f.metadata.read().metadata.reachabilityPosture);
+    const change = (revision: number, confirmedAtMs: number) => ({ kind: 'posture' as const, posture: { ...current,
+      revision: current.revision + revision, management: { ...current.management, publicSsh: { kind: 'closed' as const },
+        independentRecovery: { kind: 'providerConsole' as const, evidence: 'userAttested' as const, confirmedAtMs } } } });
+    // The second save confirms the recovery path again. That must not turn it on either.
+    for (const next of [change(1, 1_793_610_000_000), change(2, 1_793_610_100_000)]) {
+      const review = parseReachabilityInspectResult(await inspectMachineReachability({ serverId: 'generic-home', machineId, change: next },
+        f.dependencies(f.context())));
+      expect(review.plan?.basis).toMatchObject({ nativeFirewall: { status: 'available', ownedTable: 'absent' } });
+      expect(review.plan?.basis).not.toHaveProperty('firewallTransition');
+      const configured = MachineReachabilityConfigureResultV1Schema.parse(await executeMachineReachabilityTransition(f.configureInput(review),
+        f.dependencies({ ...f.context(), operationAcceptance: { operationId: `ssh-closed-${next.posture.revision}`,
+          actionId: 'machines.reachability.configure', accept() {} } })));
+      expect(configured).toMatchObject({ status: 'saved_not_enforced', nextStep: 'apply_firewall_recipe', posture: next.posture,
+        observation: { nativeFirewall: { ownedTable: 'absent' } } });
+    }
+    expect(f.hostNative.firewallStages).toEqual([]);
   });
 
   it('observes native Tailscale membership without a saved selection and leaves through the reviewed Action', async () => {
@@ -319,6 +332,7 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     const { f, api } = prepared;
     try {
       await f.hostNative.setNativeSshPort(22);
+      await f.hostNative.turnFirewallOn();
       const snapshot = api.client.getMachineMetadataSnapshot();
       if (snapshot.status !== 'ready') throw new Error('The public Machine metadata is unavailable');
       const current = MachineReachabilityPostureV1Schema.parse(snapshot.metadata.reachabilityPosture);
@@ -451,6 +465,7 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     const { f, api } = prepared;
     try {
       await f.hostNative.setNativeSshPort(22);
+      await f.hostNative.turnFirewallOn();
       const snapshot = api.client.getMachineMetadataSnapshot();
       if (snapshot.status !== 'ready') throw new Error('The public Machine metadata is unavailable');
       const saved = MachineReachabilityPostureV1Schema.parse({ revision: 0,
@@ -588,6 +603,7 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     await api.connectMachineControl();
     try {
       await f.hostNative.setNativeSshPort(2205);
+      await f.hostNative.turnFirewallOn();
       const snapshot = api.client.getMachineMetadataSnapshot();
       if (snapshot.status !== 'ready') throw new Error('The public Machine metadata is unavailable');
       const current = MachineReachabilityPostureV1Schema.parse(snapshot.metadata.reachabilityPosture);
@@ -632,8 +648,8 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
       const rules = await import('node:fs/promises').then(fs => fs.readFile('/etc/happier/firewall/rules.nft', 'utf8'));
       expect(rules).toContain('ct state new drop');
       expect(rules).not.toContain('tcp dport 2205 accept');
-      expect(f.hostNative.firewallStages[0]).toContain('tcp dport 2205 accept');
-      expect(f.hostNative.firewallStages.at(-1)).toBe(rules);
+      // The rules in force already keep SSH, so only the closing ones are loaded.
+      expect(f.hostNative.firewallStages).toEqual([rules]);
       expect(f.elevation.diagnostics.flatMap(diagnostic => diagnostic.requests)).toEqual(expect.arrayContaining([
         expect.objectContaining({ mode: 'apply' }),
       ]));

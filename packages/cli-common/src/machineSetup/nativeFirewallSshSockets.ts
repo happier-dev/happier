@@ -1,10 +1,10 @@
 import { basename } from 'node:path';
 import { isIP } from 'node:net';
 import { readlink } from 'node:fs/promises';
-import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { MachineSetupEffectError } from './index.js';
 import { assertProtectedNativeTarget } from './nativeFileSafety.js';
 
+const sshPrograms = /^(?:sshd|sshd-session|dropbear)$/;
 type NativeOutput = (executable: string, args: readonly string[]) => Promise<string>;
 export type NativeTcpListener = Readonly<{
     hostAddress: string; port: number; family: 4 | 6; ssh: boolean | null; interfaceName?: string; protocol?: 'tcp' | 'udp'; name?: string;
@@ -28,8 +28,8 @@ export async function readNativeTcpListeners(output: NativeOutput, options: Read
     readExecutable?: (pid: number) => Promise<string>;
     assertExecutable?: (path: string) => Promise<unknown>;
     scope?: 'listeners' | 'identity' | 'strict-ssh';
-    includeNonSsh?: boolean;
-    includeUdp?: boolean;
+    /** Every open port, TCP and UDP, with the program that uses it. */
+    census?: boolean;
     identifyAddress?: (hostAddress: string) => boolean;
 }> = {}): Promise<NativeTcpListener[]> {
     const identify = options.scope !== 'listeners';
@@ -44,42 +44,62 @@ export async function readNativeTcpListeners(output: NativeOutput, options: Read
             pending = (async () => {
                 const executable = await getExecutable(pid);
                 const name = basename(executable.replace(/ \(deleted\)$/, ''));
-                if (name === 'sshd' || pid === 1 && name === 'systemd') await verifyExecutable(executable);
+                if (sshPrograms.test(name) || pid === 1 && name === 'systemd') await verifyExecutable(executable);
                 return name;
             })();
             executables.set(pid, pending);
         }
         return pending;
     };
-    const queries = ([4, 6] as const).flatMap(family => (options.includeUdp ? ['tcp', 'udp'] as const : ['tcp'] as const).map(protocol => ({ family, protocol })));
+    /** SSH behind a listener that nothing above recognises: the port people are connected through now. */
+    const connectedSshPorts = async (): Promise<Set<number>> => {
+        const ports = new Set<number>();
+        for (const line of (await output('ss', ['-H', '-tnp', 'state', 'established'])).split('\n')) {
+            const pids = [...line.matchAll(/\("(?:sshd|sshd-session|dropbear)",pid=(\d+),fd=\d+\)/g)].map(match => Number(match[1]));
+            const names = await Promise.all(pids.map(pid => executableName(pid).catch(() => '')));
+            const port = Number(/:(\d+)$/.exec(line.trim().split(/\s+/)[2] ?? '')?.[1]);
+            if (port && names.some(name => sshPrograms.test(name))) ports.add(port);
+        }
+        return ports;
+    };
+    const queries = ([4, 6] as const).flatMap(family => (options.census ? ['tcp', 'udp'] as const : ['tcp'] as const).map(protocol => ({ family, protocol })));
     const families = await Promise.all(queries.map(async ({ family, protocol }) => {
         const sockets = await output('ss', [`-${family}`, '-H', protocol === 'udp' ? identify ? '-lunp' : '-lun' : identify ? '-ltnp' : '-ltn']);
         return Promise.all(sockets.split('\n').filter(value => value.trim()).map(async line => {
             const columns = line.trim().split(/\s+/);
             if (columns[0] !== (protocol === 'udp' ? 'UNCONN' : 'LISTEN') || columns.length < 5) throw new MachineSetupEffectError('required_fact_unavailable');
             const local = columns[3]!;
+            const programs = [...line.matchAll(/\("([^"]+)",pid=(\d+),fd=\d+\)/g)].map(match => ({ name: match[1]!, pid: Number(match[2]) }));
             const address = strictIdentity ? undefined : parseNativeListenerAddress(local, family, true);
             const owners = protocol === 'tcp' && identify && (!address || options.identifyAddress?.(address.hostAddress) !== false)
-                ? [...line.matchAll(/\("[^"]+",pid=(\d+),fd=\d+\)/g)].map(match => Number(match[1])) : [];
-            const identities = await Promise.all(owners.map(async pid => {
+                ? programs : [];
+            const identities = await Promise.all(owners.map(async ({ name: program, pid }) => {
                 try {
                     const name = await executableName(pid);
-                    return name === 'sshd' || pid === 1 && name === 'systemd' && await socketSsh(local);
+                    return sshPrograms.test(name) || pid === 1 && name === 'systemd' && await socketSsh(local, family);
                 } catch (error) {
-                    if (strictIdentity) throw error;
+                    // Another program that can't be identified is no reason to stop.
+                    if (strictIdentity && (pid === 1 || sshPrograms.test(program))) throw error;
                     return null;
                 }
             }));
-            const known = protocol === 'udp' ? false : identities.includes(true) ? true : !identities.length || identities.includes(null) ? null : false;
-            // The firewall always lets loopback through, so an unknown owner there cannot cost anyone their SSH access.
-            const ssh = strictIdentity && known === null && !owners.length
-                && isLoopbackHostname(parseNativeListenerAddress(local, family, true).hostAddress) ? false : known;
-            if (strictIdentity && ssh === null) throw new MachineSetupEffectError('required_fact_unavailable');
-            return strictIdentity && !ssh && !options.includeNonSsh ? null
-                : { ...(address ?? parseNativeListenerAddress(local, family, !ssh)), family, ssh, ...(options.includeUdp ? { protocol, ...(line.match(/users:\(\("([^"]+)"/)?.[1] ? { name: line.match(/users:\(\("([^"]+)"/)![1] } : {}) } : {}) };
+            const ssh = protocol === 'udp' ? false : identities.includes(true) ? true : !identities.length || identities.includes(null) ? null : false;
+            // A process may rename its main thread, so its executable names the program.
+            const name = options.census && programs[0] ? await executableName(programs[0].pid).catch(() => programs[0]!.name) : undefined;
+            return { ...(address ?? parseNativeListenerAddress(local, family, !ssh)), family, ssh,
+                ...(strictIdentity && family === 6 && local.startsWith('*:') ? { dualStack: true } : {}),
+                ...(options.census ? { protocol, ...(name ? { name } : {}) } : {}) };
         }));
     }));
-    return families.flat().filter(listener => listener !== null);
+    const listeners = families.flat();
+    if (!strictIdentity) return listeners;
+    // One socket can serve both families; ss lists it once, under IPv6, as `*`.
+    listeners.push(...listeners.filter(listener => listener.dualStack).map(listener => ({ ...listener, hostAddress: '0.0.0.0', family: 4 as const })));
+    if (!listeners.some(listener => listener.ssh)) {
+        const connected = await connectedSshPorts();
+        for (const listener of listeners) if (listener.protocol !== 'udp' && connected.has(listener.port)) listener.ssh = true;
+    }
+    return listeners.filter(listener => listener.ssh || options.census).map(({ dualStack: _dualStack, ...listener }) => listener);
 }
 
 /** Resolve PID 1's listeners through their actual socket/service association.
@@ -87,31 +107,36 @@ export async function readNativeTcpListeners(output: NativeOutput, options: Read
 export function nativeSocketSshReader(output: NativeOutput, verifyExecutable = (path: string): Promise<unknown> => assertProtectedNativeTarget(path, 0, true)) {
     let sockets: Promise<string> | undefined;
     const services = new Map<string, Promise<boolean>>();
-    const address = (value: string) => {
+    const address = (value: string, family: 4 | 6 = 4) => {
         const colon = value.lastIndexOf(':');
-        const host = value.slice(0, colon).replace(/^\[|\]$/g, '');
+        const named = value.slice(0, colon).replace(/^\[|\]$/g, '');
+        const host = named === '*' ? family === 4 ? '0.0.0.0' : '::' : named;
         return { host: isIP(host) === 6 ? new URL(`http://[${host}]`).hostname : host, port: value.slice(colon + 1) };
     };
-    return async (local: string): Promise<boolean> => {
+    return async (local: string, family: 4 | 6): Promise<boolean> => {
         sockets ??= output('systemctl', ['list-sockets', '--all', '--no-legend', '--no-pager', '--full']);
-        const expected = address(local);
+        const expected = address(local, family);
         let matched = false;
         for (const line of (await sockets).split('\n').filter(value => value.trim())) {
             const columns = line.trim().split(/\s+/);
-            const socket = columns.at(-2), service = columns.at(-1);
-            if (!socket?.endsWith('.socket')) throw new MachineSetupEffectError('required_fact_unavailable');
+            const at = columns.map(column => column.endsWith('.socket')).lastIndexOf(true);
+            if (at < 1) throw new MachineSetupEffectError('required_fact_unavailable');
+            // A socket that starts one service per connection names no service, or the running ones.
+            // Its unit is a template, whose command systemd shows for any instance.
+            const activated = columns[at + 1] ?? '-', perConnection = activated === '-' || activated.includes('@');
+            const service = perConnection ? `${columns[at]!.slice(0, -'.socket'.length)}@happier.service` : activated;
             const actual = address(columns[0]!);
             if (actual.host !== expected.host || actual.port !== expected.port) continue;
             matched = true;
-            if (service === '-') continue;
-            if (!service?.endsWith('.service')) throw new MachineSetupEffectError('required_fact_unavailable');
+            if (!service.endsWith('.service')) throw new MachineSetupEffectError('required_fact_unavailable');
             let ssh = services.get(service);
             if (!ssh) {
                 ssh = (async () => {
                     const value = await output('systemctl', ['show', '--property=ExecStart', '--', service]);
                     const executable = /^ExecStart=\{\s*path=([^\s;]+)\s*;/m.exec(value)?.[1];
+                    if (!executable && perConnection) return false;
                     if (!executable) throw new MachineSetupEffectError('required_fact_unavailable');
-                    if (basename(executable) !== 'sshd') return false;
+                    if (!sshPrograms.test(basename(executable))) return false;
                     await verifyExecutable(executable);
                     return true;
                 })();
