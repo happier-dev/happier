@@ -315,6 +315,22 @@ it('keeps counted prompt, reasoning, cache and context observations separate', (
     .toMatchObject({ input: 249, output: 12, reasoning: 8, cacheRead: 28148, total: 28417 });
 });
 
+it('reports how full the context is once per model call, and a smaller context at once', () => {
+  const advanced = JSON.parse(readFileSync(new URL('./testkit/fixtures/advanced.json', import.meta.url), 'utf8')) as typeof recording;
+  const projection = createMuseEventProjection({ sessionId: 'host-usage' });
+  const used: number[] = [];
+  projection.watch(event => { if (event.kind === 'usage-observed' && event.context) used.push(event.context.usedTokens); });
+  for (const { direction, message } of advanced.rows) {
+    if (direction === 'recv' && message.method) projection.observe({ method: message.method, params: message.params });
+  }
+  // Four turns with six model calls. Muse sends three more readings, which only add a tool's result.
+  expect(used).toEqual([28_721, 28_674, 28_759, 29_071, 29_119, 29_377]);
+  // A compaction has no model call of its own.
+  projection.observe({ method: 'session/contextUsage', params: { sessionId: 'native', viewCursor: 'after-compaction', usedTokens: 9_000 } });
+  expect(used.at(-1)).toBe(9_000);
+  projection.dispose();
+});
+
 it('retains measured native counters when optional cache split counters are absent', async () => {
   await withNativeProjection('login-smoke', async ({ events }) => {
     const observations = events.canonicalEvents().filter(event => event.kind === 'usage-observed' && !event.context);

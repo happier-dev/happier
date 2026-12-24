@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { RuntimeTranscriptProjectionResult } from './runtimeTranscriptProjectionResult.js';
 import {
   assertRequiredTranscriptAdmission,
@@ -584,6 +586,12 @@ function readSteerReplyBoundary(provider: ACPProvider | undefined, session: obje
   return state;
 }
 
+/** The Home reads local ids in the clear, and an accounting observation is named after the Agent's own ids. */
+function contextReadingLocalId(observationId: string, context: Readonly<{ usedTokens: number; windowTokens: number | null }>): string {
+  const digest = createHash('sha256').update(JSON.stringify([observationId, context.usedTokens, context.windowTokens])).digest('hex');
+  return `context-usage:${digest}`;
+}
+
 async function projectRuntimeTranscriptEventContent(
   params: AdmittedRuntimeTranscriptProjectionParams,
   cancellationMarker?: Promise<TerminalSourceMessageReceipt>,
@@ -605,7 +613,8 @@ async function projectRuntimeTranscriptEventContent(
       }
     }
   }
-  if (event.kind === 'usage-observed' && isNativeContextOnlyUsageObservation(event)) {
+  // The Agent's live context reading, alone or together with paid tokens, which the usage publisher accounts for.
+  if (event.kind === 'usage-observed' && event.context?.source === 'provider_live') {
     if (!params.provider || !params.session.enqueueAgentMessageCommitted) {
       return { projected: false, reason: 'unsupported_event' };
     }
@@ -613,7 +622,7 @@ async function projectRuntimeTranscriptEventContent(
       type: 'token_count',
       contextSnapshot: event.context,
     }, {
-      localId: event.observationId,
+      localId: isNativeContextOnlyUsageObservation(event) ? event.observationId : contextReadingLocalId(event.observationId, event.context),
       createdAt: event.context.observedAtMs,
       provenance: { kind: 'non_dependent', source: 'external' },
     });

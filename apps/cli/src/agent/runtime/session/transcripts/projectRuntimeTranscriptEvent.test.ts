@@ -132,6 +132,40 @@ describe('projectRuntimeTranscriptEvent', () => {
     expect(state.latestUsage?.contextSnapshot).toEqual(context);
   });
 
+  it('shows how full the context is when the Agent reports it together with its paid tokens', async () => {
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
+    const localIds: string[] = [];
+    const stored: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
+    const session: RuntimeTranscriptProjectionSession = {
+      sessionId: 'native-context',
+      enqueueAgentMessageCommitted: async (provider, body, opts) => {
+        localIds.push(opts.localId);
+        const row = normalizeRawMessage(opts.localId, opts.localId, opts.createdAt ?? 42,
+          buildAcpAgentMessageEnvelope({ provider, body }), { seq: 1 });
+        if (row) stored.push(row);
+        return { persisted: true, delivered: true, committedSequence: 1 };
+      },
+    };
+    const context = {
+      v: 1, modelId: 'big-pickle', usedTokens: 20_000, windowTokens: 200_000,
+      totalProcessedTokens: null, baselineTokens: null, isAutoCompactEnabled: null,
+      categories: null, observedAtMs: 42, source: 'provider_live',
+    };
+    await projectRuntimeTranscriptEvent({ session, provider: 'opencode', event: canonicalRuntimeEvent({
+      kind: 'usage-observed', scope: 'turn_delta', turnId: 'turn-1',
+      observationId: JSON.stringify(['ses_native', 'msg_native']), source: 'opencode-native-accounting', context,
+      accounting: { nativeSessionId: 'ses_native', inferenceId: 'msg_native', historyComplete: false },
+      tokens: { input: 19_000, output: 1_000, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 20_000 },
+      sessionId: session.sessionId, emittedAtMs: 42,
+    }) });
+    const state = createReducer();
+    expect(reducer(state, stored, null).messages).toEqual([]);
+    expect(state.latestUsage).toMatchObject({ contextSize: 20_000, contextWindowTokens: 200_000, contextSnapshot: context });
+    // The Home reads a row's local id in the clear, so the Agent's own ids stay out of it.
+    expect(localIds.join()).not.toMatch(/ses_native|msg_native/u);
+  });
+
   it('never parses a tool payload again after ingress across transcript, turn and terminal consumers', async () => {
     const { AgentSessionRuntimeEventSchema } = await import('@happier-dev/protocol/runtime/agentSessionV1');
     const { createAgentSessionTurnInvariant } = await import('@happier-dev/agent-session-host/agentSessionTurnInvariant');

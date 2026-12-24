@@ -361,6 +361,9 @@ export function createMuseEventProjection<SessionId extends string | undefined =
     if (item.status === 'completed') workflowLaunch(item, toolCallId);
   }
 
+  /** The last context size reported since the latest model call. */
+  let reportedContextTokens = Number.POSITIVE_INFINITY;
+
   function usageObservation(method: string, params: NativeRecord) {
     const first = readMuseRecord(readMuseRecord(params.sourceRange).first);
     const identity = typeof first.id === 'string' ? first.id : typeof params.viewCursor === 'string' ? params.viewCursor : undefined;
@@ -368,6 +371,7 @@ export function createMuseEventProjection<SessionId extends string | undefined =
     const owner = correlation(params.turnId);
     const modelId = typeof params.modelId === 'string' ? options.resolveModelId?.(params.modelId) ?? null : null;
     if (method === 'session/tokenUsage') {
+      reportedContextTokens = Number.POSITIVE_INFINITY;
       const usage = readMuseRecord(params.usage);
       const counted = readMuseUsageTokens(usage, params.promptTokens, params.totalTokens);
       // Muse's promptTokens is the counted-once derivation; usage.inputTokens is provider dependent.
@@ -378,6 +382,10 @@ export function createMuseEventProjection<SessionId extends string | undefined =
         ...(modelId ? { modelId } : {}),
         ...(counted ? { tokens: counted } : {}) });
     } else if (typeof params.usedTokens === 'number') {
+      // Until the next model call the context only grows by tool results, which that call reports with it. A smaller
+      // one was compacted.
+      if (params.usedTokens >= reportedContextTokens) return;
+      reportedContextTokens = params.usedTokens;
       publish({ kind: 'usage-observed', observationId: `${params.sessionId}:${method}:${identity}`,
         source: MUSE_ACCOUNTING_SOURCE_ID, scope: 'session_cumulative', accounting: { nativeSessionId: params.sessionId },
         context: { v: 1, modelId,
