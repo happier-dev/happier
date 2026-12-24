@@ -10,6 +10,7 @@ import { ActionOperationAcceptedResultSchema, type ActionOperationAcceptedResult
 import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/configurationPresentation';
+import { resolveHomeMadeMachineRetentionV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { readPresetPreparedSummary } from './presetPreparationPresentation';
 
 import { getServerProfileById, areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -363,9 +364,14 @@ export function useMachinePresetConfiguration(input: Readonly<{
         readConfiguration();
     };
     const visibleDraft = binding?.isCurrent() && hasOpenedManagedMachinePresetCreationV1(preset) && provisioner && state.queryKey === queryKey ? state.draft : null;
-    const facts = React.useMemo(() => visibleDraft && settings.settings
-        ? managedConfiguratorFacts({ ...visibleDraft, categoryPreferences: settings.settings.machineRetentionDefaultsV1 }) : null,
-        [visibleDraft, settings.settings]);
+    const facts = React.useMemo(() => {
+        if (!visibleDraft || !settings.settings) return null;
+        const shown = visibleDraft.preset;
+        return managedConfiguratorFacts({ ...visibleDraft, categoryPreferences: settings.settings.machineRetentionDefaultsV1,
+            // With cloud runs on, the Home makes this preset's computers and keeps them by its own rule.
+            ...(shown && preset?.hostedProviderSecretRef
+                ? { preset: { ...shown, retention: resolveHomeMadeMachineRetentionV1(shown.retention, preset.stopWhenQuiet) } } : {}) });
+    }, [visibleDraft, settings.settings, preset?.hostedProviderSecretRef, preset?.stopWhenQuiet]);
     const delegated = binding?.isCurrent() && hasOpenedManagedMachinePresetCreationV1(preset) && preset.teamAcquireDelegated === true;
     const error = delegated ? null : state.queryKey === queryKey ? state.error ?? settings.error : settings.error;
     const readiness = React.useMemo(() => managedConfiguratorReadiness(visibleDraft, error, facts), [visibleDraft, error, facts]);

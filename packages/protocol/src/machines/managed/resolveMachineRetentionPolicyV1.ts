@@ -171,13 +171,11 @@ export function getMachineRetentionCategoryDefaultV1(category: MachineRetentionC
   };
 }
 
-const HOME_MADE_QUIET_STOP_MS_V1 = 5 * 60_000;
-
-/** How long a computer lives that its Home makes by itself: the Preset's own rule, else it stops soon after its work. */
+/** How long a computer lives that its Home makes by itself: the Preset's own rule, else it stops after the usual unused time. */
 export function resolveHomeMadeMachineRetentionV1(retention: RetentionV1 | undefined, stopWhenQuiet: boolean | null | undefined): RetentionV1 {
-  if (stopWhenQuiet == null || retention?.kind === 'deadline') return retention ?? { kind: 'unused', afterMs: HOME_MADE_QUIET_STOP_MS_V1, effect: 'stop' };
+  if (stopWhenQuiet == null || retention?.kind === 'deadline') return retention ?? { kind: 'unused', afterMs: DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, effect: 'stop' };
   return stopWhenQuiet
-    ? { kind: 'unused', afterMs: retention?.kind === 'unused' ? retention.afterMs : HOME_MADE_QUIET_STOP_MS_V1, effect: 'stop' }
+    ? { kind: 'unused', afterMs: retention?.kind === 'unused' ? retention.afterMs : DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, effect: 'stop' }
     : { kind: 'until-delete' };
 }
 

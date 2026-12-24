@@ -3380,7 +3380,9 @@ describe('reachable preset detail', () => {
     const serverId = await seed();
     const pluginId = `happier.machine.${provider}`;
     await seedAccountProvisioner(serverId, createMachineProvisionerEditorManifestFixture({ pluginId,
-      descriptor: { ...provisioner.descriptor, id: provider, resourceSchema: (await import('@happier-dev/protocol/plugins/actions/protocolComposableSchema'))
+      descriptor: { ...provisioner.descriptor, id: provider, actions: { ...provisioner.descriptor.actions, power: 'power' },
+        billing: { location: 'cloud', stoppedBilling: 'billed' },
+        retention: { supportedIntents: ['start', 'stop', 'delete'] }, resourceSchema: (await import('@happier-dev/protocol/plugins/actions/protocolComposableSchema'))
         .defineProtocolObject({}, { policy: 'closed' }).jsonSchema,
         launchSchema: (await import('@happier-dev/protocol/plugins/actions/protocolComposableSchema')).defineProtocolObject({}, { policy: 'closed' }).jsonSchema } }));
     const account = { service: { pluginId, localId: `${provider}-account` }, accountId: 'mine' };
@@ -3408,9 +3410,12 @@ describe('reachable preset detail', () => {
     const toggle = () => screen.tree.findByProps({ testID: 'machine-preset.cloudRuns.switch' }).props as
       { value: boolean; disabled?: boolean; onValueChange: (next: boolean) => void };
     const saved = () => harness.requestsFor('/v1/machines/presets/update').map(request => readUpdatedPreset(request.input).patch);
+    const keepIt = () => (screen.tree.findByType(MachinePresetDetail).props.model as MachinePresetDetailModel)
+      .receipt.facts.find(fact => fact.id === 'retention')?.value;
     try {
       await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.broker.switch')).not.toBeNull());
       await waitForHomeGovernance(() => expect(toggle(), screen.getTextContent()).toMatchObject({ value: false, disabled: false }));
+      await waitForHomeGovernance(() => expect(keepIt()).toBe('Always on'));
       await act(async () => toggle().onValueChange(true));
       await waitForHomeGovernance(() => expect(saved(), screen.getTextContent()).toHaveLength(1));
       expect(secrets).toHaveLength(1);
@@ -3418,6 +3423,8 @@ describe('reachable preset detail', () => {
         hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }] } });
       expect(saved()[0]).toMatchObject({ launch, hostedProviderSecretRef: { resourceId: secrets[0]!.resourceId, resourceRevision: 1 } });
       await waitForHomeGovernance(() => expect(toggle()).toMatchObject({ value: true, disabled: false }));
+      // The Home makes this preset's computers now, so the page names the Home's rule.
+      await waitForHomeGovernance(() => expect(keepIt()).toMatch(/^Stop after 1 h/));
 
       // Another in-place edit keeps it.
       await act(async () => (screen.tree.findByProps({ testID: 'machine-preset.broker.switch' }).props as { onValueChange: (next: boolean) => void }).onValueChange(true));

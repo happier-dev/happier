@@ -14413,7 +14413,7 @@ In unreleased 0.3, a Machine Preset can carry optional `stopWhenQuiet` in its
 structural metadata, alongside the encrypted or plaintext content envelope.
 Create and read use a boolean. Update accepts `null` to clear the override and
 omission to preserve it. For new Home-hosted acquisitions, `true` admits an
-idle stop with the preset's existing idle window or five minutes when it has
+idle stop with the preset's existing idle window or one hour when it has
 none. `false` admits keep-until-deleted. Without an override, Home uses its
 existing retention selection. The hosted worker consumes the admitted Machine
 retention, so an edit affects later acquisitions. Use matching 0.3 clients and

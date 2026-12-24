@@ -545,7 +545,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         [
             'omitted retention and wakeOnAcceptedMessage',
             {},
-            { kind: 'unused', afterMs: 300_000, effect: 'stop' },
+            { kind: 'unused', afterMs: 3_600_000, effect: 'stop' },
             true,
         ],
     ] as const)('admits hosted preset with %s using canonical defaults', async (_label, policyFields, expectedRetention, expectedWake) => {

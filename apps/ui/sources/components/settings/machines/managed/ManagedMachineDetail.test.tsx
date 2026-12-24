@@ -2471,7 +2471,7 @@ describe('managed Machine detail', () => {
             wakeOnAcceptedMessage: !finite,
             // The Home made it for a Run and gave it the Home's own short stop.
             ...(homeMade ? { homeStop: true as const, enrolledMachineId: 'variant-guest' } : {}),
-            ...(variant === 'home-made' ? { retention: { kind: 'unused' as const, afterMs: 300_000, effect: 'stop' as const } } : {}),
+            ...(variant === 'home-made' ? { retention: { kind: 'unused' as const, afterMs: 3_600_000, effect: 'stop' as const } } : {}),
             observation: { observedAt: 1_790_001_000_000, availability: 'present', nativeExpiry: 1_790_008_200_000 },
             // Deliberately opposite to today's native variant: historical review is not live capability authority.
             reviewedFacts: { launch, controller, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'billed' },
@@ -2605,7 +2605,7 @@ describe('managed Machine detail', () => {
             // The observation reports no power: neither Start nor Stop is offered until Check now observes it.
             expect(screen.findByTestId('managed-machine.start')).toBeNull();
             expect(screen.findByTestId('managed-machine.stop')).toBeNull();
-            expect(keep.defaultPolicy).toMatchObject({ retention: homeMade ? { kind: 'unused', afterMs: 300_000, effect: 'stop' }
+            expect(keep.defaultPolicy).toMatchObject({ retention: homeMade ? { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }
                 : finite ? { kind: 'unused', effect: 'delete' } : { kind: 'until-delete' }, wakeOnAcceptedMessage: !finite });
             // A machine that kept its parent's rule is not "changed for" it: the parent is compared as a policy, not its resolution record.
             expect(screen.tree.findByType(ManagedMachinePolicySection).props.description).toBe(variant === 'home-made-changed'
