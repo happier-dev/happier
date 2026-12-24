@@ -17,15 +17,16 @@ describe('provider model-management RPC boundary', () => {
     await expect(handler({ ...request, machineId: 'machine-b' })).resolves.toMatchObject({
       status: 'error', error: { code: 'provider_not_enabled_on_machine', machineId: 'machine-b' },
     });
+    // Without an admitted requester no Account scope is passed on.
     expect(loadNow).toHaveBeenCalledWith({
       connectionId: 'connection-a', machineId: 'machine-a', modelId: 'model-a',
-    });
+    }, undefined);
     await expect(handler({ ...request, action: 'cancel' })).resolves.toEqual({
       status: 'cancelled', providerMayContinue: true,
     });
     expect(cancelNow).toHaveBeenCalledWith({
       connectionId: 'connection-a', machineId: 'machine-a', modelId: 'model-a',
-    });
+    }, undefined);
   });
 
   it('accepts only explicit fixed-shape actions and rejects descriptor/body/credential injection', async () => {
@@ -41,6 +42,6 @@ describe('provider model-management RPC boundary', () => {
     await expect(handler(request)).resolves.toEqual({ status: 'loaded', source: 'requested' });
     expect(loadNow).toHaveBeenCalledWith(expect.objectContaining({
       connectionId: 'connection-a', machineId: 'machine-a', modelId: 'model-a',
-    }));
+    }), undefined);
   });
 });
