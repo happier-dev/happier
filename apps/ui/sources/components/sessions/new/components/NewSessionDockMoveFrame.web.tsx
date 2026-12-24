@@ -48,7 +48,7 @@ export function NewSessionDockMoveFrame(props: NewSessionDockMoveFrameProps): Re
     });
     const isHandle = (target: EventTarget) => enabled && target instanceof Element
         && !(props.cardRef.current instanceof Element && props.cardRef.current.contains(target))
-        && !target.closest('button, [role="button"], [role="separator"], a, input, textarea, [contenteditable="true"]');
+        && !target.closest('button, [role="button"], [role="radio"], [role="checkbox"], [role="switch"], [role="tab"], [role="link"], [role="separator"], a, input, textarea, [contenteditable="true"]');
     // A render while the pointer is down (the draft saving) keeps the dragged place.
     const drawn = gesture.activeRect ?? rect;
     const moved = enabled && (props.offset !== null || gesture.activeRect !== undefined);

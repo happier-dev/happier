@@ -23,7 +23,7 @@ function Dock(props: Readonly<{ enabled?: boolean }>) {
   return (
     <NewSessionDockMoveFrame enabled={props.enabled !== false} seat={SEAT} available={AVAILABLE} offset={offset}
       cardRef={card} onMove={setOffset} onLifted={(next) => { lifts.push(next); }}>
-      <div data-testid="name-line">Release captain<button type="button" data-testid="delete">Delete</button></div>
+      <div data-testid="name-line">Release captain<button type="button" data-testid="delete">Delete</button><div role="radio" data-testid="choice">From build box</div></div>
       <div ref={card} data-testid="card">Prompt</div>
     </NewSessionDockMoveFrame>
   );
@@ -88,6 +88,8 @@ it('returns to its seat when dropped back on it, or on a double click', async ()
 it('leaves the card, its controls and a phone dock alone', async () => {
   await React.act(async () => root.render(<Dock />));
   await drag('card', -120, -200);
+  expect(move).toBeNull();
+  await drag('choice', -120, -200);
   await drag('delete', -120, -200);
   expect(move).toBeNull();
   await React.act(async () => root.render(<Dock enabled={false} />));
