@@ -59,6 +59,7 @@ import {
   type ActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import type { SavedSecretCatalogResourceInputV1 } from '@/settings/secrets/savedSecretCatalog';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import {
@@ -208,6 +209,16 @@ const authoritativeRegistry = {
 };
 const dns = new Map([['https://gateway.example/v1', ['1.1.1.1']]]);
 
+/** A person's own key, as the Home keeps it. */
+function savedKey(resourceId: string, value: string, revision = 1): SavedSecretCatalogResourceInputV1 {
+  return { resourceId, ownerAccountId: 'account-usage', relationship: 'owner', displayName: resourceId, kind: 'apiKey', revision, materialStatus: 'ready',
+    encryptionMode: 'plain', capabilities: { use: true },
+    storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+      content: { v: 1, name: resourceId, kind: 'apiKey', value } }) };
+}
+const inferenceKeyRef = formatSharedSavedSecretRefV1('secret-a');
+const billingKeyRef = formatSharedSavedSecretRefV1('secret-billing');
+
 describe('declared Provider usage authorization', () => {
   it('isolates an admitted billing origin and credential from the inference route', async () => {
     const origin = 'https://billing.example';
@@ -228,25 +239,21 @@ describe('declared Provider usage authorization', () => {
       path: source.path, parser: source.parser,
       probeRequestFingerprint: createProviderUsageRequestFingerprintV1({ endpointUrl: origin, source, publicHeaders: billingHeaders }),
     };
-    const accountSettings = AccountSettingsSchema.parse({ secrets: [
-      { id: 'secret-a', name: 'Inference', kind: 'apiKey', createdAt: 1, updatedAt: 1,
-        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('inference', key, length => new Uint8Array(length).fill(1)) } },
-      { id: 'secret-billing', name: 'Billing', kind: 'apiKey', createdAt: 1, updatedAt: 1,
-        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('billing', key, length => new Uint8Array(length).fill(2)) } },
-    ] });
-    const bound = { ...settings, secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'secret-a', billingKey: 'secret-billing' } } } };
+    const accountSettings = AccountSettingsSchema.parse({});
+    const savedSecretResources = [savedKey('secret-a', 'inference'), savedKey('secret-billing', 'billing')];
+    const bound = { ...settings, secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: inferenceKeyRef, billingKey: billingKeyRef } } } };
     const makePort = (providerSettings: ProviderSettingsV1) => createRuntimeProviderProbeAuthorizationPort({
       registry: usageRegistry, resolveAddresses: async () => ['1.1.1.1'], getAccountSettingsSnapshot: () => ({
         source: 'network', settings: accountSettings, settingsVersion: 1, loadedAtMs: 1,
-        settingsSecretsReadKeys: [key], scopeKey: 'account-usage',
+        settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready', savedSecretResources, scopeKey: 'account-usage',
         providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(providerSettings).catalog },
       }),
     });
     await expect(makePort(settings).authorize(request)).resolves.toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
     const port = makePort(bound);
     const authorized = await port.authorize(request);
-    if (!authorized.ok || !authorized.credentialRef) throw new Error('Expected the explicitly bound billing credential');
-    expect(authorized.credentialRef.reference).toMatchObject({ kind: 'apiKey', secretId: 'secret-billing' });
+    if (!authorized.ok || !authorized.credentialRef) throw new Error(`Expected the explicitly bound billing credential: ${JSON.stringify(authorized)}`);
+    expect(authorized.credentialRef.reference).toMatchObject({ kind: 'apiKey', secretId: billingKeyRef });
     const assess = (url: string) => assessProviderEndpoint(url, { purpose: 'configuration', resolvedAddresses: ['1.1.1.1'] });
     await expect(port.authorizeDestination(authorized.ticket, request, assess(`${origin}${source.path}`))).resolves.toEqual({ ok: true });
     await expect(port.authorizeDestination(authorized.ticket, request, assess(`https://gateway.example${source.path}`))).resolves.toMatchObject({
@@ -302,24 +309,20 @@ describe('declared Provider usage authorization', () => {
       connectionId, machineId: 'machine-a', endpointTemplateId: 'responses', protocol: 'openai-responses' as const,
       endpointUrl: 'https://gateway.example/v1', path: source.path, parser: source.parser,
       probeRequestFingerprint: createProviderUsageRequestFingerprintV1({ endpointUrl: 'https://gateway.example/v1', source, publicHeaders: {} }) };
-    const accountSettings = AccountSettingsSchema.parse({ secrets: [
-      { id: 'secret-a', name: 'Inference', kind: 'apiKey', createdAt: 1, updatedAt: 1,
-        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('inference', key, length => new Uint8Array(length).fill(1)) } },
-      { id: 'secret-billing', name: 'Billing', kind: 'apiKey', createdAt: 1, updatedAt: 1,
-        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('billing', key, length => new Uint8Array(length).fill(2)) } },
-    ] });
-    const authorize = (providerSettings: ProviderSettingsV1) => resolveProviderProbeAuthorization(withSavedSecretMaterializer({ request, accountSettings,
+    const accountSettings = AccountSettingsSchema.parse({});
+    const savedSecretResources = [savedKey('secret-a', 'inference'), savedKey('secret-billing', 'billing')];
+    const authorize = (providerSettings: ProviderSettingsV1) => resolveProviderProbeAuthorization(withSavedSecretMaterializer({ request, accountSettings, savedSecretResources,
       providerSettings, registry: usageRegistry, dnsEvidenceByEndpointUrl: dns }));
     expect(authorize(settings)).toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
-    const bound = { ...settings, secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'secret-a', managementKey: 'secret-billing' } } } };
-    expect(authorize(bound)).toMatchObject({ ok: true, credentialRef: { reference: { kind: 'apiKey', secretId: 'secret-billing' } } });
+    const bound = { ...settings, secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: inferenceKeyRef, managementKey: billingKeyRef } } } };
+    expect(authorize(bound)).toMatchObject({ ok: true, credentialRef: { reference: { kind: 'apiKey', secretId: billingKeyRef } } });
     let current: ActiveAccountSettingsSnapshot = { source: 'network', settings: accountSettings, settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [key], scopeKey: 'account-usage',
+      loadedAtMs: 1, settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready', savedSecretResources, scopeKey: 'account-usage',
       providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(bound).catalog } };
     const port = createRuntimeProviderProbeAuthorizationPort({ registry: usageRegistry, getAccountSettingsSnapshot: () => current,
       resolveAddresses: async () => ['1.1.1.1'] });
     const authorized = await port.authorize(request);
-    if (!authorized.ok || !authorized.credentialRef) throw new Error('Expected billing authorization');
+    if (!authorized.ok || !authorized.credentialRef) throw new Error(`Expected billing authorization: ${JSON.stringify(authorized)}`);
     const material = await port.resolveCredential(authorized.credentialRef);
     expect(material).toMatchObject({ ok: true, lease: { credential: { value: 'Bearer billing' } } });
     if (material.ok) material.lease.close();
@@ -328,15 +331,12 @@ describe('declared Provider usage authorization', () => {
         path: '/models', parser: 'openai-models', publicHeaders: {} }) };
     const inference = await port.authorize(catalogRequest);
     if (!inference.ok) throw new Error('Expected inference credential authorization');
-    expect(inference.credentialRef).toMatchObject({ reference: { secretId: 'secret-a' } });
+    expect(inference.credentialRef).toMatchObject({ reference: { secretId: inferenceKeyRef } });
     const keyInfo = usageDefinition.usageSources![1]!;
     expect(await port.authorize({ ...request, usageSourceId: keyInfo.id, path: keyInfo.path, parser: keyInfo.parser,
       probeRequestFingerprint: createProviderUsageRequestFingerprintV1({ endpointUrl: request.endpointUrl, source: keyInfo, publicHeaders: {} }),
-    })).toMatchObject({ ok: true, credentialRef: { reference: { secretId: 'secret-a' } } });
-    current = { ...current, settingsVersion: 2, settings: AccountSettingsSchema.parse({ secrets: [accountSettings.secrets[0],
-      { ...accountSettings.secrets[1], encryptedValue: { _isSecretValue: true,
-        encryptedValue: encryptSecretStringV1('rotated-billing', key, length => new Uint8Array(length).fill(3)) } },
-    ] }) };
+    })).toMatchObject({ ok: true, credentialRef: { reference: { secretId: inferenceKeyRef } } });
+    current = { ...current, savedSecretResources: [savedSecretResources[0]!, savedKey('secret-billing', 'rotated-billing', 2)] };
     expect(await port.revalidate(authorized.ticket, request)).toEqual({ ok: true });
     const retainedMaterial = await port.resolveCredential(authorized.credentialRef);
     expect(retainedMaterial).toMatchObject({ ok: true, lease: { credential: { value: 'Bearer billing' } } });
@@ -707,7 +707,7 @@ describe('provider spawn authorization resolver', () => {
   });
 
   it.each(['selected', 'unrelated', 'named-private Machine', 'legacy Account', 'legacy Machine', 'different Account', 'cancelled',
-    'companions', 'companions different Account', 'companions cancelled', 'companions personal primary',
+    'companions', 'companions different Account', 'companions cancelled',
     'companions missing', 'companions unused revoked'] as const)('keeps captured admission and refuses withdrawn custody during the Home secret read: %s', async renamed => {
     const companions = renamed.startsWith('companions');
     const providerRegistry = companions ? { providersByContributionKey: new Map([[canonicalContributionKey, {
@@ -729,7 +729,7 @@ describe('provider spawn authorization resolver', () => {
     let settings = ProviderSettingsV1Schema.parse({ ...grantedSettings(providerRegistry),
       connections: [...grantedSettings(providerRegistry).connections, { ...grantedSettings(providerRegistry).connections[0]!,
         id: otherId, role: 'named', displayName: 'Other gateway', displayNameMode: 'custom' }],
-      secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: renamed.endsWith('personal primary') ? 'personal-provider-key' : ref,
+      secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: ref,
         ...(companions ? { upstreamKey: formatSharedSavedSecretRefV1('provider-companion-key') } : {}),
         ...(renamed.endsWith('unused revoked') ? { unusedKey: formatSharedSavedSecretRefV1('revoked-unused-key') } : {}) } } },
     });
@@ -753,10 +753,7 @@ describe('provider spawn authorization resolver', () => {
           ? resolved.record.legacyGrantFingerprints!.endpointSetFingerprint : resolved.record.endpointSetFingerprint,
       }] });
     }
-    const initial: ActiveAccountSettingsSnapshot = { source: 'network', settings: AccountSettingsSchema.parse({
-      ...(renamed.endsWith('personal primary') ? { secrets: [{ id: 'personal-provider-key', name: 'Primary', kind: 'apiKey', createdAt: 1, updatedAt: 1,
-        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('admitted-provider-value', key, length => new Uint8Array(length).fill(1)) } }] } : {}),
-    }),
+    const initial: ActiveAccountSettingsSnapshot = { source: 'network', settings: AccountSettingsSchema.parse({}),
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [key], scopeKey: resolveAccountSettingsScopeKeyForToken(token),
       providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog } };
     setActiveAccountSettingsSnapshot(initial);
@@ -792,7 +789,7 @@ describe('provider spawn authorization resolver', () => {
     const expectSelectedMaterialsAcquiredOnce = () => {
       const requestedResourceIds = secretReads.mock.calls.flatMap(([, config]) => config?.params?.resourceIds ?? []);
       expect(requestedResourceIds.sort()).toEqual([
-        ...(renamed.endsWith('personal primary') ? [] : [resourceId]),
+        resourceId,
         ...(companions ? ['provider-companion-key'] : []),
       ].sort());
     };
@@ -839,7 +836,7 @@ describe('provider spawn authorization resolver', () => {
         expectSelectedMaterialsAcquiredOnce();
         return;
       }
-      expect(result).toMatchObject({ ok: true });
+      expect(result, result.ok ? undefined : JSON.stringify(result.error)).toMatchObject({ ok: true });
       if (!result.ok || !('materializeAfterHooks' in result.attempt)) throw new Error('Expected admitted external start');
       const materialized = await result.attempt.materializeAfterHooks();
       expect(materialized.ok ? null : materialized.error).toBeNull();

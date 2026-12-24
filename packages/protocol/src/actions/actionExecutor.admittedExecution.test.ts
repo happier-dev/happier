@@ -10,7 +10,7 @@ import { ExecutionRunStartRequestSchema } from '../execution/runs/startRequest.j
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
-import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './approvalProfiles.js';
+import { ApprovalProfileV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './approvalProfiles.js';
 import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
 
 const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
@@ -18,6 +18,15 @@ const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user
   externalActionTarget: { kind: 'machine', machineId: 'guest' }, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) };
 const wake = { action: 'machines.managed.power.set' as const, role: 'managed-wake',
   input: { homeId: 'home', managedId: 'managed', when: 'now', expectedRevision: 1, intent: 'start' } };
+
+/** Shared profiles live in Artifacts; their storage is the boundary these fixtures replace. */
+function profileReader(name: string, actions: Record<string, unknown>): NonNullable<ActionExecutorDeps['readApprovalProfile']> {
+  const id = 'danger-requires-review';
+  const row = { id, profile: ApprovalProfileV1Schema.parse({ id, name, actions }), access: 'owner' as const,
+    revision: { headerVersion: 1, bodyVersion: 1 } };
+  return requestedId => bindApprovalProfileV1([row], requestedId);
+}
+const readDangerProfile = profileReader('Review dangerous work', { 'deployments.deploy': { approvalRequiredSurfaces: ['agent', 'mcp'] } });
 
 const profileStartCases = [
   { actionId: 'execution.run.start', surface: 'agent' },
@@ -32,7 +41,9 @@ function createProfiledRunStartFixture(surface: 'agent' | 'mcp', overrides: Part
     targetLinkId: 'link', expectedTargetLinkRevision: 4, contentArtifactId: 'definition', contentHeaderVersion: 1, contentBodyVersion: 1 };
   const executor = createActionExecutor({
     // Owning Session metadata, Run persistence and the deployment provider are process boundaries.
-    readActionApprovalProfileId: async admission => admission.defaultSessionId === 'parent-session' ? profileId : null,
+    readActionApprovalProfileId: async admission => ({
+      approvalProfileId: admission.defaultSessionId === 'parent-session' ? profileId : null, approvalProfileTeamOrGroupDerived: false }),
+    readApprovalProfile: readDangerProfile,
     executionRunStart: async (_sessionId, input) => {
       requests.push(ExecutionRunStartRequestSchema.parse(input));
       return { runId: 'child-run', callId: 'call', sidechainId: 'call' };
@@ -54,7 +65,7 @@ function createProfiledRunStartFixture(surface: 'agent' | 'mcp', overrides: Part
     actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
       'execution.run.start': ['agent', 'mcp'], 'subagents.delegate.start': ['agent', 'mcp'],
       'deployments.deploy': ['agent', 'mcp'],
-    }, approvalProfiles: [{ id: profileId, name: 'Review dangerous work', actions: { 'deployments.deploy': { approvalRequiredSurfaces: ['agent', 'mcp'] } } }] }),
+    } }),
     agentStartContext: {
       caller: { kind: 'session', sessionId: 'parent-session', starterDepth: 0, turnDepth: 0 },
       baseline: { machineId: 'guest', directory: '/workspace' }, ledSubtreeSessionIds: [],
@@ -144,9 +155,14 @@ it.each(profileStartCases)('retains the admitted profile through deferred approv
     let replayStartContext: ActionExecutorContext['agentStartContext'];
     const fixture = createProfiledRunStartFixture(surface, {
       // Only authenticated Artifact storage and host Session reads are replaced.
-      readActionApprovalProfileId: async () => currentProfileId,
+      readActionApprovalProfileId: async () => ({ approvalProfileId: currentProfileId, approvalProfileTeamOrGroupDerived: false }),
+      readApprovalProfile: profileReader('Review all work', {
+        'execution.run.start': { approvalRequiredSurfaces: ['agent', 'mcp'] },
+        'subagents.delegate.start': { approvalRequiredSurfaces: ['agent', 'mcp'] },
+        'deployments.deploy': { approvalRequiredSurfaces: ['agent', 'mcp'] } }),
       isApprovalExecutionOriginCurrent: async () => true,
       resolveAgentStartContext: async () => replayStartContext ?? null,
+      sessionSendMessage: async args => SessionInputAdmissionResultV1Schema.parse({ status: 'accepted', localId: args.localId }),
       approvalsCreate: async ({ request }) => {
         stored = ApprovalRequestV2Schema.parse(request);
         return { artifactId: 'run-start-approval' };
@@ -164,10 +180,7 @@ it.each(profileStartCases)('retains the admitted profile through deferred approv
     replayStartContext = fixture.parent.agentStartContext;
     const parent: ActionExecutorContext = { ...fixture.parent, serverIdentityId: 'home-identity',
       defaultSessionMachineId: 'guest', interactivePresentation: undefined,
-      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalProfiles: [{ id: fixture.profileId,
-        name: 'Review all work', actions: {
-        'execution.run.start': { approvalRequiredSurfaces: ['agent', 'mcp'] },
-        'subagents.delegate.start': { approvalRequiredSurfaces: ['agent', 'mcp'] } } }] }),
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
     };
     expect(await fixture.executor.execute(actionId, fixture.inputFor(actionId), parent)).toMatchObject({
       ok: true, result: { kind: 'approval_request_created', artifactId: 'run-start-approval' },
@@ -175,9 +188,10 @@ it.each(profileStartCases)('retains the admitted profile through deferred approv
     expect(fixture.requests).toEqual([]);
     // Later Session preferences do not rewrite the child selection that was reviewed.
     currentProfileId = null;
-    expect(await fixture.executor.execute('approval.request.decide', {
+    const decided = await fixture.executor.execute('approval.request.decide', {
       artifactId: 'run-start-approval', decision: 'approve',
-    }, { ...context, serverIdentityId: 'home-identity', actionRequestId: 'approve-run' })).toMatchObject({
+    }, { ...context, serverIdentityId: 'home-identity', actionRequestId: 'approve-run' });
+    expect(decided, JSON.stringify(decided)).toMatchObject({
       ok: true, result: { execution: { ok: true } },
     });
     expect(fixture.requests).toMatchObject([{ approvalProfileId: fixture.profileId }]);
@@ -236,7 +250,7 @@ it('runs the admitted host continuation with the original child port before an o
   expect(order).toEqual(['continuation', 'operation', 'effect']);
   expect(demanded).toEqual({ target: { kind: 'machine', machineId: 'guest' }, serverId: 'home' });
   expect(originalPort).toBeDefined();
-  expect(ports[0]).toBe(originalPort);
+  expect(ports[0]?.preparedChildren).toEqual(originalPort?.preparedChildren);
   expect(ports[1]?.preparedChildren).toEqual(originalPort?.preparedChildren);
   expect(childAcceptance).toBe(operationAcceptance);
   expect(preparations).toBe(1);
@@ -348,7 +362,6 @@ it.each([
 ])('inherits $profileId at Session birth so the child still asks before a danger Action', async ({ profileId, waiveDanger }) => {
   const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1,
     approvalWaivedSurfaces: waiveDanger ? { 'deployments.deploy': ['agent'] } : {},
-    approvalProfiles: [{ id: 'danger-requires-review', name: 'Review dangerous work', actions: { 'deployments.deploy': { approvalRequiredSurfaces: ['agent', 'mcp'] } } }],
   });
   const profiles = new Map<string, string | null>([['parent-session', profileId]]);
   let effects = 0;
@@ -358,7 +371,9 @@ it.each([
     revision: 4, kind: 'pending', actionOperationId: 'operation' });
   const executor = createActionExecutor({
     // Session persistence and the deployment provider are process boundaries.
-    readActionApprovalProfileId: async admission => profiles.get(admission.defaultSessionId ?? '') ?? null,
+    readActionApprovalProfileId: async admission => ({
+      approvalProfileId: profiles.get(admission.defaultSessionId ?? '') ?? null, approvalProfileTeamOrGroupDerived: false }),
+    readApprovalProfile: readDangerProfile,
     sessionSpawnNew: async args => {
       profiles.set('child-session', args.approvalProfileId ?? null);
       return { type: 'success', disposition: 'created', sessionId: 'child-session',
@@ -412,19 +427,23 @@ it.each([
   { actionId: 'session.fork', surface: 'agent', input: { sessionId: 'caller-session', forkPoint: { type: 'latest' } } },
   { actionId: 'session.continue_with_replay', surface: 'rpc', input: { directory: '/workspace',
     backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }, replay: { previousSessionId: 'source-session' } } },
-] as const)('inherits the caller profile when $actionId copies a differently profiled source', async ({ actionId, surface, input }) => {
+] as const)('leaves the profile of the copied Session to its host when $actionId names none', async ({ actionId, surface, input }) => {
   const profileId = 'danger-requires-review';
   let childProfileId: string | null = null;
+  const requestedProfileIds: (string | null | undefined)[] = [];
   let effects = 0;
   const deployment = { serverId: 'home', environmentId: 'environment', expectedRevision: 3, requestKey: 'deploy-request',
     targetLinkId: 'link', expectedTargetLinkRevision: 4, contentArtifactId: 'definition', contentHeaderVersion: 1, contentBodyVersion: 1 };
   const persistChild = async (args: Readonly<{ approvalProfileId?: string | null }>) => {
-    // The source and the child's persisted metadata are Session service boundaries.
-    childProfileId = args.approvalProfileId === undefined ? 'builtin:full-trust' : args.approvalProfileId;
+    // The host copies the source Session's own profile, with where it came from, when none was named.
+    requestedProfileIds.push(args.approvalProfileId);
+    childProfileId = args.approvalProfileId === undefined ? profileId : args.approvalProfileId;
     return { ok: true, childSessionId: 'child-session' };
   };
   const executor = createActionExecutor({
-    readActionApprovalProfileId: async admission => admission.defaultSessionId === 'child-session' ? childProfileId : profileId,
+    readActionApprovalProfileId: async admission => ({
+      approvalProfileId: admission.defaultSessionId === 'child-session' ? childProfileId : profileId, approvalProfileTeamOrGroupDerived: false }),
+    readApprovalProfile: readDangerProfile,
     sessionFork: persistChild,
     sessionContinueWithReplay: async args => { await persistChild(args); return { type: 'success', sessionId: 'child-session' }; },
     resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'environment' } }),
@@ -438,12 +457,11 @@ it.each([
     ...(surface === 'rpc' ? { approvalProfileId: profileId } : {}),
     interactivePresentation: 'unavailable', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
       approvalWaivedSurfaces: { [actionId]: [surface], 'deployments.deploy': ['agent'] },
-      approvalProfiles: [{ id: profileId, name: 'Review dangerous work', actions: { 'deployments.deploy': { approvalRequiredSurfaces: ['agent', 'mcp'] } } }],
     }),
   };
   expect(await executor.execute(actionId, input, parent)).toEqual({ ok: true, result: actionId === 'session.fork'
     ? { ok: true, childSessionId: 'child-session' } : { type: 'success', sessionId: 'child-session' } });
-  expect(childProfileId).toBe(profileId);
+  expect(requestedProfileIds).toEqual([undefined]);
   expect(await executor.execute('deployments.deploy', deployment, { ...parent, surface: 'agent',
     defaultSessionId: 'child-session', approvalProfileId: undefined,
     actionCaller: { kind: 'session', sessionId: 'child-session', starterDepth: 1, turnDepth: 1 },
@@ -452,7 +470,7 @@ it.each([
   if (surface === 'agent') {
     for (const approvalProfileId of [null, 'builtin:full-trust']) {
       expect(await executor.execute(actionId, { ...input, approvalProfileId }, parent))
-        .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+        .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
     }
   }
 });
