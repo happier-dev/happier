@@ -16,6 +16,8 @@ const SEARCH_ICON_SIZE = 16;
 const LEADING_SWAP_DURATION_MS = 180;
 const LEADING_WIDTH_SEARCH_PX = 24;
 const LEADING_WIDTH_BACK_CHIP_PX = 96;
+/** The chip without a parent name: its 14 px arrow between its 8 px sides. */
+const LEADING_WIDTH_BACK_ARROW_PX = 30;
 
 export const SELECTION_LIST_SEARCH_GLYPH_SLOT_INSET_PX = (LEADING_WIDTH_SEARCH_PX - SEARCH_ICON_SIZE) / 2;
 
@@ -52,25 +54,22 @@ export const SelectionListSearchHeaderLeadingSlot = React.memo(function Selectio
     const [searchOpacity] = React.useState(() => new Animated.Value(props.canPop ? 0 : 1));
     const [backOpacity] = React.useState(() => new Animated.Value(props.canPop ? 1 : 0));
     const lastCanPopRef = React.useRef<boolean>(props.canPop);
-    const leadingWidth = useSharedValue(
-        props.canPop ? LEADING_WIDTH_BACK_CHIP_PX : LEADING_WIDTH_SEARCH_PX,
-    );
-    const targetWidth = props.canPop ? LEADING_WIDTH_BACK_CHIP_PX : LEADING_WIDTH_SEARCH_PX;
+    const targetWidth = !props.canPop ? LEADING_WIDTH_SEARCH_PX
+        : props.backLabel ? LEADING_WIDTH_BACK_CHIP_PX : LEADING_WIDTH_BACK_ARROW_PX;
+    const leadingWidth = useSharedValue(targetWidth);
 
     React.useLayoutEffect(() => {
-        if (!props.reducedMotion) return;
         if (leadingWidth.value === targetWidth) return;
-        leadingWidth.value = targetWidth;
+        leadingWidth.value = props.reducedMotion ? targetWidth : withTiming(targetWidth, { duration: LEADING_SWAP_DURATION_MS });
     }, [props.reducedMotion, targetWidth, leadingWidth]);
+    React.useEffect(() => () => cancelAnimation(leadingWidth), [leadingWidth]);
 
     React.useEffect(() => {
         if (lastCanPopRef.current === props.canPop) return undefined;
         lastCanPopRef.current = props.canPop;
-        const next = props.canPop ? LEADING_WIDTH_BACK_CHIP_PX : LEADING_WIDTH_SEARCH_PX;
         if (props.reducedMotion) {
             searchOpacity.setValue(props.canPop ? 0 : 1);
             backOpacity.setValue(props.canPop ? 1 : 0);
-            leadingWidth.value = next;
             return undefined;
         }
         const animation = Animated.parallel([
@@ -86,12 +85,8 @@ export const SelectionListSearchHeaderLeadingSlot = React.memo(function Selectio
             }),
         ]);
         animation.start();
-        leadingWidth.value = withTiming(next, { duration: LEADING_SWAP_DURATION_MS });
-        return () => {
-            animation.stop();
-            cancelAnimation(leadingWidth);
-        };
-    }, [props.canPop, props.reducedMotion, searchOpacity, backOpacity, leadingWidth]);
+        return () => animation.stop();
+    }, [props.canPop, props.reducedMotion, searchOpacity, backOpacity]);
 
     const leadingAnimatedStyle = useAnimatedStyle(() => ({
         width: props.reducedMotion ? targetWidth : leadingWidth.value,

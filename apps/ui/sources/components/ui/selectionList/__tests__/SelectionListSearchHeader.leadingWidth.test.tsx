@@ -40,9 +40,11 @@ describe('SelectionListSearchHeader leading slot width animation (R6 Fix 3)', ()
 
     it.each([
         // Search-icon resting width is modest (icon + small chrome); the back chip is meaningfully wider.
-        { slot: 'search icon', canPop: false, inRange: (width: number) => width > 0 && width < 60 },
-        { slot: 'back chip', canPop: true, inRange: (width: number) => width >= 60 },
-    ])('mounts the animated leading slot at the $slot resting width', async ({ canPop, inRange }) => {
+        { slot: 'search icon', canPop: false, backLabel: 'Worktrees', inRange: (width: number) => width > 0 && width < 60 },
+        { slot: 'back chip', canPop: true, backLabel: 'Worktrees', inRange: (width: number) => width >= 60 },
+        // A chip that is the arrow alone leaves the rest of the line to the search field.
+        { slot: 'unlabelled back chip', canPop: true, backLabel: '', inRange: (width: number) => width > 24 && width < 40 },
+    ])('mounts the animated leading slot at the $slot resting width', async ({ canPop, backLabel, inRange }) => {
         const { SelectionListSearchHeader } = await import('../SelectionListSearchHeader');
         const screen = await renderScreen(
             <SelectionListSearchHeader
@@ -50,7 +52,7 @@ describe('SelectionListSearchHeader leading slot width animation (R6 Fix 3)', ()
                 onChangeText={() => {}}
                 placeholder="Search"
                 canPop={canPop}
-                backLabel="Worktrees"
+                backLabel={backLabel}
                 onPopStep={() => {}}
                 testID="hdr"
             />,
