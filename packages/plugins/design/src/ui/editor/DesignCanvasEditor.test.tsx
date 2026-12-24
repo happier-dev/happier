@@ -1146,7 +1146,7 @@ describe('DesignCanvasEditor', () => {
         expect(radio('Image format', 'PNG').getAttribute('aria-checked')).toBe('true');
         expect(radio('Image format', 'PDF')).toBeUndefined();
         // At rest the pane shows the file it saves: the encoded 2× PNG of the shown frame, its name, size and bytes.
-        await vi.waitFor(() => expect(editor.container.querySelector('img[alt="Export preview"]')?.getAttribute('src')).toBe('blob:design'));
+        await vi.waitFor(() => expect(editor.container.querySelector('img[alt="Export preview"]')?.getAttribute('src')).toBe(`data:image/png;base64,${btoa('2880×1800 #102030'.replace('×', '\u00c3\u0097'))}`));
         const facts = () => editor.container.querySelector('[data-export-facts]')?.textContent;
         expect(facts()).toBe(`pricing.png · 1 image · 2880 × 1800 · ${new TextEncoder().encode('2880×1800 #102030').length} B`);
         // Download saves the bytes already shown instead of encoding the frame a second time.

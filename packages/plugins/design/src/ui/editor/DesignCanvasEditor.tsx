@@ -92,6 +92,7 @@ import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type Desi
 import { createDesignMarkupDrafts, type DesignDraftDevice } from './designMarkupDrafts.js';
 import { DesignMenu, DesignOverflowMenu } from './DesignMenu.js';
 import { designLibrarySelection } from './designLibraryPlacements.js';
+import { designBlockParameterKey } from '../../artifacts/designBlocks.js';
 import { DESIGN_LIBRARY_CSS, DesignLibraryBlockParameters, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls, type DesignLibraryInsertItem, type DesignLibraryParameterFocus } from './DesignLibrary.js';
 import { DesignColorWell, DesignTokenPicker, swatchOf, tokenOf } from './designColorControls.js';
 import { Field } from './designField.js';
@@ -4203,7 +4204,9 @@ function InspectorBody(props: InspectorProps) {
         onParameter={(key, value) => props.library!.onParameter!(placement, key, value)} />
     ) : null}
   </> : null;
-  // A template's own fields come first; in a design without any, they don't push the layer's styles down.
+  // The layer's own parameter comes first; a layer without one keeps its styles on top.
+  const ownParameterKey = element ? designBlockParameterKey(element) : undefined;
+  const hasOwnParameter = ownParameterKey !== undefined && !!work.parameters?.some(parameter => parameter.key === ownParameterKey);
   const parameters = frameId && layerId && element && props.onEdit ? (
     <DesignParameterAuthoring key={`parameter:${frameId}:${layerId}`} work={work} layer={element} layerId={layerId}
       onEdit={(edits) => props.onEdit?.(frameId, edits)} />
@@ -4277,7 +4280,7 @@ function InspectorBody(props: InspectorProps) {
         ) : (
           <>
             {librarySection}
-            {work.parameters?.length ? parameters : null}
+            {hasOwnParameter ? parameters : null}
             <StyleSections
               key={`${frameId}:${layerId}`}
               frameId={frameId}
@@ -4297,7 +4300,7 @@ function InspectorBody(props: InspectorProps) {
               onReplaceImage={props.onReplaceImage}
               removeBackground={props.removeBackground}
             />
-            {work.parameters?.length ? null : parameters}
+            {hasOwnParameter ? null : parameters}
           </>
         )}
       </div>

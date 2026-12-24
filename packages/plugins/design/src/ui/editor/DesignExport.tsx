@@ -276,9 +276,11 @@ function byteSize(bytes: number) {
 function RasterPreview({ image, transparent }: { image: Blob; transparent: boolean }) {
   const [url, setUrl] = useState<string>();
   useEffect(() => {
-    const next = URL.createObjectURL(image);
-    setUrl(next);
-    return () => URL.revokeObjectURL(next);
+    // Studio's page shows data images only; a blob address stays a broken picture there.
+    const reader = new FileReader();
+    reader.onload = () => setUrl(String(reader.result));
+    reader.readAsDataURL(image);
+    return () => { reader.onload = null; };
   }, [image]);
   return (
     <div className={`img${transparent ? ' tbg' : ''}`}>

@@ -106,12 +106,17 @@ it('uses a saved and reopened Layers rename in Fill and exports the new Work wit
         expect(input, label).not.toBeNull();
         input!.value = value;
     };
+    // Only a layer's own parameter leads its inspector; elsewhere the design's parameters don't push the styles down.
+    const leads = () => [...host.querySelectorAll('.dce-ins section')]
+        .findIndex(section => section.getAttribute('aria-label') === 'Layer parameter') === 0;
+    expect(leads()).toBe(false);
     await press('Declare parameter');
     type('Parameter key', 'brandName');
     type('Label in Fill', 'Brand name');
     await press('Bind parameter');
     expect(statuses.filter(Boolean)).toEqual([]);
     expect(revision.bodyVersion).toBe(2);
+    expect(leads()).toBe(true);
 
     await press('Brand name Text');
     type('Parameter key', 'companyName');
