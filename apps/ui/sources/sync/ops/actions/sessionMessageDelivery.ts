@@ -169,6 +169,8 @@ export function createSessionMessageDelivery(params: Readonly<{
       const asksForStart = args.requestedAction?.kind === 'enqueue'
         ? homeResume === 'when_available' || homeResume === 'while_reachable' && reachability === 'reachable'
         : target.stopped && args.requestedAction?.kind !== 'reset_start';
+      // The Machine starts a stopped Session for any message it is handed, so one that is only queued isn't handed to it.
+      const onlyQueued = homeResume === 'queue_only' && target.stopped;
       // A finished approval's answer may wait at its own Home for an away computer.
       const isApprovalResult = isHostApprovalResultInputV1({ authority: args.context.authority,
         actionCaller: args.actionCaller, localId });
@@ -206,7 +208,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       const queueIfAway = (errorCode: string | null | undefined) => isApprovalResult && canWaitAtHome
         && isApprovalResultRouteAwayV1(errorCode) ? queueApprovalResult() : null;
       if (!isApprovalResult && canWaitAtHome
-        && (isRecipient || pendingDuringStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn)) {
+        && (isRecipient || pendingDuringStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn || onlyQueued)) {
         // Home owns exact placement and activation for guest Start and ordinary
         // offline enqueue. Managed sleep and immediate input keep their Action routes.
         return await waitAtHome(pendingDuringStart || (pendingWhileOffline || pendingWithoutSignIn) && asksForStart ? true : undefined);

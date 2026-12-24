@@ -1749,6 +1749,26 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each(['after a Stop', 'ended'] as const)('keeps a message queued for an own reachable Machine when the sender never starts automatically (%s)', async end => {
+        if (end === 'after a Stop') await stoppedSession();
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'manual' } });
+        setMachineOnline(true);
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, 'Not now');
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            // The Machine starts the Session for any message it is handed, so this one waits at the Home.
+            expect(homeSends).toHaveLength(0);
+            expect(pendingWrites()).toHaveLength(1);
+            expect(pendingWrites()[0]?.body.requestedAction).toEqual({ v: 1, kind: 'enqueue' });
+            expect(pendingWrites()[0]?.body).not.toHaveProperty('resumeWhenAvailable');
+            expect(resumeCalls()).toHaveLength(0);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+
     it('explains an offline Machine Send now refusal before admission and keeps the unqueued draft', async () => {
         await stoppedSession();
         setMachineOnline(false);

@@ -195,8 +195,8 @@ export type DirectMessageLocalPendingProjection = Readonly<{
 
 export type DirectMessageBypassReason = SessionMessageDirectBypassReason;
 
-/** Whether input that waits at the Home also asks for the start: whenever the Machine is back, or only while it can be reached. */
-export type HomeResumeIntent = 'when_available' | 'while_reachable';
+/** What the sender chose for a Session that isn't running: start it whenever the Machine is back, only while it can be reached, or not at all. */
+export type HomeResumeIntent = 'when_available' | 'while_reachable' | 'queue_only';
 
 export interface SessionSubmitPort {
     blockPendingDelivery(
