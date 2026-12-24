@@ -197,6 +197,8 @@ const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPres
   'execution.run.get': async () => (
     await import('@/cli/commands/session/run/executionRunPresentation')
   ).EXECUTION_RUN_GET_PRESENTATION,
+  'account.delete': async () => (await import('./accountErasureText')).ACCOUNT_DELETE_PRESENTATION,
+  'home.accounts.delete': async () => (await import('./accountErasureText')).HOME_ACCOUNT_DELETE_PRESENTATION,
   'execution.run.start': async () => (
     await import('@/cli/commands/session/run/executionRunPresentation')
   ).EXECUTION_RUN_START_PRESENTATION,

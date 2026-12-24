@@ -8760,12 +8760,11 @@ const de: typeof en = {
         environment_dependencies: "Öffne die Umgebung unter Deployments und löse die verbleibende Abhängigkeit, bevor du das Konto löschst.",
         graph_dependencies: "Löse unter Deployments die Verweise des Deployments, bevor du das Konto löschst.",
     },
-    erasureDetachTarget: "Trennen und weiterlaufen lassen",
     erasureViewDeployment: "Deployment ansehen",
     erasureDeploymentBlocker: {
-        running_work: "Warte, bis das Deployment fertig ist, bevor du das Konto löschst.",
-        provider_resource: "Happier verwaltet dieses Ziel noch. Wähle dafür unter Deployments „Trennen und weiterlaufen lassen“, bevor du das Konto löschst.",
-        teardown_incomplete: "Der Abbau dieses Ziels wurde nicht abgeschlossen. Wähle dafür unter Deployments „Trennen und weiterlaufen lassen“, bevor du das Konto löschst.",
+        running_work: "Warte, bis das Deployment fertig ist, oder stoppe es unter Deployments, bevor du das Konto löschst.",
+        provider_resource: "Die App einer anderen Person in einem archivierten Team läuft möglicherweise noch. Deshalb kann dieses Konto noch nicht gelöscht werden. Das geht, sobald das Konto dieser Person gelöscht ist.",
+        teardown_incomplete: "Die App einer anderen Person in einem archivierten Team wurde nicht vollständig entfernt. Deshalb kann dieses Konto noch nicht gelöscht werden. Das geht, sobald das Konto dieser Person gelöscht ist.",
         source_sharing: "Bitte jemanden aus der Home-Administration, die geteilte Quelle des Deployments zu klären, bevor du das Konto löschst.",
         environment_dependencies: "Bitte jemanden aus der Home-Administration, die Abhängigkeit der Umgebung zu finden, bevor du das Konto löschst.",
         content_sharing: "Hebe die Freigabe des Deployment-Artefakts auf, bevor du das Konto löschst.",
@@ -8976,6 +8975,11 @@ const de: typeof en = {
     teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
         `Danach kann niemand, der ${team ?? 'das Team'} verwaltet, ${count} ${count === 1 ? 'verschlüsseltes Element' : 'verschlüsselte Elemente'} des Teams öffnen${names ? ` (${names})` : ''}. Das geht wieder, sobald die Person mit dem Schlüssel zurück ist.`,
     teamItemsLockUnknown: 'Es ließ sich nicht prüfen, ob danach verschlüsselte Team-Elemente gesperrt bleiben.',
+    erasureRemainingDeployment: ({ name, place, where }: { name: string; place: 'computer' | 'platform'; where: string | null }) =>
+        `${name} ${place === 'platform' ? `bleibt möglicherweise bei ${where} und kostet weiter Geld.` : where ? `läuft möglicherweise auf ${where} weiter.` : 'läuft möglicherweise auf dem Rechner weiter, auf dem du sie bereitgestellt hast.'}`,
+    erasureOtherPersonDeployments: 'Apps, die diese Person bereitgestellt hat, laufen möglicherweise auf ihren Rechnern oder bei Hosting-Plattformen weiter. Happier kann sie nicht mehr entfernen, wenn das Konto gelöscht ist. Bitte diese Person, sie zu entfernen.',
+    erasureRemainingHelp: 'Happier kann diese Apps nicht mehr entfernen, wenn das Konto gelöscht ist. Soll Happier sie entfernen, brich hier ab und entferne sie zuerst unter Deployments. Ist der Rechner offline, entferne die Container der App dort mit Docker. Bei einer Plattform lösche den Dienst dort.',
+    erasureDeploymentsMayRemain: 'Bereitgestellte Apps laufen möglicherweise noch. Entferne auf einem Rechner die Container der App mit Docker. Bei einer Hosting-Plattform lösche den Dienst dort.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} wird gelöscht. ${memberCount} ${memberCount === 1 ? 'weiteres Mitglied verliert' : 'weitere Mitglieder verlieren'} den Zugriff.`,
     errorGeneric: 'Dieses Home konnte die Änderung nicht abschließen. Es wurde nichts geändert.',

@@ -3,13 +3,14 @@ import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/home/governance';
 import type { AccountErasurePreviewResponseV1 } from '@happier-dev/protocol/auth/accountErasureReview';
+import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { Tx } from '@/storage/inTx';
 import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveProjectSourceAudiencesInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { readAccountOwnedProjectSourceIdsInTx } from '@/app/projects/sources/projectSourceQuery';
 import { readProjectSourceContentReferencesInTx } from '@/app/projects/sources/projectSourceContentReferences';
-import { deploymentInProgressStates } from './deploymentAcceptedExecution';
+import { deploymentInProgressStates, isOwnServerDeploymentTarget } from './deploymentAcceptedExecution';
 import { readDeploymentTargetCleanupBlockerInTx } from './deploymentDispositionService';
 import { readDeploymentPendingContent } from './deploymentPendingService';
 import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
@@ -50,18 +51,25 @@ export async function readAccountErasurePreviewInTx(tx: Tx, accountId: string): 
 
 const refused = (reason: AccountErasureDeploymentBlockerV1['reason'], scope: Omit<AccountErasureDeploymentBlockerV1, 'reason'> = {}) =>
     ({ status: 'rejected' as const, code: 'account_erasure_deployment_cleanup_required' as const, blocker: { reason, ...scope } });
+type RemainingDeployment = NonNullable<AccountErasurePreviewResponseV1['remainingDeployments']>[number];
 type PurgeDecision = ReturnType<typeof refused> | Readonly<{
     status: 'ok';
+    /** The person's own targets without proof of removal. They are told about them; the deletion goes on. */
+    remainingDeployments: readonly RemainingDeployment[];
     retiringEnvironments: readonly Readonly<{ projectSourceId: string; id: string }>[];
     retiringEnvironmentControllerIds: readonly string[];
 }>;
+
+const contentReference = ({ contentArtifactId, contentHeaderVersion, contentBodyVersion }: DeploymentArtifactContentReferenceV1) =>
+    ({ contentArtifactId, contentHeaderVersion, contentBodyVersion });
 
 async function forIds(values: readonly string[], mutate: (ids: string[]) => Promise<unknown>, fixedBindings = 0): Promise<void> {
     for (const ids of portableQueryChunks({ values, bindingsPerValue: 1, fixedBindings })) await mutate([...ids]);
 }
 
 /** Erasure owns admission and the transaction. Deployment owns closure, native
- * retirement evidence and FK order. Preflight performs the identical read-only
+ * retirement evidence and FK order. What still runs on a computer or at a platform
+ * is reported, never waited for (owner ruling 2026-12-14: content goes first). Preflight performs the identical read-only
  * decision before erasure revokes credentials; purge runs after blob cleanup.
  * Neither phase grants authority to erase an Account or another person's graph.
  */
@@ -187,6 +195,8 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
             ...(deploymentId && receipts.some(row => row.id === deploymentId && ownsEnvironment(row.environmentId)) ? { deploymentId } : {}),
         });
     };
+    const remaining: RemainingDeployment[] = [];
+    const projectNames = new Map(sources.map(source => [source.id, source.name]));
     for (const row of environments) {
         const retiredSharedGraph = retiredSharedGraphIds.has(row.projectSourceId);
         const blocksByAuthorship = (authorAccountId: string) => !retiredSharedGraph && authorAccountId !== accountId;
@@ -194,13 +204,15 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
             return refuseGraph('graph_dependencies', { projectSourceId: row.projectSourceId });
         }
         const scope = { environmentId: row.id };
-        const pending = readDeploymentPendingContent(row);
+        const ownEnvironment = row.createdByAccountId === accountId;
+        // The person's own waiting deploy never starts once they delete their Account.
+        const pending = ownEnvironment ? null : readDeploymentPendingContent(row);
         const running = row.deployments.find(receipt => busy.includes(receipt.state));
-        if (running || pending.ok && pending.pendingDeploy) return refuseGraph('running_work', {
+        if (running || pending?.ok && pending.pendingDeploy) return refuseGraph('running_work', {
             ...scope, ...(running ? { deploymentId: running.id } : {}),
         });
         const domainTargets = new Set(row.targetLinks.map(link => link.id));
-        if (!pending.ok || row.runtimeTargetLinkId && !domainTargets.has(row.runtimeTargetLinkId)) {
+        if (pending?.ok === false || row.runtimeTargetLinkId && !domainTargets.has(row.runtimeTargetLinkId)) {
             return refuseGraph('graph_dependencies', scope);
         }
         if (row.domains.some(domain =>
@@ -220,7 +232,14 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
             const preloadedTeardown = linkTeardowns.get(link.id)!;
             const blocker = await readDeploymentTargetCleanupBlockerInTx(tx, link, row.runtimeTargetLinkId, activeDomainTargets.has(link.id),
                 { knownLinks, ...preloadedTeardown, readInstallations });
-            if (blocker) return refuseGraph(blocker, target);
+            if (!blocker) continue;
+            // Another author's app in a retired Team graph is not this person's to give up.
+            if (!ownEnvironment || link.createdByAccountId !== accountId) return refuseGraph(blocker, target);
+            remaining.push({ environmentId: row.id, targetLinkId: link.id, targetKind: link.targetKind,
+                ...(isOwnServerDeploymentTarget(link)
+                    ? { place: 'computer' as const, machineIds: link.machines.map(member => member.machineId) } : { place: 'platform' as const }),
+                projectName: projectNames.get(row.projectSourceId) ?? '',
+                environmentContent: contentReference(row), targetContent: contentReference(link) });
         }
         if (row.automations.some(automation => automation.accountId !== accountId && !automation.deletedAt)) {
             return refuseGraph('foreign_automation', scope);
@@ -276,7 +295,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     }
     const retiringEnvironmentControllerIds = [...new Set(environments.flatMap(({ deletedAt, controllerMachineId }) =>
         deletedAt === null && controllerMachineId ? [controllerMachineId] : []))];
-    const admitted = { status: 'ok' as const, retiringEnvironmentControllerIds,
+    const admitted = { status: 'ok' as const, retiringEnvironmentControllerIds, remainingDeployments: remaining,
         retiringEnvironments: environments.map(({ id, projectSourceId }) => ({ id, projectSourceId })) };
     if (input.preflight) return admitted;
     // All references are admitted as one graph. Break cycles, then remove

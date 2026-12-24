@@ -302,7 +302,7 @@ describe("registerAccountErasureRoute", () => {
         expect(await db.uploadedFile.count({ where: { accountId: "upload-owner" } })).toBe(1);
     });
 
-    it("returns the owned provider target that blocks cleanup", async () => {
+    it("previews what stays at a platform and deletes the Account anyway", async () => {
         const account = await createAccount("provider-owner");
         const machine = await db.machine.create({ data: { id: "controller", accountId: account.id, metadata: "{}" } });
         const source = await db.projectSource.create({ data: {
@@ -315,7 +315,7 @@ describe("registerAccountErasureRoute", () => {
             projectSourceId: source.id, createdByAccountId: account.id, controllerMachineId: machine.id, protection: "production",
             purpose: "standard", deployerMode: "managers", ...content,
         } });
-        const target = await db.deploymentTargetLink.create({ data: {
+        const link = await db.deploymentTargetLink.create({ data: {
             environmentId: environment.id, createdByAccountId: account.id, role: "runtime", sourceKind: "plugin",
             pluginId: "happier.deploy.vercel", contributionLocalId: "runtime", targetKind: "vercel", state: "deployed", ...content,
         } });
@@ -324,14 +324,15 @@ describe("registerAccountErasureRoute", () => {
             const preview = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
                 headers: { "x-test-user-id": account.id } });
             expect(preview.statusCode).toBe(200);
-            expect(AccountErasurePreviewResponseV1Schema.parse(preview.json()).erasureBlocked).toBe(true);
+            expect(AccountErasurePreviewResponseV1Schema.parse(preview.json())).toMatchObject({ erasureBlocked: false,
+                remainingDeployments: [{ environmentId: environment.id, targetLinkId: link.id, targetKind: "vercel", place: "platform",
+                    projectName: "Deploy", environmentContent: content, targetContent: content }] });
         });
-        expect(await erase(account.id, disconnect)).toEqual({ statusCode: 409, body: {
-            error: "account_erasure_deployment_cleanup_required", blocker: {
-                reason: "provider_resource", environmentId: environment.id, targetLinkId: target.id, targetKind: "vercel",
-            },
+        expect(await erase(account.id, disconnect)).toEqual({ statusCode: 200, body: {
+            status: "deleted", unconfirmedExternalSteps: [], deploymentsMayRemain: true,
         } });
-        expect(disconnect).not.toHaveBeenCalled();
+        expect(await db.account.findUnique({ where: { id: account.id } })).toBeNull();
+        expect(disconnect).toHaveBeenCalledOnce();
     });
 
     it("previews only the signed-in Account's shared Environments and counts each active reader once", async () => {

@@ -8668,12 +8668,11 @@ const zhHant: typeof en = {
         environment_dependencies: "刪除帳戶前，請在「部署」中開啟該環境，處理剩餘的相依項目。",
         graph_dependencies: "刪除帳戶前，請在「部署」中處理部署參照。",
     },
-    erasureDetachTarget: "分離並保持執行",
     erasureViewDeployment: "檢視部署",
     erasureDeploymentBlocker: {
-        running_work: "請等待部署工作完成後再刪除帳戶。",
-        provider_resource: "Happier 仍在管理此目標。刪除帳戶前，請在「部署」中為它選擇「分離並保持執行」。",
-        teardown_incomplete: "此目標的拆除未完成。刪除帳戶前，請在「部署」中為它選擇「分離並保持執行」。",
+        running_work: "請等待部署工作完成，或在「部署」中停止它，然後再刪除帳戶。",
+        provider_resource: "已封存團隊中另一個人的應用程式可能仍在執行，因此暫時無法刪除此帳戶。那個人的帳戶刪除後，即可刪除此帳戶。",
+        teardown_incomplete: "已封存團隊中另一個人的應用程式未能完成移除，因此暫時無法刪除此帳戶。那個人的帳戶刪除後，即可刪除此帳戶。",
         source_sharing: "刪除帳戶前，請 Home 管理員處理該部署來源的共用擁有權。",
         environment_dependencies: "刪除帳戶前，請 Home 管理員查明該環境的相依項目。",
         content_sharing: "刪除帳戶前，請撤回對該部署成品的共用。",
@@ -8884,6 +8883,11 @@ const zhHant: typeof en = {
     teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
         `此操作後，${team ?? '團隊'}的管理者都無法開啟其中 ${count} 個加密項目${names ? `（${names}）` : ''}。持有金鑰的人回來後即可再次開啟。`,
     teamItemsLockUnknown: '無法檢查此操作後加密的團隊項目是否會保持鎖定。',
+    erasureRemainingDeployment: ({ name, place, where }: { name: string; place: 'computer' | 'platform'; where: string | null }) =>
+        `${name}${place === 'platform' ? `可能會留在 ${where} 上並繼續產生費用。` : where ? `可能會在 ${where} 上繼續執行。` : '可能會在你部署它的電腦上繼續執行。'}`,
+    erasureOtherPersonDeployments: '此人部署的應用程式可能會在其電腦或託管平台上繼續執行。帳戶刪除後，Happier 無法再移除它們。請讓此人移除它們。',
+    erasureRemainingHelp: '帳戶刪除後，Happier 無法再移除它們。如果想讓 Happier 移除，請先取消，並在「部署」中移除它們。如果電腦處於離線狀態，請在該電腦上用 Docker 移除應用程式的容器。對於託管平台，請在平台上刪除該服務。',
+    erasureDeploymentsMayRemain: '已部署的應用程式可能仍在執行。在電腦上，請用 Docker 移除應用程式的容器。在託管平台上，請在那裡刪除該服務。',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name}將被刪除，另有${memberCount}位成員將失去存取權限。`,
     errorGeneric: '這個 Home 無法完成變更。未做任何變更。',

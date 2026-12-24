@@ -57,9 +57,19 @@ erasure. Erasure asks this owner for a read-only precondition before retirement,
 then calls its purge after external blob cleanup and before Artifacts and Machines.
 Erasure itself deletes no deployment rows.
 
-Queued or running work, resources Happier still manages and a started teardown
-that has not finished block deployment cleanup, even after an Environment is
-marked deleted. Successful teardown allows the Account’s Environment and settled
+Only queued or running work blocks the deletion of the Account's own deployments.
+An app that still runs on a computer or at a hosting platform doesn't, even when
+that computer is offline, a teardown failed or a deploy is waiting. The purge
+reports it instead of waiting for proof of removal. Before the person confirms,
+the preview's `remainingDeployments` lists each target with its kind, its Machines
+on a computer, and the Project name the Home already stores. Clients add the
+Environment and target titles from the Artifact headers they can read. An
+administrator who deletes someone else's Account gets one general sentence and
+no list. Afterwards, `deploymentsMayRemain` on the result
+repeats that something may still run. Once the Account is gone, its computers
+can't sign in for it, so nothing cleans these apps up later. Both texts say how
+to remove them by hand. To have Happier remove an app, the person deletes its
+Environment before the Account. Successful teardown allows the Account’s Environment and settled
 history to be erased with it, including stale Deploy grants and references to a
 revoked Machine. **Detach and keep running** releases Happier’s custody, including
 after a failed teardown or a disconnected provider credential. Detach works
@@ -93,8 +103,9 @@ to be deleted: the Source must be deleted, or the Team archived with no other
 reader. Otherwise erasure is refused with `source_sharing`. Archiving a Team
 withdraws Team-derived access, but a direct grant can still allow reading.
 
-The purge requires the same native cleanup and dependency checks for the whole
-retained graph. Other authors keep their Accounts, Artifacts, and Machines until
+In a shared retired graph, another author's app still needs proof of removal. Its
+Environment is already deleted, so Detach can't run; the refusal clears when that
+author's Account is deleted. The dependency checks cover the whole retained graph. Other authors keep their Accounts, Artifacts, and Machines until
 their own erasure. The purge refuses when an independently owned record would
 lose an active Automation binding or a required graph reference. The HTTP 409
 response `account_erasure_deployment_cleanup_required`
@@ -102,9 +113,8 @@ carries a typed blocker and an owned deployment, Environment, target, Source or
 Artifact reference when available. The public Action result carries the blocker
 and its typed `nextAction` for clients including the CLI. Settings names the
 Environment, target and hosting platform from the Account’s readable deployment
-records. For a still-managed target or an unfinished teardown, **Detach and
-keep running** opens the existing Unlink review with the keep-running choice
-selected. The person confirms there before retrying erasure.
+records. The refusal never names another author's target. For running work, the person
+can open the deployment and stop it, which also clears a receipt left running by a revoked Machine.
 
 Settled Receipts belong to their Environment's history. Erasing the requester
 clears their attribution. Erasing the Account that owns a settled Receipt's

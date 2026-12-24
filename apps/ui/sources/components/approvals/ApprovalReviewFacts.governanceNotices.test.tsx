@@ -1,11 +1,13 @@
 import * as React from 'react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { readRegisteredStorageState, registerStorageStateReader } from '@/sync/domains/state/storageStateReaderBridge';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
@@ -93,6 +95,37 @@ it('keeps delete-account consequence alongside named shared environments on acco
     expect(presentation.summary).toContain('avant de supprimer ton compte');
     expect(presentation.summary).toContain('abonnement');
     expect(presentation.summary).toContain(t('homeGovernance.erasureSharedEnvironment', accountErasure.sharedEnvironments[0]!));
+});
+
+it('says before account.delete which deployed apps stay and how to remove them', () => {
+    const spec = getActionSpec('account.delete');
+    const actionArgs = spec.inputSchema.parse({ serverId: 'home-1', accountId: 'account-1' });
+    const accountErasure = AccountErasureReviewV1Schema.parse({ sharedEnvironments: [], remainingDeployments: [
+        { environmentId: 'env-shop', targetLinkId: 'link-1', targetKind: 'ownServer', name: 'Shop · Production', place: 'computer', machineIds: ['machine-1'] },
+        { environmentId: 'env-news', targetLinkId: 'link-2', targetKind: 'ownServer', name: 'News · Production', place: 'computer', machineIds: ['machine-unknown'] },
+        { environmentId: 'env-blog', targetLinkId: 'link-3', targetKind: 'cloudflare-workers', name: 'Blog · Production', place: 'platform' },
+    ] });
+    const machine = createMachineFixture({ id: 'machine-1', metadata: { host: 'atelier', displayName: 'Atelier' } });
+    const state = readRegisteredStorageState();
+    registerStorageStateReader(() => ({ ...state, machineListByServerId: { 'home-1': [machine] } }) as never);
+    onTestFinished(() => registerStorageStateReader(() => state as never));
+    const { summary } = presentActionApproval({ kind: 'confirmation', actionId: 'account.delete', actionArgs,
+        preview: { summary: buildApprovalPreviewSummary(spec, actionArgs), accountErasure } });
+    expect(summary).toContain('Shop · Production peut continuer à tourner sur Atelier.');
+    expect(summary).toContain('News · Production peut continuer à tourner sur l’ordinateur où tu l’as déployée.');
+    expect(summary).toContain('Blog · Production peut rester sur Cloudflare Workers');
+    expect(summary).not.toContain('machine-unknown');
+    expect(summary).toContain('Docker');
+    expect(summary).not.toContain('env-blog');
+});
+
+it('tells an administrator that another person’s deployed apps may stay, without a list or Docker advice', () => {
+    const spec = getActionSpec(HOME_ACCOUNTS_DELETE_ACTION_ID_V1);
+    const actionArgs = spec.inputSchema.parse({ accountId: 'someone-else' });
+    const { summary } = presentActionApproval({ kind: 'confirmation', actionId: HOME_ACCOUNTS_DELETE_ACTION_ID_V1, actionArgs,
+        preview: { summary: buildApprovalPreviewSummary(spec, actionArgs) } });
+    expect(summary).toContain(t('homeGovernance.erasureOtherPersonDeployments'));
+    expect(summary).not.toContain('Docker');
 });
 
 it('shows store billing warning and cancellation destination in the erasure review', async () => {

@@ -296,14 +296,14 @@ describe('Delete account deployment recovery dialog', () => {
         } finally { await screen.unmount(); }
     });
 
-    const detachRoute = `deploymentDetachTarget=${workerBlocker.targetLinkId}`;
     const casesByReason: Record<AccountErasureDeploymentBlockerV1['reason'], {
         references: Omit<AccountErasureDeploymentBlockerV1, 'reason'>; message: string; route?: string;
     }> = {
-        provider_resource: { references: workerBlocker, message: 'Happier still manages this target', route: detachRoute },
-        teardown_incomplete: { references: workerBlocker, message: 'teardown did not finish', route: detachRoute },
+        // Only another author's app is refused for these two, and the Home never names it.
+        provider_resource: { references: {}, message: 'Another person’s app in an archived Team may still be running' },
+        teardown_incomplete: { references: {}, message: 'Removing another person’s app in an archived Team did not finish' },
         running_work: { references: { environmentId: workerBlocker.environmentId, deploymentId: 'running-receipt' },
-            message: 'Wait for the deployment work to finish', route: 'deployment=running-receipt' },
+            message: 'or stop it in Deployments', route: 'deployment=running-receipt' },
         source_sharing: { references: { projectSourceId }, message: 'resolve the deployment Source’s shared ownership' },
         environment_dependencies: { references: { environmentId: workerBlocker.environmentId }, message: 'resolve its remaining dependency' },
         content_sharing: { references: { artifactId: 'shared-artifact' }, message: 'Withdraw sharing on the deployment Artifact' },
@@ -325,12 +325,9 @@ describe('Delete account deployment recovery dialog', () => {
             await vi.waitFor(() => expect(erasures()).toMatchObject([{ method: 'POST', input: { confirmation: 'DELETE' } }]));
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(message));
             if (blocker?.environmentId) expect(screen.getTextContent()).toContain(environmentName);
-            if (blocker?.reason === 'provider_resource') {
-                expect(screen.getTextContent()).toContain(`${workerName} runs on Cloudflare Workers`);
-            }
             expect(screen.getTextContent()).not.toContain('Ask a Home administrator');
             if ('route' in testCase && testCase.route) {
-                expect(screen.getTextContent()).toContain(blocker?.reason === 'running_work' ? 'View deployment' : 'Detach and keep running');
+                expect(screen.getTextContent()).toContain('View deployment');
                 await screen.pressByTestIdAsync('web-modal-button-0');
                 await vi.waitFor(() => expect(push).toHaveBeenCalledWith(expect.stringContaining(`/deployments/${projectSourceId}?serverId=${homeId}`)));
                 expect(push).toHaveBeenCalledWith(expect.stringContaining(testCase.route));

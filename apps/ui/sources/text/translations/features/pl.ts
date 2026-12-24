@@ -8775,12 +8775,11 @@ const pl: typeof en = {
         environment_dependencies: "Przed usunięciem konta otwórz środowisko we Wdrożeniach i usuń jego pozostałą zależność.",
         graph_dependencies: "Przed usunięciem konta uporządkuj odwołania wdrożenia we Wdrożeniach.",
     },
-    erasureDetachTarget: "Odłącz i zostaw uruchomione",
     erasureViewDeployment: "Pokaż wdrożenie",
     erasureDeploymentBlocker: {
-        running_work: "Przed usunięciem konta poczekaj na zakończenie prac wdrożenia.",
-        provider_resource: "Happier nadal zarządza tym celem. Przed usunięciem konta wybierz dla niego we Wdrożeniach „Odłącz i zostaw uruchomione”.",
-        teardown_incomplete: "Usuwanie tego celu nie dobiegło końca. Przed usunięciem konta wybierz dla niego we Wdrożeniach „Odłącz i zostaw uruchomione”.",
+        running_work: "Przed usunięciem konta poczekaj na zakończenie prac wdrożenia albo zatrzymaj je we Wdrożeniach.",
+        provider_resource: "Aplikacja innej osoby w zarchiwizowanym zespole może nadal działać, dlatego tego konta nie można jeszcze usunąć. Będzie to możliwe po usunięciu konta tej osoby.",
+        teardown_incomplete: "Usuwanie aplikacji innej osoby w zarchiwizowanym zespole nie dobiegło końca, dlatego tego konta nie można jeszcze usunąć. Będzie to możliwe po usunięciu konta tej osoby.",
         source_sharing: "Przed usunięciem konta poproś administratora Home o rozwiązanie kwestii współwłasności źródła wdrożenia.",
         environment_dependencies: "Przed usunięciem konta poproś administratora Home o ustalenie zależności środowiska.",
         content_sharing: "Przed usunięciem konta wycofaj udostępnianie artefaktu wdrożenia.",
@@ -8991,6 +8990,11 @@ const pl: typeof en = {
     teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
         `Potem nikt, kto zarządza ${team ? `zespołem ${team}` : 'zespołem'}, nie otworzy zaszyfrowanych elementów zespołu (${count})${names ? `: ${names}` : ''}. Otworzą się ponownie, gdy wróci osoba mająca klucz.`,
     teamItemsLockUnknown: 'Nie udało się sprawdzić, czy zaszyfrowane elementy zespołu pozostaną zablokowane.',
+    erasureRemainingDeployment: ({ name, place, where }: { name: string; place: 'computer' | 'platform'; where: string | null }) =>
+        `${name} ${place === 'platform' ? `może pozostać na platformie ${where} i nadal generować koszty.` : where ? `może nadal działać na komputerze ${where}.` : 'może nadal działać na komputerze, na którym ją wdrożono.'}`,
+    erasureOtherPersonDeployments: 'Aplikacje wdrożone przez tę osobę mogą nadal działać na jej komputerach lub na platformach hostingowych. Po usunięciu konta Happier nie będzie mógł ich usunąć. Poproś tę osobę, aby je usunęła.',
+    erasureRemainingHelp: 'Po usunięciu konta Happier nie będzie mógł ich usunąć. Aby zrobił to Happier, anuluj i najpierw usuń je we Wdrożeniach. Jeśli komputer jest offline, usuń na nim kontenery aplikacji za pomocą Dockera. Na platformie usuń tam usługę.',
+    erasureDeploymentsMayRemain: 'Wdrożone aplikacje mogą nadal działać. Na komputerze usuń kontenery aplikacji za pomocą Dockera. Na platformie hostingowej usuń tam usługę.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) => {
         const ending = memberCount % 10;
         const teens = memberCount % 100 >= 12 && memberCount % 100 <= 14;

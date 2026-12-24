@@ -8784,12 +8784,11 @@ const fr: typeof en = {
         environment_dependencies: "Ouvre l’environnement dans Déploiements et règle sa dernière dépendance avant de supprimer le compte.",
         graph_dependencies: "Dans Déploiements, règle les références de déploiement avant de supprimer le compte.",
     },
-    erasureDetachTarget: "Détacher sans arrêter",
     erasureViewDeployment: "Voir le déploiement",
     erasureDeploymentBlocker: {
-        running_work: "Attends la fin du déploiement en cours avant de supprimer le compte.",
-        provider_resource: "Happier gère encore cette cible. Choisis « Détacher sans arrêter » pour elle dans Déploiements avant de supprimer le compte.",
-        teardown_incomplete: "Le démontage de cette cible ne s’est pas terminé. Choisis « Détacher sans arrêter » pour elle dans Déploiements avant de supprimer le compte.",
+        running_work: "Attends la fin du déploiement en cours, ou arrête-le dans Déploiements, avant de supprimer le compte.",
+        provider_resource: "L’app d’une autre personne dans une équipe archivée tourne peut-être encore, donc ce compte ne peut pas encore être supprimé. Il pourra l’être une fois le compte de cette personne supprimé.",
+        teardown_incomplete: "La suppression de l’app d’une autre personne dans une équipe archivée ne s’est pas terminée, donc ce compte ne peut pas encore être supprimé. Il pourra l’être une fois le compte de cette personne supprimé.",
         source_sharing: "Demande à un administrateur du Home de régler la propriété partagée de la source de déploiement avant de supprimer le compte.",
         environment_dependencies: "Demande à un administrateur du Home d’identifier la dépendance de l’environnement avant de supprimer le compte.",
         content_sharing: "Arrête de partager l’artefact de déploiement avant de supprimer le compte.",
@@ -9000,6 +8999,11 @@ const fr: typeof en = {
     teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
         `Après cela, aucune personne qui gère ${team ?? 'l’équipe'} ne pourra ouvrir ${count} de ses éléments chiffrés${names ? ` (${names})` : ''}. Ils s’ouvriront à nouveau quand la personne qui détient la clé reviendra.`,
     teamItemsLockUnknown: 'Impossible de vérifier si des éléments chiffrés de l’équipe resteront verrouillés.',
+    erasureRemainingDeployment: ({ name, place, where }: { name: string; place: 'computer' | 'platform'; where: string | null }) =>
+        `${name} ${place === 'platform' ? `peut rester sur ${where} et continuer à coûter de l’argent.` : where ? `peut continuer à tourner sur ${where}.` : 'peut continuer à tourner sur l’ordinateur où tu l’as déployée.'}`,
+    erasureOtherPersonDeployments: 'Les apps déployées par cette personne peuvent continuer à tourner sur ses ordinateurs ou sur des plateformes d’hébergement. Happier ne pourra plus les supprimer une fois le compte supprimé. Demande à cette personne de les supprimer.',
+    erasureRemainingHelp: 'Happier ne pourra plus les supprimer une fois le compte supprimé. Pour que Happier les supprime, annule et supprime-les d’abord dans Déploiements. Si l’ordinateur est hors ligne, supprime les conteneurs de l’app dessus avec Docker. Sur une plateforme, supprime le service là-bas.',
+    erasureDeploymentsMayRemain: 'Des apps déployées tournent peut-être encore. Sur un ordinateur, supprime les conteneurs de l’app avec Docker. Sur une plateforme d’hébergement, supprime le service là-bas.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} sera supprimé. ${memberCount} ${memberCount === 1 ? 'autre membre perdra' : 'autres membres perdront'} l’accès.`,
     errorGeneric: 'Ce Home n’a pas pu appliquer la modification. Rien n’a été changé.',

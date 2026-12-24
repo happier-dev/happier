@@ -447,11 +447,15 @@ export const AccountErasureDeletedV1Schema = lazyZodSchema(() => z.strictObject(
   status: z.literal('deleted'),
   unconfirmedExternalSteps: z.array(AccountErasureExternalStepV1Schema),
   unconfirmedMachines: z.optional(z.array(AccountErasureUnconfirmedMachineV1Schema)),
+  /** Deployed apps Happier could not confirm as removed; nothing retries them. */
+  deploymentsMayRemain: z.optional(z.literal(true)),
 }));
 
 export const AccountErasureDisabledPendingV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.literal('disabled_pending_completion'),
   unconfirmedMachines: z.optional(z.array(AccountErasureUnconfirmedMachineV1Schema)),
+  /** Deployed apps Happier could not confirm as removed; nothing retries them. */
+  deploymentsMayRemain: z.optional(z.literal(true)),
 }));
 
 /** Both self-erasure and Home administration distinguish retirement from physical deletion. */

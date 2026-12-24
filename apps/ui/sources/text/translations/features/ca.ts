@@ -8751,12 +8751,11 @@ const ca: typeof en = {
         environment_dependencies: "Obre l’entorn a Desplegaments i resol la dependència que queda abans de suprimir el compte.",
         graph_dependencies: "A Desplegaments, resol les referències de desplegament abans de suprimir el compte.",
     },
-    erasureDetachTarget: "Desvincula sense aturar",
     erasureViewDeployment: "Mostra el desplegament",
     erasureDeploymentBlocker: {
-        running_work: "Espera que acabi la feina de desplegament abans de suprimir el compte.",
-        provider_resource: "Happier encara gestiona aquesta destinació. Tria «Desvincula sense aturar» a Desplegaments abans de suprimir el compte.",
-        teardown_incomplete: "El desmuntatge d’aquesta destinació no ha acabat. Tria «Desvincula sense aturar» a Desplegaments abans de suprimir el compte.",
+        running_work: "Espera que acabi la feina de desplegament, o atura-la a Desplegaments, abans de suprimir el compte.",
+        provider_resource: "Pot ser que l’aplicació d’una altra persona en un equip arxivat encara funcioni; per això encara no es pot suprimir aquest compte. Es podrà quan s’hagi suprimit el compte d’aquella persona.",
+        teardown_incomplete: "L’eliminació de l’aplicació d’una altra persona en un equip arxivat no ha acabat; per això encara no es pot suprimir aquest compte. Es podrà quan s’hagi suprimit el compte d’aquella persona.",
         source_sharing: "Demana a un administrador del Home que resolgui la propietat compartida de la font del desplegament abans de suprimir el compte.",
         environment_dependencies: "Demana a un administrador del Home que identifiqui la dependència de l’entorn abans de suprimir el compte.",
         content_sharing: "Deixa de compartir l’artefacte de desplegament abans de suprimir el compte.",
@@ -8967,6 +8966,11 @@ const ca: typeof en = {
     teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
         `Després d’això, ningú que gestioni ${team ?? 'l’equip'} podrà obrir ${count} ${count === 1 ? 'dels seus elements xifrats' : 'dels seus elements xifrats'}${names ? ` (${names})` : ''}. Es tornaran a obrir quan torni la persona que en té la clau.`,
     teamItemsLockUnknown: 'No s’ha pogut comprovar si quedaran elements xifrats de l’equip bloquejats.',
+    erasureRemainingDeployment: ({ name, place, where }: { name: string; place: 'computer' | 'platform'; where: string | null }) =>
+        `${name} ${place === 'platform' ? `pot quedar-se a ${where} i continuar generant costos.` : where ? `pot continuar funcionant a ${where}.` : 'pot continuar funcionant a l’ordinador on la vas desplegar.'}`,
+    erasureOtherPersonDeployments: 'Les aplicacions que aquesta persona va desplegar poden continuar funcionant als seus ordinadors o en plataformes d’allotjament. Happier no les podrà eliminar quan el compte ja no existeixi. Demana a aquesta persona que les elimini.',
+    erasureRemainingHelp: 'Happier no les podrà eliminar quan el compte ja no existeixi. Perquè Happier les elimini, cancel·la i elimina-les abans a Desplegaments. Si l’ordinador està desconnectat, elimina-hi els contenidors de l’aplicació amb Docker. A una plataforma, suprimeix-hi el servei.',
+    erasureDeploymentsMayRemain: 'Pot ser que les aplicacions desplegades continuïn funcionant. A un ordinador, elimina els contenidors de l’aplicació amb Docker. A una plataforma d’allotjament, suprimeix-hi el servei.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} se suprimirà. ${memberCount} ${memberCount === 1 ? 'altre membre hi perdrà' : 'altres membres hi perdran'} l’accés.`,
     errorGeneric: 'Aquest Home no ha pogut completar el canvi. No s’ha canviat res.',

@@ -11054,7 +11054,9 @@ Self-erasure and Home administration share the closed Account deletion result.
 while Home deletion is pending. `deleted` confirms the Home's Account content
 and keys are gone. It carries `unconfirmedExternalSteps` separately. Either
 result may carry `unconfirmedMachines`. A Machine may still incur charges, and
-its cloud account owner can remove it. Account erasure never uses someone
+its cloud account owner can remove it. Either result may also carry
+`deploymentsMayRemain`, and the preview may carry `remainingDeployments`; both
+contracts are strict, so update clients with the Home in 0.3 development. Account erasure never uses someone
 else's cloud sign-in or keeps the erased person's sign-in for later attempts.
 The erasure owner refuses with `account_erasure_upload_pending` before
 retirement while private upload IO is outstanding. Both routes relay this as

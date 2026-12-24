@@ -12,9 +12,9 @@ import { readContributedActionReviewV1 } from '@happier-dev/protocol/actions/con
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { presentPluginActionApprovalDescription } from '@/sync/domains/plugins/ui/actionPresentation';
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, REGISTRY_SOURCE_DELETE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
+import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1, HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
-import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
+import { AccountErasureReviewV1Schema, deploymentTargetKindLabelV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { describeTeamItemsLockedAfter } from '@/components/artifacts/teamArtifactCustodyCopy';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
@@ -44,6 +44,8 @@ import { readAccountEncryptionConversionApprovalCopyV1 } from '@happier-dev/prot
 import { SettingsDeclarationActionInputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { getNewSessionDraftActionIdentity } from '@/components/sessions/new/hooks/useNewSessionDraftPresentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
@@ -492,6 +494,16 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
                 : english ? generatedSummary : resolveActionSummary(spec.id, generatedSummary, input.actionArgs), subject, role: roleIdentity });
     const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(input.preview).accountErasure);
     const shareLoss = erasure.success ? erasure.data.sharedEnvironments.map(row => t('homeGovernance.erasureSharedEnvironment', row)) : [];
+    const remaining = erasure.success ? erasure.data.remainingDeployments ?? [] : [];
+    const erasureHomeId = input.serverId ?? input.executionOriginV1?.serverId ?? readNonEmptyString(readRecord(input.actionArgs).serverId);
+    const erasureMachines = remaining.length && erasureHomeId
+        ? readRegisteredStorageState()?.machineListByServerId?.[erasureHomeId] : null;
+    const staysOutside = remaining.length ? [...remaining.map(({ name, place, targetKind, machineIds }) => t('homeGovernance.erasureRemainingDeployment', {
+        name, place, where: place === 'platform' ? deploymentTargetKindLabelV1(targetKind)
+            : machineIds?.flatMap(id => readDisplayedMachineName(erasureMachines?.find(machine => machine.id === id)) ?? []).join(', ') || null,
+    })), t('homeGovernance.erasureRemainingHelp')]
+        // Only the person's own review lists apps; an administrator gets one general sentence.
+        : spec.id === HOME_ACCOUNTS_DELETE_ACTION_ID_V1 && !erasure.success ? [t('homeGovernance.erasureOtherPersonDeployments')] : [];
     const lockedTeamItems = describeTeamItemsLockedAfter(readRecord(input.preview).teamArtifactCustody);
     const storeBilling = erasure.success && erasure.data.storeCancellations?.length
         ? t('settingsAccount.storeCancellationBillingContinues') : null;
@@ -533,7 +545,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     return {
         confirmLabel: usageConsentTitle ?? confirmLabel,
         title,
-        summary: [governanceSummary ?? acquireLine ?? visibleSummary, disclosure, storeBilling, ...shareLoss, ...lockedTeamItems].filter(Boolean).join('\n\n') || null,
+        summary: [governanceSummary ?? acquireLine ?? visibleSummary, disclosure, storeBilling, ...shareLoss, ...staysOutside, ...lockedTeamItems].filter(Boolean).join('\n\n') || null,
         ...(governanceSummary !== null ? { governance: true } : {}),
         // Archiving a Team ends members' access, so its verb is destructive; a manager restores it, so it is not
         // irreversible and never says it can't be undone. Uninstalling a plugin keeps its data, so neither is that.

@@ -108,8 +108,9 @@ export type AccountErasureDeploymentBlockerV1 = z.infer<typeof AccountErasureDep
 
 const accountErasureDeploymentNextAction = {
   running_work: 'wait_for_deployment',
-  provider_resource: 'detach_keep_running',
-  teardown_incomplete: 'detach_keep_running',
+  // Only another author's app in an archived Team is refused for these; its Environment is already deleted, so Detach can't run.
+  provider_resource: 'await_other_author_deletion',
+  teardown_incomplete: 'await_other_author_deletion',
   source_sharing: 'resolve_source_sharing',
   environment_dependencies: 'identify_environment_dependency',
   content_sharing: 'withdraw_artifact_sharing',

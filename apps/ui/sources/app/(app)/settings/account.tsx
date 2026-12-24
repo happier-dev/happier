@@ -215,15 +215,10 @@ export const WorkspaceRouteBody = React.memo(() => {
             if (environment && environmentId && binding && deploymentRecovery) {
                 const { nextAction, blocker } = deploymentRecovery;
                 const address = { environmentId, serverId: binding.scope.serverId, projectSourceId: environment.projectSourceId };
-                const detach = nextAction === 'detach_keep_running' && blocker.targetLinkId;
-                const viewDeployment = nextAction === 'wait_for_deployment';
-                if (detach || viewDeployment) {
-                    const href = buildDeploymentEnvironmentHref(detach
-                        ? { ...address, tab: 'settings', detachTargetLinkId: detach }
-                        : { ...address, tab: 'history', deploymentId: blocker.deploymentId });
+                if (nextAction === 'wait_for_deployment') {
                     recovery = bindErasureRecovery({
-                        label: t(detach ? 'homeGovernance.erasureDetachTarget' : 'homeGovernance.erasureViewDeployment'),
-                        href,
+                        label: t('homeGovernance.erasureViewDeployment'),
+                        href: buildDeploymentEnvironmentHref({ ...address, tab: 'history', deploymentId: blocker.deploymentId }),
                     });
                 }
             }

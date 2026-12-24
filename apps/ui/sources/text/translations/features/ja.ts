@@ -8708,12 +8708,11 @@ const ja: typeof en = {
         environment_dependencies: "アカウントを削除する前に、「デプロイ」で環境を開き、残っている依存関係を解消してください。",
         graph_dependencies: "アカウントを削除する前に、「デプロイ」でデプロイの参照を解消してください。",
     },
-    erasureDetachTarget: "切り離して実行を続ける",
     erasureViewDeployment: "デプロイを表示",
     erasureDeploymentBlocker: {
-        running_work: "アカウントを削除する前に、デプロイの処理が終わるまでお待ちください。",
-        provider_resource: "この対象はまだ Happier が管理しています。アカウントを削除する前に、「デプロイ」で「切り離して実行を続ける」を選んでください。",
-        teardown_incomplete: "この対象の撤去が完了しませんでした。アカウントを削除する前に、「デプロイ」で「切り離して実行を続ける」を選んでください。",
+        running_work: "アカウントを削除する前に、デプロイの処理が終わるまで待つか、「デプロイ」で停止してください。",
+        provider_resource: "アーカイブされたチームにある別の人のアプリがまだ動いている可能性があるため、このアカウントはまだ削除できません。その人のアカウントが削除されると、削除できるようになります。",
+        teardown_incomplete: "アーカイブされたチームにある別の人のアプリの撤去が完了しなかったため、このアカウントはまだ削除できません。その人のアカウントが削除されると、削除できるようになります。",
         source_sharing: "アカウントを削除する前に、デプロイ元の共有所有権を解消するよう Home の管理者に依頼してください。",
         environment_dependencies: "アカウントを削除する前に、環境の依存関係を特定するよう Home の管理者に依頼してください。",
         content_sharing: "アカウントを削除する前に、デプロイのアーティファクトの共有を取り下げてください。",
@@ -8924,6 +8923,11 @@ const ja: typeof en = {
     teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
         `この操作の後、${team ?? 'チーム'}を管理する人は誰も、暗号化された項目${count}件${names ? `（${names}）` : ''}を開けなくなります。鍵を持つ人が戻ると、また開けるようになります。`,
     teamItemsLockUnknown: '暗号化されたチームの項目がロックされたままになるか確認できませんでした。',
+    erasureRemainingDeployment: ({ name, place, where }: { name: string; place: 'computer' | 'platform'; where: string | null }) =>
+        `${name}${place === 'platform' ? `は、${where} に残り、料金がかかり続ける可能性があります。` : where ? `は、${where} で動き続ける可能性があります。` : 'は、デプロイ先のコンピューターで動き続ける可能性があります。'}`,
+    erasureOtherPersonDeployments: 'この人がデプロイしたアプリは、本人のコンピューターやホスティング先で動き続ける可能性があります。アカウントの削除後、Happier はこれらを削除できません。本人に削除を依頼してください。',
+    erasureRemainingHelp: 'アカウントの削除後、Happier はこれらを削除できません。Happier に削除させるには、ここでキャンセルし、先に「デプロイ」で削除してください。コンピューターがオフラインの場合は、そのコンピューターで Docker を使ってアプリのコンテナを削除してください。ホスティング先では、そこでサービスを削除してください。',
+    erasureDeploymentsMayRemain: 'デプロイしたアプリがまだ動いている可能性があります。コンピューターでは、Docker を使ってアプリのコンテナを削除してください。ホスティング先では、そこでサービスを削除してください。',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name}が削除されます。他のメンバー${memberCount}人がアクセスできなくなります。`,
     errorGeneric: 'この Home は変更を完了できませんでした。何も変更されていません。',

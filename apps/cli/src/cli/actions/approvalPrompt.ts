@@ -2,9 +2,10 @@ import { canCredentialDecideV1 } from '@happier-dev/protocol/actions/decisionAut
 import { MachineAccessHttpActionIdSchema } from '@happier-dev/protocol/actions/specs/machine/access';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
-import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
+import { ACCOUNT_DELETE_ACTION_ID_V1, HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { hasTeamArtifactCustodyReviewV1, TeamArtifactCustodyReviewV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { describeRemainingDeployments, OTHER_PERSON_DEPLOYMENTS_NOTICE } from './accountErasureText';
 import { describeTeamItemsLockedAfter } from './teamArtifactCustodyText';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentApprovalReviewV1Schema, deploymentRevisionShortLabelV1, type DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
@@ -109,7 +110,8 @@ export async function presentCliActionApproval(
   options: CliActionApprovalPresenterOptions,
   ...[artifactId, signal, decide, readPreview]: Parameters<CliApprovalRequestedHandler>
 ): Promise<Awaited<ReturnType<CliApprovalRequestedHandler>>> {
-  const preview = options.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1 || hasTeamArtifactCustodyReviewV1(options.actionId)
+  const preview = options.actionId === ACCOUNT_DELETE_ACTION_ID_V1 || options.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1
+    || hasTeamArtifactCustodyReviewV1(options.actionId)
     ? await readPreview?.() : null;
   const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure);
   const custody = TeamArtifactCustodyReviewV1Schema.safeParse(readRecord(preview).teamArtifactCustody);
@@ -124,6 +126,8 @@ export async function presentCliActionApproval(
     if (erasure.success) for (const { name, memberCount } of erasure.data.sharedEnvironments) {
       console.error(`${terminalText(name)} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`);
     }
+    if (erasure.success) for (const line of describeRemainingDeployments(erasure.data.remainingDeployments ?? [])) console.error(terminalText(line));
+    else if (options.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1) console.error(OTHER_PERSON_DEPLOYMENTS_NOTICE);
     for (const line of describeTeamItemsLockedAfter(preview)) console.error(terminalText(line));
   }
   if (decidedInApp) return;

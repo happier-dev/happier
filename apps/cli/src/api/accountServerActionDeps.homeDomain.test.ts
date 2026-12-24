@@ -462,7 +462,7 @@ describe('Home family CLI adapter', () => {
     });
     const failure = {
       ok: false, errorCode: 'account_erasure_deployment_cleanup_required',
-      details: { blocker, nextAction: 'detach_keep_running' },
+      details: { blocker, nextAction: 'await_other_author_deletion' },
     };
     const request = { accountId: 'account-1' };
     await expect(executor.execute('home.accounts.delete', request, {

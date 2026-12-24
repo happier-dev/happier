@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS } from '../actions/accountLifecycleActionFamily.js';
+import { AccountErasurePreviewResponseV1Schema, deploymentTargetKindLabelV1, openAccountErasureReviewV1 } from './accountErasureReview.js';
 import { ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1, AccountErasureErrorV1Schema, AccountErasureRequestV1Schema, AccountErasureResponseV1Schema } from './accountErasure.js';
 describe('AccountErasureRequestV1Schema', () => {
   it('accepts only exact confirmation and no Account selector', () => {
@@ -37,4 +38,29 @@ describe('Account erasure completion', () => {
       status: 'deleted', unconfirmedExternalSteps: ['arbitrary provider error'],
     }).success).toBe(false);
   });
+});
+
+it('names three Production apps and two targets of one Environment apart, and survives unreadable names', async () => {
+  const ref = (contentArtifactId: string) => ({ contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 });
+  const computer = (id: string, projectName: string) => ({ environmentId: id, targetLinkId: `${id}-link`, targetKind: 'ownServer',
+    place: 'computer', machineIds: ['machine-1'], projectName, environmentContent: ref(id), targetContent: ref(`${id}-link`) });
+  const platform = (targetLinkId: string, targetKind: string) => ({ environmentId: 'c', targetLinkId, targetKind,
+    place: 'platform', projectName: 'Docs', environmentContent: ref('c'), targetContent: ref(targetLinkId) });
+  const preview = AccountErasurePreviewResponseV1Schema.parse({ sharedEnvironments: [], remainingDeployments: [
+    computer('a', 'Shop'), computer('b', 'Blog'), platform('web', 'vercel'), platform('db', 'neon')] });
+  const header = (artifactId: string, kind: string, title: string) => ({ artifactId,
+    revision: { headerVersion: 1, bodyVersion: 1 }, header: { kind, title } });
+  const review = await openAccountErasureReviewV1(preview, async () => [
+    ...['a', 'b', 'c'].map(id => header(id, 'deployment-environment.v1', 'Production')),
+    // Creating an Environment gives its first target the Environment's own title.
+    ...['a-link', 'b-link', 'web'].map(id => header(id, 'deployment-target-link.v1', 'Production')),
+    header('db', 'deployment-target-link.v1', 'docs-db')]);
+  if ('ok' in review) throw new Error('Expected a review');
+  expect(review.remainingDeployments?.map(({ name, targetKind, machineIds }) => [name, targetKind, machineIds])).toEqual([
+    ['Shop · Production', 'ownServer', ['machine-1']], ['Blog · Production', 'ownServer', ['machine-1']],
+    ['Docs · Production', 'vercel', undefined], ['Docs · Production · docs-db', 'neon', undefined]]);
+  expect(deploymentTargetKindLabelV1('cloudflare-workers')).toBe('Cloudflare Workers');
+  const unreadable = await openAccountErasureReviewV1(preview, async () => []);
+  if ('ok' in unreadable) throw new Error('Expected a review');
+  expect(unreadable.remainingDeployments?.map(row => row.name)).toEqual(['Shop', 'Blog', 'Docs', 'Docs']);
 });

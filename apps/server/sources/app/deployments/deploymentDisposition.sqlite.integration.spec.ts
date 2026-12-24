@@ -11,6 +11,7 @@ import { ExternalActionExecutionAuthorizationBindingV1Schema } from '@happier-de
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
+import { purgeRetiredAccountDeploymentGraphInTx } from './deploymentAccountPurge';
 import { createArtifact, deleteArtifact } from '@/app/artifacts/artifactWriteService';
 import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -692,7 +693,7 @@ it.each([false, true])('recognizes inherited own-server custody but never same-i
 });
 
 
-it.each([false, true])('erases after the joined target is removed only when no distinct provider resource remains (%s)', async leavesPlatform => {
+it.each([false, true])('erases after the joined target is removed and reports a distinct provider resource that remains (%s)', async leavesPlatform => {
     const { f, serving } = await joinAndRemove();
     expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: f.link.id } }))
         .toMatchObject({ state: 'none', deletedAt: expect.any(Date), activeDeploymentId: null });
@@ -710,10 +711,9 @@ it.each([false, true])('erases after the joined target is removed only when no d
         machineId: f.machine.id, installationId: f.machine.installationId!, ...await f.content('deployment-target-link.v1'),
     } }) : null;
     const result = await deleteAccountForErasure({ accountId: f.owner.id });
-    expect(result, JSON.stringify(result)).toMatchObject(retainedPlatform ? { status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-        blocker: { reason: 'provider_resource', targetLinkId: retainedPlatform.id } } : { status: 'deleted' });
-    const account = await db.account.findUnique({ where: { id: f.owner.id }, select: { id: true } });
-    expect(account).toEqual(retainedPlatform ? { id: f.owner.id } : null);
+    expect(result, JSON.stringify(result)).toEqual({ status: 'deleted', unconfirmedExternalSteps: [],
+        ...(retainedPlatform ? { deploymentsMayRemain: true } : {}) });
+    expect(await db.account.findUnique({ where: { id: f.owner.id }, select: { id: true } })).toBeNull();
 });
 
 it.each(['unaccepted', 'accepted-before-start', 'started', 'serving', 'earlier-attempt'] as const)(
@@ -899,16 +899,15 @@ async function joinAndRemove(options: {
     return { f, serving, removalId: admitted.deploymentId, successorId: joined.targetLinkId };
 }
 
-it('SEC: refuses erasure when the predecessor holds an installation the removed successor never covered', async () => {
+it('SEC: reports what may remain when the predecessor holds an installation the removed successor never covered', async () => {
     const { f } = await joinAndRemove({ uncoveredPredecessor: true });
     expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: f.link.id } }))
         .toMatchObject({ deletedAt: null, state: 'deployed' });
     const result = await deleteAccountForErasure({ accountId: f.owner.id });
-    expect(result, JSON.stringify(result)).toMatchObject({ status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-        blocker: { reason: 'provider_resource', targetLinkId: f.link.id } });
+    expect(result, JSON.stringify(result)).toEqual({ status: 'deleted', unconfirmedExternalSteps: [], deploymentsMayRemain: true });
 });
 
-it.each(['failed', 'stale'] as const)('SEC: refuses erasure when the removal receipt is %s', async variant => {
+it.each(['failed', 'stale'] as const)('SEC: reports what may remain when the removal receipt is %s', async variant => {
     const { f, removalId, successorId } = await joinAndRemove();
     if (variant === 'failed') {
         await db.deployment.update({ where: { id: removalId }, data: { state: 'failed' } });
@@ -916,16 +915,20 @@ it.each(['failed', 'stale'] as const)('SEC: refuses erasure when the removal rec
         await db.deploymentTargetLink.update({ where: { id: successorId }, data: { revision: { increment: 1 } } });
     }
     const result = await deleteAccountForErasure({ accountId: f.owner.id });
-    expect(result, JSON.stringify(result)).toMatchObject({ status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-        blocker: { reason: variant === 'failed' ? 'teardown_incomplete' : 'provider_resource', targetLinkId: successorId } });
+    expect(result, JSON.stringify(result)).toEqual({ status: 'deleted', unconfirmedExternalSteps: [], deploymentsMayRemain: true });
 });
 
-it('SEC: refuses erasure when the removed successor retained its provider resource', async () => {
-    const { f, successorId } = await joinAndRemove({ retainedProviderResource: true });
+it('SEC: reports what may remain when the removed successor retained its provider resource', async () => {
+    const { f } = await joinAndRemove({ retainedProviderResource: true });
     const result = await deleteAccountForErasure({ accountId: f.owner.id });
-    expect(result, JSON.stringify(result)).toMatchObject({ status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-        blocker: { reason: 'provider_resource', targetLinkId: successorId } });
+    expect(result, JSON.stringify(result)).toEqual({ status: 'deleted', unconfirmedExternalSteps: [], deploymentsMayRemain: true });
 });
+
+async function readRemaining(accountId: string) {
+    const decision = await inTx(tx => purgeRetiredAccountDeploymentGraphInTx(tx, { accountId, preflight: true }));
+    if (decision.status !== 'ok') throw new Error(`Expected admitted erasure ${JSON.stringify(decision)}`);
+    return decision.remainingDeployments;
+}
 
 it('erases after unlinking the inherited predecessor and signing successor removal', async () => {
     const { f } = await joinAndRemove({ unlinkPredecessorFirst: true });
@@ -951,13 +954,10 @@ it.each(['delete-environment', 'account-cleanup'] as const)(
         if (!joined.ok) throw new Error(`Expected Fleet Join ${JSON.stringify(joined)}`);
         const successorLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: joined.targetLinkId } });
 
-        // Negative control: while successor link2 is still deployed, both environment delete and account erasure refuse on link2.
+        // Negative control: while successor link2 is still deployed, environment delete refuses and account erasure reports what may remain.
         expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, { ...f.base,
             expectedRevision: joined.revision, requestKey: crypto.randomUUID() }))).toMatchObject({ ok: false, error: 'deployment_teardown_required' });
-        expect(await deleteAccountForErasure({ accountId: f.owner.id })).toMatchObject({
-            status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-            blocker: { reason: 'provider_resource', targetLinkId: joined.targetLinkId },
-        });
+        expect(await readRemaining(f.owner.id)).toMatchObject([{ environmentId: f.environment.id, place: 'computer' }]);
 
         // Tear down link2 cleanly WITHOUT removeEnvironment so link1 stays deletedAt: null, state: 'deployed'.
         const teardownContent = await f.content('deployment-receipt.v1');
@@ -990,7 +990,7 @@ it.each(['delete-environment', 'account-cleanup'] as const)(
         expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: joined.targetLinkId } }))
             .toMatchObject({ deletedAt: null, state: 'configured', activeDeploymentId: null });
 
-        // Negative control: a non-transferred deployed link (no predecessor lineage to link2) still blocks both paths.
+        // Negative control: a non-transferred deployed link (no predecessor lineage to link2) still counts on both paths.
         const unrelatedMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.owner.id,
             ...publishedMachine, installationId: crypto.randomUUID() } });
         const unrelatedLink = await db.deploymentTargetLink.create({ data: { environmentId: f.environment.id,
@@ -1001,10 +1001,7 @@ it.each(['delete-environment', 'account-cleanup'] as const)(
         expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, { ...f.base,
             expectedRevision: currentEnv.revision, requestKey: crypto.randomUUID(), teardownDeploymentIds: [admitted.deploymentId] })))
             .toMatchObject({ ok: false, error: 'deployment_teardown_required' });
-        expect(await deleteAccountForErasure({ accountId: f.owner.id })).toMatchObject({
-            status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-            blocker: { reason: 'provider_resource', targetLinkId: unrelatedLink.id },
-        });
+        expect(await readRemaining(f.owner.id)).toMatchObject([{ environmentId: f.environment.id, place: 'computer' }]);
         await db.deploymentTargetLinkMachine.deleteMany({ where: { targetLinkId: unrelatedLink.id } });
         await db.deploymentTargetLink.delete({ where: { id: unrelatedLink.id } });
 

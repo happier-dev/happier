@@ -9,6 +9,7 @@ import { deleteDeploymentEnvironmentInTx, removeAdmittedDeploymentEnvironmentInT
 import { deleteAutomation } from '@/app/automations/automationCrudService';
 import { deleteProjectSourceInTx, sourceFromRow } from '@/app/projects/sources/projectSourceService';
 import { readDeploymentTargetInTx } from './deploymentTargetLinkService';
+import { purgeRetiredAccountDeploymentGraphInTx } from './deploymentAccountPurge';
 import * as blobFiles from '@/storage/blob/files';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -23,6 +24,13 @@ function teardownProof(machine: { id: string; installationId: string | null }, r
         machines: [{ machineId: machine.id, installationId: machine.installationId! }], workloadAbsent: true,
         retainedProviderResource,
         steps: ['admit', 'settleDeploy', 'removeTarget', 'removeDomain', 'removeRelease', 'withdrawBindings', 'verify'] });
+}
+
+/** What the person is told stays outside, from the same read-only decision the preview and the deletion use. */
+async function readRemaining(accountId: string) {
+    const decision = await inTx(tx => purgeRetiredAccountDeploymentGraphInTx(tx, { accountId, preflight: true }));
+    if (decision.status !== 'ok') throw new Error(`Expected admitted erasure ${JSON.stringify(decision)}`);
+    return decision.remainingDeployments.map(({ environmentId, place }) => ({ environmentId, place }));
 }
 
 /** Real retained graph: the public disposition leaves these Restrict references behind. */
@@ -599,19 +607,17 @@ export function deploymentAccountPurgeCases() {
             teardownProof: { ...teardownProof(f.machine, false), targetLinkRevision: 2 },
         } });
         await db.machine.update({ where: { id: f.machine.id }, data: { installationId: randomUUID() } });
-        const target = { environmentId: f.environment.id, targetLinkId: f.link.id, targetKind: 'ownServer' };
-        const blocked = { status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-            blocker: { reason: 'provider_resource', ...target } };
+        const remaining = [{ environmentId: f.environment.id, place: 'computer' }];
         const domain = await db.deploymentDomain.findFirstOrThrow({ where: { targetLinkId: f.link.id } });
         await db.deploymentDomain.update({ where: { id: domain.id }, data: { deletedAt: null, state: 'active' } });
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual(blocked);
+        expect(await readRemaining(f.account.id)).toEqual(remaining);
         await db.deploymentDomain.update({ where: { id: domain.id }, data: { deletedAt: new Date() } });
 
         // A tombstone is insufficient without exact proof for its own placement.
         await db.deployment.update({ where: { id: f.receipt.id }, data: {
             teardownProof: { ...teardownProof(f.machine, false), targetLinkRevision: 1 },
         } });
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual(blocked);
+        expect(await readRemaining(f.account.id)).toEqual(remaining);
         await db.deployment.update({ where: { id: f.receipt.id }, data: {
             teardownProof: { ...teardownProof(f.machine, false), targetLinkRevision: 2 },
         } });
@@ -638,7 +644,7 @@ export function deploymentAccountPurgeCases() {
         expect(await db.deploymentTargetLink.findUnique({ where: { id: f.link.id } })).toBeNull();
     });
 
-    it('refuses a retired graph when teardown retained a provider resource', async () => {
+    it('erases a retired graph and reports the platform resource its teardown retained', async () => {
         const f = await fixture(true);
         await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: {
             sourceKind: 'plugin', hostTargetId: null,
@@ -647,8 +653,10 @@ export function deploymentAccountPurgeCases() {
             machines: { deleteMany: {} },
         } });
         await db.deployment.update({ where: { id: f.receipt.id }, data: { teardownProof: teardownProof(f.machine, true) } });
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toMatchObject({ status: 'failed', code: 'account_erasure_deployment_cleanup_required', blocker: { reason: 'provider_resource', environmentId: f.environment.id, targetLinkId: f.link.id, targetKind: 'platform' } });
-        expect(await db.account.findUnique({ where: { id: f.account.id }, select: { status: true } })).toEqual({ status: 'active' });
+        expect(await readRemaining(f.account.id)).toEqual([{ environmentId: f.environment.id, place: 'platform' }]);
+        expect(await deleteAccountForErasure({ accountId: f.account.id }))
+            .toEqual({ status: 'deleted', unconfirmedExternalSteps: [], deploymentsMayRemain: true });
+        expect(await db.account.findUnique({ where: { id: f.account.id } })).toBeNull();
     });
 
     it.each([
@@ -708,7 +716,7 @@ export function deploymentAccountPurgeCases() {
         expect(await db.machine.findUnique({ where: { id: f.machine.id } })).toBeNull();
     });
 
-    it('names the managed Worker and erases after Detach when its provider credential is absent', async () => {
+    it('reports the managed Worker until Detach and erases when its provider credential is absent', async () => {
         const f = await fixture(false);
         await db.machine.update({ where: { id: f.machine.id }, data: {
             metadata: encodePlainMachineStoredContent({ host: 'Purge', platform: 'linux', happyCliVersion: 'test',
@@ -730,10 +738,7 @@ export function deploymentAccountPurgeCases() {
         await db.automation.create({ data: {
             accountId: f.account.id, name: 'Worker cleanup', enabled: true, deploymentEnvironmentId: f.environment.id, templateCiphertext: '{}',
         } });
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({
-            status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-            blocker: { reason: 'provider_resource', environmentId: f.environment.id, targetLinkId: f.link.id, targetKind: 'cloudflare-workers' },
-        });
+        expect(await readRemaining(f.account.id)).toEqual([{ environmentId: f.environment.id, place: 'platform' }]);
         const serverId = await getOrCreateServerIdentityId();
         expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.account.id, {
             serverId, environmentId: f.environment.id, expectedRevision: f.environment.revision,
@@ -744,7 +749,78 @@ export function deploymentAccountPurgeCases() {
         expect(await db.deploymentDomain.count({ where: { targetLinkId: f.link.id } })).toBe(0);
     });
 
-    it.each([false, true])('protects a managed deployment until explicit detach after failed teardown (revoked Machine: %s)', async revoked => {
+    it.each(['offline', 'revoked', 'offline with a waiting deploy', 'offline after a failed removal'] as const)(
+        'erases an Account whose app runs on a computer Happier cannot reach (%s)', async state => {
+            const f = await fixture(false);
+            const other = await fixture(false);
+            await db.deployment.updateMany({ where: { id: { in: [f.receipt.id, other.receipt.id] } }, data: {
+                operation: 'deploy', state: 'succeeded', requestedAt: new Date(1), settledAt: new Date(1),
+            } });
+            for (const { link, receipt, environment } of [f, other]) {
+                await db.deploymentTargetLink.update({ where: { id: link.id }, data: { state: 'deployed', activeDeploymentId: receipt.id } });
+                await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+            }
+            await db.machine.update({ where: { id: f.machine.id }, data: { active: false,
+                revokedAt: state === 'revoked' ? new Date() : null } });
+            if (state === 'offline with a waiting deploy') {
+                await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: {
+                    pendingDeployContent: { pendingDeploy: { t: 'encrypted', c: 'waiting' } },
+                } });
+            }
+            if (state === 'offline after a failed removal') {
+                await db.deployment.create({ data: {
+                    environmentId: f.environment.id, targetLinkId: f.link.id, operation: 'teardown', state: 'outcome_unknown',
+                    requestKey: randomUUID(), actionOperationId: randomUUID(), requestedByAccountId: f.account.id,
+                    requestedAt: new Date(2), startedAt: new Date(3), settledAt: new Date(4),
+                    contentArtifactId: f.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+                } });
+            }
+            const otherGraph = () => Promise.all([
+                db.deploymentEnvironment.findUnique({ where: { id: other.environment.id } }),
+                db.deploymentTargetLink.findUnique({ where: { id: other.link.id }, include: { machines: true } }),
+                db.deployment.findUnique({ where: { id: other.receipt.id } }),
+                db.machine.findUnique({ where: { id: other.machine.id } }),
+            ]);
+            const untouched = await otherGraph();
+
+            expect(await readRemaining(f.account.id)).toEqual([{ environmentId: f.environment.id, place: 'computer' }]);
+            expect(await deleteAccountForErasure({ accountId: f.account.id }))
+                .toEqual({ status: 'deleted', unconfirmedExternalSteps: [], deploymentsMayRemain: true });
+            expect(await db.account.findUnique({ where: { id: f.account.id } })).toBeNull();
+            expect(await db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).toBeNull();
+            expect(await db.machine.findUnique({ where: { id: f.machine.id } })).toBeNull();
+            expect(await db.artifact.findUnique({ where: { id: f.artifact.id } })).toBeNull();
+            expect(await otherGraph()).toEqual(untouched);
+        });
+
+    it('reports every target on its own, with what tells same-named apps apart', async () => {
+        const f = await fixture(false);
+        await db.deployment.update({ where: { id: f.receipt.id }, data: { operation: 'deploy', state: 'succeeded', settledAt: new Date() } });
+        await db.projectSource.update({ where: { id: f.source.id }, data: { name: 'Shop' } });
+        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { state: 'deployed' } });
+        const content = { contentArtifactId: f.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        const blog = await db.projectSource.create({ data: { createdByAccountId: f.account.id,
+            owner: { kind: 'account', accountId: f.account.id }, name: 'Blog', audience: [], attachments: [] } });
+        const blogEnvironment = await db.deploymentEnvironment.create({ data: { projectSourceId: blog.id,
+            createdByAccountId: f.account.id, controllerMachineId: f.machine.id, protection: 'nonProduction',
+            purpose: 'standard', deployerMode: 'managers', ...content } });
+        const platform = (targetKind: string, role: string) => db.deploymentTargetLink.create({ data: { environmentId: blogEnvironment.id,
+            createdByAccountId: f.account.id, role, sourceKind: 'plugin', pluginId: `happier.${targetKind}`, contributionLocalId: role,
+            targetKind, state: 'provisioned', ...content } });
+        const [vercel, neon] = [await platform('vercel', 'runtime'), await platform('neon', 'data')];
+        const decision = await inTx(tx => purgeRetiredAccountDeploymentGraphInTx(tx, { accountId: f.account.id, preflight: true }));
+        if (decision.status !== 'ok') throw new Error(JSON.stringify(decision));
+        const shared = { environmentContent: content, targetContent: content };
+        expect(decision.remainingDeployments).toHaveLength(3);
+        expect(decision.remainingDeployments).toEqual(expect.arrayContaining([
+            { environmentId: f.environment.id, targetLinkId: f.link.id, targetKind: 'ownServer', place: 'computer',
+                machineIds: [f.machine.id], projectName: 'Shop', ...shared },
+            { environmentId: blogEnvironment.id, targetLinkId: vercel.id, targetKind: 'vercel', place: 'platform', projectName: 'Blog', ...shared },
+            { environmentId: blogEnvironment.id, targetLinkId: neon.id, targetKind: 'neon', place: 'platform', projectName: 'Blog', ...shared },
+        ]));
+    });
+
+    it.each([false, true])('reports a managed deployment until explicit detach after failed teardown (revoked Machine: %s)', async revoked => {
         const f = await fixture(false);
         await db.machine.update({ where: { id: f.machine.id }, data: {
             metadata: encodePlainMachineStoredContent({ host: 'Purge', platform: 'linux', happyCliVersion: 'test',
@@ -758,11 +834,8 @@ export function deploymentAccountPurgeCases() {
             state: 'deployed', activeDeploymentId: f.receipt.id,
         } });
         await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { runtimeTargetLinkId: f.link.id } });
-        const target = { environmentId: f.environment.id, targetLinkId: f.link.id, targetKind: 'ownServer' };
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({
-            status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-            blocker: { reason: 'provider_resource', ...target },
-        });
+        const remaining = [{ environmentId: f.environment.id, place: 'computer' }];
+        expect(await readRemaining(f.account.id)).toEqual(remaining);
         await db.deployment.create({ data: {
             environmentId: f.environment.id, targetLinkId: f.link.id, operation: 'teardown', state: 'failed',
             requestKey: randomUUID(), actionOperationId: randomUUID(), requestedByAccountId: f.account.id,
@@ -770,11 +843,7 @@ export function deploymentAccountPurgeCases() {
             contentArtifactId: f.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
         } });
         if (revoked) await db.machine.update({ where: { id: f.machine.id }, data: { revokedAt: new Date(), active: false } });
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({
-            status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-            blocker: { reason: 'teardown_incomplete', ...target },
-        });
-        expect(await db.account.findUnique({ where: { id: f.account.id }, select: { status: true } })).toEqual({ status: 'active' });
+        expect(await readRemaining(f.account.id)).toEqual(remaining);
         const serverId = await getOrCreateServerIdentityId();
         const disposition = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.account.id, {
             serverId, environmentId: f.environment.id, expectedRevision: f.environment.revision,

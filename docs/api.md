@@ -740,6 +740,12 @@ deleted. When an administrator erases someone else's Account, the response
 contains only each affected Machine's ID. The Home does not keep a cloud
 sign-in to pursue those Machines.
 
+Either status can include `deploymentsMayRemain: true` when the Account had
+deployed apps without proof of removal. The Home doesn't retry these. Before
+deletion, the preview lists them for the Account's own sign-in in
+`remainingDeployments`: one entry per target, with its kind and, on a computer,
+its Machine IDs.
+
 The retired credential cannot poll. An authorized Home administrator can
 check the Home account roster or retry through `home.accounts.delete`,
 which returns `deleted` when the Account is already gone.

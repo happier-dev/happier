@@ -1,7 +1,5 @@
 import type { AccountErasureResponseV1 } from '@happier-dev/protocol/auth/accountErasure';
-import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/home/governance';
 import type { ManagedResourceDependencyV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
-import { readAccountErasureProviderResourceBlockerV1 } from '@happier-dev/deployments';
 import type { AuthCredentialLifecycleResult } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -41,7 +39,6 @@ export async function completeAccountDeletion(params: Readonly<{
         resources: readonly ManagedResourceDependencyV1[];
         erasureBlocked: boolean;
     }> | null>;
-    detachAbsentDeploymentTargets?: (blocker: AccountErasureDeploymentBlockerV1) => Promise<Readonly<{ detachedCount: number }>>;
     logout(options?: Readonly<{ beforeMutation?: () => void | Promise<void>; localOnly?: true }>): Promise<AuthCredentialLifecycleResult>;
     replace(path: '/'): void | Promise<void>;
     confirmManagedResourceRemoval?: boolean;
@@ -83,7 +80,6 @@ export async function completeAccountDeletion(params: Readonly<{
                                 manualRevokeRequired = true;
                             }
                         }
-                        let retriedAbsentDeploymentTargets = false;
                         while (true) {
                             if (!params.target.isCurrent()) throw abortError();
                             try {
@@ -98,18 +94,6 @@ export async function completeAccountDeletion(params: Readonly<{
                                     if (!reviewed || !params.target.isCurrent()) throw abortError();
                                     managedResourceDispositions = reviewed;
                                     continue;
-                                }
-                                if (!retriedAbsentDeploymentTargets && params.detachAbsentDeploymentTargets) {
-                                    const blocker = readAccountErasureProviderResourceBlockerV1(cause);
-                                    if (blocker) {
-                                        if (!params.target.isCurrent()) throw abortError();
-                                        const detached = await params.detachAbsentDeploymentTargets(blocker).catch(() => ({ detachedCount: 0 }));
-                                        if (!params.target.isCurrent()) throw abortError();
-                                        if (detached.detachedCount > 0) {
-                                            retriedAbsentDeploymentTargets = true;
-                                            continue;
-                                        }
-                                    }
                                 }
                                 throw cause;
                             }

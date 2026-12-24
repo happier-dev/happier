@@ -7,6 +7,20 @@ export const accountErasureSharedEnvironmentFieldsV1 = {
   memberCount: z.number().check(z.int(), z.positive()),
 };
 
+/** An app the deletion can't remove: it stays on a computer or at a hosting platform. */
+export const accountErasureRemainingDeploymentFieldsV1 = {
+  environmentId: DeploymentIdentifierV1Schema,
+  targetLinkId: DeploymentIdentifierV1Schema,
+  targetKind: DeploymentIdentifierV1Schema,
+  place: z.enum(['computer', 'platform']),
+  /** The computers it was deployed to; absent at a platform. */
+  machineIds: z.optional(z.array(DeploymentIdentifierV1Schema)),
+};
+
+/** `cloudflare-workers` reads as "Cloudflare Workers" where no platform catalog is loaded. */
+export const deploymentTargetKindLabelV1 = (targetKind: string) => targetKind.split(/[-_\s]+/).filter(Boolean)
+  .map(word => word[0]!.toUpperCase() + word.slice(1)).join(' ');
+
 export const AccountErasureStoreCancellationV1Schema = z.strictObject({
   store: z.enum(['app_store', 'play_store', 'amazon']),
   url: z.string().check(z.url()),
@@ -15,6 +29,8 @@ export const AccountErasureStoreCancellationV1Schema = z.strictObject({
 export const AccountErasureReviewV1Schema = lazyZodSchema(() => z.strictObject({
   sharedEnvironments: z.array(z.strictObject({ ...accountErasureSharedEnvironmentFieldsV1, name: z.string().check(z.trim(), z.minLength(1)) })),
   storeCancellations: z.optional(z.array(AccountErasureStoreCancellationV1Schema)),
+  /** One per target. Titles that can't be read are left out of the name; that never holds up the deletion. */
+  remainingDeployments: z.optional(z.array(z.strictObject({ ...accountErasureRemainingDeploymentFieldsV1, name: z.string() }))),
 }));
 export type AccountErasureReviewV1 = z.infer<typeof AccountErasureReviewV1Schema>;
 

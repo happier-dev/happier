@@ -136,6 +136,8 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
     });
     const name = person.name;
 
+    const otherPerson = detail.accountId !== context.scope.accountId;
+
     const run = React.useCallback(async (
         action: PendingAction,
         operation: () => Promise<HomeGovernanceMutationOutcome | null>,
@@ -150,13 +152,13 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
             if (!outcome) return null;
             if (outcome.kind === 'succeeded') {
                 announceAccessibilityMessage(`${pendingActionLabel(action)}. ${t('common.success')}`);
-                const warning = outcome.erasure && presentAccountErasureWarning(outcome.erasure);
+                const warning = outcome.erasure && presentAccountErasureWarning(outcome.erasure, { otherPerson });
                 if (warning) await Modal.alertAsync(t('settingsAccount.deleteAccountDeletedTitle'), warning);
                 onChanged();
                 return outcome;
             }
             if (outcome.kind === 'incomplete') {
-                const warning = outcome.erasure && presentAccountErasureWarning(outcome.erasure);
+                const warning = outcome.erasure && presentAccountErasureWarning(outcome.erasure, { otherPerson });
                 await Modal.alertAsync(
                     t('homeGovernance.deleteIncompleteTitle'),
                     [t('homeGovernance.deleteIncompleteBody'), warning].filter(Boolean).join('\n\n'),
@@ -181,7 +183,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
             operationInFlightRef.current = false;
             setPendingAction(null);
         }
-    }, [context, onChanged]);
+    }, [context, onChanged, otherPerson]);
 
     /** Capture the exact credential lifetime; the Action executor owns confirmation. */
     const runForCapturedAccount = React.useCallback(async (

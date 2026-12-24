@@ -860,7 +860,8 @@ export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, account
     ]);
     return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [],
         transitionActive: activeTransitionId !== null, uploadPending,
-        retiringEnvironmentControllerIds: deploymentCleanup.retiringEnvironmentControllerIds };
+        retiringEnvironmentControllerIds: deploymentCleanup.retiringEnvironmentControllerIds,
+        remainingDeployments: deploymentCleanup.remainingDeployments };
 }
 
 async function eraseAccount(input: AccountErasureRequest, invocation: "request" | "resume"): Promise<DeleteAccountForErasureResult> {
@@ -1019,6 +1020,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             alreadyRetiring,
             dispositions,
             retiringEnvironmentControllerIds: precondition.retiringEnvironmentControllerIds,
+            deploymentsMayRemain: precondition.remainingDeployments.length > 0,
             soleOwnerTeamIds: new Set(precondition.soleOwnerTeams.map(team => team.id)),
             locators: await captureAccountErasureBlobLocatorsInTx(tx, input.accountId),
         };
@@ -1050,9 +1052,10 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     const unconfirmed = await attemptOrdinaryHostedMachineErasure(input.accountId, !preflight.alreadyRetiring);
     const readingOwnAccount = actor.kind === "self" || actor.actorAccountId === input.accountId;
     const unconfirmedMachines = unconfirmed.map(({ machine }) => readingOwnAccount ? machine : { managedId: machine.managedId });
-    const machineNotice = unconfirmedMachines.length ? { unconfirmedMachines } : {};
+    const outsideNotice = { ...(unconfirmedMachines.length ? { unconfirmedMachines } : {}),
+        ...(preflight.deploymentsMayRemain ? { deploymentsMayRemain: true as const } : {}) };
     if (!blobsDeleted || (invocation === "request" && unconfirmed.some(({ ownSignIn }) => ownSignIn))) {
-        return { status: "disabled_pending_completion", ...machineNotice };
+        return { status: "disabled_pending_completion", ...outsideNotice };
     }
 
     // From here on the erasure commits in steps: other people's access ends, then
@@ -1061,7 +1064,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     // Home/Team/Session audience, including Accounts updated during this cleanup.
     const stopped = (result: StoppedErasure["result"]): StoppedErasure => ({ status: "stopped", result });
     const pendingWithNotice = (result: StoppedErasure["result"]): StoppedErasure["result"] =>
-        result.status === "disabled_pending_completion" ? { ...result, ...machineNotice } : result;
+        result.status === "disabled_pending_completion" ? { ...result, ...outsideNotice } : result;
     /** The Account must still be the one Phase A retired. A reactivated Account is a
      * partially erased Account that something restored, and deleting on would silently
      * finish an erasure its owner may have since revoked. */
@@ -1275,5 +1278,5 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         if (!await finishHostedAnalyticsEnvironmentErasure(environmentId, process.env)) analyticsUnconfirmed = true;
     }
     if (analyticsUnconfirmed) unconfirmedExternalSteps.push('hosted_analytics');
-    return { status: "deleted", unconfirmedExternalSteps, ...machineNotice };
+    return { status: "deleted", unconfirmedExternalSteps, ...outsideNotice };
 }

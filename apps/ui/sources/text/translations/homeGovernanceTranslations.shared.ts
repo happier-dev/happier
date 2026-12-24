@@ -205,6 +205,11 @@ export const en = {
     teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
         `After this, nobody who manages ${team ?? 'the Team'} can open ${count} of its encrypted ${count === 1 ? 'item' : 'items'}${names ? ` (${names})` : ''}. ${count === 1 ? 'It opens' : 'They open'} again when the person who holds the key is back.`,
     teamItemsLockUnknown: 'Could not check whether encrypted Team items will stay locked after this.',
+    erasureRemainingDeployment: ({ name, place, where }: { name: string; place: 'computer' | 'platform'; where: string | null }) =>
+        `${name} ${place === 'platform' ? `may stay at ${where} and keep costing money.` : where ? `may keep running on ${where}.` : 'may keep running on the computer you deployed it to.'}`,
+    erasureOtherPersonDeployments: 'Apps this person deployed may keep running on their computers or at hosting platforms. Happier can’t remove them once the account is gone. Ask this person to remove them.',
+    erasureRemainingHelp: 'Happier can’t remove these once the account is gone. To let Happier remove them, cancel and remove them in Deployments first. If the computer is offline, remove the app’s containers there with Docker. At a platform, delete the service there.',
+    erasureDeploymentsMayRemain: 'Deployed apps may still be running. On a computer, remove the app’s containers with Docker. At a hosting platform, delete the service there.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`,
     erasureReviewUnavailableTitle: 'Could not check what will be deleted',
@@ -216,12 +221,11 @@ export const en = {
         environment_dependencies: 'Open the Environment in Deployments and resolve its remaining dependency before deleting the account.',
         graph_dependencies: 'In Deployments, resolve the deployment references before deleting the account.',
     },
-    erasureDetachTarget: 'Detach and keep running',
     erasureViewDeployment: 'View deployment',
     erasureDeploymentBlocker: {
-        running_work: 'Wait for the deployment work to finish before deleting the account.',
-        provider_resource: 'Happier still manages this target. Choose Detach and keep running for it in Deployments before deleting the account.',
-        teardown_incomplete: 'This target’s teardown did not finish. Choose Detach and keep running for it in Deployments before deleting the account.',
+        running_work: 'Wait for the deployment work to finish, or stop it in Deployments, before deleting the account.',
+        provider_resource: 'Another person’s app in an archived Team may still be running, so this account can’t be deleted yet. It can be once that person’s account is deleted.',
+        teardown_incomplete: 'Removing another person’s app in an archived Team did not finish, so this account can’t be deleted yet. It can be once that person’s account is deleted.',
         source_sharing: 'Ask a Home administrator to resolve the deployment Source’s shared ownership before deleting the account.',
         environment_dependencies: 'Ask a Home administrator to identify the Environment dependency before deleting the account.',
         content_sharing: 'Withdraw sharing on the deployment Artifact before deleting the account.',

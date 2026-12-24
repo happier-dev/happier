@@ -8646,12 +8646,11 @@ const es: typeof en = {
         environment_dependencies: "Abre el entorno en Despliegues y resuelve la dependencia que queda antes de eliminar la cuenta.",
         graph_dependencies: "En Despliegues, resuelve las referencias del despliegue antes de eliminar la cuenta.",
     },
-    erasureDetachTarget: "Desvincular y dejar en marcha",
     erasureViewDeployment: "Ver despliegue",
     erasureDeploymentBlocker: {
-        running_work: "Espera a que termine el trabajo del despliegue antes de eliminar la cuenta.",
-        provider_resource: "Happier aún gestiona este destino. Elige Desvincular y dejar en marcha en Despliegues antes de eliminar la cuenta.",
-        teardown_incomplete: "El desmontaje de este destino no terminó. Elige Desvincular y dejar en marcha en Despliegues antes de eliminar la cuenta.",
+        running_work: "Espera a que termine el trabajo del despliegue, o detenlo en Despliegues, antes de eliminar la cuenta.",
+        provider_resource: "Puede que la app de otra persona en un equipo archivado siga funcionando, así que esta cuenta aún no se puede eliminar. Se podrá cuando se elimine la cuenta de esa persona.",
+        teardown_incomplete: "La eliminación de la app de otra persona en un equipo archivado no terminó, así que esta cuenta aún no se puede eliminar. Se podrá cuando se elimine la cuenta de esa persona.",
         source_sharing: "Pide a un administrador del Home que resuelva la propiedad compartida del origen del despliegue antes de eliminar la cuenta.",
         environment_dependencies: "Pide a un administrador del Home que identifique la dependencia del entorno antes de eliminar la cuenta.",
         content_sharing: "Deja de compartir el artefacto del despliegue antes de eliminar la cuenta.",
@@ -8862,6 +8861,11 @@ const es: typeof en = {
     teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
         `Después de esto, nadie que gestione ${team ?? 'el equipo'} podrá abrir ${count} de sus elementos cifrados${names ? ` (${names})` : ''}. Se volverán a abrir cuando regrese la persona que tiene la clave.`,
     teamItemsLockUnknown: 'No se pudo comprobar si quedarán bloqueados elementos cifrados del equipo.',
+    erasureRemainingDeployment: ({ name, place, where }: { name: string; place: 'computer' | 'platform'; where: string | null }) =>
+        `${name} ${place === 'platform' ? `puede quedarse en ${where} y seguir generando costes.` : where ? `puede seguir funcionando en ${where}.` : 'puede seguir funcionando en el ordenador donde la desplegaste.'}`,
+    erasureOtherPersonDeployments: 'Las apps que desplegó esta persona pueden seguir funcionando en sus ordenadores o en plataformas de alojamiento. Happier no podrá eliminarlas cuando la cuenta ya no exista. Pide a esta persona que las elimine.',
+    erasureRemainingHelp: 'Happier no podrá eliminarlas cuando la cuenta ya no exista. Para que Happier las elimine, cancela y elimínalas antes en Despliegues. Si el ordenador está desconectado, elimina allí los contenedores de la app con Docker. En una plataforma, elimina el servicio allí.',
+    erasureDeploymentsMayRemain: 'Puede que las apps desplegadas sigan funcionando. En un ordenador, elimina los contenedores de la app con Docker. En una plataforma de alojamiento, elimina el servicio allí.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} se eliminará. ${memberCount} ${memberCount === 1 ? 'miembro más perderá' : 'miembros más perderán'} el acceso.`,
     errorGeneric: 'Este Home no pudo completar el cambio. No se cambió nada.',

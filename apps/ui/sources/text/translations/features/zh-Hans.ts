@@ -8648,12 +8648,11 @@ const zhHans: typeof en = {
         environment_dependencies: "删除账户前，请在“部署”中打开该环境，处理剩余的依赖。",
         graph_dependencies: "删除账户前，请在“部署”中处理部署引用。",
     },
-    erasureDetachTarget: "分离并保持运行",
     erasureViewDeployment: "查看部署",
     erasureDeploymentBlocker: {
-        running_work: "请等待部署工作完成后再删除账户。",
-        provider_resource: "Happier 仍在管理此目标。删除账户前，请在“部署”中为它选择“分离并保持运行”。",
-        teardown_incomplete: "此目标的拆除未完成。删除账户前，请在“部署”中为它选择“分离并保持运行”。",
+        running_work: "请等待部署工作完成，或在“部署”中停止它，然后再删除账户。",
+        provider_resource: "已归档团队中另一个人的应用可能仍在运行，因此暂时无法删除此账户。那个人的账户删除后，即可删除此账户。",
+        teardown_incomplete: "已归档团队中另一个人的应用未能完成移除，因此暂时无法删除此账户。那个人的账户删除后，即可删除此账户。",
         source_sharing: "删除账户前，请让 Home 管理员处理该部署来源的共享所有权。",
         environment_dependencies: "删除账户前，请让 Home 管理员查明该环境的依赖。",
         content_sharing: "删除账户前，请撤回对该部署工件的共享。",
@@ -8864,6 +8863,11 @@ const zhHans: typeof en = {
     teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
         `此操作后，${team ?? '团队'}的管理者都无法打开其中 ${count} 个加密项目${names ? `（${names}）` : ''}。持有密钥的人回来后即可再次打开。`,
     teamItemsLockUnknown: '无法检查此操作后加密的团队项目是否会保持锁定。',
+    erasureRemainingDeployment: ({ name, place, where }: { name: string; place: 'computer' | 'platform'; where: string | null }) =>
+        `${name}${place === 'platform' ? `可能会留在 ${where} 上并继续产生费用。` : where ? `可能会在 ${where} 上继续运行。` : '可能会在你部署它的电脑上继续运行。'}`,
+    erasureOtherPersonDeployments: '此人部署的应用可能会在其电脑或托管平台上继续运行。账户删除后，Happier 无法再移除它们。请让此人移除它们。',
+    erasureRemainingHelp: '账户删除后，Happier 无法再移除它们。如果想让 Happier 移除，请先取消，并在“部署”中移除它们。如果电脑处于离线状态，请在该电脑上用 Docker 移除应用的容器。对于托管平台，请在平台上删除该服务。',
+    erasureDeploymentsMayRemain: '已部署的应用可能仍在运行。在电脑上，请用 Docker 移除应用的容器。在托管平台上，请在那里删除该服务。',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name}将被删除，另有${memberCount}位成员将失去访问权限。`,
     errorGeneric: '此 Home 无法完成更改。未做任何更改。',

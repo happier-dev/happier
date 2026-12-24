@@ -17,6 +17,7 @@ vi.mock('node:fs', async (importOriginal) => {
 // Load presentation before the tests replace process terminal streams.
 import './approvalPrompt';
 import { createCliActionApprovalPresenter } from './createCliActionApprovalPresenter';
+import { printActionCliSuccessWarning } from './commandPresentation';
 
 const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
 const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
@@ -210,6 +211,46 @@ describe('CLI Action approval presenter', () => {
       accountErasure: { sharedEnvironments: [{ environmentId: 'staging', name: 'Shared staging', memberCount: 1 }] },
     }))).resolves.toMatchObject({ ok: true });
     expect(decide).toHaveBeenCalledExactlyOnceWith('approve');
+  });
+
+  it('says which deployed apps stay behind before a CLI approval of the person’s own Account deletion', async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation(message => { logs.push(String(message)); });
+    const decide = vi.fn(async () => {
+      expect(logs).toContain('Shop · Production may keep running on computer machine-1.');
+      expect(logs).toContain('Blog · Production may stay at Vercel and keep costing money.');
+      expect(logs.filter(line => line.includes('Docker'))).toHaveLength(1);
+      return { ok: true as const, result: {} };
+    });
+    const present = createCliActionApprovalPresenter({ actionId: 'account.delete', json: false,
+      envelopeKind: 'actions_invoke', approve: true });
+    await expect(present('erasure', new AbortController().signal, decide, async () => ({
+      accountErasure: { sharedEnvironments: [], remainingDeployments: [
+        { environmentId: 'shop', targetLinkId: 'l1', targetKind: 'ownServer', name: 'Shop · Production', place: 'computer', machineIds: ['machine-1'] },
+        { environmentId: 'blog', targetLinkId: 'l2', targetKind: 'vercel', name: 'Blog · Production', place: 'platform' },
+      ] },
+    }))).resolves.toMatchObject({ ok: true });
+    expect(decide).toHaveBeenCalledExactlyOnceWith('approve');
+  });
+
+  it('tells an administrator, before and after, that another person’s apps may stay, without advice for a computer that isn’t theirs', async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation(message => { logs.push(String(message)); });
+    const present = createCliActionApprovalPresenter({ actionId: 'home.accounts.delete', json: false,
+      envelopeKind: 'actions_invoke', approve: true });
+    await present('erasure', new AbortController().signal, async () => ({ ok: true as const, result: {} }), async () => ({}));
+    await printActionCliSuccessWarning('home.accounts.delete', { status: 'deleted', deploymentsMayRemain: true });
+    expect(logs.filter(line => line.includes('Apps this person deployed may keep running'))).toHaveLength(2);
+    expect(logs.join('\n')).not.toContain('Docker');
+  });
+
+  it('says after account.delete that deployed apps may still run', async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation(message => { logs.push(String(message)); });
+    await printActionCliSuccessWarning('account.delete', { status: 'deleted', unconfirmedExternalSteps: [] });
+    expect(logs).toEqual([]);
+    await printActionCliSuccessWarning('account.delete', { status: 'deleted', deploymentsMayRemain: true });
+    expect(logs.join('\n')).toContain('Deployed apps may still be running');
   });
 
   it.each(['home.accounts.disable', 'teams.directory.sources.remove', 'teams.members.remove', 'teams.members.suspend', 'teams.members.role.set'] as const)(
