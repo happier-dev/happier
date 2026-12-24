@@ -20,6 +20,7 @@ describe('activate', () => {
       'resources',
       'settings',
       'systemTools',
+      'ui',
     ]);
     expect(await import('./manifest.js')).toEqual(expect.objectContaining({
       CURSOR_PLUGIN: expect.objectContaining({ manifest: PLUGIN_MANIFEST, activate }),

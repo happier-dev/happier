@@ -6,7 +6,7 @@ import { createOhMyPiExternalSessionObservationContribution } from './observatio
 import { OH_MY_PI_HOOK_OBSERVATION_EVIDENCE } from './__fixtures__/hookObservationEvidence.test-support.js';
 
 describe('Oh My Pi hook/observation evidence fixture', () => {
-  it('keeps observation reconcile-only until an exact event and installed version are pinned', async () => {
+  it('follows the saved conversation file, without hooks no installed version has proven', async () => {
     const contribution = createOhMyPiExternalSessionObservationContribution({
       env: { PI_CODING_AGENT_DIR: '/fixture/omp' },
       readFileState: async () => ({
@@ -38,7 +38,8 @@ describe('Oh My Pi hook/observation evidence fixture', () => {
         kind: 'described',
         descriptor: {
           ...descriptor,
-          changeObservation: 'reconcile_only',
+          changeObservation: 'watch_file_changes',
+          watchFileChanges: { files: ['/fixture/omp/session.jsonl'] },
         },
       }],
     });

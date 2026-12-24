@@ -73,7 +73,7 @@ describe('Gemini Connected Account modes', () => {
   });
 
   it('declares and registers API-key plus service-account modes', async () => {
-    expect(PLUGIN_MANIFEST.contributes.connectedAccountDescriptors).toContainEqual({
+    expect(PLUGIN_MANIFEST.contributes.connectedAccountDescriptors).toContainEqual(expect.objectContaining({
       id: 'gemini-account',
       title: 'Gemini',
       authentication: {
@@ -84,7 +84,7 @@ describe('Gemini Connected Account modes', () => {
           expect.objectContaining({ id: 'service-account', kind: 'manual' }),
         ],
       },
-    });
+    }));
     const modes = (await activateConnectedAccountRuntime()).authentication.modes;
     expect(modes).toMatchObject({
       'api-key': { kind: 'manual' },
