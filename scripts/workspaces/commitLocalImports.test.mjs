@@ -220,6 +220,61 @@ test('a moving parent rechecks only affected dirty member probes and still catch
   assert.equal((await runCommitGate(next)).verdict, 'pass');
 });
 
+test('a retry rechecks only the imports that later landings can affect', async t => {
+  const dir = 'apps/ui/sources';
+  const file = name => `${dir}/${name}.ts`;
+  const rounds = {
+    'an export added to a module that no import reads': [{ extra: 'export const extra = 1; export const more = 2;' }],
+    'an edited body behind a barrel': [{ leaf: 'export const kept = 2; export const added = 1;' }],
+    'a deleted importer of a removed name': [{ old: undefined }],
+    'a deleted imported module': [{ direct: undefined }, `missing module: ${file('reader')} -> ./direct`],
+    'a removed export behind a barrel': [{ leaf: 'export const renamed = 1;' },
+      `missing export: ${file('reader')} imports { kept } from ./barrel`],
+    'a removed direct export': [{ direct: 'export const renamed = 1;' },
+      `missing export: ${file('reader')} imports { direct } from ./direct`],
+    'a new importer of a removed name': [{ late: "import { gone } from './producer'; export const late = gone;" },
+      `missing export: ${file('late')} imports { gone } from ./producer`],
+    'an old importer that loses its fallback': [{ fallback: 'export {};' },
+      `missing export: ${file('old')} imports { gone } from ./either`],
+  };
+  const reused = new Set(Object.keys(rounds).slice(0, 2));
+  for (const [name, [landing, finding]] of Object.entries(rounds)) await t.test(name, async t => {
+    const { repo, write, commit } = await fixture(t);
+    const files = {
+      leaf: 'export const kept = 1;', barrel: "export * from './leaf'; export * from './extra';",
+      extra: 'export const extra = 1;', direct: 'export const direct = 1;',
+      fallback: 'export const gone = 1;', either: "export * from './producer'; export * from './fallback';",
+      old: "import { gone } from './either'; export const old = gone;",
+      reader: 'export {};', producer: 'export const gone = 1; export const own = 1;', late: 'export {};',
+    };
+    const packet = {
+      reader: "import { kept } from './barrel'; import { direct } from './direct'; export const read = [kept, direct];",
+      producer: 'export const own = 1;',
+    };
+    const replay = {};
+    const check = async change => {
+      Object.assign(files, change);
+      for (const [name, text] of Object.entries(files)) {
+        if (text === undefined) await rm(join(repo, file(name)), { force: true });
+        else await write(file(name), text);
+      }
+      const base = commit('apps/ui');
+      for (const [name, text] of Object.entries(packet)) await write(file(name), text);
+      const tree = commit(dir);
+      const checks = [];
+      const result = await runCommitGate({ repo, base, tree, syntaxBase: tree, replay,
+        onCheck: check => check.includes('import closure') && checks.push(check) });
+      return { checks, findings: result.findings ?? [] };
+    };
+    assert.deepEqual(await check({}), { checks: ['local import closure'], findings: [] });
+    // The records have to survive a retry that passes.
+    assert.deepEqual(await check({ leaf: 'export const kept = 3; export const added = 1;' }),
+      { checks: ['local import closure (moved files)'], findings: [] });
+    assert.deepEqual(await check(landing),
+      { checks: [reused.has(name) ? 'reused local import closure' : 'local import closure (moved files)'], findings: finding ? [finding] : [] });
+  });
+});
+
 test('verified loader tables check module existence without depending on dirty module bodies', async t => {
   const { repo, write, commit } = await fixture(t);
   await write(presets, 'export const value = {};');

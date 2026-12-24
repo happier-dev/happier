@@ -9,7 +9,7 @@ import { BUNDLED_MANIFEST_ASSET, INDEXED_DECLARATION_READER, changedBundledManif
   commitPluginManifests, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_SOURCE_PATH, authoredExportFindings, commitChangedPaths, commitLocalImportClosure,
   canReuseCommitImportCheck, commitProducerClosure, createRevisionViewReader, generatedOutputImportFindings, gitIn,
-  recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
+  newCommitImportRecord, planCommitImportRecheck, recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitMissingNames } from './commitMissingNames.mjs';
 import { recordCheckoutHolds } from './commitCheckoutHolds.mjs';
@@ -199,18 +199,21 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
     let generatedImports = prior?.generatedImports;
     // An import refusal did not reach replay.checked. Compare it against
     // its own revisions, even if an earlier parent passed the whole gate.
-    if (prior && JSON.stringify(sources) === JSON.stringify(prior.sources)
-      && recordedCommitImportInputsUnchanged({ repo, observe, prior, base, tree,
-        moved: prior.base === previous?.base && prior.tree === previous?.tree ? moved : undefined })) {
+    const samePacket = prior && JSON.stringify(sources) === JSON.stringify(prior.sources);
+    const movedSince = !samePacket || prior.base === previous?.base && prior.tree === previous?.tree ? moved
+      : [...commitChangedPaths({ repo, base: prior.base, tree: base }), ...commitChangedPaths({ repo, base: prior.tree, tree })];
+    if (samePacket && recordedCommitImportInputsUnchanged({ repo, prior, tree, moved: movedSince })) {
       onCheck?.('reused local import closure', 0);
     } else {
-      observe = replay && { files: sourcePaths, missingDirectories: new Set(),
-        reverseTerms: new Set(), workingSources: new Map(), memberProbes: prior?.observe.memberProbes ?? new Map() };
+      const partial = samePacket && planCommitImportRecheck({ repo, prior, tree, moved: movedSince });
+      observe = partial ? partial.observe
+        : replay && newCommitImportRecord({ files: sourcePaths, memberProbes: prior?.observe.memberProbes });
       const started = performance.now();
       ({ findings, generatedImports } = commitLocalImportClosure({
         repo, base, tree, observe, generatedModuleTables, registeredOutput, checkUncommitted,
+        recheck: partial?.recheck,
       }));
-      onCheck?.('local import closure', Math.round(performance.now() - started));
+      onCheck?.(partial ? 'local import closure (moved files)' : 'local import closure', Math.round(performance.now() - started));
     }
     if (findings.length) {
       if (replay) replay.failedImports = { base, tree, sources, observe, importFindings: findings, generatedImports };
@@ -974,8 +977,7 @@ async function publishFrozenCommit({
     // Ordinary source checks apply to the captured parent. The rolling checker
     // owns incompatibilities introduced by a disjoint concurrent publication.
     if (imports && (gate || !sourcePublisher || render)) {
-      if (gate && (imports.observe.workingSourcesUnstable
-        || [...imports.observe.workingSources.values()].some(digest => digest !== null))) return;
+      if (gate && [...imports.observe.workingSources.values()].some(digest => digest !== null)) return;
       reportCommitPublicationSegment('lock-step-start', { candidate, head: currentHead, step: 'import inputs' });
       if (!canReuseCommitImportCheck({ git, base: currentHead, prior: imports, intervening })) return;
     }
