@@ -1651,6 +1651,36 @@ describe('ApiSessionClient socket write readiness', () => {
     expect(socket.emitWithAck).toHaveBeenCalledWith('session-publisher-authority-check', { sessionId: 's-publisher-check' });
   });
 
+  it.each(['current', 'superseded'] as const)('asks again on the next connection when the socket closes before the Home answers (%s)', async status => {
+    const asked = createDeferred();
+    const reply = createDeferred();
+    const activity = createSessionRuntimeActivityHomeStub({ machineId: 'machine-1', committedFenceMs: 1_000 });
+    const session = createPlainSessionFixture({ id: `s-publisher-check-reconnect-${status}` });
+    const lost = createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
+      if (event === 'session-publisher-authority-check') {
+        asked.resolve();
+        await reply.promise;
+      }
+      return activity.answer(event, payload) ?? { result: 'success' };
+    } });
+    const next = createApiSessionSocketStub({ id: 'next-socket', emitWithAck: (event, payload) =>
+      event === 'session-publisher-authority-check' && status === 'superseded'
+        ? { status, sessionId: session.id }
+        : activity.answer(event, payload) ?? { result: 'success' } });
+    const client = createClient(session, [lost, next]);
+    const checking = client.checkCurrentPublisherAuthority();
+    const answered = expect(checking).resolves.toBe(status === 'current');
+    try {
+      await asked.promise;
+      lost.connected = false;
+      lost.trigger('disconnect', 'ping timeout');
+      await answered;
+      expect(next.emitWithAck).toHaveBeenCalledWith('session-publisher-authority-check', { sessionId: session.id });
+    } finally {
+      reply.resolve();
+    }
+  });
+
   it('fails closed without emitting the authority-check event to the moving Remote v2 predecessor', async () => {
     const features = FeaturesResponseSchema.parse({ features: { sharing: { pendingQueueV2: { enabled: true } } },
       capabilities: { session: { runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 1 } } } });

@@ -5420,6 +5420,8 @@ export class ApiSessionClient extends EventEmitter {
             if (!supportsSessionPublisherAuthorityCheckV1(contract)) {
                 return null;
             }
+            // Asking changes nothing. An answer lost with its connection says
+            // nothing about this publisher, so ask again on the next one.
             const raw = await emitSocketWithAck({
                 socket: contract.socket as any,
                 event: SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT,
@@ -5432,9 +5434,11 @@ export class ApiSessionClient extends EventEmitter {
                 payload: SessionPublisherAuthorityCheckRequestSchema.parse({
                     sessionId: this.sessionId,
                 }),
+            }).catch((error: unknown) => {
+                if (signal.aborted || this.isCurrentPublisherClaimServerContract(contract)) throw error;
             });
             if (!this.isCurrentPublisherClaimServerContract(contract)) {
-                return null;
+                continue;
             }
             const acknowledgement =
                 SessionPublisherAuthorityCheckAckSchema.safeParse(raw);
