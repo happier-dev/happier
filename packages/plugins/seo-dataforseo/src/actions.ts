@@ -30,11 +30,11 @@ const accountAction = { execution: dataForSeoAccountExecution, scopes: ['global'
 const paid = {
     ...accountAction,
     dangerLevel: 'externalSideEffect' as const,
-    confirmation: { title: 'Run paid research', body: 'This request uses credits from the selected DataForSEO account.' },
+    confirmation: { title: { key: 'bundledPlugins.seoDataforseo.text.runPaidResearch', fallback: 'Run paid research' }, body: { key: 'bundledPlugins.seoDataforseo.text.thisRequestUsesCreditsFromTheSelected', fallback: 'This request uses credits from the selected DataForSEO account.' } },
     surfaces: ['ui', 'agent', 'mcp', 'cli'] as const,
     hostAccess: [DATAFORSEO_PURPOSE, DATAFORSEO_NETWORK],
     inputHints: { fields: [{
-        path: 'credentialRef', title: 'DataForSEO Connected Account', widget: 'select' as const, connectedAccountOptions: true as const,
+        path: 'credentialRef', title: { key: 'bundledPlugins.seoDataforseo.text.dataforseoConnectedAccount', fallback: 'DataForSEO Connected Account' }, widget: 'select' as const, connectedAccountOptions: true as const,
     }] },
     connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: DATAFORSEO_PURPOSE }],
 };
@@ -50,12 +50,12 @@ const audit = seoChecksProtocol.operations.audit.declaration;
 
 export const dataForSeoActions = {
     [ids.keywordMetrics]: {
-        ...paid, title: 'Read keyword metrics',
+        ...paid, title: { key: 'bundledPlugins.seoDataforseo.text.readKeywordMetrics', fallback: 'Read keyword metrics' },
         inputSchema: defineProtocolObject({ ...localSearch, keywords: defineProtocolArray(text, { minItems: 1 }) }, closed),
         resultSchema: keywordResults, run: readFor(readKeywordMetrics),
     },
     [ids.keywordIdeas]: {
-        ...paid, title: 'Find keyword ideas',
+        ...paid, title: { key: 'bundledPlugins.seoDataforseo.text.findKeywordIdeas', fallback: 'Find keyword ideas' },
         inputSchema: defineProtocolUnion([
             defineProtocolObject({ ...options, seed: text }, closed),
             defineProtocolObject({ ...options, domain: text }, closed),
@@ -63,7 +63,7 @@ export const dataForSeoActions = {
         resultSchema: keywordResults, run: readFor(readIdeas),
     },
     [ids.serpTop]: {
-        ...paid, title: 'Read top organic search results',
+        ...paid, title: { key: 'bundledPlugins.seoDataforseo.text.readTopOrganicSearchResults', fallback: 'Read top organic search results' },
         inputSchema: defineProtocolObject({
             ...localSearch, keyword: text, limit: defineProtocolNumber({ integer: true, minimum: 1, maximum: 200 }),
         }, closed),
@@ -73,7 +73,7 @@ export const dataForSeoActions = {
         run: readFor(readSerp),
     },
     [ids.backlinksSummary]: {
-        ...paid, title: 'Read backlinks summary',
+        ...paid, title: { key: 'bundledPlugins.seoDataforseo.text.readBacklinksSummary', fallback: 'Read backlinks summary' },
         inputSchema: defineProtocolObject({ credentialRef, target: text, limit: positive.optional() }, closed),
         resultSchema: defineProtocolObject({
             referringDomains: count, backlinks: count,
@@ -82,13 +82,13 @@ export const dataForSeoActions = {
         run: readFor(readBacklinks),
     },
     [ids.keywordGap]: {
-        ...paid, title: 'Find competitor keyword gaps',
+        ...paid, title: { key: 'bundledPlugins.seoDataforseo.text.findCompetitorKeywordGaps', fallback: 'Find competitor keyword gaps' },
         confirmation: dataForSeoKeywordGapConfirmation,
         inputSchema: dataForSeoKeywordGapInput,
         resultSchema: keywordResults, run: readFor(keywordGap),
     },
     [ids.brokenBacklinks]: {
-        ...paid, title: 'Find broken backlinks and suggest 301 redirects',
+        ...paid, title: { key: 'bundledPlugins.seoDataforseo.text.findBrokenBacklinksAndSuggest301Redirects', fallback: 'Find broken backlinks and suggest 301 redirects' },
         confirmation: dataForSeoBrokenBacklinksConfirmation,
         inputSchema: dataForSeoBrokenBacklinksInput, resultSchema: dataForSeoBrokenBacklinksResult,
         run(input: ReturnType<typeof dataForSeoBrokenBacklinksInput.parse>, context: PluginAccountActionContext) {
@@ -96,8 +96,8 @@ export const dataForSeoActions = {
         },
     },
     [ids.aiVisibility]: {
-        ...paid, title: 'Measure AI mentions',
-        confirmation: { title: 'Run paid AI mention research', body: 'Each selected query incurs one billable request on the selected account. The result is saved as an Artifact.' },
+        ...paid, title: { key: 'bundledPlugins.seoDataforseo.text.measureAiMentions', fallback: 'Measure AI mentions' },
+        confirmation: { title: { key: 'bundledPlugins.seoDataforseo.text.runPaidAiMentionResearch', fallback: 'Run paid AI mention research' }, body: { key: 'bundledPlugins.seoDataforseo.text.eachSelectedQueryIncursOneBillableRequest', fallback: 'Each selected query incurs one billable request on the selected account. The result is saved as an Artifact.' } },
         inputSchema: aiVisibilityInput,
         async run(input: ReturnType<typeof aiVisibilityInput.parse>, context: PluginAccountActionContext) {
             const result = await measureMentions(input, createDataForSeoClient(context, { expectedAccount: input.credentialRef }), context.signal);

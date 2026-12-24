@@ -82,11 +82,11 @@ function projectFact(fact: MachineOutcomeFact) {
     }
 }
 export const machineOutcomeEventActions = Object.fromEntries(eventIds.map(event => [event + '/setup', {
-    title: descriptors[event].scope === 'backup' ? 'Choose a Home' : usesRetainedSummary(event) ? 'Choose Home' : 'Choose Machine',
+    title: descriptors[event].scope === 'backup' ? { key: 'plugins.machineServices.text.chooseAHome', fallback: 'Choose a Home' } : usesRetainedSummary(event) ? { key: 'plugins.machineServices.text.chooseHome', fallback: 'Choose Home' } : { key: 'plugins.machineServices.text.chooseMachine', fallback: 'Choose Machine' },
     execution: { target: 'daemon' as const }, scopes: ['global', 'machine'] as const,
     surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const, dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
-    ...(descriptors[event].scope === 'backup' ? { inputHints: { submitLabel: 'Use this source', fields: [
-        { path: 'serverId', title: 'Home', widget: 'select' as const,
+    ...(descriptors[event].scope === 'backup' ? { inputHints: { submitLabel: { key: 'bundledPlugins.shared.useThisSource', fallback: 'Use this source' }, fields: [
+        { path: 'serverId', title: { key: 'bundledPlugins.shared.home', fallback: 'Home' }, widget: 'select' as const,
             inputType: { hostType: 'homeId' as const }, required: true },
     ] } } : {}),
     inputSchema: setupFor(event),

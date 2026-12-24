@@ -50,7 +50,7 @@ export const plugin = definePlugin({
     activation: { events: [], configuration: { automationEventSources: true } },
     actions: { ...httpRequestActions, ...machineOutcomeEventActions, ...monitorActions, ...healthCatalogActions, ...retainedHealthActions, ...environmentHealthActions, ...savedHealthRemovalActions, ...savedHealthActions, ...checkNowHealthActions, ...observeRequesterHealthActions, ...savedHealthTransitionActions, ...deploymentEventActions, ...managedSetupEventActions, ...mcpUpdateEventActions, ...machinePresenceEventActions, ...folderArrivalEventActions,
         [HEALTH_SETUP_OPEN_ACTION_ID]: {
-            title: 'Open health check setup', scopes: ['global', 'machine'], surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], dangerLevel: 'safe',
+            title: { key: 'plugins.machineServices.text.openHealthCheckSetup', fallback: 'Open health check setup' }, scopes: ['global', 'machine'], surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], dangerLevel: 'safe',
             placementBindings: [],
             execution: { target: 'client', client: { artifactId: 'health-setup', exportName: 'activate' },
                 platforms: ['web', 'ios', 'android'] },
@@ -59,17 +59,17 @@ export const plugin = definePlugin({
                 defineProtocolLiteral('opened'), defineProtocolLiteral('unavailable'),
             ]) }, { policy: 'closed' }),
         }, 'health/setup': {
-        title: 'Configure saved health checks', execution: { target: 'daemon' }, scopes: ['global', 'machine'],
+        title: { key: 'plugins.machineServices.text.configureSavedHealthChecks', fallback: 'Configure saved health checks' }, execution: { target: 'daemon' }, scopes: ['global', 'machine'],
         surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'], dangerLevel: 'safe', approvalScope: 'healthCheck',
         readOnly: { op: 'eq', path: 'mode', value: 'preview' },
         changesAccount: { op: 'not', predicate: { op: 'eq', path: 'mode', value: 'preview' } },
         inputSchema: defineProtocolUnion([HealthCheckSetupPreviewInputV1ProtocolSchema, HealthCheckSetupInputV1ProtocolSchema]),
         inputHints: { fields: [
-            { path: 'v', title: 'Version', widget: 'number', defaultValue: 1,
+            { path: 'v', title: { key: 'plugins.machineServices.text.version', fallback: 'Version' }, widget: 'number', defaultValue: 1,
                 visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'v' } } },
-            { path: 'subject', title: 'Subject', widget: 'json', required: true,
+            { path: 'subject', title: { key: 'plugins.machineServices.text.subject', fallback: 'Subject' }, widget: 'json', required: true,
                 placeholder: '{"kind":"machineService","machineId":"…","serviceId":"…"}' },
-            { path: 'checks', title: 'Health checks', widget: 'json',
+            { path: 'checks', title: { key: 'plugins.machineServices.text.healthChecks', fallback: 'Health checks' }, widget: 'json',
                 requiredWhen: { op: 'not', predicate: { op: 'eq', path: 'mode', value: 'preview' } },
                 placeholder: '[{"checkId":"tcp","kind":{"pluginId":"happier.machine.services","localId":"tcp"},"binding":{"kind":"healthCheck"},"config":{"host":"127.0.0.1","port":8080},"periodMs":300000,"consecutiveFailuresBeforeAlerting":1}]' },
         ] },
@@ -96,8 +96,8 @@ export const plugin = definePlugin({
         readOnly: { op: 'eq', path: 'operation', value: 'status' },
         changesAccount: { op: 'not', predicate: { op: 'eq', path: 'operation', value: 'status' } },
         confirmationWhen: { op: 'not', predicate: { op: 'eq', path: 'operation', value: 'status' } },
-        confirmation: { title: 'Change this heartbeat address?',
-            body: 'Rotation or revocation stops the old address accepting pings. After rotating, reveal the replacement address and update your job.' },
+        confirmation: { title: { key: 'plugins.machineServices.text.changeThisHeartbeatAddressQuestion', fallback: 'Change this heartbeat address?' },
+            body: { key: 'plugins.machineServices.text.rotationOrRevocationStopsTheOldAddress', fallback: 'Rotation or revocation stops the old address accepting pings. After rotating, reveal the replacement address and update your job.' } },
         inputSchema: PluginWebhookHeartbeatManageInputV1ProtocolSchema,
         resultSchema: PluginWebhookHeartbeatManageResultV1ProtocolSchema,
         async run(input: unknown, context: PluginInvocationContext) {
@@ -115,7 +115,7 @@ export const plugin = definePlugin({
         title: monitorDefinitions[kind].title, configSchema: monitorDefinitions[kind].configSchema.jsonSchema,
         action: `health/${kind}` } satisfies Omit<HealthCheckKindContributionV1, 'id'>])]),
     events: { ...machineOutcomeEvents, ...Object.fromEntries(monitorKinds.map(kind => [monitorDefinitions[kind].observedEventId, { declaration: {
-        kind: 'event' as const, title: `${monitorDefinitions[kind].title} observation received`, payloadSchema: monitorObserved.jsonSchema,
+        kind: 'event' as const, title: { key: `plugins.machineServices.monitor.${kind}.observed`, fallback: `${monitorDefinitions[kind].title} observation received` }, payloadSchema: monitorObserved.jsonSchema,
     } }])), ...Object.fromEntries(monitorKinds.map(kind => [`watch-${monitorDefinitions[kind].observedEventId}`, {
         declaration: { kind: 'subscription' as const, target: { kind: 'plugin' as const,
             event: { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: monitorDefinitions[kind].observedEventId } } },
@@ -156,8 +156,8 @@ export const plugin = definePlugin({
         scope: { locations: [{ root: 'machine', pathPrefix: '/var/log/journal' },
             { root: 'machine', pathPrefix: '/run/log/journal' }], access: ['read'] },
     }], optional: [] },
-    systemTools: { systemctl: { title: 'systemd service manager', executableNames: ['systemctl'] },
-        journalctl: { title: 'systemd journal reader', executableNames: ['journalctl'] },
+    systemTools: { systemctl: { title: { key: 'plugins.machineServices.text.systemdServiceManager', fallback: 'systemd service manager' }, executableNames: ['systemctl'] },
+        journalctl: { title: { key: 'plugins.machineServices.text.systemdJournalReader', fallback: 'systemd journal reader' }, executableNames: ['journalctl'] },
         docker: { title: 'Docker', executableNames: ['docker'] } },
     projectNativeAdapters: {
         systemd: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: systemdRuntime },

@@ -46,14 +46,14 @@ export const plugin = definePlugin({
                     modes: [{
                         id: DATAFORSEO_MANUAL_MODE,
                         kind: 'manual',
-                        title: 'DataForSEO API credentials',
+                        title: { key: 'bundledPlugins.seoDataforseo.text.dataforseoApiCredentials', fallback: 'DataForSEO API credentials' },
                         credentialOrigin: 'authentication',
                         outcomeReconciliation: 'none',
                         fields: DATAFORSEO_CREDENTIAL_FIELDS,
                         setup: {
                             url: 'https://app.dataforseo.com/api-access',
-                            checklist: ['Open API Access in the DataForSEO dashboard.', 'Enter your API login and API password.'],
-                            createKeyTitle: 'Open DataForSEO API Access',
+                            checklist: [{ key: 'bundledPlugins.seoDataforseo.text.openApiAccessInTheDataforseoDashboard', fallback: 'Open API Access in the DataForSEO dashboard.' }, { key: 'bundledPlugins.seoDataforseo.text.enterYourApiLoginAndApiPassword', fallback: 'Enter your API login and API password.' }],
+                            createKeyTitle: { key: 'bundledPlugins.seoDataforseo.text.openDataforseoApiAccess', fallback: 'Open DataForSEO API Access' },
                         },
                     }],
                 },

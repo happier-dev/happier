@@ -21,8 +21,8 @@ it('publishes the saved health check operand for the setup Action catalog', () =
         ]));
         if (id.startsWith('health-check')) {
             const setup = plugin.manifest.contributes.actions?.find(row => row.id === id);
-            expect(setup?.title).toBe('Choose a health check');
-            expect(setup?.inputHints?.submitLabel).toBe('Use this source');
+            expect(setup?.title).toMatchObject({ fallback: 'Choose a health check' });
+            expect(setup?.inputHints?.submitLabel).toMatchObject({ fallback: 'Use this source' });
             expect(fields).toEqual(expect.arrayContaining([
                 expect.objectContaining({ path: 'nativeSourceInstanceId', widget: 'select', inputType: { hostType: 'savedHealthSourceId' } }),
             ]));

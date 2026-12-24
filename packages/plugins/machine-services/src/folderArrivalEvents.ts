@@ -647,7 +647,7 @@ export async function runFolderArrivalObserver(context: BackgroundServiceContext
 
 export const folderArrivalEventActions = {
     [FOLDER_WATCH_SETUP_ACTION_ID]: {
-        title: 'Watch local folder for arrived files',
+        title: { key: 'plugins.machineServices.text.watchLocalFolderForArrivedFiles', fallback: 'Watch local folder for arrived files' },
         execution: { target: 'daemon' as const },
         scopes: ['global', 'machine'] as const,
         surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const,

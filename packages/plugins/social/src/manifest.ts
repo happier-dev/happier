@@ -32,12 +32,12 @@ const selected = {
     connectedAccountPurposeBindings: [{ path: 'account', purpose: SOCIAL_PURPOSE }],
 };
 const posting = { ...effect, ...selected, hostAccess: [...selected.hostAccess, workspace] };
-const accountField = { path: 'account', title: 'Connected Account' };
-const contributedAccountField = { path: 'contributedAccount', title: 'Provider account' };
-const postsField = { path: 'parts', title: 'Posts', preview: { kind: 'postThread' as const } };
+const accountField = { path: 'account', title: { key: 'bundledPlugins.shared.connectedAccount', fallback: 'Connected Account' } };
+const contributedAccountField = { path: 'contributedAccount', title: { key: 'plugins.social.text.providerAccount', fallback: 'Provider account' } };
+const postsField = { path: 'parts', title: { key: 'plugins.social.text.posts', fallback: 'Posts' }, preview: { kind: 'postThread' as const } };
 const overrideFields = [
-    { path: 'overridesByNetwork', title: 'Network overrides' },
-    { path: 'overridesByAccount', title: 'Account overrides' },
+    { path: 'overridesByNetwork', title: { key: 'plugins.social.text.networkOverrides', fallback: 'Network overrides' } },
+    { path: 'overridesByAccount', title: { key: 'plugins.social.text.accountOverrides', fallback: 'Account overrides' } },
 ];
 // The SDK requires a confirmationWhen predicate to waive confirmation on valid input.
 const needsScheduledPost = { op: 'not', predicate: { op: 'or', any: [
@@ -51,23 +51,23 @@ const closed = { policy: 'closed' } as const;
 
 export const actions = {
     [ids.providersList]: {
-        ...safe, title: 'List Social providers', inputSchema: defineProtocolObject({}, closed), run: listProviders,
+        ...safe, title: { key: 'plugins.social.text.listSocialProviders', fallback: 'List Social providers' }, inputSchema: defineProtocolObject({}, closed), run: listProviders,
     },
     [ids.nextSlot]: {
-        ...safe, title: 'Find the next available Social slot', inputSchema: nextSlotInput, run: nextSlot,
+        ...safe, title: { key: 'plugins.social.text.findTheNextAvailableSocialSlot', fallback: 'Find the next available Social slot' }, inputSchema: nextSlotInput, run: nextSlot,
     },
     [ids.preview]: {
-        ...safe, title: 'Preview tracked links in a social draft',
+        ...safe, title: { key: 'plugins.social.text.previewTrackedLinksInASocialDraft', fallback: 'Preview tracked links in a social draft' },
         inputSchema: previewPublicationInput, run: previewPublication,
     },
     [ids.autoPlug]: {
-        ...effect, hostAccess: [storage], title: 'Schedule a follow-up reply', inputSchema: autoPlugInput, run: scheduleAutoPlug,
-        confirmation: { title: 'Schedule this follow-up reply?', inputFields: [
-            { path: 'scheduledPostId', title: 'Published post' }, { path: 'part', title: 'Reply' },
+        ...effect, hostAccess: [storage], title: { key: 'plugins.social.text.scheduleAFollowUpReply', fallback: 'Schedule a follow-up reply' }, inputSchema: autoPlugInput, run: scheduleAutoPlug,
+        confirmation: { title: { key: 'plugins.social.text.scheduleThisFollowUpReplyQuestion', fallback: 'Schedule this follow-up reply?' }, inputFields: [
+            { path: 'scheduledPostId', title: { key: 'plugins.social.text.publishedPost', fallback: 'Published post' } }, { path: 'part', title: { key: 'plugins.social.text.reply', fallback: 'Reply' } },
         ] },
     },
     [ids.metrics]: {
-        ...safe, ...selected, hostAccess: [...selected.hostAccess, storage], title: 'Read published post metrics',
+        ...safe, ...selected, hostAccess: [...selected.hostAccess, storage], title: { key: 'plugins.social.text.readPublishedPostMetrics', fallback: 'Read published post metrics' },
         inputSchema: defineProtocolObject({
             ...providerOperand, postId: text, scheduledPostId: text.optional(),
             // Older callers still supply this field. The retained Site owns attribution.
@@ -75,118 +75,118 @@ export const actions = {
         }, closed), run: publishedMetrics,
     },
     [ids.siteVisits]: {
-        ...safe, hostAccess: [storage], title: 'Read site visits of published posts',
+        ...safe, hostAccess: [storage], title: { key: 'plugins.social.text.readSiteVisitsOfPublishedPosts', fallback: 'Read site visits of published posts' },
         inputSchema: defineProtocolObject({ scheduledPostIds: defineProtocolArray(text, { minItems: 1 }) }, closed), run: publishedSiteVisits,
     },
     [ids.evergreen]: {
-        ...effect, hostAccess: [storage], title: 'Review an evergreen publication', inputSchema: evergreenInput, run: queueEvergreen,
+        ...effect, hostAccess: [storage], title: { key: 'plugins.social.text.reviewAnEvergreenPublication', fallback: 'Review an evergreen publication' }, inputSchema: evergreenInput, run: queueEvergreen,
         // An Automation chooses a retained receipt; the delegated Publish Action reviews the actual copy.
         confirmationWhen: { op: 'truthy' as const, path: 'scheduledPostId' },
-        confirmation: { title: 'Review this evergreen publication?', inputFields: [
-            { path: 'scheduledPostId', title: 'Original post' }, { path: 'revisedParts', title: 'Revised posts', preview: { kind: 'postThread' as const } },
+        confirmation: { title: { key: 'plugins.social.text.reviewThisEvergreenPublicationQuestion', fallback: 'Review this evergreen publication?' }, inputFields: [
+            { path: 'scheduledPostId', title: { key: 'plugins.social.text.originalPost', fallback: 'Original post' } }, { path: 'revisedParts', title: { key: 'plugins.social.text.revisedPosts', fallback: 'Revised posts' }, preview: { kind: 'postThread' as const } },
             ...overrideFields,
         ] },
     },
     [ids.weeklyLearning]: {
         ...global, dangerLevel: 'writesRemote' as const, hostAccess: [storage], title: { key: 'plugin.social.workflows.socialWeeklyLearning.title', fallback: 'Write weekly Social takeaways' },
         inputSchema: learningInput, run: weeklyLearning,
-        confirmation: { title: 'Write weekly Social takeaways?' },
+        confirmation: { title: { key: 'plugins.social.text.writeWeeklySocialTakeawaysQuestion', fallback: 'Write weekly Social takeaways?' } },
     },
     [ids.accountInfo]: {
-        ...safe, ...selected, title: 'Read social account',
+        ...safe, ...selected, title: { key: 'plugins.social.text.readSocialAccount', fallback: 'Read social account' },
         inputSchema: defineProtocolObject({ ...providerOperand }, closed), run: accountInfo,
     },
     [ids.accountInfoList]: {
-        ...safe, title: 'Read social account profiles',
+        ...safe, title: { key: 'plugins.social.text.readSocialAccountProfiles', fallback: 'Read social account profiles' },
         inputSchema: defineProtocolObject({ targets: defineProtocolArray(composeAccount, { minItems: 1 }) }, closed), run: accountInfoList,
     },
     [ids.contentHash]: {
-        ...safe, ...selected, hostAccess: [SOCIAL_PURPOSE, workspace], title: 'Read social post content digest',
+        ...safe, ...selected, hostAccess: [SOCIAL_PURPOSE, workspace], title: { key: 'plugins.social.text.readSocialPostContentDigest', fallback: 'Read social post content digest' },
         inputSchema: defineProtocolObject({ ...providerOperand, parts, ...draftOverrideFields }, closed), run: prepareContentHash,
     },
     [ids.mediaPrepare]: {
-        ...global, hostAccess: [workspace], title: 'Prepare a social media attachment', dangerLevel: 'writesRemote' as const,
+        ...global, hostAccess: [workspace], title: { key: 'plugins.social.text.prepareASocialMediaAttachment', fallback: 'Prepare a social media attachment' }, dangerLevel: 'writesRemote' as const,
         readOnly: { op: 'not' as const, predicate: importsProjectFile },
         confirmationWhen: { presentUserUi: false, default: importsProjectFile, cli: importsProjectFile },
-        confirmation: { title: 'Save a Project file as an attachment?', inputFields: [{ path: 'path', title: 'File' }] },
+        confirmation: { title: { key: 'plugins.social.text.saveAProjectFileAsAnAttachmentQuestion', fallback: 'Save a Project file as an attachment?' }, inputFields: [{ path: 'path', title: { key: 'bundledPlugins.shared.file', fallback: 'File' } }] },
         inputSchema: prepareMediaInput, run: prepareMedia,
     },
     [ids.mediaPreview]: {
-        ...safe, returnsContent: 'files' as const, hostAccess: [workspace], title: 'Preview an attached Social image',
+        ...safe, returnsContent: 'files' as const, hostAccess: [workspace], title: { key: 'plugins.social.text.previewAnAttachedSocialImage', fallback: 'Preview an attached Social image' },
         inputSchema: previewImageInput, run: previewImage,
     },
     [ids.publish]: {
-        ...posting, hostAccess: [...posting.hostAccess, storage], title: 'Publish a social post',
+        ...posting, hostAccess: [...posting.hostAccess, storage], title: { key: 'plugins.social.text.publishASocialPost', fallback: 'Publish a social post' },
         connectedAccountPurposeBindings: [{ path: 'account', manyPath: 'targets.[].account', purpose: SOCIAL_PURPOSE }],
         inputSchema: publishInput,
         confirmation: {
-            title: 'Publish these posts?', inputFields: [accountField, contributedAccountField, postsField, ...overrideFields],
+            title: { key: 'plugins.social.text.publishThesePostsQuestion', fallback: 'Publish these posts?' }, inputFields: [accountField, contributedAccountField, postsField, ...overrideFields],
             variant: {
-                when: { op: 'truthy' as const, path: 'targets' }, title: 'Publish to these accounts?',
-                inputFields: [{ path: 'targets.[].parts', title: 'Posts', preview: { kind: 'postThread' as const,
+                when: { op: 'truthy' as const, path: 'targets' }, title: { key: 'plugins.social.text.publishToTheseAccountsQuestion', fallback: 'Publish to these accounts?' },
+                inputFields: [{ path: 'targets.[].parts', title: { key: 'plugins.social.text.posts', fallback: 'Posts' }, preview: { kind: 'postThread' as const,
                     accountPaths: ['targets.[].account', 'targets.[].contributedAccount'],
                 } }],
             },
         }, run: publish,
     },
     [ids.schedule]: {
-        ...posting, hostAccess: [...posting.hostAccess, storage], title: 'Schedule a social post',
+        ...posting, hostAccess: [...posting.hostAccess, storage], title: { key: 'plugins.social.text.scheduleASocialPost', fallback: 'Schedule a social post' },
         connectedAccountPurposeBindings: [{ path: 'account', manyPath: 'targets.[].account', purpose: SOCIAL_PURPOSE }],
         inputSchema: scheduleInput, run: schedule,
-        confirmation: { title: 'Schedule these posts?', inputFields: [accountField, contributedAccountField, postsField, ...overrideFields,
-            { path: 'scheduledAt', title: 'Scheduled time' }, { path: 'project', title: 'Project' }],
+        confirmation: { title: { key: 'plugins.social.text.scheduleThesePostsQuestion', fallback: 'Schedule these posts?' }, inputFields: [accountField, contributedAccountField, postsField, ...overrideFields,
+            { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, { path: 'project', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' } }],
             variant: {
-                when: { op: 'truthy' as const, path: 'targets' }, title: 'Schedule posts for these accounts?',
-                inputFields: [{ path: 'targets.[].parts', title: 'Posts', preview: { kind: 'postThread' as const,
+                when: { op: 'truthy' as const, path: 'targets' }, title: { key: 'plugins.social.text.schedulePostsForTheseAccountsQuestion', fallback: 'Schedule posts for these accounts?' },
+                inputFields: [{ path: 'targets.[].parts', title: { key: 'plugins.social.text.posts', fallback: 'Posts' }, preview: { kind: 'postThread' as const,
                     accountPaths: ['targets.[].account', 'targets.[].contributedAccount'],
-                } }, { path: 'scheduledAt', title: 'Scheduled time' }, { path: 'project', title: 'Project' }],
+                } }, { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, { path: 'project', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' } }],
             } },
     },
     [ids.scheduledPublish]: {
         ...posting, hostAccess: [...posting.hostAccess, storage], surfaces: ['agent', 'plugin'] as const,
         connectedAccountPurposeBindings: [{ path: 'account', manyPath: 'targets.[].account', purpose: SOCIAL_PURPOSE }],
-        title: 'Publish a scheduled social post', confirmationWhen: needsScheduledPost,
-        confirmation: { title: 'Publish the scheduled post?' }, inputSchema: fireInput, run: fire,
+        title: { key: 'plugins.social.text.publishAScheduledSocialPost', fallback: 'Publish a scheduled social post' }, confirmationWhen: needsScheduledPost,
+        confirmation: { title: { key: 'plugins.social.text.publishTheScheduledPostQuestion', fallback: 'Publish the scheduled post?' } }, inputSchema: fireInput, run: fire,
     },
     [ids.repliesList]: {
-        ...safe, ...selected, title: 'List replies to a social post',
+        ...safe, ...selected, title: { key: 'plugins.social.text.listRepliesToASocialPost', fallback: 'List replies to a social post' },
         inputSchema: defineProtocolObject({ ...providerOperand, postId: text, cursor: text.optional() }, closed), run: replies,
     },
     [ids.repliesInbox]: {
-        ...safe, ...selected, hostAccess: [...selected.hostAccess, storage], title: 'Read recent replies to published posts',
+        ...safe, ...selected, hostAccess: [...selected.hostAccess, storage], title: { key: 'plugins.social.text.readRecentRepliesToPublishedPosts', fallback: 'Read recent replies to published posts' },
         inputSchema: defineProtocolObject({ ...providerOperand, cursor: text.optional() }, closed), run: repliesInbox,
     },
     [ids.reply]: {
-        ...posting, title: 'Reply to a social post',
+        ...posting, title: { key: 'plugins.social.text.replyToASocialPost', fallback: 'Reply to a social post' },
         inputSchema: defineProtocolObject({ ...providerOperand, postId: text, parentCommentId: text.optional(), part, contentHash: sha256.optional() }, closed),
-        confirmation: { title: 'Publish this reply?', inputFields: [accountField, contributedAccountField, { path: 'postId', title: 'Post' }, { path: 'part', title: 'Reply' }] },
+        confirmation: { title: { key: 'plugins.social.text.publishThisReplyQuestion', fallback: 'Publish this reply?' }, inputFields: [accountField, contributedAccountField, { path: 'postId', title: { key: 'plugins.social.text.post', fallback: 'Post' } }, { path: 'part', title: { key: 'plugins.social.text.reply', fallback: 'Reply' } }] },
         run: reply,
     },
     [ids.scheduledList]: {
-        ...safe, hostAccess: [storage], title: 'List scheduled social posts',
+        ...safe, hostAccess: [storage], title: { key: 'plugins.social.text.listScheduledSocialPosts', fallback: 'List scheduled social posts' },
         inputSchema: defineProtocolObject({ cursor: text.optional(), campaign: text.optional(), summary: defineProtocolLiteral(true).optional(),
             calendar: scheduledCalendarRange.optional() }, closed),
-        inputHints: { fields: [{ path: 'calendar', title: 'Publication range', widget: 'json' as const,
-            description: 'Publications whose receipt falls in this range. Omit calendar to list queued posts.' }] },
+        inputHints: { fields: [{ path: 'calendar', title: { key: 'plugins.social.text.publicationRange', fallback: 'Publication range' }, widget: 'json' as const,
+            description: { key: 'plugins.social.text.publicationsWhoseReceiptFallsInThisRange', fallback: 'Publications whose receipt falls in this range. Omit calendar to list queued posts.' } }] },
         run: listScheduled,
     },
     [ids.scheduledReconcile]: {
         ...global, ...selected, dangerLevel: 'writesRemote' as const, changesAccount: true, hostAccess: [...selected.hostAccess, storage],
-        title: 'Reconcile a scheduled social post', inputSchema: reconcileInput, run: reconcile,
-        confirmation: { title: 'Record the verified publication outcome?',
-            body: 'Confirm the original send has stopped before recording a verified result.',
-            inputFields: [accountField, contributedAccountField, { path: 'scheduledPostId', title: 'Scheduled post' }, { path: 'resolution', title: 'Result' }] },
+        title: { key: 'plugins.social.text.reconcileAScheduledSocialPost', fallback: 'Reconcile a scheduled social post' }, inputSchema: reconcileInput, run: reconcile,
+        confirmation: { title: { key: 'plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion', fallback: 'Record the verified publication outcome?' },
+            body: { key: 'plugins.social.text.confirmTheOriginalSendHasStoppedBefore', fallback: 'Confirm the original send has stopped before recording a verified result.' },
+            inputFields: [accountField, contributedAccountField, { path: 'scheduledPostId', title: { key: 'plugins.social.text.scheduledPost', fallback: 'Scheduled post' } }, { path: 'resolution', title: { key: 'plugins.social.text.result', fallback: 'Result' } }] },
     },
     [ids.scheduledUpdate]: {
-        ...posting, hostAccess: [...posting.hostAccess, storage], title: 'Update a scheduled social post',
+        ...posting, hostAccess: [...posting.hostAccess, storage], title: { key: 'plugins.social.text.updateAScheduledSocialPost', fallback: 'Update a scheduled social post' },
         inputSchema: updateInput, run: updateScheduled,
-        confirmation: { title: 'Update this scheduled post?', inputFields: [accountField, contributedAccountField, postsField, ...overrideFields,
-            { path: 'scheduledAt', title: 'Scheduled time' }] },
+        confirmation: { title: { key: 'plugins.social.text.updateThisScheduledPostQuestion', fallback: 'Update this scheduled post?' }, inputFields: [accountField, contributedAccountField, postsField, ...overrideFields,
+            { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }] },
     },
     [ids.scheduledCancel]: {
         ...global, dangerLevel: 'writesRemote' as const, changesAccount: true, confirmationWhen: needsScheduledPost,
-        confirmation: { title: 'Cancel the scheduled post?' }, hostAccess: [storage],
-        title: 'Cancel a scheduled social post', inputSchema: defineProtocolObject({ scheduledPostId: text }, closed), run: cancelScheduled,
+        confirmation: { title: { key: 'plugins.social.text.cancelTheScheduledPostQuestion', fallback: 'Cancel the scheduled post?' } }, hostAccess: [storage],
+        title: { key: 'plugins.social.text.cancelAScheduledSocialPost', fallback: 'Cancel a scheduled social post' }, inputSchema: defineProtocolObject({ scheduledPostId: text }, closed), run: cancelScheduled,
     },
 };
 
@@ -236,8 +236,8 @@ export const plugin = definePlugin({
             { id: 'social-posts', kind: 'reactNative', artifact: 'social-posts-native',
                 requiredHostMethods: ['executeAction', 'openSideChat', 'publishCurrentUiContext', 'watchCurrentUiAction', 'openExternalLink', 'openConnectedAccounts', 'openSurface'] },
         ],
-        settingsGroups: [{ id: 'social-settings-group', title: 'Social' }],
-        settingsPages: [{ id: SOCIAL_SETTINGS_PAGE, group: { kind: 'plugin', localId: 'social-settings-group' }, title: 'Social', renderer: 'social-settings' }],
+        settingsGroups: [{ id: 'social-settings-group', title: { key: 'plugins.social.text.social', fallback: 'Social' } }],
+        settingsPages: [{ id: SOCIAL_SETTINGS_PAGE, group: { kind: 'plugin', localId: 'social-settings-group' }, title: { key: 'plugins.social.text.social', fallback: 'Social' }, renderer: 'social-settings' }],
     },
 });
 

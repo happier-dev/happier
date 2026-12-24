@@ -24,7 +24,7 @@ async function readServer(context: PluginInvocationContext, serverId: string) {
 }
 
 export const mcpUpdateEventActions = { [`${eventId}/setup`]: {
-    title: 'Choose MCP server', execution: { target: 'daemon' as const }, scopes: ['global', 'machine'] as const,
+    title: { key: 'plugins.machineServices.text.chooseMcpServer', fallback: 'Choose MCP server' }, execution: { target: 'daemon' as const }, scopes: ['global', 'machine'] as const,
     surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const, dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
     inputSchema: setup, resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, source.jsonSchema),
     async run(input: unknown, context: PluginInvocationContext) {

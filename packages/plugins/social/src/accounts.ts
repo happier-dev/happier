@@ -370,7 +370,7 @@ const blueskyRuntime: ConnectedAccountRuntime = {
 };
 
 const textField = <Secret extends boolean>(id: string, title: string, secret: Secret) => ({
-    id, title, secret, required: true as const, schema: { type: 'string' as const, minLength: 1 },
+    id, title: { key: `plugins.social.account.${id}`, fallback: title }, secret, required: true as const, schema: { type: 'string' as const, minLength: 1 },
 });
 const byoApplication = {
     scope: 'account' as const, changeBehavior: 'reconnect' as const,
@@ -385,7 +385,7 @@ const appPasswordDeclaration = {
 function oauthDescriptor(provider: OAuthProvider, title: string) {
     return {
         declaration: { title, authentication: { defaultModeId: 'oauth', modes: [{
-            id: 'oauth', title: 'Sign in with ' + title, kind: 'oauthAuthorizationCode' as const, pkce: 'required' as const,
+            id: 'oauth', title: { key: `plugins.social.account.signIn.${provider}`, fallback: 'Sign in with ' + title }, kind: 'oauthAuthorizationCode' as const, pkce: 'required' as const,
             outcomeReconciliation: 'none' as const, browserReachability: 'unreachable' as const,
             scopes: provider === 'x' || provider === 'linkedin' ? oauth[provider].scopes : [...metaOAuth[provider].scopes],
             configuration: provider === 'facebook-pages' ? {
@@ -398,7 +398,9 @@ function oauthDescriptor(provider: OAuthProvider, title: string) {
 
 function manualTokenDescriptor(service: 'mastodon' | 'devto', title: string) {
     const mastodon = service === 'mastodon';
-    const tokenField = textField('token', mastodon ? 'OAuth access token' : 'Personal API key', true);
+    const tokenField = { ...textField('token', '', true), title: mastodon
+        ? { key: 'plugins.social.account.accessToken', fallback: 'OAuth access token' }
+        : { key: 'plugins.social.account.personalApiKey', fallback: 'Personal API key' } };
     const originField = { ...textField('origin', 'Instance URL', false), semantic: 'connectedAccountOrigin' as const };
     const mode: Extract<ConnectedAccountRuntime['authentication']['modes'][string], { kind: 'manual' }> = {
         kind: 'manual',
@@ -457,11 +459,11 @@ function accountDescriptor(provider: typeof nativeProviders[number]) {
     case 'token': return manualTokenDescriptor(provider.id, provider.displayName);
     case 'app-password': return {
         declaration: { title: provider.displayName, authentication: { defaultModeId: 'app-password', modes: [{
-            ...appPasswordDeclaration, id: 'app-password', title: 'App password',
+            ...appPasswordDeclaration, id: 'app-password', title: { key: 'bundledPlugins.shared.appPassword', fallback: 'App password' },
         }, {
-            ...appPasswordDeclaration, id: 'custom-service', title: 'App password for a custom service',
+            ...appPasswordDeclaration, id: 'custom-service', title: { key: 'plugins.social.text.appPasswordForACustomService', fallback: 'App password for a custom service' },
             configuration: { scope: 'account' as const, changeBehavior: 'reconnect' as const, fields: [
-                { id: 'serviceUrl', title: 'Service URL', secret: false as const, required: true as const,
+                { id: 'serviceUrl', title: { key: 'plugins.social.text.serviceUrl', fallback: 'Service URL' }, secret: false as const, required: true as const,
                     schema: { type: 'string' as const, minLength: 1 }, semantic: 'connectedAccountOrigin' as const },
             ] },
         }] } },

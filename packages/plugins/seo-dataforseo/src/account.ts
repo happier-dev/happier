@@ -4,8 +4,8 @@ import { basicAuthorization, DATAFORSEO_ORIGIN, decodeDataForSeoResponse } from 
 
 export const DATAFORSEO_MANUAL_MODE = 'api-credentials';
 export const DATAFORSEO_CREDENTIAL_FIELDS = [
-    { id: 'apiLogin', title: 'API login', secret: true, required: true, schema: { type: 'string', minLength: 1 } },
-    { id: 'apiPassword', title: 'API password', secret: true, required: true, schema: { type: 'string', minLength: 1 } },
+    { id: 'apiLogin', title: { key: 'bundledPlugins.seoDataforseo.text.apiLogin', fallback: 'API login' }, secret: true, required: true, schema: { type: 'string', minLength: 1 } },
+    { id: 'apiPassword', title: { key: 'bundledPlugins.seoDataforseo.text.apiPassword', fallback: 'API password' }, secret: true, required: true, schema: { type: 'string', minLength: 1 } },
 ] as const;
 const [loginField, passwordField] = DATAFORSEO_CREDENTIAL_FIELDS;
 const displayName = 'DataForSEO';

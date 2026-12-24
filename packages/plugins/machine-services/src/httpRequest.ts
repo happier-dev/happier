@@ -35,15 +35,15 @@ export const httpRequestActions = {
         surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const, dangerLevel: 'writesRemote' as const,
         // Sending a Saved Secret to an address of the caller's choice gives it away.
         changesAccount: { op: 'truthy' as const, path: 'headers.0' },
-        confirmation: { title: 'Send this HTTP request?', body: 'Send the request body and selected Saved Secret header values to the destination URL.' },
+        confirmation: { title: { key: 'plugins.machineServices.text.sendThisHttpRequestQuestion', fallback: 'Send this HTTP request?' }, body: { key: 'plugins.machineServices.text.sendTheRequestBodyAndSelectedSaved', fallback: 'Send the request body and selected Saved Secret header values to the destination URL.' } },
         inputSchema: httpRequestInput, resultSchema: httpRequestResult,
         inputHints: { fields: [
-            { path: 'destination', title: 'Destination URL', widget: 'text' as const, required: true },
-            { path: 'method', title: 'HTTP method', widget: 'select' as const, required: true,
+            { path: 'destination', title: { key: 'plugins.machineServices.text.destinationUrl', fallback: 'Destination URL' }, widget: 'text' as const, required: true },
+            { path: 'method', title: { key: 'plugins.machineServices.text.httpMethod', fallback: 'HTTP method' }, widget: 'select' as const, required: true,
                 options: methods.map(method => ({ value: method, label: method })) },
-            { path: 'headers', title: 'Saved Secret headers', widget: 'json' as const,
-                description: 'Header entries contain name and secret: { ref, resourceRevision }. Use exact Saved Secret references and revisions.' },
-            { path: 'body', title: 'Request body', widget: 'textarea' as const },
+            { path: 'headers', title: { key: 'plugins.machineServices.text.savedSecretHeaders', fallback: 'Saved Secret headers' }, widget: 'json' as const,
+                description: { key: 'plugins.machineServices.text.headerEntriesContainNameAndSecretRef', fallback: 'Header entries contain name and secret: { ref, resourceRevision }. Use exact Saved Secret references and revisions.' } },
+            { path: 'body', title: { key: 'plugins.machineServices.text.requestBody', fallback: 'Request body' }, widget: 'textarea' as const },
         ] },
         async run(input: unknown, context: PluginInvocationContext) {
             const draft = httpRequestInput.parse(input);

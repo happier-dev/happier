@@ -54,13 +54,13 @@ const setup = defineProtocolObject({ v: defineProtocolLiteral(1), serverId: defi
 export const savedHealthTransitionSourceSchema = SavedHealthTransitionSourceV1ProtocolSchema;
 export type SavedHealthTransitionSource = SavedHealthTransitionSourceV1;
 export const savedHealthTransitionActions = Object.fromEntries([HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT].map(event => [`${event}/setup`, {
-    title: 'Choose a health check', execution: { target: 'daemon' as const }, scopes: ['global', 'machine'] as const,
+    title: { key: 'plugins.machineServices.text.chooseAHealthCheck', fallback: 'Choose a health check' }, execution: { target: 'daemon' as const }, scopes: ['global', 'machine'] as const,
     surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const, dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
-    inputHints: { submitLabel: 'Use this source', fields: [
-        { path: 'serverId', title: 'Home', widget: 'select' as const,
+    inputHints: { submitLabel: { key: 'bundledPlugins.shared.useThisSource', fallback: 'Use this source' }, fields: [
+        { path: 'serverId', title: { key: 'bundledPlugins.shared.home', fallback: 'Home' }, widget: 'select' as const,
             inputType: { hostType: 'homeId' as const }, required: true },
-        { path: 'nativeSourceInstanceId', title: 'Saved health check', widget: 'select' as const,
-            inputType: { hostType: 'savedHealthSourceId' as const }, placeholder: 'Any saved health check' },
+        { path: 'nativeSourceInstanceId', title: { key: 'plugins.machineServices.text.savedHealthCheck', fallback: 'Saved health check' }, widget: 'select' as const,
+            inputType: { hostType: 'savedHealthSourceId' as const }, placeholder: { key: 'plugins.machineServices.text.anySavedHealthCheck', fallback: 'Any saved health check' } },
     ] },
     inputSchema: setup, resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, savedHealthTransitionSourceSchema.jsonSchema),
     async run(input: unknown, context: PluginInvocationContext) {

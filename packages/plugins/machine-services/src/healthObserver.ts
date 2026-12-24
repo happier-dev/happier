@@ -586,7 +586,7 @@ async function observeRequesterHealthChecks(context: PluginInvocationContext): P
 
 export const observeRequesterHealthActions = {
     [SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1.localId]: {
-        title: 'Run due saved health checks',
+        title: { key: 'plugins.machineServices.text.runDueSavedHealthChecks', fallback: 'Run due saved health checks' },
         scopes: ['machine', 'global'] as const, surfaces: ['cli'] as const,
         dangerLevel: 'safe' as const, readOnly: false, execution: { target: 'daemon' as const },
         inputSchema: defineProtocolObject({}, { policy: 'closed' }),
