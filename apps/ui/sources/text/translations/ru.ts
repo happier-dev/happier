@@ -22095,7 +22095,8 @@ settingsSession: {
       restoreCheckAgain: "Эта проверка устарела. Проверьте копию ещё раз.",
       addOpenStore: "Найти базу данных в Store",
       addTitle: "Добавить сервис или базу данных",
-      addRepositoryDefined: "Этот Environment описан в репозитории. Добавьте сервис в его файл Compose там.",
+      addRepositoryDefined: ({ connect }: { connect: string }) =>
+        `У этого приложения нет файла Compose, который можно дополнить. То, что вы выберете здесь, будет работать рядом, в том же проекте. Когда база данных заработает, выберите «${connect}» на её странице.`,
       addNeedsMachine: "Сначала подключите Machine к этому Environment.",
       addPreflight: "Место на Machine",
       addChecking: "Проверка…",

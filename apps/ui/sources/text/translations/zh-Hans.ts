@@ -21771,7 +21771,8 @@ settingsSession: {
       restoreCheckAgain: "该检查已过期。请重新检查备份。",
       addOpenStore: "在 Store 中查找数据库",
       addTitle: "添加服务或数据库",
-      addRepositoryDefined: "此 Environment 在其仓库中定义。请在那里的 Compose 文件中添加服务。",
+      addRepositoryDefined: ({ connect }: { connect: string }) =>
+        `此应用没有可供添加服务的 Compose 文件。你在这里选择的内容会在同一项目中与它并行运行。数据库上线后，请在其页面选择“${connect}”。`,
       addNeedsMachine: "请先为此 Environment 关联一台 Machine。",
       addPreflight: "Machine 上的空间",
       addChecking: "正在检查…",

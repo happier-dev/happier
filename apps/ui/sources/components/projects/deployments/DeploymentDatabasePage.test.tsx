@@ -2441,7 +2441,7 @@ describe('Environment → Data → Add (P10)', () => {
     const { showDeploymentAddSheet } = await import('./DeploymentDatabasePage');
     const base = createDeploymentEnvironmentDetailV1();
     const detail = { ...base, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [],
-      content: { ...base.content, definition: { kind: 'repository' as const, ref: 'main' } } };
+      content: { ...base.content, definition: { kind: 'repository' as const, ref: 'main', compose: { path: 'compose.yaml' } } } };
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     try {
       await act(async () => {
@@ -2450,12 +2450,40 @@ describe('Environment → Data → Add (P10)', () => {
           lifetime: account.accountLifetime });
       });
       // Repository Add authors a pull request in the person's selected checkout.
-      // Without that checkout (or a Compose path), it must expose the workspace
+      // Without that checkout, it must expose the workspace
       // choice rather than offering an inline template mutation it cannot apply.
       expect(screen.findByTestId('project-deployments.add.repository')).not.toBeNull();
       expect(screen.findByTestId('project-deployments.add.workspace')).not.toBeNull();
       expect(screen.findByTestId('project-deployments.add.picker')).toBeNull();
       expect(screen.findByTestId('project-deployments.add.confirm')).toBeNull();
+    } finally { await screen.unmount(); account.dispose(); }
+  });
+
+  it('deploys a database beside an app that has no Compose file, in the same Project', async () => {
+    const serverId = await homes.addHome({ name: 'Built Add', serverUrl: 'https://built-add.test',
+      serverIdentityId: 'srv_built_add', accountId: 'account-owner', currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const { showDeploymentAddSheet } = await import('./DeploymentDatabasePage');
+    const { StoreRegistryItemPicker } = await import('@/components/store/StoreKindPage');
+    const { NewAppDeploySteps } = await import('../starters/NewAppDeploySteps');
+    const base = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
+    const detail = { ...base, content: { ...base.content, definition: { kind: 'repository' as const, ref: 'main' } } };
+    const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+    try {
+      await act(async () => {
+        showDeploymentAddSheet({ detail, review: noReview, machineName: () => 'vps-2',
+          catalogFilters: { category: { include: ['database'], exclude: [] } }, lifetime: account.accountLifetime });
+      });
+      expect(screen.findByTestId('project-deployments.add.workspace')).toBeNull();
+      const picker = screen.root.findAllByType(StoreRegistryItemPicker)[0];
+      expect(picker?.props.initialFilters).toEqual({ category: { include: ['database'], exclude: [] } });
+      await act(async () => picker!.props.onSelect({ kind: 'app', sourceId: 'data-services', itemId: 'postgresql', title: 'PostgreSQL' }));
+      await waitForHomeGovernance(() => expect(screen.root.findAllByType(NewAppDeploySteps)).toHaveLength(1));
+      expect(screen.root.findAllByType(NewAppDeploySteps)[0]!.props).toMatchObject({
+        source: { kind: 'catalogApp', app: { sourceId: 'data-services', itemId: 'postgresql' } },
+        projectSourceId: detail.environment.projectSourceId,
+      });
+      expect(screen.findByTestId('project-deployments.add.repository')).toBeNull();
     } finally { await screen.unmount(); account.dispose(); }
   });
 });

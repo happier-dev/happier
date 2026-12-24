@@ -21969,7 +21969,8 @@ settingsSession: {
       restoreCheckAgain: "To sprawdzenie jest już nieaktualne. Sprawdź kopię ponownie.",
       addOpenStore: "Znajdź bazę danych w Store",
       addTitle: "Dodaj usługę lub bazę danych",
-      addRepositoryDefined: "To Environment jest zdefiniowane w repozytorium. Dodaj usługę do jego pliku Compose.",
+      addRepositoryDefined: ({ connect }: { connect: string }) =>
+        `Ta aplikacja nie ma pliku Compose, do którego można coś dodać. To, co tu wybierzesz, działa obok niej, w tym samym projekcie. Gdy baza danych będzie aktywna, wybierz „${connect}” na jej stronie.`,
       addNeedsMachine: "Najpierw połącz Machine z tym Environment.",
       addPreflight: "Miejsce na Machine",
       addChecking: "Sprawdzanie…",

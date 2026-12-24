@@ -24641,7 +24641,8 @@ const enProjects = {
       restoreCheckAgain: "That check is no longer current. Check the backup again.",
       addOpenStore: "Find a database in Store",
       addTitle: "Add a service or database",
-      addRepositoryDefined: "This Environment is defined in its repository. Add the service to its Compose file there.",
+      addRepositoryDefined: ({ connect }: { connect: string }) =>
+        `This app has no Compose file to add to. What you choose here runs beside it, in the same Project. When a database is live, choose “${connect}” on its page.`,
       addNeedsMachine: "Link a Machine to this Environment before adding services.",
       addPreflight: "Room on the Machine",
       addChecking: "Checking…",

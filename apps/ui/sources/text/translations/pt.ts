@@ -22244,7 +22244,8 @@ settingsSession: {
       restoreCheckAgain: "Essa verificação já não é atual. Verifica o backup novamente.",
       addOpenStore: "Encontrar uma base de dados na Store",
       addTitle: "Adicionar um serviço ou base de dados",
-      addRepositoryDefined: "Este Environment é definido no seu repositório. Adiciona o serviço ao ficheiro Compose lá.",
+      addRepositoryDefined: ({ connect }: { connect: string }) =>
+        `Esta app não tem um ficheiro Compose ao qual adicionar. O que escolheres aqui é executado ao lado dela, no mesmo projeto. Quando uma base de dados estiver ativa, escolhe “${connect}” na página dela.`,
       addNeedsMachine: "Liga primeiro uma Machine a este Environment.",
       addPreflight: "Espaço na Machine",
       addChecking: "A verificar…",

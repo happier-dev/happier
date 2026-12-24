@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
+import { rankByTitleMatch } from '@/components/store/catalog/storeSearchRank';
 import { useAppList, useDeploymentStarterList, type useStarterList } from '@/components/store/catalog/storeRegistryLists';
 import { RegistrySourcesUnavailable } from '@/components/capabilities/add/RegistrySourcesUnavailable';
 import { registrySourceFailureLine } from '@/registries/describeRegistrySourceStatus';
@@ -123,6 +124,8 @@ const leadSentence = (text: string) => {
   return clause.replace(/[.!?]$/, '');
 };
 const catalogDoor = (item: RegistryCatalogItemSummary): Door => `catalog:${JSON.stringify([item.sourceId, item.itemId])}`;
+const catalogDeploySource = ({ sourceId, itemId, version }: RegistryCatalogItemSummary): NewAppDeploySource =>
+  ({ kind: 'catalogApp', app: { sourceId, itemId, ...(version ? { version } : {}) } });
 /** A starter's tile among Something new or already built, whose other tiles are doors. */
 export type StarterReference = Readonly<{ itemId: string; sourceId?: string; version?: string }>;
 const starterOption = (item: RegistryCatalogItemSummary) => `starter:${JSON.stringify([item.sourceId, item.itemId])}`;
@@ -167,6 +170,8 @@ export type NewAppScreenProps = Partial<
     /** An empty state's "Describe your app": the dialog opens on the describe step (journey-deploy S1). */
     startOn?: 'describe' | null;
     prepareRailpack?: Extract<NewAppDeploySource, { kind: 'repository' }>['prepareRailpack'] | null;
+    /** An app chosen before the flow opened: it starts on Where. */
+    catalogApp?: RegistryCatalogItemSummary | null;
   }>;
 
 function readMachineHomeDir(
@@ -240,7 +245,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     ? props.projectCheckout
     : null;
   const hasExplicitEntry = Boolean(
-    props.starter || props.projectSourceId || props.projectCheckout || props.startOn || props.suggestion || props.prepareRailpack,
+    props.starter || props.projectSourceId || props.projectCheckout || props.startOn || props.suggestion || props.prepareRailpack || props.catalogApp,
   );
   const initialSessionDraft = React.useMemo(
     () => (draftScopeKey && !hasExplicitEntry ? readNewAppSessionDraft(draftScopeKey) : null),
@@ -277,7 +282,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     }
   }, [registrySearch]);
   const startsWithRailpack = Boolean(props.prepareRailpack && props.projectSourceId);
-  const [step, setStep] = React.useState<Step>(starterReceipt ? 'create' : startsWithRailpack ? 'deploy'
+  const [step, setStep] = React.useState<Step>(starterReceipt ? 'create' : startsWithRailpack || props.catalogApp ? 'deploy'
     : props.suggestion || props.startOn === 'describe' ? 'auto' : 'start');
   // Keep the selected starter available when its gallery stops reading or a search hides its tile.
   const [pickedStarter, setPickedStarter] = React.useState<StarterReference | RegistryCatalogItemSummary | null>(
@@ -303,7 +308,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const [adjustNote, setAdjustNote] = React.useState('');
   // Deploy an app → Your code: a repository Project, chosen instead of a starter (lab f1src). One choice at a time.
   const [codeSource, setCodeSource] = React.useState<Readonly<{ id: string; name: string | null }> | null>(
-    props.projectSourceId ? { id: props.projectSourceId, name: null } : (initialSessionDraft?.codeSource ?? null),
+    props.projectSourceId && !props.catalogApp ? { id: props.projectSourceId, name: null } : (initialSessionDraft?.codeSource ?? null),
   );
   const codeSourceId = codeSource?.id ?? null;
   // A Source-less Project's checkout carried in from the Project header's Publish button starts chosen in Your code.
@@ -311,10 +316,11 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     Boolean(props.projectCheckout && !props.projectSourceId && !props.starter),
   );
   // Already built and From the catalog (lab f1src): a way that continues outside this dialog, chosen like the others.
-  const [door, setDoor] = React.useState<Door | null>(initialSessionDraft?.door ?? null);
+  const [door, setDoor] = React.useState<Door | null>(props.catalogApp ? catalogDoor(props.catalogApp) : initialSessionDraft?.door ?? null);
   // What the deploy steps deploy, once the source step is answered; the draft frames each of its steps here.
   const [deploySource, setDeploySource] = React.useState<NewAppDeploySource | null>(() => props.prepareRailpack && props.projectSourceId
-    ? { kind: 'repository', projectSourceId: props.projectSourceId, prepareRailpack: props.prepareRailpack } : null);
+    ? { kind: 'repository', projectSourceId: props.projectSourceId, prepareRailpack: props.prepareRailpack }
+    : props.catalogApp ? catalogDeploySource(props.catalogApp) : null);
   const [deployFrame, setDeployFrame] = React.useState<DeploymentDraftFrame | null>(null);
   const leaveDeploy = React.useCallback(() => {
     setStep('start');
@@ -386,7 +392,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     { presented: step === 'start' && scope !== null },
   );
   // Keep the selected version if the catalog refreshes or the draft is reopened.
-  const [chosenCatalogApp, setChosenCatalogApp] = React.useState<RegistryCatalogItemSummary | null>(initialSessionDraft?.catalogApp ?? null);
+  const [chosenCatalogApp, setChosenCatalogApp] = React.useState<RegistryCatalogItemSummary | null>(props.catalogApp ?? initialSessionDraft?.catalogApp ?? null);
   React.useEffect(() => {
     if (!draftScopeKey || hasExplicitEntry || restoredDraftScopeRef.current !== null || userInteractedRef.current) return;
     restoredDraftScopeRef.current = draftScopeKey;
@@ -412,13 +418,14 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     return () => cancelAnimationFrame(frame);
   }, [revealChosenApp, scrollSource, reducedMotion]);
   const catalogApps = React.useMemo(() => {
-    const first = appCatalog.items.slice(0, CATALOG_TILES);
+    // Only two show, so the app that is called what was searched for leads, as in the Store's own search.
+    const first = rankByTitleMatch(appCatalog.items, search).slice(0, CATALOG_TILES);
     if (!chosenCatalogApp || catalogDoor(chosenCatalogApp) !== door) return first;
     const index = first.findIndex((item) => catalogDoor(item) === door);
     if (index < 0) return [chosenCatalogApp, ...first.slice(0, CATALOG_TILES - 1)];
     first[index] = chosenCatalogApp;
     return first;
-  }, [appCatalog.items, chosenCatalogApp, door]);
+  }, [appCatalog.items, search, chosenCatalogApp, door]);
   const builtOptions = React.useMemo((): Array<HappierRadioChoiceOption<Door>> => [
     {
       id: 'built:image',
@@ -581,8 +588,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     }
     const item = catalogApps.find((candidate) => catalogDoor(candidate) === chosen);
     if (!item) return;
-    const { sourceId, itemId, version } = item;
-    startDeploy({ kind: 'catalogApp', app: { sourceId, itemId, ...(version ? { version } : {}) } });
+    startDeploy(catalogDeploySource(item));
   };
   const storeMachine = scopedMachine
     ?? (scope && effectiveMachineId ? { serverId: scope.serverId, machineId: effectiveMachineId } : null);

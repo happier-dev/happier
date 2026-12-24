@@ -1,4 +1,5 @@
 import { DeploymentAddReview, showDeploymentAppSourcesSheet } from './DeploymentAddReview';
+import { useOpenNewApp } from '@/components/projects/starters/newAppPresentation';
 import { ProjectSourceWorkspaceChoice, useProjectSourceWorkspaceChoice } from '@/components/projects/sources/ProjectSourceWorkspaceChoice';
 import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
 import { randomUUID } from '@/platform/randomUUID';
@@ -849,8 +850,34 @@ function DeploymentAddSheet(props: AddSheetProps) {
       }} />
   </ItemGroup>;
   if (!props.detail.content || props.detail.content.definition.kind === 'folder') return managedEntry ?? null;
+  if (props.detail.content.definition.kind === 'repository' && !props.detail.content.definition.compose?.path) {
+    return <DeploymentBesideAppSheet {...props} managedEntry={managedEntry} />;
+  }
   return props.detail.content.definition.kind === 'repository'
     ? <DeploymentRepositoryAddSheet {...props} managedEntry={managedEntry} /> : <DeploymentAddSheetContent {...props} managedEntry={managedEntry} />;
+}
+
+/** An app without a Compose file has nowhere to add a service: the same catalog leads into Deploy an app, in its Project. */
+function DeploymentBesideAppSheet(props: AddSheetProps) {
+  const { onClose, lifetime } = props;
+  const { projectSourceId, controllerMachineId } = props.detail.environment;
+  const { serverId } = lifetime.scope;
+  const openNewApp = useOpenNewApp();
+  const machine = React.useMemo(() => controllerMachineId ? { serverId, machineId: controllerMachineId } : null, [serverId, controllerMachineId]);
+  const select = React.useCallback((catalogApp: RegistryCatalogItemSummary) => {
+    onClose();
+    openNewApp(null, machine, { projectSourceId, projectSourceServerId: serverId, catalogApp });
+  }, [onClose, openNewApp, machine, projectSourceId, serverId]);
+  return <ListPresentationProvider value="page" pageInsets="contained">
+    <View testID="project-deployments.add.beside" style={deploymentSheetStyles.body}>
+      {props.managedEntry}
+      <Text style={deploymentSheetStyles.lead}>
+        {t('projects.deployments.addRepositoryDefined', { connect: t('projects.deployments.databaseConnectTitle') })}
+      </Text>
+      <StoreRegistryItemPicker presented lifetime={lifetime} initialFilters={props.catalogFilters} onSelect={select}
+        machine={machine} testID="project-deployments.add.picker" />
+    </View>
+  </ListPresentationProvider>;
 }
 
 function DeploymentRepositoryAddSheet(props: AddSheetProps) {
@@ -866,8 +893,6 @@ function DeploymentRepositoryAddSheet(props: AddSheetProps) {
       {props.managedEntry}
       <Text style={deploymentSheetStyles.lead}>{t('projects.deployments.overviewStatus.catalogRepositoryBody')}</Text>
       <ProjectSourceWorkspaceChoice model={selection} value={workspaceKey} onChange={setWorkspaceKey} testID="project-deployments.add.workspace" />
-      {!definition.compose?.path ? <SurfaceStateCard size="line" kind="unavailable"
-        title={t('projects.deployments.addRepositoryDefined')} /> : null}
     </View>
   </ListPresentationProvider>;
   return <DeploymentAddSheetContent {...props} repositoryDestination={{ kind: 'repositoryPullRequest', workspace: workspaceKey,

@@ -22060,7 +22060,8 @@ settingsSession: {
       restoreCheckAgain: "この確認は最新ではありません。バックアップをもう一度確認してください。",
       addOpenStore: "Store でデータベースを探す",
       addTitle: "サービスまたはデータベースを追加",
-      addRepositoryDefined: "この Environment はリポジトリで定義されています。サービスはそこの Compose ファイルに追加してください。",
+      addRepositoryDefined: ({ connect }: { connect: string }) =>
+        `このアプリには追加先の Compose ファイルがありません。ここで選んだものは、同じプロジェクト内でアプリと並んで動作します。データベースが稼働したら、そのページで「${connect}」を選んでください。`,
       addNeedsMachine: "先にこの Environment に Machine をリンクしてください。",
       addPreflight: "Machine の空き",
       addChecking: "確認中…",

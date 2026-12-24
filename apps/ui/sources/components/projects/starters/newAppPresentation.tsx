@@ -5,6 +5,7 @@ import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Modal } from '@/modal';
 import { COMMAND_SURFACE_WEB_PLACEMENT } from '@/modal/components/card/commandSurfaceCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import type { QualifiedMachineV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -49,6 +50,8 @@ export type NewAppContext = Readonly<{
   projectSourceServerId?: string | null;
   projectCheckout?: NewAppProjectCheckoutContext | null;
   prepareRailpack?: DeploymentRailpackPreparation | null;
+  /** An app chosen before the flow opens (a database beside an app): it opens on Where, in the Project it came from. */
+  catalogApp?: RegistryCatalogItemSummary | null;
 }>;
 
 function NewAppDialog(props: CustomModalInjectedProps & NewAppContext & Readonly<{ onClone?: (() => void) | null;
@@ -58,7 +61,7 @@ function NewAppDialog(props: CustomModalInjectedProps & NewAppContext & Readonly
       <LazyNewAppScreen onClose={props.onClose} setChrome={props.setChrome} onClone={props.onClone} starter={props.starter} machine={props.machine}
         projectSourceId={props.projectSourceId} projectSourceServerId={props.projectSourceServerId}
         projectCheckout={props.projectCheckout} starterReceipt={props.starterReceipt}
-        startOn={props.startOn} suggestion={props.suggestion} prepareRailpack={props.prepareRailpack} />
+        startOn={props.startOn} suggestion={props.suggestion} prepareRailpack={props.prepareRailpack} catalogApp={props.catalogApp} />
     </React.Suspense>
   );
 }
@@ -76,16 +79,16 @@ export function useOpenNewApp(onClone?: (() => void) | null): (starter?: Starter
         projectSourceId: context?.projectSourceId ?? null, projectSourceServerId: context?.projectSourceServerId ?? null,
         projectCheckout: context?.projectCheckout ?? null,
         startOn: context?.startOn ?? null, starterReceipt: context?.starterReceipt ?? null,
-        suggestion: context?.suggestion ?? null, ...(context?.prepareRailpack ? { prepareRailpack: context.prepareRailpack } : {}) },
+        suggestion: context?.suggestion ?? null, catalogApp: context?.catalogApp ?? null, ...(context?.prepareRailpack ? { prepareRailpack: context.prepareRailpack } : {}) },
       ...newAppDialogPresentation(context),
     });
   }, [onClone]);
 }
 
 function initialNewAppDialogHead(
-  context?: Pick<NewAppContext, 'startOn' | 'suggestion' | 'prepareRailpack' | 'projectSourceId'> | null,
+  context?: Pick<NewAppContext, 'startOn' | 'suggestion' | 'prepareRailpack' | 'projectSourceId' | 'catalogApp'> | null,
 ) {
-  if (context?.prepareRailpack && context.projectSourceId) {
+  if (context?.catalogApp || context?.prepareRailpack && context.projectSourceId) {
     return {
       title: t('newApp.deploy.whereTitleUnnamed'),
       subtitle: t('newApp.deploy.whereSub'),
@@ -112,7 +115,7 @@ function initialNewAppDialogHead(
  * its own chrome.
  */
 export function newAppDialogPresentation(
-  context?: Pick<NewAppContext, 'startOn' | 'suggestion' | 'prepareRailpack' | 'projectSourceId'> | null,
+  context?: Pick<NewAppContext, 'startOn' | 'suggestion' | 'prepareRailpack' | 'projectSourceId' | 'catalogApp'> | null,
 ) {
   const head = initialNewAppDialogHead(context);
   return {

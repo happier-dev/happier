@@ -205,6 +205,35 @@ it('names the failed app catalog without saying visible catalog apps are hidden'
   }
 });
 
+it('leads the catalog tiles with the app that is called what was searched for', async () => {
+  const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
+  const { BUILT_IN_REGISTRY_SOURCES_V1 } = await import('@happier-dev/protocol/registries');
+  const serverUrl = 'https://new-app-ranked-search.test';
+  const sourceUrl = serverUrl + '/apps.json';
+  const app = (itemId: string, title: string) => ({ itemId, app: {
+    schemaVersion: 1, title, compose: { document: 'services:\n  app:\n    image: nginx:1\n', profiles: [], services: ['app'] },
+    variables: [], generatedSecrets: [], domains: [], volumes: [],
+  } });
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
+    key: 'registry-sources', value: { v: 2, disabledSourceIds: BUILT_IN_REGISTRY_SOURCES_V1.map(source => source.id),
+      sources: [{ id: deriveMarketplaceSourceId(sourceUrl), url: sourceUrl, title: 'Public catalog', format: 'happier-catalog',
+        kinds: ['app'], enabled: true, addedAt: 1 }] },
+  }, 'updated', { handleRequest: async path => path === '/apps.json' ? Response.json({ schemaVersion: 1, apps: [
+    app('backup', 'Backup for PostgreSQL'), app('viewer', 'Viewer for PostgreSQL'), app('postgresql', 'PostgreSQL'),
+  ] }) : null });
+  try {
+    const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.catalog.backup')).not.toBeNull());
+      await act(async () => { screen.changeTextByTestId('newApp.code.address', 'postgresql'); });
+      await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.catalog.postgresql')).not.toBeNull());
+    } finally { await screen.unmount(); }
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
 /** Starters join Something new or already built when the step's search names them (lab dt10-what-repo; R6 D1). */
 async function searchStarters(screen: Awaited<ReturnType<typeof renderScreen>>, term: string) {
   await act(async () => { screen.changeTextByTestId('newApp.code.address', term); });

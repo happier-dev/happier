@@ -426,6 +426,11 @@ keeps using its stored definition until you accept the merged version.
 
 ## Private service connections
 
+An app built without a Compose file has nowhere to add a service. In unreleased
+0.3, **Add a service or database** then deploys your choice as its own Environment
+in the same Project. Once a database is live, open its page and use
+**Connect to an app**.
+
 To share a database privately in unreleased 0.3, open the source Environment's
 **Settings** tab and find **Private sharing**. For a stored Compose definition
 on one Machine, choose the service and TCP port, then choose how another app

@@ -22272,7 +22272,8 @@ settingsSession: {
       restoreCheckAgain: "Diese Prüfung ist nicht mehr aktuell. Prüfe das Backup erneut.",
       addOpenStore: "Datenbank im Store finden",
       addTitle: "Dienst oder Datenbank hinzufügen",
-      addRepositoryDefined: "Dieses Environment ist in seinem Repository definiert. Füge den Dienst dort in die Compose-Datei ein.",
+      addRepositoryDefined: ({ connect }: { connect: string }) =>
+        `Diese App hat keine Compose-Datei, die sich ergänzen lässt. Was du hier auswählst, läuft daneben im selben Projekt. Sobald eine Datenbank live ist, wähle auf ihrer Seite „${connect}“.`,
       addNeedsMachine: "Verbinde zuerst einen Rechner mit diesem Environment.",
       addPreflight: "Platz auf dem Rechner",
       addChecking: "Wird geprüft…",
