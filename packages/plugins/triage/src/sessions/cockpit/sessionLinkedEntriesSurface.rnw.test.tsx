@@ -1626,12 +1626,12 @@ describe('the mounted Session cockpit', () => {
                 expect(row, JSON.stringify(rows.map(target => target.name))).toBeDefined();
                 await fixture.press(row!);
             });
-            await expect(fixture.getByText('The PR binding could not be attached.')).resolves.toBeDefined();
+            // The host's words for the refusal, not the computer's own sentence.
+            await settlePicker();
+            await expect(fixture.getByText('Cannot open')).resolves.toBeDefined();
+            await expect(fixture.queryByText('The PR binding could not be attached.')).resolves.toBeUndefined();
             await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
-            await expect(fixture.getByText('Code')).resolves.toBeDefined();
-            await expect(fixture.getByText('unavailable channels_pr_link_binding_not_ready')).resolves.toBeDefined();
-            await expect(fixture.getByText('Request ID')).resolves.toBeDefined();
-            await expect(fixture.getByText('session-attach-request-1')).resolves.toBeDefined();
+            await expect(fixture.getByText('unavailable session-attach-request-1 channels_pr_link_binding_not_ready')).resolves.toBeDefined();
             expect(actionCalls.filter(call => call.action === 'sessions/link-entry-v1')).toHaveLength(1);
         });
 

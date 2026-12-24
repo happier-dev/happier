@@ -1467,8 +1467,11 @@ function GithubTransferEditor({ input, write, onApplied }: Readonly<{
     return <Text variant="meta" tone="secondary" value={text('plugins.github.ui.administration.sourcesReading', 'Reading configured repositories…')} />;
   }
   if (!read?.success || read.data.kind !== 'read') {
-    return <Status tone="warning" label={sources.execution.status === 'error' ? sources.execution.message
-      : text('plugins.github.ui.administration.sourcesFailed', 'Configured repositories could not be read.')}
+    if (sources.execution.status === 'error') {
+      return <Action.Failure execution={sources.execution} onRetry={() => { void execute({ v: 1 }); }}
+        retryLabel={text('plugins.github.ui.administration.retry', 'Retry')} />;
+    }
+    return <Status tone="warning" label={text('plugins.github.ui.administration.sourcesFailed', 'Configured repositories could not be read.')}
       action={<Button title={text('plugins.github.ui.administration.retry', 'Retry')} variant="plain"
         onPress={() => execute({ v: 1 })} />} />;
   }

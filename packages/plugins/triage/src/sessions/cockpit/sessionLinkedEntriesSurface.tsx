@@ -667,13 +667,8 @@ export function LinkEntryPicker(props: Readonly<{ sessionId: string; label: stri
             footer={(
                 <Stack gap="xsmall">
                     {failure?.status === 'error' || failure?.status === 'outcomeUnknown' ? (
-                        <Stack gap="small">
-                            <ErrorState size="pane" title={failure.message} />
-                            <PullRequestFailureDetails
-                                codes={[failure.code, ...(failure.status === 'error' ? failure.diagnostics?.map(diagnostic => diagnostic.code) ?? [] : [])]}
-                                requestId={failure.requestId}
-                            />
-                        </Stack>
+                        <ActionFailureDetails code={failure.code} message={failure.message} details={failure.details} requestId={failure.requestId}
+                            inline={{ fallback: failure.message, diagnostics: failure.status === 'error' ? failure.diagnostics?.map(({ code }) => code) : undefined }} />
                     ) : null}
                     <Text variant="micro" tone="secondary" value={text('plugins.triage.sessionLinks.linkReassurance', 'Linking doesn’t change anything at the source.')} />
                 </Stack>
