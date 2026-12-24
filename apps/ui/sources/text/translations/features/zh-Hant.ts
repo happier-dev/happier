@@ -11249,6 +11249,8 @@ const zhHant: HomesJourneysTranslation = {
         rejectedBody: '請確認這是此 Home 的憑證，或申請新憑證。',
         expiredTitle: '你的憑證已過期',
         expiredBody: '請申請新憑證，然後在這裡取代。',
+        chosenExpiredTitle: '你選擇的憑證已過期',
+        chosenExpiredBody: '目前的憑證會繼續使用。',
         unavailableTitle: '無法使用該憑證',
         unavailableBody: '重新選擇它以繼續。',
         lockedTitle: '用戶端憑證已鎖定',

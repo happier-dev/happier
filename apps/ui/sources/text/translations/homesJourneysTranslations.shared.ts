@@ -175,6 +175,9 @@ export type HomesJourneysTranslation = Readonly<{
         rejectedBody: string;
         expiredTitle: string;
         expiredBody: string;
+        /** The file just chosen, while the certificate already in use is still valid. */
+        chosenExpiredTitle: string;
+        chosenExpiredBody: string;
         unavailableTitle: string;
         unavailableBody: string;
         lockedTitle: string;
@@ -367,6 +370,8 @@ export const en: HomesJourneysTranslation = {
         rejectedBody: 'Check it’s the one for this Home, or ask for a new one.',
         expiredTitle: 'Your certificate has expired',
         expiredBody: 'Ask for a new one, then replace it here.',
+        chosenExpiredTitle: 'The certificate you chose has expired',
+        chosenExpiredBody: 'Your current certificate stays in use.',
         unavailableTitle: 'The certificate couldn’t be used',
         unavailableBody: 'Choose it again to carry on.',
         lockedTitle: 'The client certificate is locked',

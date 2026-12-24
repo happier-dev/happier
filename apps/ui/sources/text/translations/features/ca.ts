@@ -11334,6 +11334,8 @@ const ca: HomesJourneysTranslation = {
         rejectedBody: 'Comprova que sigui el d’aquest Home o demana’n un de nou.',
         expiredTitle: 'El teu certificat ha caducat',
         expiredBody: 'Demana’n un de nou i després substitueix-lo aquí.',
+        chosenExpiredTitle: 'El certificat que has triat ha caducat',
+        chosenExpiredBody: 'El teu certificat actual continua en ús.',
         unavailableTitle: 'No s’ha pogut fer servir el certificat',
         unavailableBody: 'Torna’l a triar per continuar.',
         lockedTitle: 'El certificat de client està bloquejat',

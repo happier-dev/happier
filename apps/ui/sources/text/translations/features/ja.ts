@@ -11289,6 +11289,8 @@ const ja: HomesJourneysTranslation = {
         rejectedBody: 'この Home 用の証明書か確認するか、新しい証明書を依頼してください。',
         expiredTitle: '証明書の有効期限が切れています',
         expiredBody: '新しい証明書を依頼して、ここで置き換えてください。',
+        chosenExpiredTitle: '選択した証明書は有効期限が切れています',
+        chosenExpiredBody: '現在の証明書は引き続き使用されます。',
         unavailableTitle: '証明書を使用できませんでした',
         unavailableBody: '続けるにはもう一度選んでください。',
         lockedTitle: 'クライアント証明書がロックされています',

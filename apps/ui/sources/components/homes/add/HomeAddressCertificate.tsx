@@ -70,8 +70,11 @@ export function HomeAddressCertificatePanel(props: Readonly<{
             testID={`${testID}.card`}
         />
     ) : null;
-    const copy = certificate.phase === 'idle' && certificate.failure
-        ? describeHomeCertificateFailure(certificate.failure.code, certificate.locked) : null;
+    const failure = certificate.phase === 'idle' ? certificate.failure : null;
+    // Under a saved certificate that is still valid, "expired" can only mean the one just chosen to replace it.
+    const copy = failure?.code === 'client_certificate_expired' && onRemove && certificate.binding?.status === 'available'
+        ? { title: t('homesJourneys.certificate.chosenExpiredTitle'), body: t('homesJourneys.certificate.chosenExpiredBody') }
+        : failure ? describeHomeCertificateFailure(failure.code, certificate.locked) : null;
     const notice = copy ? (
         <HomeCertificateNotice {...copy} testID={`${testID}.failure`}
             action={certificate.availability === 'native' && !certificate.locked

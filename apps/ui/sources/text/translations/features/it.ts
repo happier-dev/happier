@@ -11342,6 +11342,8 @@ const it: HomesJourneysTranslation = {
         rejectedBody: 'Controlla che sia quello di questo Home, o chiedine uno nuovo.',
         expiredTitle: 'Il tuo certificato è scaduto',
         expiredBody: 'Chiedine uno nuovo, poi sostituiscilo qui.',
+        chosenExpiredTitle: 'Il certificato che hai scelto è scaduto',
+        chosenExpiredBody: 'Il tuo certificato attuale resta in uso.',
         unavailableTitle: 'Non è stato possibile usare il certificato',
         unavailableBody: 'Sceglilo di nuovo per continuare.',
         lockedTitle: 'Il certificato client è bloccato',

@@ -11364,6 +11364,8 @@ const pl: HomesJourneysTranslation = {
         rejectedBody: 'Sprawdź, czy to ten dla tego Home, albo poproś o nowy.',
         expiredTitle: 'Twój certyfikat wygasł',
         expiredBody: 'Poproś o nowy, a potem zastąp go tutaj.',
+        chosenExpiredTitle: 'Wybrany certyfikat wygasł',
+        chosenExpiredBody: 'Twój obecny certyfikat pozostaje w użyciu.',
         unavailableTitle: 'Nie udało się użyć certyfikatu',
         unavailableBody: 'Wybierz go ponownie, aby kontynuować.',
         lockedTitle: 'Certyfikat klienta jest zablokowany',

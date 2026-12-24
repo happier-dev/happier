@@ -11229,6 +11229,8 @@ const zhHans: HomesJourneysTranslation = {
         rejectedBody: '请确认这是此 Home 的证书，或申请新证书。',
         expiredTitle: '你的证书已过期',
         expiredBody: '请申请新证书，然后在这里替换。',
+        chosenExpiredTitle: '你选择的证书已过期',
+        chosenExpiredBody: '当前证书会继续使用。',
         unavailableTitle: '无法使用该证书',
         unavailableBody: '重新选择它以继续。',
         lockedTitle: '客户端证书已锁定',

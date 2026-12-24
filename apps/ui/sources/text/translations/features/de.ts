@@ -11343,6 +11343,8 @@ const de: HomesJourneysTranslation = {
         rejectedBody: 'Prüfe, ob es das für dieses Home ist, oder bitte um ein neues.',
         expiredTitle: 'Dein Zertifikat ist abgelaufen',
         expiredBody: 'Bitte um ein neues und ersetze es dann hier.',
+        chosenExpiredTitle: 'Das gewählte Zertifikat ist abgelaufen',
+        chosenExpiredBody: 'Dein aktuelles Zertifikat wird weiter verwendet.',
         unavailableTitle: 'Das Zertifikat ließ sich nicht verwenden',
         unavailableBody: 'Wähle es noch einmal, um weiterzumachen.',
         lockedTitle: 'Das Client-Zertifikat ist gesperrt',
