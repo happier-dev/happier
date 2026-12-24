@@ -853,7 +853,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const deploy: typeof props.deploy = deployAction ? async (...args) => {
       const [input] = args;
       // Unsaved Compose and Variables edits are part of what the person deploys: a save that is refused or waits stops here.
-      if (environmentEditing && definitionDocument.changed && detail.content.definition.kind === 'stored') {
+      if (environmentEditing && definitionDocument.changed && detail.content?.definition.kind === 'stored') {
         const update = await saveStoredDefinitionDocument(environmentEditing.actions, detail.environment, detail.content.definition, definitionDocument.document);
         if (!update.ok) return update;
         environmentEditing.onChanged();
@@ -1221,7 +1221,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const canOpenHistory = activeId !== null && history.result.items.some((receipt) => receipt.id !== activeId && isDeploymentRollbackSourceEligibleV1(receipt.state));
     const canDeployProduction = Boolean(props.promote && detail.environment.protection === 'nonProduction' && activeReceipt && promotionTarget);
     const isPinned = pinned.includes(detail.environment.id);
-    const environmentMenu = (
+    const withEnvironmentMenu = (children: (menu: React.ReactElement) => React.ReactNode) => (
       <EnvironmentHeaderMenu
         canDuplicate={Boolean(props.onDuplicate)}
         onDuplicate={() => props.onDuplicate?.(detail)}
@@ -1261,7 +1261,9 @@ export const DeploymentEnvironmentDetail = React.memo(
         onTogglePin={() => {
           void pinProjectService({ serverId: props.serverId, environmentId: detail.environment.id, pinned: !isPinned });
         }}
-      />
+      >
+        {children}
+      </EnvironmentHeaderMenu>
     );
     const machineLabel = machineName(machineIds[0] ?? '');
     const offlineMachine = offline ? knownMachine(machineIds[0]) : null;
@@ -1568,7 +1570,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               detachReview.onOpened();
             }} /> : null}
         <ItemList testID="project-deployments.environment">
-          <PageHeader
+          {withEnvironmentMenu((menu) => <PageHeader
             testID="project-deployments.environment.header"
             title={detail.content.name}
             alwaysShowTitle
@@ -1593,12 +1595,12 @@ export const DeploymentEnvironmentDetail = React.memo(
               ? {}
               : { description: t('projects.deployments.managersOnly') })}
             actions={props.phone ? undefined : deployButton}
-            menu={environmentMenu}
+            menu={menu}
             actionsPlacement="page"
             // The mark and the actions hang from the name's line, as on a Machine page, so a long name never
             // pushes the phone's ⋯ onto a row of its own.
             actionsLayout="hang"
-          />
+          />)}
 
           <ItemGroup surface="none" header="none">
             <EnvironmentPageNavigation navigation={navigation} phone={props.phone} onSelect={selectPage} />
@@ -2758,7 +2760,12 @@ function DeployMoreMenu(
   );
 }
 
-const EnvironmentHeaderMenu = React.memo(function EnvironmentHeaderMenu(props: Readonly<{
+/**
+ * Gives the header its ⋯ as the shared menu element itself: a phone's bar folds only that element into its own ⋯,
+ * and a stable one is not published again on every render.
+ */
+function EnvironmentHeaderMenu(props: Readonly<{
+  children: (menu: React.ReactElement) => React.ReactNode;
   canDuplicate: boolean;
   onDuplicate: () => void;
   moveMenu: 'ready' | 'localData' | null;
@@ -2810,14 +2817,14 @@ const EnvironmentHeaderMenu = React.memo(function EnvironmentHeaderMenu(props: R
       onToggleLogs, onDelete, onDeployProduction, onTogglePin,
     ],
   );
-  return (
+  return props.children(React.useMemo(() => (
     <PageHeaderMenu
       triggerTestID="project-deployments.environment.menu"
       accessibilityLabel={t('common.more')}
       actions={actions}
     />
-  );
-});
+  ), [actions]));
+}
 
 /** The header's ⋯ (lab d1): the Environment's rare operations, each leading to the page that owns it. */
 function buildEnvironmentMenuActions(

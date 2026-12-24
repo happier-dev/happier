@@ -61,6 +61,7 @@ function foldContextActions(actions: React.ReactNode, openChooser: (id: string) 
     // bar beside the menu instead of hiding in a strip above the menu's rows.
     const barControls: React.ReactElement[] = [];
     let openRequested = false;
+    const onOpenChanges: Array<(open: boolean) => void> = [];
     let hasContent = false;
     function retainControls(nodes: React.ReactNode): React.ReactNode {
         return React.Children.map(nodes, node => {
@@ -72,6 +73,7 @@ function foldContextActions(actions: React.ReactNode, openChooser: (id: string) 
                 const menu = node as React.ReactElement<React.ComponentProps<typeof PageHeaderMenu>>;
                 operations.push(...menu.props.actions);
                 openRequested ||= menu.props.openRequested === true;
+                if (menu.props.onOpenChange) onOpenChanges.push(menu.props.onOpenChange);
                 return retainControls(menu.props.content);
             }
             const chooser = readHeaderFoldedChooser(node);
@@ -194,7 +196,9 @@ function foldContextActions(actions: React.ReactNode, openChooser: (id: string) 
     const content = retainControls(actions);
     // Destructive operations close the menu, whatever order the page drew them in.
     const ordered = [...operations.filter(operation => !operation.destructive), ...operations.filter(operation => operation.destructive)];
-    return { operations: ordered, content: hasContent ? content : undefined, openRequested, barControls, choosers, chooserCommands };
+    // A lifted menu still learns when its operations are open (a copy that demands its Home only then).
+    const onOpenChange = onOpenChanges.length > 0 ? (open: boolean) => { for (const notify of onOpenChanges) notify(open); } : undefined;
+    return { operations: ordered, content: hasContent ? content : undefined, openRequested, onOpenChange, barControls, choosers, chooserCommands };
 }
 
 export type NavigationHeaderAction = Readonly<{
@@ -352,7 +356,7 @@ export function useNavigationHeaderActions(input: Readonly<{
                     {menuShown || trailing ? (
                         <HeaderFitSlot end>
                             {menuShown ? <PageHeaderMenu actions={foldedActions.operations} content={menuContent}
-                                openRequested={foldedActions.openRequested} testID="page-header-actions"
+                                openRequested={foldedActions.openRequested} onOpenChange={foldedActions.onOpenChange} testID="page-header-actions"
                                 interactiveTargetGapPx={HEADER_ACTIONS_GAP_PX} /> : null}
                             {trailing}
                         </HeaderFitSlot>

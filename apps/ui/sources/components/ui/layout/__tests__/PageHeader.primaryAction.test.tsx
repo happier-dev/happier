@@ -89,6 +89,17 @@ describe('PageHeader primary action placement', () => {
         expect(screen.findHostByTestId('pool-create')).not.toBeNull();
     });
 
+    it('tells a folded menu while the phone menu it moved into is open', async () => {
+        const opened = vi.fn<(open: boolean) => void>();
+        (router.state as { navigation: unknown }).navigation = { setOptions };
+        await renderScreen(<NavigationTitleChromeProvider showsTitle><PageHeader title="Receipt"
+            menu={<PageHeaderMenu actions={[{ id: 'copy', title: 'Copy link', onSelect: () => {} }]} onOpenChange={opened} />} />
+        </NavigationTitleChromeProvider>);
+        const bar = await renderScreen(<>{lastHeaderRight()}</>);
+        await openContextActions(bar);
+        expect(opened).toHaveBeenLastCalledWith(true);
+    });
+
     it('folds entity operations and sibling controls into one working phone menu', async () => {
         const share = vi.fn();
         const render = (phone: boolean) => <DestinationInstanceHost tabId="role" ref={{ kind: 'settings', params: {} }}

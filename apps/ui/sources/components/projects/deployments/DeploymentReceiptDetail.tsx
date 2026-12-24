@@ -618,7 +618,6 @@ export const DeploymentReceiptDetail = React.memo(
       : latestPress === 'deploy' && cancelButton === null && againButton !== null);
     const canMenuCancel = canCancel && !cancelLeads;
     const canMenuPromote = Boolean(environmentValue && promotionTarget && promote);
-    const hasMenu = canMenuCancel || Boolean(props.linkPath) || Boolean(props.environmentName) || canMenuPromote;
     const onPromoteMenu = () => {
       if (!environmentValue || !promotionTarget || !promote) return;
       showDeploymentPromotionSheet({
@@ -633,7 +632,7 @@ export const DeploymentReceiptDetail = React.memo(
         onOpenReceipt: (destinationId, deploymentId) => props.onOpenPromotionReceipt?.(destinationId, deploymentId),
       });
     };
-    const menu = hasMenu ? (
+    const withReceiptMenu = (children: (menu: React.ReactElement | undefined) => React.ReactNode) => (
       <ReceiptHeaderMenu
         clipboardScope={props.lifetime?.scope ?? props.controller?.scope}
         canCancel={canMenuCancel}
@@ -644,8 +643,10 @@ export const DeploymentReceiptDetail = React.memo(
         canPromote={canMenuPromote}
         promoteToProduction={environmentValue?.environment.protection === 'nonProduction'}
         onPromote={onPromoteMenu}
-      />
-    ) : undefined;
+      >
+        {children}
+      </ReceiptHeaderMenu>
+    );
     // A failed deploy's notice offers its recovery choices on this, its one page; when the failure card already leads
     // with the rollback they would repeat, the card's own button is that choice.
     // A notice that offers its own rollback replaces the header's: one Roll back per page (R14-D5).
@@ -726,7 +727,7 @@ export const DeploymentReceiptDetail = React.memo(
       <NavigationBackChromeProvider control={backControl}>
         <View style={styles.page}>
           <ItemList testID="project-deployments.receipt">
-            <PageHeader
+            {withReceiptMenu((menu) => <PageHeader
               testID="project-deployments.receipt.header"
               // A removed Environment may have left the Project's list: its own record still names it.
               title={deploymentReceiptPageTitle(deployment, sourceLabel,
@@ -741,7 +742,7 @@ export const DeploymentReceiptDetail = React.memo(
               // A phone's lone ⋯ hangs from the title line (lab d3p); a wider Roll back still wraps beneath.
               actionsLayout={phone && !rollbackButton && !noticeRecovery ? 'hang' : undefined}
               actionsPlacement="page"
-            />
+            />)}
             {!pressAttention && deploymentInProgressStates().includes(deployment.state)
               ? <DeploymentPendingRequest pending={environmentValue?.pendingDeployment} serverId={props.serverId} /> : null}
             {pressAttention && latestPress && !pressInPinnedBar ? outcomeBanner(pressed, latestPress) : null}
@@ -1046,7 +1047,9 @@ function ReceiptForgeCi({ sha, projectSourceId, sourceRevision, projectSource, c
   );
 }
 
-const ReceiptHeaderMenu = React.memo(function ReceiptHeaderMenu(props: Readonly<{
+/** Gives the header its ⋯ as the shared menu element itself, which is what a phone's bar can fold into its own ⋯. */
+function ReceiptHeaderMenu(props: Readonly<{
+  children: (menu: React.ReactElement | undefined) => React.ReactNode;
   clipboardScope: ServerAccountScope | undefined;
   canCancel: boolean;
   onCancel: () => void;
@@ -1086,16 +1089,15 @@ const ReceiptHeaderMenu = React.memo(function ReceiptHeaderMenu(props: Readonly<
     }),
     [props.canCancel, props.linkPath, props.environmentName, props.promoteToProduction, props.canPromote, onCancel, onCopyLink, onOpenEnvironment, onPromote],
   );
-  if (actions.length === 0) return null;
-  return (
+  return props.children(React.useMemo(() => actions.length === 0 ? undefined : (
     <PageHeaderMenu
       triggerTestID="project-deployments.receipt.menu"
       accessibilityLabel={t('common.more')}
       actions={actions}
       onOpenChange={setMenuOpen}
     />
-  );
-});
+  ), [actions]));
+}
 
 /** The receipt header's ⋯ (lab d3): its link, and the Environment it belongs to. */
 function buildReceiptMenuActions(props: Readonly<{
