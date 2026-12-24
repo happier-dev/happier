@@ -594,6 +594,57 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear', ...replyControls]);
   });
 
+  it('answers a sentence that began before the reply was heard and ended over it', async () => {
+    const conversation = await startActualOpenAiConversation();
+    vi.useFakeTimers();
+    conversation.startSpeech();
+    await vi.advanceTimersByTimeAsync(700);
+    conversation.advanceClock(700);
+    await conversation.startOutput();
+    await vi.advanceTimersByTimeAsync(800);
+    expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear']);
+    conversation.stopOutput();
+    conversation.stopSpeech();
+    conversation.finalizeUser('Stop recording.');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear', 'response.create']);
+  });
+
+  it('answers a short sentence that began before the reply was heard', async () => {
+    const conversation = await startActualOpenAiConversation();
+    vi.useFakeTimers();
+    conversation.startSpeech();
+    await vi.advanceTimersByTimeAsync(300);
+    conversation.advanceClock(300);
+    await conversation.startOutput();
+    await vi.advanceTimersByTimeAsync(200);
+    conversation.stopSpeech();
+    conversation.finalizeUser('Record it.');
+    await vi.advanceTimersByTimeAsync(0);
+    conversation.stopOutput();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear', 'response.create']);
+  });
+
+  it.each([
+    ['please answer my next question', ['response.create']],
+    ['okay', []],
+  ] as const)('judges the final %s of speech that ended just before the reply did', async (text, controls) => {
+    const conversation = await startActualOpenAiConversation();
+    await conversation.startOutput();
+    conversation.advanceClock(1_500);
+    vi.useFakeTimers();
+    conversation.startSpeech();
+    await vi.advanceTimersByTimeAsync(700);
+    conversation.stopSpeech();
+    conversation.stopOutput();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(conversation.controls()).toEqual([]);
+    conversation.finalizeUser(text);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(conversation.controls()).toEqual(controls);
+  });
+
   it('cancels sustained-speech confirmation when a short VAD transient stops first', async () => {
     const conversation = await startActualOpenAiConversation();
     await conversation.startOutput();

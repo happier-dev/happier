@@ -88,6 +88,10 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     assistantEntryId: string | null;
   };
   let candidate: Candidate | null = null;
+  /** Speech that began while nothing was heard, until it ends or a reply starts to sound over it. */
+  let speechStartedInSilenceAtMs: number | null = null;
+  /** Speech that ended over a reply which was over before its words arrived. */
+  let awaitingWords: Candidate | null = null;
   type ConfirmedTurn = {
     controlSessionId: string;
     speechStopped: boolean;
@@ -157,6 +161,33 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       assistantEntryId: activeAssistantEntryId,
     };
     return candidate;
+  };
+
+  /** The person's speech and the reply's sound overlap: sustained speech confirms by itself, short speech by its words. */
+  const judgeSpeechOverOutput = (speech: Candidate, speechStartedAtMs: number): void => {
+    speech.providerSpeechStartedAtMs = speechStartedAtMs;
+    speech.failSafeTimer = setTimer(() => {
+      if (candidate === speech) clearCandidate('false_alarm');
+    }, candidateMaxMs);
+    const protectedHead = speechStartedAtMs >= speech.assistantOutputStartedAtMs
+      && isInProtectedSpeechHead(speechStartedAtMs - speech.assistantOutputStartedAtMs);
+    speech.confirmTimer = setTimer(() => {
+      // Sustained speech may stop output while its protected-head transcript is still pending.
+      void confirmCandidate(speech, protectedHead ? undefined : deps.continueAfterConfirmedSpeech, {
+        awaitingProtectedFinal: protectedHead,
+      }).catch((error) => deps.onInterruptError?.(error));
+    }, Math.max(0, speechStartedAtMs + speechConfirmMs - now()));
+  };
+
+  const isBackchannel = (speech: Candidate, transcript: string): boolean => {
+    const { providerSpeechStartedAtMs: startedAtMs, speechStoppedAtMs, assistantOutputStartedAtMs } = speech;
+    return startedAtMs !== null && resolveBackchannelDecision({
+      config: backchannelConfig,
+      transcript,
+      durationMs: speechStoppedAtMs === null ? null : Math.max(0, speechStoppedAtMs - startedAtMs),
+      // Words begun before the reply was heard don't acknowledge it.
+      speaking: startedAtMs < assistantOutputStartedAtMs ? null : { speakingElapsedMs: startedAtMs - assistantOutputStartedAtMs },
+    }).isBackchannel;
   };
 
   const maybeContinueConfirmedTurn = async (expected: ConfirmedTurn): Promise<void> => {
@@ -264,6 +295,8 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     clearCandidate('false_alarm');
     confirmedTurn = null;
     idleReplyRequested = false;
+    speechStartedInSilenceAtMs = null;
+    awaitingWords = null;
   };
 
   const reset = (): void => {
@@ -310,9 +343,15 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         }
       }
       deps.transitionToSpeaking(controlSessionId);
+      if (speechStartedInSilenceAtMs !== null) {
+        const speech = beginCandidate();
+        if (speech) judgeSpeechOverOutput(speech, speechStartedInSilenceAtMs);
+        speechStartedInSilenceAtMs = null;
+      }
     },
     onAssistantOutputStopped(): void {
       const controlSessionId = deps.getControlSessionId();
+      awaitingWords = candidate && candidate.speechStoppedAtMs !== null ? candidate : null;
       clearCandidate('false_alarm');
       outputStartedAtMs = null;
       outputStartedAtPlaybackCursorMs = null;
@@ -343,23 +382,13 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       }
       if (policy !== 'client_two_stage') return;
       if (confirmedTurn?.awaitingProtectedFinal && confirmedTurn.speechStopped) confirmedTurn = null;
-      const nextCandidate = beginCandidate();
-      if (!nextCandidate || nextCandidate.providerSpeechStartedAtMs !== null) return;
-      nextCandidate.providerSpeechStartedAtMs = now();
-      nextCandidate.failSafeTimer = setTimer(() => {
-        if (candidate === nextCandidate) {
-          clearCandidate('false_alarm');
-        }
-      }, candidateMaxMs);
-      const protectedHead = isInProtectedSpeechHead(nextCandidate.providerSpeechStartedAtMs - nextCandidate.assistantOutputStartedAtMs);
-      nextCandidate.confirmTimer = setTimer(() => {
-        // Sustained speech may stop output while its protected-head transcript is still pending.
-        void confirmCandidate(nextCandidate, protectedHead ? undefined : deps.continueAfterConfirmedSpeech, {
-          awaitingProtectedFinal: protectedHead,
-        }).catch((error) => deps.onInterruptError?.(error));
-      }, speechConfirmMs);
+      awaitingWords = null;
+      const speech = beginCandidate();
+      if (!speech) speechStartedInSilenceAtMs = now();
+      else if (speech.providerSpeechStartedAtMs === null) judgeSpeechOverOutput(speech, now());
     },
     onInputSpeechStopped(): void {
+      speechStartedInSilenceAtMs = null;
       if (candidate && candidate.providerSpeechStartedAtMs !== null && candidate.speechStoppedAtMs === null) {
         candidate.speechStoppedAtMs = now();
         if (candidate.confirmTimer !== null) {
@@ -415,6 +444,8 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       const hook = controlHook(control);
       const cancelIdleReply = idleReplyRequested;
       idleReplyRequested = false;
+      const heardLate = awaitingWords;
+      awaitingWords = null;
       if (hook && confirmed) confirmed.continuation = undefined;
 
       // "Continue" gives control back; the reply already asked for goes on with the work.
@@ -463,18 +494,12 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         await (output ? confirmCandidate(output, undefined, { interrupt: hook }) : hook());
         return;
       }
+      if (!active && heardLate && !isBackchannel(heardLate, event.text)) {
+        await deps.continueAfterConfirmedSpeech?.().catch((error) => deps.onInterruptError?.(error));
+        return;
+      }
       if (!active || active.providerSpeechStartedAtMs === null) return;
-      const speakingElapsedMs = Math.max(0, active.providerSpeechStartedAtMs - active.assistantOutputStartedAtMs);
-      const durationMs = active.speechStoppedAtMs === null
-        ? null
-        : Math.max(0, active.speechStoppedAtMs - active.providerSpeechStartedAtMs);
-      const decision = resolveBackchannelDecision({
-        config: backchannelConfig,
-        transcript: event.text,
-        durationMs,
-        speaking: { speakingElapsedMs },
-      });
-      if (decision.isBackchannel) {
+      if (isBackchannel(active, event.text)) {
         clearCandidate('false_alarm');
         return;
       }
