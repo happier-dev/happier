@@ -27,14 +27,18 @@ export type HappierReviewGlance = Readonly<{
   live?: true;
 }>;
 
+type ReviewAttention = Readonly<{ requestedVerdict: boolean; waitingForRequiredPerson?: true }>;
+
 /** The Review row's single fact, shared by collection rows and both native and plugin glances. */
 function projectHappierReviewFact(
-  review: Readonly<{ state: string; counts: Readonly<{ total: number; needsDecision: number }>; needsYou?: Readonly<{ requestedVerdict: boolean }> }>,
-  words: Readonly<{ noFindings: string; partialNoFindings: string; allDecided: string; requestedFromYou: string; toDecide: (count: number) => string }>,
+  review: Readonly<{ state: string; counts: Readonly<{ total: number; needsDecision: number }>; needsYou?: ReviewAttention }>,
+  words: Readonly<{ noFindings: string; partialNoFindings: string; allDecided: string; requestedFromYou: string; waitingForRequiredPerson: string; toDecide: (count: number) => string }>,
 ): Readonly<{ label: string; tone: 'attention' | 'secondary' }> | null {
   if (review.counts.needsDecision > 0) return { label: words.toDecide(review.counts.needsDecision), tone: 'attention' };
   if (review.needsYou?.requestedVerdict) return { label: words.requestedFromYou, tone: 'attention' };
   if (review.state !== 'completed' && review.state !== 'partial') return null;
+  // Not done yet, but nothing for this reader to do: quiet.
+  if (review.needsYou?.waitingForRequiredPerson) return { label: words.waitingForRequiredPerson, tone: 'secondary' };
   if (review.state === 'partial' && review.counts.total === 0) return { label: words.partialNoFindings, tone: 'secondary' };
   return { label: review.counts.total === 0 ? words.noFindings : words.allDecided, tone: 'secondary' };
 }
@@ -42,9 +46,9 @@ function projectHappierReviewFact(
 /** Localized words supplied by each host; the Review owner's state and counts decide the verdict once. */
 export function projectHappierReviewGlance(
   round: Readonly<{ state: string; summary?: string }> | undefined,
-  review: Readonly<{ state: string; counts: Readonly<{ total: number; needsDecision: number }>; needsYou?: Readonly<{ requestedVerdict: boolean }> }> | null,
+  review: Readonly<{ state: string; counts: Readonly<{ total: number; needsDecision: number }>; needsYou?: ReviewAttention }> | null,
   words: Readonly<{
-    running: string; failed: string; noFindings: string; partialNoFindings: string; allDecided: string; requestedFromYou: string;
+    running: string; failed: string; noFindings: string; partialNoFindings: string; allDecided: string; requestedFromYou: string; waitingForRequiredPerson: string;
     toDecide: (count: number) => string;
     /** A failed round's one cause in words, said once on the verdict's facts line under `failed` (lab detail-failed). */
     failedCause?: string | null;

@@ -90,6 +90,8 @@ export const ReviewNeedsYouV1Schema = lazyZodSchema(() => z.strictObject({
   requestedVerdict: z.boolean(),
   pendingDecisions: z.boolean(),
   canSubmitVerdict: z.boolean(),
+  /** Another person or group marked required still owes this round an answer. Said only when the reader isn't asked. */
+  waitingForRequiredPerson: z.optional(z.literal(true)),
 }));
 export type ReviewNeedsYouV1 = z.infer<typeof ReviewNeedsYouV1Schema>;
 
@@ -119,17 +121,20 @@ export async function prepareReviewVerdictTransportInputV1(input: ReviewVerdictA
 type ReviewRequestProjectionInputV1 = Readonly<{
   roundOrdinal: number;
   actorAccountId: string;
-  requests: readonly Readonly<{ roundOrdinal: number; eligibleAccountIds: readonly string[] }>[];
+  requests: readonly Readonly<{ roundOrdinal: number; eligibleAccountIds: readonly string[]; required?: boolean }>[];
   verdicts: readonly Pick<ReviewVerdictV1, 'roundOrdinal' | 'accountId'>[];
 }>;
-type ReviewRequestStateV1 = Readonly<{ eligible: boolean; open: boolean }>;
+type ReviewRequestStateV1 = Readonly<{ eligible: boolean; open: boolean; requiredOpen: boolean }>;
 
 export function projectReviewRequestStateV1(input: ReviewRequestProjectionInputV1): ReviewRequestStateV1 {
   const submitted = new Set(input.verdicts.filter(verdict => verdict.roundOrdinal === input.roundOrdinal).map(verdict => verdict.accountId));
-  const ownRequests = input.requests.filter(request => request.roundOrdinal === input.roundOrdinal && request.eligibleAccountIds.includes(input.actorAccountId));
+  const requests = input.requests.filter(request => request.roundOrdinal === input.roundOrdinal);
+  const ownRequests = requests.filter(request => request.eligibleAccountIds.includes(input.actorAccountId));
+  const isOpen = (request: typeof requests[number]) => !request.eligibleAccountIds.some(accountId => submitted.has(accountId));
   return {
     eligible: ownRequests.length > 0,
-    open: ownRequests.some(request => !request.eligibleAccountIds.some(accountId => submitted.has(accountId))),
+    open: ownRequests.some(isOpen),
+    requiredOpen: requests.some(request => request.required === true && isOpen(request)),
   };
 }
 
@@ -148,7 +153,8 @@ export function projectReviewNeedsYouV1(input: Readonly<{
   const pendingDecisions = input.canRead && input.canDecide && input.pendingDecisionCount > 0;
   return { reviewId: input.reviewId, roundOrdinal: input.roundOrdinal, reason: 'review_needs_you',
     needsYou: requestedVerdict || pendingDecisions, requestedVerdict, pendingDecisions,
-    canSubmitVerdict: requestState?.eligible === true };
+    canSubmitVerdict: requestState?.eligible === true,
+    ...(requestState?.requiredOpen && !requestedVerdict ? { waitingForRequiredPerson: true as const } : {}) };
 }
 
 export const ReviewHumanGetInputV1Schema = lazyZodSchema(() => z.strictObject({

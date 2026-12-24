@@ -16034,6 +16034,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         qualityCoverage: ({ count, total }) => `${total} 位评审者中有 ${count} 位已评分`,
         qualityPartial: '并非所有审阅者都已完成',
         qualityShowLess: '收起',
+        glanceWaitingForRequired: '正在等待必需的审查者',
         glanceAllDecided: '所有发现均已决定',
         glanceNoFindings: '无需修复',
         findingsEmpty: '本轮没有发现',

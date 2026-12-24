@@ -64,7 +64,8 @@ describe('admitted Review attention inventory', () => {
             $queryRaw: async ({ sql }: { sql: string }) => {
                 if (sql.includes('ReviewRequestedReviewerAccount')) {
                     reads.push('request-state');
-                    return [{ reviewId: 'renewed', isOpen: 1 }, { reviewId: 'submitted', isOpen: 0 }];
+                    return [{ reviewId: 'renewed', isEligible: 1, isOpen: 1, isRequiredOpen: 1 }, { reviewId: 'submitted', isEligible: 1, isOpen: 0, isRequiredOpen: 0 },
+                        { reviewId: 'findings', isEligible: 0, isOpen: 0, isRequiredOpen: 1 }];
                 }
                 reads.push('counts');
                 return [{ reviewId: 'findings', total: 1, needsDecision: 1 }];
@@ -74,8 +75,8 @@ describe('admitted Review attention inventory', () => {
             reviews: metadata.map(row => ({ reviewId: row.artifactId, ownerAccountId: 'owner', level: 'edit', encryptionMode: 'plain' })) });
         expect([...result.values()]).toMatchObject([
             { reviewId: 'renewed', roundOrdinal: 2, requestedVerdict: true, pendingDecisions: false, needsYou: true },
-            { reviewId: 'submitted', requestedVerdict: false, pendingDecisions: false, needsYou: false },
-            { reviewId: 'findings', requestedVerdict: false, pendingDecisions: true, needsYou: true },
+            { reviewId: 'submitted', requestedVerdict: false, pendingDecisions: false, needsYou: false, canSubmitVerdict: true },
+            { reviewId: 'findings', requestedVerdict: false, pendingDecisions: true, needsYou: true, canSubmitVerdict: false, waitingForRequiredPerson: true },
         ]);
         expect(reads.sort()).toEqual(['counts', 'metadata', 'request-state']);
     });

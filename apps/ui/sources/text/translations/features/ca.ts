@@ -16141,6 +16141,7 @@ const ca: ReviewWalkthroughTranslations = {
         qualityCoverage: ({ count, total }) => `${count} de ${total} revisors han puntuat`,
         qualityPartial: 'No tots els revisors han acabat',
         qualityShowLess: 'Mostra’n menys',
+        glanceWaitingForRequired: 'S’espera una persona revisora obligatòria',
         glanceAllDecided: 'Totes les troballes estan decidides',
         glanceNoFindings: 'Res a corregir',
         findingsEmpty: 'Cap troballa en aquesta ronda',

@@ -89,42 +89,55 @@ type HumanReadInput = Readonly<{
     currentRequests?: ReadonlyMap<string, boolean>;
 }>;
 
-/** Current-round request state. A verdict settles only the requests whose admitted Accounts include its author. */
-function currentReviewRequestStatesSql(actorAccountId: string, reviewIds?: readonly string[]) {
-    const { sql: runtime, identifier: name } = storageSql();
-    const sql = runtime.sql;
+/** Request `r` still waits. A verdict settles only the requests whose admitted Accounts include its author. */
+function requestIsOpenSql() {
+    const { sql, identifier: name } = storageSql();
     const review = name('reviewId');
     const round = name('roundOrdinal');
-    const request = name('requestId');
     const account = name('accountId');
-    return sql`
-        SELECT r.${review} AS ${review}, MAX(CASE WHEN NOT EXISTS (
-            SELECT 1 FROM ${name('ReviewRequestedReviewerAccount')} eligible
-            JOIN ${name('ReviewVerdict')} v ON v.${review} = r.${review}
-               AND v.${round} = r.${round} AND v.${account} = eligible.${account}
-            WHERE eligible.${request} = r.id
-        ) THEN 1 ELSE 0 END) AS ${name('isOpen')}
-        FROM ${name('ReviewRequestedReviewerAccount')} caller
-        JOIN ${name('ReviewRequestedReviewer')} r ON r.id = caller.${request}
-        JOIN ${name('ReviewMetadata')} m ON m.${name('artifactId')} = r.${review} AND m.${name('currentRoundOrdinal')} = r.${round}
-        WHERE caller.${account} = ${actorAccountId}
-            ${reviewIds === undefined ? runtime.empty : sql`AND r.${review} IN (${runtime.join(reviewIds)})`}
-        GROUP BY r.${review}`;
+    return sql.sql`NOT EXISTS (
+        SELECT 1 FROM ${name('ReviewRequestedReviewerAccount')} eligible
+        JOIN ${name('ReviewVerdict')} v ON v.${review} = r.${review}
+           AND v.${round} = r.${round} AND v.${account} = eligible.${account}
+        WHERE eligible.${name('requestId')} = r.id
+    )`;
 }
 
 /** A structural selection predicate, composed with Artifact access and the list keyset. */
 export function openRequestedReviewIdsSql(actorAccountId: string) {
     const { sql, identifier: name } = storageSql();
-    return sql.sql`SELECT r.${name('reviewId')} FROM (${currentReviewRequestStatesSql(actorAccountId)}) r WHERE r.${name('isOpen')} = 1`;
+    const review = name('reviewId');
+    return sql.sql`SELECT r.${review} FROM ${name('ReviewRequestedReviewerAccount')} caller
+        JOIN ${name('ReviewRequestedReviewer')} r ON r.id = caller.${name('requestId')}
+        JOIN ${name('ReviewMetadata')} m ON m.${name('artifactId')} = r.${review} AND m.${name('currentRoundOrdinal')} = r.${name('roundOrdinal')}
+        WHERE caller.${name('accountId')} = ${actorAccountId} AND ${requestIsOpenSql()}`;
 }
 
-/** Project only the admitted rows whose request state is still unknown. */
+type CurrentRequestState = Readonly<{ eligible: boolean; open: boolean; requiredOpen: boolean }>;
+const NO_CURRENT_REQUEST: CurrentRequestState = { eligible: false, open: false, requiredOpen: false };
+
+/** Project only the admitted rows whose request state is still unknown: what the reader owes, and whether anyone required does. */
 async function readCurrentReviewRequestStateInTx(tx: Tx, actorAccountId: string,
-    reviewIds: readonly string[]): Promise<ReadonlyMap<string, boolean>> {
-    const result = new Map<string, boolean>();
+    reviewIds: readonly string[]): Promise<ReadonlyMap<string, CurrentRequestState>> {
+    const { sql: runtime, identifier: name } = storageSql();
+    const sql = runtime.sql;
+    const review = name('reviewId');
+    const caller = sql`caller.${name('accountId')} IS NOT NULL`;
+    const flag = (condition: ReturnType<typeof sql>, alias: string) => sql`MAX(CASE WHEN ${condition} THEN 1 ELSE 0 END) AS ${name(alias)}`;
+    const result = new Map<string, CurrentRequestState>();
     for (const chunk of portableQueryChunks({ values: reviewIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const rows = await tx.$queryRaw<{ reviewId: string; isOpen: number | bigint }[]>(currentReviewRequestStatesSql(actorAccountId, chunk));
-        for (const row of rows) result.set(row.reviewId, Number(row.isOpen) === 1);
+        const rows = await tx.$queryRaw<{ reviewId: string; isEligible: number | bigint; isOpen: number | bigint; isRequiredOpen: number | bigint }[]>(sql`
+            SELECT r.${review} AS ${review}, ${flag(caller, 'isEligible')},
+                ${flag(sql`${caller} AND ${requestIsOpenSql()}`, 'isOpen')},
+                ${flag(sql`r.${name('required')} AND ${requestIsOpenSql()}`, 'isRequiredOpen')}
+            FROM ${name('ReviewRequestedReviewer')} r
+            JOIN ${name('ReviewMetadata')} m ON m.${name('artifactId')} = r.${review} AND m.${name('currentRoundOrdinal')} = r.${name('roundOrdinal')}
+            LEFT JOIN ${name('ReviewRequestedReviewerAccount')} caller
+                ON caller.${name('requestId')} = r.id AND caller.${name('accountId')} = ${actorAccountId}
+            WHERE r.${review} IN (${runtime.join(chunk)})
+            GROUP BY r.${review}`);
+        for (const row of rows) result.set(row.reviewId, { eligible: Number(row.isEligible) === 1, open: Number(row.isOpen) === 1,
+            requiredOpen: Number(row.isRequiredOpen) === 1 });
     }
     return result;
 }
@@ -224,7 +237,7 @@ async function projectHumanRows(tx: Tx, input: Readonly<{
     const canDecide = input.access.level !== 'view';
     const needsYou = projectReviewNeedsYouV1({ reviewId: input.access.reviewId,
         roundOrdinal: input.currentRoundOrdinal, actorAccountId: input.actorAccountId, canRead, canDecide,
-        pendingDecisionCount: input.pendingDecisionCount, requests: currentRequests.map(request => ({ roundOrdinal: request.roundOrdinal,
+        pendingDecisionCount: input.pendingDecisionCount, requests: currentRequests.map(request => ({ roundOrdinal: request.roundOrdinal, required: request.required,
             eligibleAccountIds: request.eligibleAccounts.map(account => account.accountId) })),
         verdicts });
     return { requests, verdicts, needsYou };
@@ -261,10 +274,11 @@ export async function readAdmittedReviewNeedsYouInTx(tx: Tx, input: HumanReadInp
             const metadata = metadataById.get(access.reviewId);
             if (!metadata) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
             const pendingDecisionCount = input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0;
-            const open = input.currentRequests?.get(access.reviewId) ?? requestStates.get(access.reviewId);
+            const known = input.currentRequests?.get(access.reviewId);
             result.set(access.reviewId, projectReviewNeedsYouV1({ reviewId: access.reviewId,
                 roundOrdinal: metadata.currentRoundOrdinal, canRead: true, canDecide: access.level !== 'view', pendingDecisionCount,
-                requestState: { eligible: open !== undefined, open: open === true },
+                requestState: known === undefined ? requestStates.get(access.reviewId) ?? NO_CURRENT_REQUEST
+                    : { eligible: true, open: known, requiredOpen: false },
             }));
         }
     }

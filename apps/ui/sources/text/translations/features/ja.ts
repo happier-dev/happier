@@ -16094,6 +16094,7 @@ const ja: ReviewWalkthroughTranslations = {
         qualityCoverage: ({ count, total }) => `${total} 人中 ${count} 人のレビュアーが採点`,
         qualityPartial: 'すべてのレビュアーが完了していません',
         qualityShowLess: '表示を減らす',
+        glanceWaitingForRequired: '必須レビュアーの回答待ちです',
         glanceAllDecided: 'すべての指摘が判断済みです',
         glanceNoFindings: '修正するものはありません',
         findingsEmpty: 'このラウンドには指摘がありません',

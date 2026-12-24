@@ -32,6 +32,21 @@ describe('Review human attention', () => {
     expect(resolved).toMatchObject({ reason: pending.reason, needsYou: false, requestedVerdict: false, canSubmitVerdict: true });
   });
 
+  it('says that another required person still owes this round an answer, and nothing for an optional or answered request', () => {
+    const asked = (requests: typeof input.requests extends readonly (infer Row)[] ? readonly (Row & { required?: boolean })[] : never,
+      patch: Partial<typeof input> = {}) => projectReviewNeedsYouV1({ ...input, pendingDecisionCount: 0, verdicts: [], ...patch, requests });
+    const bob = { roundOrdinal: 2, eligibleAccountIds: ['bob', 'carol'], required: true };
+    expect(asked([bob])).toMatchObject({ needsYou: false, waitingForRequiredPerson: true });
+    expect(asked([bob], { canDecide: false })).toMatchObject({ waitingForRequiredPerson: true });
+    expect(asked([{ ...bob, required: false }])).not.toHaveProperty('waitingForRequiredPerson');
+    expect(asked([{ ...bob, roundOrdinal: 1 }])).not.toHaveProperty('waitingForRequiredPerson');
+    expect(asked([bob], { verdicts: [{ roundOrdinal: 2, accountId: 'carol' }] })).not.toHaveProperty('waitingForRequiredPerson');
+    expect(asked([bob], { canRead: false })).not.toHaveProperty('waitingForRequiredPerson');
+    // The person who is asked reads that they are asked.
+    expect(asked([bob], { actorAccountId: 'bob' })).toMatchObject({ requestedVerdict: true });
+    expect(asked([bob], { actorAccountId: 'bob' })).not.toHaveProperty('waitingForRequiredPerson');
+  });
+
   it('does not disclose attention without access or give a View reader finding decisions', () => {
     expect(projectReviewNeedsYouV1({ ...input, canRead: false })).toMatchObject({
       needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false,

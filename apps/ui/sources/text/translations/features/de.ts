@@ -16142,6 +16142,7 @@ const de: ReviewWalkthroughTranslations = {
         qualityCoverage: ({ count, total }) => `${count} von ${total} Prüfern haben bewertet`,
         qualityPartial: 'Nicht alle Prüfer sind fertig',
         qualityShowLess: 'Weniger anzeigen',
+        glanceWaitingForRequired: 'Wartet auf eine erforderliche Überprüfung',
         glanceAllDecided: 'Alle Befunde sind entschieden',
         glanceNoFindings: 'Nichts zu beheben',
         findingsEmpty: 'Keine Befunde in dieser Runde',

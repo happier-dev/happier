@@ -353,7 +353,7 @@ function harness(fixtures: Fixtures = {}) {
               actorAccountId: 'account', canRead: true, canDecide: true,
               pendingDecisionCount: counts.needsDecision,
               // This transport fixture resolves the Account principal as the human service does.
-              requests: (fixtures.reviewRequests ?? []).map(request => ({ roundOrdinal: request.roundOrdinal,
+              requests: (fixtures.reviewRequests ?? []).map(request => ({ roundOrdinal: request.roundOrdinal, required: request.required,
                 eligibleAccountIds: request.principal.kind === 'account' ? [request.principal.accountId] : [] })),
               verdicts: fixtures.reviewVerdicts ?? [] }) } };
       },

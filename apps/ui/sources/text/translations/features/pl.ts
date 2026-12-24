@@ -16174,6 +16174,7 @@ const pl: ReviewWalkthroughTranslations = {
         qualityCoverage: ({ count, total }) => `${count} z ${total} recenzentów wystawiło ocenę`,
         qualityPartial: 'Nie wszyscy recenzenci skończyli',
         qualityShowLess: 'Pokaż mniej',
+        glanceWaitingForRequired: 'Oczekiwanie na wymagany przegląd',
         glanceAllDecided: 'Wszystkie ustalenia są rozstrzygnięte',
         glanceNoFindings: 'Nic do poprawienia',
         findingsEmpty: 'Brak uwag w tej rundzie',

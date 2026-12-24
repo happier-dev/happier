@@ -235,6 +235,7 @@ export type ReviewWalkthroughTranslations = {
         qualityCoverage: (params: Readonly<{ count: number; total: number }>) => string;
         qualityPartial: string;
         qualityShowLess: string;
+        glanceWaitingForRequired: string;
         glanceAllDecided: string;
         glanceNoFindings: string;
         glancePartialNoFindings: string;
@@ -583,6 +584,7 @@ export const en: ReviewWalkthroughTranslations = {
         qualityCoverage: ({ count, total }) => `${count} of ${total} reviewers scored`,
         qualityPartial: 'Not every reviewer finished',
         qualityShowLess: 'Show less',
+        glanceWaitingForRequired: 'Waiting for a required reviewer',
         glanceAllDecided: 'Every finding is decided',
         glanceNoFindings: 'Nothing to fix',
         glancePartialNoFindings: 'Didn’t finish · no findings yet',

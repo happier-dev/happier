@@ -29,6 +29,7 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
     ),
     failedCause: options?.failureReason ?? null,
     requestedFromYou: t('reviewWalkthrough.detail.requestedFromYou'),
+    waitingForRequiredPerson: t('reviewWalkthrough.detail.glanceWaitingForRequired'),
     noFindings: t('reviewWalkthrough.detail.glanceNoFindings'),
     partialNoFindings: t('reviewWalkthrough.detail.glancePartialNoFindings'), allDecided: t('reviewWalkthrough.detail.glanceAllDecided'),
     toDecide: count => t('reviewWalkthrough.detail.glanceToDecide', { count }),

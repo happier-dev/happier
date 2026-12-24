@@ -100,6 +100,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   React.useImperativeHandle(ref, () => ({ refresh }), [refresh]);
   const reviewGlance = projectHappierReviewGlance(undefined, visibleDetail ? { ...visibleDetail.review, needsYou: visibleDetail.human.needsYou } : null, {
     requestedFromYou: text('happier.plugin-ui.review.glance.requestedFromYou', 'Review requested from you'),
+    waitingForRequiredPerson: text('happier.plugin-ui.review.glance.waitingForRequiredPerson', 'Waiting for a required reviewer'),
     running: text('happier.plugin-ui.review.glance.running', 'Reviewing…'),
     failed: text('happier.plugin-ui.review.glance.failed', 'The review couldn’t finish'),
     noFindings: text('happier.plugin-ui.review.glance.noFindings', 'Nothing to fix'),

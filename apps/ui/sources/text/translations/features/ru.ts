@@ -16184,6 +16184,7 @@ const ru: ReviewWalkthroughTranslations = {
         qualityCoverage: ({ count, total }) => `${count} из ${total} рецензентов выставили оценку`,
         qualityPartial: 'Не все рецензенты закончили',
         qualityShowLess: 'Свернуть',
+        glanceWaitingForRequired: 'Ожидается обязательный обзор',
         glanceAllDecided: 'По всем замечаниям есть решение',
         glanceNoFindings: 'Нечего исправлять',
         findingsEmpty: 'В этом раунде замечаний нет',

@@ -30,6 +30,7 @@ export function reviewRowFact(item: ReviewRow): ReviewRowFact | null {
         partialNoFindings: t('reviewWalkthrough.detail.glancePartialNoFindings'),
         allDecided: t('reviewWalkthrough.detail.glanceAllDecided'),
         requestedFromYou: t('reviewWalkthrough.detail.requestedFromYou'),
+        waitingForRequiredPerson: t('reviewWalkthrough.detail.glanceWaitingForRequired'),
         toDecide: count => t('reviewWalkthrough.detail.glanceToDecide', { count }),
     });
     if (!glance?.sentence) return null;

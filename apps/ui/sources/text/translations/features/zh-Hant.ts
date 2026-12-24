@@ -16054,6 +16054,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         qualityCoverage: ({ count, total }) => `${total} 位審查者中有 ${count} 位已評分`,
         qualityPartial: '並非所有審閱者都已完成',
         qualityShowLess: '收合',
+        glanceWaitingForRequired: '正在等待必要的審查者',
         glanceAllDecided: '所有發現皆已決定',
         glanceNoFindings: '無需修正',
         findingsEmpty: '本輪沒有發現',

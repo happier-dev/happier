@@ -186,6 +186,16 @@ describe('Review requested-person HTTP flow', () => {
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json().needsYou).toEqual(expected);
             expect(JSON.stringify(response.json().needsYou)).toBe(JSON.stringify(facts.get(reviewId)));
+            // Everybody else reads that a required person still owes an answer, alike on the page and in lists.
+            const ownerFacts = () => inTx(async tx => {
+                const access = await resolveReviewAccessInTx(tx, { actorAccountId: owner.id, reviewId });
+                return (await readAdmittedReviewNeedsYouInTx(tx, { actorAccountId: owner.id, reviews: [access!] })).get(reviewId);
+            });
+            const ownerPage = async () => (await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headers(owner.id) })).json().needsYou;
+            const waiting = { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
+                pendingDecisions: false, canSubmitVerdict: true, waitingForRequiredPerson: true };
+            expect(await ownerFacts()).toEqual(waiting);
+            expect(await ownerPage()).toEqual(waiting);
             for (const content of [title, prose, header.toString('base64'), body.toString('base64')]) {
                 expect(response.body).not.toContain(content);
             }

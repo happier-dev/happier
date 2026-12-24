@@ -16135,6 +16135,7 @@ const pt: ReviewWalkthroughTranslations = {
         qualityCoverage: ({ count, total }) => `${count} de ${total} revisores pontuaram`,
         qualityPartial: 'Nem todos os revisores terminaram',
         qualityShowLess: 'Mostrar menos',
+        glanceWaitingForRequired: 'Aguardando uma revisão obrigatória',
         glanceAllDecided: 'Todas as constatações estão decididas',
         glanceNoFindings: 'Nada a corrigir',
         findingsEmpty: 'Nenhuma constatação nesta rodada',

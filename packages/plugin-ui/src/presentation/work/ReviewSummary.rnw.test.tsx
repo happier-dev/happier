@@ -68,7 +68,7 @@ describe('HappierReviewSummary for plugin authors', () => {
 });
 
 it('uses the requested-verdict fact for a finding-free people Review', () => {
-  const words = { running: 'Running', failed: 'Failed', noFindings: 'Nothing to fix', allDecided: 'All decided',
+  const words = { running: 'Running', failed: 'Failed', noFindings: 'Nothing to fix', allDecided: 'All decided', waitingForRequiredPerson: 'Waiting',
     partialNoFindings: 'Didn’t finish · no findings yet', requestedFromYou: 'Review requested from you', toDecide: (count: number) => `${count} to decide` };
   const review = { state: 'completed', counts: { total: 0, needsDecision: 0 }, needsYou: { requestedVerdict: true } };
   expect(authorBarrel.projectHappierReviewGlance(undefined, review, words))
@@ -77,8 +77,21 @@ it('uses the requested-verdict fact for a finding-free people Review', () => {
     .toMatchObject({ sentence: words.noFindings, tone: 'quiet' });
 });
 
+it('does not call a Review done while a required person still owes an answer', () => {
+  const words = { running: 'Running', failed: 'Failed', noFindings: 'Nothing to fix', allDecided: 'All decided', waitingForRequiredPerson: 'Waiting for a required reviewer',
+    partialNoFindings: 'Didn’t finish · no findings yet', requestedFromYou: 'Review requested from you', toDecide: (count: number) => `${count} to decide` };
+  const needsYou = { requestedVerdict: false, waitingForRequiredPerson: true } as const;
+  const review = { state: 'completed', counts: { total: 2, needsDecision: 0 }, needsYou };
+  const sentence = (patch: Partial<typeof review>) => authorBarrel.projectHappierReviewGlance(undefined, { ...review, ...patch }, words)?.sentence;
+  expect(authorBarrel.projectHappierReviewGlance(undefined, review, words)).toMatchObject({ sentence: words.waitingForRequiredPerson, tone: 'quiet' });
+  expect(sentence({ counts: { total: 0, needsDecision: 0 } })).toBe(words.waitingForRequiredPerson);
+  expect(sentence({ counts: { total: 2, needsDecision: 1 } })).toBe('1 to decide');
+  expect(sentence({ state: 'running' })).toBe(words.running);
+  expect(sentence({ state: 'failed' })).toBe(words.failed);
+});
+
 it.each(['partial', 'completed'])('describes a finding-free %s Review without implying complete coverage', state => {
-  const words = { running: 'Running', failed: 'Failed', noFindings: 'Nothing to fix', allDecided: 'All decided',
+  const words = { running: 'Running', failed: 'Failed', noFindings: 'Nothing to fix', allDecided: 'All decided', waitingForRequiredPerson: 'Waiting',
     partialNoFindings: 'Didn’t finish · no findings yet', requestedFromYou: 'Review requested from you',
     toDecide: (count: number) => `${count} to decide` };
   const review = { state, counts: { total: 0, needsDecision: 0 }, needsYou: { requestedVerdict: false } };
