@@ -124,6 +124,7 @@ async function createHarness() {
   const temporaryDestinationSessions = new Map<string, ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>>();
   const temporaryDestinationCredentials: HomeCredentialWriteRollback[] = [];
   const sessionReadRequests: string[] = [];
+  const sessionMetadataWrites: string[] = [];
   let temporaryDestinationToken: string | null = null;
   const artifactBoundary = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
   let promptLibraryBoundary = createPromptLibraryCatalogBoundary();
@@ -183,6 +184,10 @@ async function createHarness() {
         if (target.origin === 'https://server-b'
           && new Headers(init?.headers).get('authorization') !== `Bearer ${temporaryDestinationToken}`) {
           return Response.json({ error: 'unauthorized' }, { status: 401 });
+        }
+        if (init?.method === 'PATCH') {
+          sessionMetadataWrites.push(String(init.body));
+          return Response.json({ success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 1 } });
         }
         sessionReadRequests.push(`${target.origin}${target.pathname}`);
         const session = sessionRows.get(decodeURIComponent(sessionRead[1]));
@@ -291,6 +296,7 @@ async function createHarness() {
       temporaryDestinationSessions.clear();
       temporaryDestinationToken = null;
       sessionReadRequests.length = 0;
+      sessionMetadataWrites.length = 0;
       artifactBoundary.clear();
       promptLibraryBoundary = createPromptLibraryCatalogBoundary();
       account = await restoreAccount();
@@ -356,6 +362,7 @@ async function createHarness() {
     sessionSpawnNewRpcSpy,
     actionOperationGetRpcSpy,
     sessionReadRequests,
+    sessionMetadataWrites,
     clearNewSessionDraftSpy,
   };
 }
@@ -1990,8 +1997,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     expect(sendMessageSpy).not.toHaveBeenCalled();
   });
 
-  it('carries transient ACP config option overrides through the strict V2 Action', async () => {
-    const { useCreateNewSession, sessionSpawnNewRpcSpy, sendMessageSpy } = await setupHarness();
+  it('carries transient ACP config option overrides through the strict V2 Action and keeps the Modes the Agent reported', async () => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy, sendMessageSpy, sessionMetadataWrites } = await setupHarness();
 
     let handleCreateSession: null | (() => Promise<void>) = null;
     const settings = { codexBackendMode: 'appServer' } as unknown as Settings;
@@ -2027,6 +2034,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             speed: { updatedAt: 123, value: 'fast' },
           },
         },
+        preflightSessionModes: { availableModes: [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }] },
         promptStore: createNewSessionPromptStore('hello'),
         resumeSessionId: '',
         agentNewSessionOptions: null,
@@ -2058,6 +2066,10 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       }),
     }));
     expect(sendMessageSpy).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(sessionMetadataWrites.map(body => JSON.parse(body).ownerMetadata?.v?.runtime?.sessionModesV2)).toContainEqual({
+      v: 2, agentId: 'codex', updatedAt: expect.any(Number), currentModeId: null,
+      availableModes: [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }],
+    }));
   });
 
   it('carries the descriptor-owned Codex backend mode through strict V2 configuration', async () => {

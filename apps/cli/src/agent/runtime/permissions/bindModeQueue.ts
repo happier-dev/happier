@@ -11,6 +11,7 @@ import { normalizePendingRequestedActionV1 } from '@happier-dev/protocol/session
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputCausalPermissionAuthorityV1, readSessionMessageProvenance, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { readSessionMessageChoices, type SessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { fitHappierReplaySeedWithinTotalBudget } from '@happier-dev/agents/sessions/replay/happierReplayPrompt';
 import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -187,6 +188,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     & Pick<MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>, 'getContextOnlyMessages'>;
   getCurrentPermissionMode: () => PermissionMode | undefined;
   setCurrentPermissionMode: (mode: PermissionMode | undefined) => void;
+  /** Mode and options from a message of the Session's own person. */
+  onSessionChoices?: (choices: SessionMessageChoices) => void;
   inFlightSteer?: InFlightSteerController | null;
   manualCompaction?: ManualCompactionQueue<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
   /** Session-scoped hold for an accepted seed whose metadata retirement has not succeeded. */
@@ -280,6 +283,11 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       return true;
     }
     opts.setCurrentPermissionMode(resolvedMode.currentPermissionMode);
+    // They stay with the Session, so a collaborator, a limited credential or another Session can't set them.
+    if (receipt.success && receipt.data.sessionRelationship === 'owner' && !message.callerInputConstraints
+      && !readSessionInputAuthority(message.meta, 'stored')?.sourceSession) {
+      opts.onSessionChoices?.(readSessionMessageChoices(message.meta));
+    }
 
     const wake = readAdmittedSessionReactionWakeV1(message.meta, receipt.success ? receipt.data : undefined);
     const text = wake ? renderSessionReactionWakeV1(wake.reaction, wake) : message.content.text;

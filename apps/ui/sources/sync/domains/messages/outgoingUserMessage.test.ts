@@ -34,6 +34,25 @@ describe('outgoing user message projection', () => {
         expect(raw.meta).not.toHaveProperty('modelSelectionV1');
         expect(raw.meta).not.toHaveProperty('model');
     });
+    it("carries the person's own Mode and Agent options, and nothing of theirs for a restricted sender", async () => {
+        const { buildOutgoingUserTextRecord } = await import('./outgoingUserMessage');
+        const choices = {
+            sessionModeOverrideV1: { v: 1, updatedAt: 30, modeId: 'plan' },
+            sessionConfigOptionOverridesV1: { v: 1, updatedAt: 31, overrides: { effort: { updatedAt: 31, value: 'high' } } },
+        };
+        const send = (restriction: Partial<Parameters<typeof buildOutgoingUserTextRecord>[0]>, ownerMetadataView: unknown = choices) =>
+            buildOutgoingUserTextRecord({ text: 'hello', agentId: 'opencode', permissionMode: 'default', settings: {},
+                session: { metadataLayoutVersion: 1, metadata: { v: 1, agentPresentation: { agentId: 'opencode' } }, ownerMetadataView },
+                ...restriction }).meta;
+        expect(send({})).toMatchObject(choices);
+        for (const meta of [
+            send({ allowedModels: [] }), send({ allowedPermissionModes: ['default'] }),
+            send({ inheritSessionExecutionOptions: true }), send({}, null),
+        ]) {
+            expect(meta).not.toHaveProperty('sessionModeOverrideV1');
+            expect(meta).not.toHaveProperty('sessionConfigOptionOverridesV1');
+        }
+    });
     it('sends to a custom Agent Session before its Agent target is known', async () => {
         const { buildOutgoingUserTextRecord } = await import('./outgoingUserMessage');
         const raw = buildOutgoingUserTextRecord({ text: 'hello', agentId: 'custom-acp', permissionMode: 'default', settings: {},

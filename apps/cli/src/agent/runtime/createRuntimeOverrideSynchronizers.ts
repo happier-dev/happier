@@ -129,6 +129,8 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
     getMetadataSnapshot: () => Metadata | null;
     updateMetadataAsCurrentPublisher?: (update: (metadata: Metadata) => Metadata) => Promise<unknown>;
   };
+  /** Where the chosen Mode and options are read; the Session's metadata by default. */
+  readConfigurationMetadata?: () => Metadata | null;
   runtime: RuntimeOverrideTarget;
   isStarted: () => boolean;
   /** Tells the prompt loop which mode the running Agent now has. */
@@ -138,8 +140,12 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
   configOptionRejectionTranscript?: Readonly<{ session: RuntimeTranscriptProjectionSession; provider: ACPProvider }>;
 }>): RuntimeOverrideSynchronizers {
   const capabilitySync = params.capabilitySelection ? createCapabilitySelectionSynchronizer(params.capabilitySelection) : null;
+  const configurationSession = {
+    getMetadataSnapshot: params.readConfigurationMetadata ?? (() => params.session.getMetadataSnapshot()),
+    updateMetadataAsCurrentPublisher: params.session.updateMetadataAsCurrentPublisher?.bind(params.session),
+  };
   const modeSync = createSessionModeOverrideSynchronizer({
-    session: params.session,
+    session: configurationSession,
     runtime: params.runtime,
     isStarted: params.isStarted,
   });
@@ -151,7 +157,7 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
   });
   const rejectionTranscript = params.configOptionRejectionTranscript;
   const configOptionSync = createSessionConfigOptionOverrideSynchronizer({
-    session: params.session,
+    session: configurationSession,
     models: params.models,
     runtime: params.runtime,
     isStarted: params.isStarted,

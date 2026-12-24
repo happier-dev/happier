@@ -143,6 +143,7 @@ import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/op
 import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { CURRENT_SESSION_PRESENTATION_APPLY_RPC_METHOD, type CurrentSessionPresentationActionResultV1 } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
 import { projectActionFailureCauseV1, createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -555,6 +556,8 @@ import { createUiPersonalSavedSecretActionExecute } from '@/sync/ops/settings/pe
 import { createSessionOrganizationResourceAction, isSessionOrganizationResourceAction } from '@/sync/ops/sessionOrganization/sessionOrganizationAction';
 import { createUiTeamCredentialUsageExportAction } from '@/sync/ops/teams/teamCredentialUsageExportAction';
 import { createApprovalArtifact, writeApprovalRequestArtifact } from './approvalArtifactWriter';
+import { publishUiSessionStateFieldToMetadata } from '@/sync/state/publishField';
+import { SESSION_CONTEXT_USAGE_REFRESH_OPTION_ID } from '@happier-dev/protocol/sessions/control/sessionConfigOptionV1';
 import { publishAcpSessionModeOverrideToMetadata } from '@/sync/state/acpSessionModeOverridePublish';
 import { createUiPromptLibraryArtifactStore, withUiPromptLibraryArtifactStore, withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { admitSessionContextIntentV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
@@ -5427,10 +5430,26 @@ function deferActionPort<T>(create: () => T): () => T {
       });
       return { ok: true, sessionId, modeId: normalizedModeId };
     },
-    sessionConfigOptionSet: async ({ machineId, serverId, ...request }, context) => actionMachineRpc({
-      machineId, serverId, method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET, payload: request,
-      authorization: { kind: 'session.write', sessionId: request.sessionId }, signal: context.signal, onIssued: () => {},
-    }),
+    sessionConfigOptionSet: async ({ machineId, serverId, ...request }, context) => {
+      // Another person's computer can't write this Session's settings: the app keeps the choice, and the next message carries it.
+      if (accountContext && request.configId !== SESSION_CONTEXT_USAGE_REFRESH_OPTION_ID
+        && isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId))) {
+        const committed: { metadataVersion?: number } = {};
+        await publishUiSessionStateFieldToMetadata({
+          sessionId: request.sessionId, fieldId: 'intent.acpConfigOption', reason: 'ui-session-config-option',
+          value: { v: 1, configId: request.configId, value: request.valueId, updatedAt: Date.now() },
+          updateSessionMetadataWithRetry: (sessionId, updater) => sync.patchSessionMetadataWithRetry(sessionId, updater, {
+            serverId, accountLifetime: accountContext.accountLifetime,
+            onMetadataCommitted: revision => { committed.metadataVersion = revision; },
+          }),
+        });
+        return { ...request, ...committed };
+      }
+      return await actionMachineRpc({
+        machineId, serverId, method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET, payload: request,
+        authorization: { kind: 'session.write', sessionId: request.sessionId }, signal: context.signal, onIssued: () => {},
+      });
+    },
     sessionConfigOptionChoices: async ({ machineId, serverId, sessionId }, context) => actionMachineRpc({
       machineId, serverId, method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_CHOICES, payload: { sessionId },
       authorization: { kind: 'session.read', sessionId }, signal: context.signal,

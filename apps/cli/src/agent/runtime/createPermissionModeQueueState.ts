@@ -1,5 +1,6 @@
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import type { PermissionMode } from '@/api/types';
+import type { Metadata, PermissionMode } from '@/api/types';
+import { applySessionMessageChoicesToMetadata, type SessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createManualCompactionQueue, type ManualCompactionQueue } from './queueSpecialCommands';
 import { hashObject } from '@/utils/deterministicJson';
@@ -43,6 +44,8 @@ export function createPermissionModeQueueState(opts: {
   setCurrentPermissionMode: (mode: PermissionMode | undefined) => void;
   getCurrentPermissionModeUpdatedAt: () => number;
   setCurrentPermissionModeUpdatedAt: (updatedAt: number) => void;
+  /** The Session's metadata; without the owner facts, with the Mode and options its person's messages carried. */
+  readConfigurationMetadata: (session: Pick<ApiSessionClient, 'getMetadataSnapshot' | 'hasOwnerMetadataAuthority'>) => Metadata | null;
   /**
    * Session-scoped hold for an accepted replay seed whose metadata retirement has not
    * succeeded. Shared by the prompt loop's queue admission and this binding's in-flight
@@ -79,6 +82,8 @@ export function createPermissionModeQueueState(opts: {
   let currentPermissionMode: PermissionMode | undefined = currentPermissionIntent?.intent ?? opts.initialPermissionMode;
   let currentPermissionModeUpdatedAt = currentPermissionIntent?.updatedAt ?? 0;
 
+  let messageChoices: SessionMessageChoices = {};
+
   const replaySeedRetirement = createUnsettledReplaySeedRetirement();
   const manualCompaction = createManualCompactionQueue({
     queue: messageQueue,
@@ -95,6 +100,7 @@ export function createPermissionModeQueueState(opts: {
     setCurrentPermissionMode: (mode) => {
       currentPermissionMode = mode;
     },
+    onSessionChoices: (choices) => { messageChoices = applySessionMessageChoicesToMetadata(messageChoices, choices); },
     inFlightSteer: opts.inFlightSteer ?? null,
     replaySeedRetirement,
   });
@@ -115,6 +121,11 @@ export function createPermissionModeQueueState(opts: {
     getCurrentPermissionModeUpdatedAt: () => currentPermissionModeUpdatedAt,
     setCurrentPermissionModeUpdatedAt: (updatedAt) => {
       currentPermissionModeUpdatedAt = updatedAt;
+    },
+    readConfigurationMetadata: (session) => {
+      const metadata = session.getMetadataSnapshot();
+      return !metadata || session.hasOwnerMetadataAuthority() ? metadata
+        : applySessionMessageChoicesToMetadata(metadata, messageChoices);
     },
     replaySeedRetirement,
   };

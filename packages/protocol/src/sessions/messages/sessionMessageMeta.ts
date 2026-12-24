@@ -5,6 +5,7 @@ import { createClaudePredecessorMessageMetaShape } from '../../agents/claude/pre
 
 import { createSentFromSchema } from '../../sentFrom.js';
 import { createSessionPermissionModeSchema } from '../metadata/sessionPermissionModes.js';
+import { createAcpConfigOptionOverridesV1Schema, createAcpSessionModeOverrideV1Schema } from '../metadata/metadataOverridesV1.js';
 import {
   SESSION_MEDIA_MESSAGE_META_KIND_V1,
   createSessionMediaMessageMetaV1Schema,
@@ -151,6 +152,9 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
       source: zod.optional(zod.union([zod.enum(['ui', 'cli']), zod.string()])),
       permissionMode: z.optional(createSessionPermissionModeSchema(zod)),
       model: zod.optional(zod.nullable(zod.string())),
+      // The Mode and Agent options the Session's person chose, for a runner that can't read the owner facts.
+      sessionModeOverrideV1: zod.catch(zod.optional(createAcpSessionModeOverrideV1Schema(zod)), undefined),
+      sessionConfigOptionOverridesV1: zod.catch(zod.optional(createAcpConfigOptionOverridesV1Schema(zod)), undefined),
       // Preserve invalid presence as well as valid intent: the model-selection
       // owner must refuse it instead of seeing absence and using legacy model.
       [SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY]: zod.optional(zod.unknown()),

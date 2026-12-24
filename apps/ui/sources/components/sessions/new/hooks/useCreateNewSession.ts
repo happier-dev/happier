@@ -65,6 +65,7 @@ import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvP
 import { getMachineCapabilitiesSnapshot } from '@/hooks/server/useMachineCapabilitiesCache';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import { getModelOptionsForAgentType, type PreflightModelList } from '@/sync/domains/models/modelOptions';
+import type { PreflightSessionModeList } from '@/sync/domains/sessionModes/sessionModeOptions';
 import {
     type BackendTargetRefV2,
     type BackendTargetRefV2Input,
@@ -178,6 +179,7 @@ import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadD
 import type { NewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
 import {
     buildSessionModelsSeedRequest,
+    buildSessionModesSeedRequest,
     publishSessionModelsSeedToMetadata,
 } from '@/sync/domains/models/sessionModelsSeed';
 import {
@@ -529,6 +531,7 @@ export function useCreateNewSession(params: Readonly<{
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1 | null;
     preflightModels?: PreflightModelList | null;
     preflightModelsTargetKey?: string | null;
+    preflightSessionModes?: PreflightSessionModeList | null;
     unavailableConfiguredDefaultModel?: UnavailableConfiguredDefaultModel | null;
     presentConnectedAccountPoolFailure?: NewSessionConnectedServicesResult['presentConnectedAccountPoolFailure'];
     /** Services whose account the person picked; `agentNewSessionOptions` also carries their defaults. */
@@ -3063,11 +3066,17 @@ export function useCreateNewSession(params: Readonly<{
                         .some((option) => option.value !== 'default'),
                     updatedAt: spawnPermissionModeUpdatedAt,
                 });
-                if (modelsSeed) {
+                const modesSeed = buildSessionModesSeedRequest({
+                    agentId: modelPolicyAgentId,
+                    preflightModes: current.preflightSessionModes,
+                    updatedAt: spawnPermissionModeUpdatedAt,
+                });
+                if (modelsSeed || modesSeed) {
                     fireAndForget(publishSessionModelsSeedToMetadata({
                         sessionId: createdSessionId,
                         serverId: resolvedTargetServerId,
                         seed: modelsSeed,
+                        modes: modesSeed,
                         updateSessionMetadataWithRetry: (sessionId, updater, options) => (
                             sync.patchSessionMetadataWithRetry(sessionId, updater, options)
                         ),

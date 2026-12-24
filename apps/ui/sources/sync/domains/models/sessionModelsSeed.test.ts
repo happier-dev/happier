@@ -3,10 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { MetadataSchema, type Metadata } from '@happier-dev/session-core/state';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
-import { readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
+import { readSessionModelsState, readSessionModesState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
 import { getModelOptionsForSession } from './modelOptions';
 import {
     buildSessionModelsSeedRequest,
+    buildSessionModesSeedRequest,
     computeNextSessionModelsSeedMetadata,
     publishSessionModelsSeedToMetadata,
 } from './sessionModelsSeed';
@@ -87,6 +88,19 @@ describe('sessionModelsSeed', () => {
         });
         expect(computeNextSessionModelsSeedMetadata({ metadata: legacy, seed })).toBe(legacy);
         expect(readSessionModelsState(legacy)?.currentModelId).toBe('prior');
+    });
+
+    it("keeps the Modes the Agent reported before the start until its own list exists", () => {
+        const metadata = { path: '/repo', host: 'host' } as Metadata;
+        const availableModes = [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan', description: 'Read only' }];
+        const modes = buildSessionModesSeedRequest({ agentId: 'opencode', preflightModes: { availableModes }, updatedAt: 123 });
+        const seeded = computeNextSessionModelsSeedMetadata({ metadata, seed: null, modes });
+        expect(readSessionModesState(seeded)).toEqual({ v: 2, agentId: 'opencode', updatedAt: 123, currentModeId: null, availableModes });
+        const later = buildSessionModesSeedRequest({ agentId: 'opencode', preflightModes: { availableModes: [{ id: 'x', name: 'X' }] }, updatedAt: 456 });
+        expect(computeNextSessionModelsSeedMetadata({ metadata: seeded, seed: null, modes: later })).toBe(seeded);
+        for (const preflightModes of [null, { availableModes: [] }, { availableModes, unavailable: true }]) {
+            expect(buildSessionModesSeedRequest({ agentId: 'opencode', preflightModes, updatedAt: 123 })).toBeNull();
+        }
     });
 
     it('keeps the selected model and its option groups available to the picker', () => {

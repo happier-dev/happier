@@ -1,12 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
+import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
+import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
+import { createLifecycleParams, createMetadata } from '@/agent/runtime/session/loop/lifecycle.testkit';
+import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
+import type { UserMessage } from '@/api/types';
+import { configuration } from '@/configuration';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { FX_PERMISSION_MODE_MAPPING } from '../../../../../../../packages/plugins/fx/src/agent/acp/permissionModes';
 import { PLUGIN_MANIFEST as FX_MANIFEST } from '../../../../../../../packages/plugins/fx/src/manifest';
@@ -16,7 +23,8 @@ import { PLUGIN_MANIFEST as QWEN_MANIFEST } from '../../../../../../../packages/
 import { createPublicAcpSession } from './createPublicAcpSession';
 
 function readLockedOption(agents: readonly unknown[] | undefined) {
-  const runtime = PluginAgentContributionV2Schema.parse(agents?.[0]).runtime;
+  const agent = PluginAgentContributionV2Schema.parse(agents?.[0]);
+  const runtime = 'runtime' in agent ? agent.runtime : undefined;
   return runtime && 'readOnlyPermissionModeConfigOptionId' in runtime ? runtime.readOnlyPermissionModeConfigOptionId : undefined;
 }
 
@@ -133,6 +141,96 @@ describe('native approval levels sent as a Mode', () => {
         await expect(agent.chooseOption(agentId === 'fx' ? 'full-access' : 'yolo')).resolves.toMatchObject({ status: 'rejected' });
         expect(agent.nativeMode()).toBe(readOnlyMode);
       } finally { await agent.session.dispose(); }
+    });
+  });
+});
+
+describe('the Mode and options a message carries', () => {
+  const originalPolicy = configuration.organizationPolicy;
+  afterEach(() => { Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy }); });
+
+  const owner = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'guest', sessionRelationship: 'owner' } as const;
+  const choose = (localId: string, meta: Record<string, unknown>, receipt: UserMessage['inputAdmissionReceipt'] = owner): UserMessage => ({
+    role: 'user', localId, content: { type: 'text', text: localId }, inputAdmissionReceipt: receipt,
+    ...(receipt?.callerInputConstraints ? { callerInputConstraints: receipt.callerInputConstraints } : {}),
+    meta: { permissionMode: 'default', ...meta },
+  });
+  const mode = (modeId: string, updatedAt: number) => ({ sessionModeOverrideV1: { v: 1, modeId, updatedAt } });
+  const option = (value: string, updatedAt: number) => ({
+    sessionConfigOptionOverridesV1: { v: 1, updatedAt, overrides: { mode: { value, updatedAt } } },
+  });
+
+  /** The Session runs on another person's computer, so its runner reads no owner facts unless `readsOwnerFacts`. */
+  async function run(agentId: keyof typeof AGENTS, readsOwnerFacts: boolean,
+    steps: (session: Readonly<{ send: (message: UserMessage) => Promise<string> }>) => Promise<void>) {
+    await withTempDir('message-choices-', async dir => {
+      const agent = await openAgent(dir, agentId, null, 'default');
+      let receive: SessionProviderInputConsumer | undefined;
+      let ran = false;
+      const params = createLifecycleParams({ runPermissionModePromptLoopFn: async loop => {
+        const sync = loop.createOverrideSynchronizer(() => true, () => true);
+        await steps({ send: async message => {
+          if (!receive) throw new Error('missing transport');
+          receive(message);
+          sync.syncFromMetadata();
+          await sync.flushPendingAfterStart();
+          return agent.nativeMode();
+        } });
+        ran = true;
+      } });
+      const session = Object.assign(params.session, { hasOwnerMetadataAuthority: () => readsOwnerFacts,
+        getMetadataSnapshot: () => createMetadata(), onUserMessage: (consumer: SessionProviderInputConsumer) => { receive = consumer; } });
+      const permissionModeState = createPermissionModeQueueState({ session, agentTargetKey: `agent:happier.agent.${agentId}/${agentId}`,
+        initialPermissionMode: 'default' });
+      try {
+        await runSessionLoopLifecycle({ ...params, session, permissionModeState, hookRuntime: { ...params.hookRuntime,
+          updateSessionRuntimeConfig: async (change: Parameters<typeof params.hookRuntime.updateSessionRuntimeConfig>[0]) => {
+            if (change.modeId !== undefined) await agent.choose({ mode: change.modeId });
+            if (change.configOption) {
+              const outcome = await agent.chooseOption(String(change.configOption.value));
+              if (outcome.status !== 'applied') return { status: 'unsupported', reason: 'locked' };
+            }
+            return { status: 'applied' };
+          } } });
+        expect(ran).toBe(true);
+      } finally { await agent.session.dispose(); }
+    });
+  }
+
+  it.each([['qwen', 'default', 'yolo'], ['fx', 'auto', 'full-access']] as const)(
+    'keeps %s within the permission limit of the computer', async (agentId, allowed, level) => {
+      Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
+        schemaVersion: 3, organization: 'Example', limits: { permissionCeiling: 'default' } })) });
+      await run(agentId, false, async ({ send }) => {
+        const before = await send(choose('nothing chosen', {}));
+        expect(await send(choose('as Mode', mode(level, 10)))).toBe(before);
+        expect(await send(choose('as option', option(level, 20)))).toBe(before);
+        expect(allowed).toBe(before);
+        if (agentId === 'qwen') expect(await send(choose('a real Mode', mode('plan', 30)))).toBe('plan');
+      });
+    });
+
+  it('applies the newest choice, whatever the order its messages arrive in', async () => {
+    await run('qwen', false, async ({ send }) => {
+      expect(await send(choose('plan', mode('plan', 30)))).toBe('plan');
+      expect(await send(choose('sent earlier, delivered later', mode('', 20)))).toBe('plan');
+      expect(await send(choose('carries no choice', {}))).toBe('plan');
+    });
+    await run('devin', false, async ({ send }) => {
+      expect(await send(choose('option', option('plan', 30)))).toBe('plan');
+      expect(await send(choose('older option', option('ask', 20)))).toBe('plan');
+    });
+  });
+
+  it('takes choices only from the Session\'s own person, and only where the runner reads no owner facts', async () => {
+    await run('qwen', false, async ({ send }) => {
+      const before = await send(choose('nothing chosen', {}));
+      expect(await send(choose('collaborator', mode('plan', 10), { ...owner, actorAccountId: 'other', sessionRelationship: 'sharedEditor' }))).toBe(before);
+      expect(await send(choose('token or embed', mode('plan', 20), { ...owner, callerInputConstraints: { models: null, permissionModes: ['default'] } }))).toBe(before);
+    });
+    await run('qwen', true, async ({ send }) => {
+      const before = await send(choose('nothing chosen', {}));
+      expect(await send(choose('owner facts decide', mode('plan', 10)))).toBe(before);
     });
   });
 });

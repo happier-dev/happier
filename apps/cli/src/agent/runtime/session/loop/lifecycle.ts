@@ -243,6 +243,7 @@ export type SessionLoopLifecycleParams = Readonly<{
     getCurrentPermissionModeUpdatedAt: () => number;
     setCurrentPermissionMode: (mode: PermissionMode | undefined) => void;
     setCurrentPermissionModeUpdatedAt: (updatedAt: number) => void;
+    readConfigurationMetadata?: (session: ApiSessionClient) => Metadata | null;
     messageQueue: MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
     manualCompaction: ManualCompactionQueue<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
     replaySeedRetirement: UnsettledReplaySeedRetirement;
@@ -1801,6 +1802,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           ? params.opts.backendTarget
           : { kind: 'backend', backendId: params.policyAgentId, sourceKind: 'built_in' }),
         session: params.session,
+        ...(params.permissionModeState.readConfigurationMetadata
+          ? { readConfigurationMetadata: () => params.permissionModeState.readConfigurationMetadata!(params.session) } : {}),
         runtime: runtimeOverrideTarget,
         models: hookRuntime.models,
         isStarted,

@@ -1,5 +1,6 @@
 import { isBundledAgentId } from '@/agents/catalog/catalog';
 import { getAgentModelConfig } from '@happier-dev/agents';
+import { readSessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { buildSendMessageMeta } from '@/sync/domains/messages/buildSendMessageMeta';
 import { z } from 'zod/mini';
 import { createTranscriptRawRecordV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
@@ -22,6 +23,7 @@ import type { SentFrom } from '@happier-dev/protocol/sentFrom';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { getModelOverrideForSpawn } from '@/sync/domains/models/modelOverride';
 import { readAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import {
     resolveSessionActionDefaultBackend,
@@ -102,6 +104,18 @@ function stripOutgoingUserMessageProtectedMeta(
     return next;
 }
 
+/** The person's own Mode and Agent options, for a computer that can't read their Session settings. A narrowed sender has none. */
+function readOutgoingSessionChoices(params: Readonly<{
+    session: unknown;
+    allowedModels?: unknown;
+    allowedPermissionModes?: unknown;
+    inheritSessionExecutionOptions?: boolean;
+}>) {
+    if (params.allowedModels || params.allowedPermissionModes || params.inheritSessionExecutionOptions
+        || !params.session || typeof params.session !== 'object') return {};
+    return readSessionMessageChoices(readSessionOwnerMetadataView(params.session));
+}
+
 function buildHostAdmissionMeta(origin: SessionMessageHostAdmissionOrigin | undefined): Record<string, unknown> {
     const admission = buildTrustedHostSessionInputAdmissionV1(origin === 'voice' ? 'voice' : 'ui');
     return {
@@ -163,6 +177,7 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
     }
     const meta = {
         ...stripOutgoingUserMessageProtectedMeta(mergedMeta),
+        ...readOutgoingSessionChoices(params),
         ...buildHostAdmissionMeta(params.hostAdmissionOrigin),
     };
     if (params.inheritSessionExecutionOptions) {

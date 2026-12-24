@@ -10,7 +10,7 @@ import { SessionPromptStackV1Schema, type SessionPromptStackV1 } from '@happier-
 import { PluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOriginV1 } from '@happier-dev/protocol/plugins/ui/newSessionSeedOrigin';
 import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
-import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
+import { AcpConfigOptionOverridesV1Schema, AcpSessionModeOverrideV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 import { isCloudRuntimeDescriptor } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import type { SessionOwnerMetadataV1, SessionCreationCorrespondenceV1, MachinePoolSelectionOriginV1, ConnectedServiceMaterializationIdentityV1, SessionRolesV1, SessionCapabilitySelectionV1, AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
@@ -506,6 +506,32 @@ export function applySessionConfigOptionOverridesToMetadata<TMetadata extends Se
     }
 
     return nextMetadata;
+}
+
+/**
+ * The Mode and options a person chose, under the names they have in the owner facts. Every message of that person
+ * carries them, for a runner on somebody else's computer that can't read those facts.
+ */
+export function readSessionMessageChoices(source: unknown) {
+    const record = source && typeof source === 'object' ? source as Readonly<Record<string, unknown>> : {};
+    const mode = AcpSessionModeOverrideV1Schema.safeParse(record.sessionModeOverrideV1);
+    const options = AcpConfigOptionOverridesV1Schema.safeParse(record.sessionConfigOptionOverridesV1);
+    return {
+        ...(mode.success ? { sessionModeOverrideV1: mode.data } : {}),
+        ...(options.success && Object.keys(options.data.overrides).length > 0 ? { sessionConfigOptionOverridesV1: options.data } : {}),
+    };
+}
+export type SessionMessageChoices = ReturnType<typeof readSessionMessageChoices>;
+
+/** The newest choice wins, so a message delivered late never turns a newer one back. */
+export function applySessionMessageChoicesToMetadata<TMetadata extends SessionMetadata>(
+    metadata: TMetadata, choices: SessionMessageChoices,
+): TMetadata {
+    const { sessionModeOverrideV1: mode, sessionConfigOptionOverridesV1: options } = choices;
+    return applySessionConfigOptionOverridesToMetadata(
+        mode ? applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId: mode.modeId, updatedAt: mode.updatedAt }) : metadata,
+        options ?? null,
+    );
 }
 
 export function generateConnectedServiceMaterializationIdentityV1(params: Readonly<{

@@ -22,6 +22,7 @@ import {
   resolvePermissionIntentFromSessionMetadata,
   type PermissionIntent,
 } from '@happier-dev/agents';
+import { readSessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { buildPendingSessionWakeBindingV1, withPendingSessionWakeProofV1, type SessionInputResultGetResultV1,
@@ -1899,6 +1900,7 @@ export async function sendSessionMessage(
     source: 'ui',
     ...(permissionIntent ? { permissionMode: permissionIntent } : {}),
     ...(modelResolution.modelId ? { model: modelResolution.modelId } : {}),
+    ...(shouldProjectTargetDefaults && !params.modelInputConstraints ? readSessionMessageChoices(decryptedMetadata) : {}),
   } as const;
   const inputRecord = protectedAdmission
     ? buildProtectedSessionInputTextRecordV1({ text: params.message, admission: protectedAdmission, meta: baseMeta })

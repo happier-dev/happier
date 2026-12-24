@@ -498,7 +498,7 @@ describe('sendSessionMessage', () => {
         };
     }
 
-    it('omits a pending restart intent from an ordinary active prompt', async () => {
+    it('omits a pending restart intent from an ordinary active prompt and carries the Mode and Agent options', async () => {
         const enqueuePendingQueueV2MessageViaHttp = vi.fn(async (_params: unknown) => ({
             didWrite: true,
             terminal: false,
@@ -521,6 +521,8 @@ describe('sendSessionMessage', () => {
                     encryptionMode: 'plain',
                     metadata: JSON.stringify({
                         flavor: 'claude',
+                        sessionModeOverrideV1: { v: 1, updatedAt: 3, modeId: 'plan' },
+                        sessionConfigOptionOverridesV1: { v: 1, updatedAt: 4, overrides: { effort: { updatedAt: 4, value: 'high' } } },
                         providerBindingV1: {
                             v: 1,
                             connectionId: 'pc_active',
@@ -575,6 +577,10 @@ describe('sendSessionMessage', () => {
         const messageMeta = enqueue.body?.content?.v?.meta;
         expect(messageMeta).not.toHaveProperty('model');
         expect(messageMeta).not.toHaveProperty('modelSelectionV1');
+        expect(messageMeta).toMatchObject({
+            sessionModeOverrideV1: { v: 1, updatedAt: 3, modeId: 'plan' },
+            sessionConfigOptionOverridesV1: { v: 1, updatedAt: 4, overrides: { effort: { updatedAt: 4, value: 'high' } } },
+        });
     }, 60_000);
 
     it('emits structured Provider selections through prompt custody without providerless fallback', async () => {

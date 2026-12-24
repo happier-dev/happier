@@ -3886,6 +3886,21 @@ describe('default Action executor mode and catalog contracts', () => {
     });
   });
 
+  it('keeps an Agent option chosen on another person\'s computer in the Session, without asking that computer', async () => {
+    const read = installSession('s1', { machineId: 'machine-a', flavor: 'opencode' });
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
+      machine: { activeAt: Date.now(), access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain',
+        accessState: 'ready', sessionStart: 'scoped' } } })]);
+    const request = { sessionId: 's1', configId: 'reasoning_effort', valueId: 'high' };
+    const result = await createDefaultActionExecutor().execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, request, context());
+    expect(result, JSON.stringify(result)).toEqual({ ok: true, result: { ...request, metadataVersion: read().metadataVersion } });
+    const owner = SessionOwnerMetadataEnvelopeV1Schema.parse(read().ownerMetadata);
+    if (owner.t !== 'plain') throw new Error('Unreadable owner metadata');
+    expect(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(read().metadata), ownerMetadata: owner.v })
+      .sessionConfigOptionOverridesV1?.overrides).toMatchObject({ reasoning_effort: { value: 'high' } });
+    expect(outgoing).toEqual([]);
+  });
+
   it.each(['ui', 'agent', 'mcp'] as const)('routes a confirmed connected-account mutation through its %s Action owner', async (surface) => {
     daemonAnswer = () => ({ ok: true, action: 'metadata_updated' });
     const input = {

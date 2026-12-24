@@ -1,10 +1,13 @@
 import type { Metadata } from '@happier-dev/session-core/state';
-import { readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
+import type { PreflightSessionModeList } from '@/sync/domains/sessionModes/sessionModeOptions';
+import { readSessionModelsState, readSessionModesState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
 import type { AcpConfigOption } from '@/sync/domains/sessionControl/configOptionsControl';
 import type { PreflightModelList } from './modelOptions';
 
 type StoredSessionModelList = NonNullable<Metadata['sessionModelsV1']>['availableModels'];
 type StoredModelOption = NonNullable<StoredSessionModelList[number]['modelOptions']>[number];
+
+type SessionModesSeed = NonNullable<Metadata['sessionModesV2']>;
 
 type SessionModelsSeed = Readonly<{
     agentId: string;
@@ -82,21 +85,39 @@ export function buildSessionModelsSeedRequest(params: Readonly<{
     };
 }
 
+/** The Agent's own Modes, asked before the start: a computer that can't write this Session's settings never adds them later. */
+export function buildSessionModesSeedRequest(params: Readonly<{
+    agentId: string;
+    preflightModes: PreflightSessionModeList | null | undefined;
+    updatedAt: number;
+}>): SessionModesSeed | null {
+    const availableModes = params.preflightModes?.unavailable === true ? []
+        : (params.preflightModes?.availableModes ?? []).map(({ id, name, description }) => ({ id, name, ...(description ? { description } : {}) }));
+    return availableModes.length > 0
+        ? { v: 2, agentId: params.agentId, updatedAt: params.updatedAt, currentModeId: null, availableModes }
+        : null;
+}
+
 export function computeNextSessionModelsSeedMetadata(params: Readonly<{
     metadata: Metadata;
-    seed: SessionModelsSeed;
+    seed: SessionModelsSeed | null;
+    modes?: SessionModesSeed | null;
 }>): Metadata {
-    if (readSessionModelsState(params.metadata) !== null) return params.metadata;
+    const models = params.seed && readSessionModelsState(params.metadata) === null ? params.seed : null;
+    const modes = params.modes && readSessionModesState(params.metadata) === null ? params.modes : null;
+    if (!models && !modes) return params.metadata;
     return {
         ...params.metadata,
-        sessionModelsV1: { v: 1, ...params.seed },
+        ...(models ? { sessionModelsV1: { v: 1, ...models } } : {}),
+        ...(modes ? { sessionModesV2: modes } : {}),
     };
 }
 
 export async function publishSessionModelsSeedToMetadata(params: Readonly<{
     sessionId: string;
     serverId?: string | null;
-    seed: SessionModelsSeed;
+    seed: SessionModelsSeed | null;
+    modes?: SessionModesSeed | null;
     updateSessionMetadataWithRetry: (
         sessionId: string,
         updater: (metadata: Metadata) => Metadata,
@@ -105,7 +126,7 @@ export async function publishSessionModelsSeedToMetadata(params: Readonly<{
 }>): Promise<void> {
     await params.updateSessionMetadataWithRetry(
         params.sessionId,
-        (metadata) => computeNextSessionModelsSeedMetadata({ metadata, seed: params.seed }),
+        (metadata) => computeNextSessionModelsSeedMetadata({ metadata, seed: params.seed, modes: params.modes }),
         { serverId: params.serverId },
     );
 }
