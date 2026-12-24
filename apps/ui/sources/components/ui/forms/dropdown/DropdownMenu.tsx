@@ -1118,7 +1118,11 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
                 menuSearch
                 inputRef={inputRef}
                 value={searchQuery}
-                onChangeText={handleSearchChange}
+                onChangeText={(text) => {
+                    // What a search finds starts at its top, wherever the longer list was scrolled to.
+                    resultScroll.scrollRef.current?.scrollTo({ y: 0, animated: false });
+                    handleSearchChange(text);
+                }}
                 placeholder={props.searchPlaceholder ?? t('common.search')}
                 trailing={props.searchShortcut && hasHardwareKeyboard && searchQuery.length === 0
                     ? <KeyHint label={props.searchShortcut} /> : undefined}

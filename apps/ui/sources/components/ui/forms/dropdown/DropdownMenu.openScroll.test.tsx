@@ -36,10 +36,10 @@ const box = (top: number, height: number) => ({
     querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, top, width: 280, height }),
 });
 
-async function openMenu(selectedId: string | null) {
+async function openMenu(selectedId: string | null, search = false) {
     const scrollTo = vi.fn();
     const screen = await renderScreen(
-        <DropdownMenu open onOpenChange={() => {}} items={ITEMS} selectedId={selectedId} onSelect={() => {}} showCategoryTitles trigger={null} />,
+        <DropdownMenu open onOpenChange={() => {}} items={ITEMS} selectedId={selectedId} onSelect={() => {}} showCategoryTitles trigger={null} search={search} />,
         { createNodeMock: node => {
             if (node.props && 'keyboardShouldPersistTaps' in node.props) return { scrollTo, getInnerViewNode: () => box(0, ITEMS.length * ROW) };
             const index = ITEMS.findIndex(item => node.props?.testID === `${item.testID}:scroll-frame`);
@@ -73,6 +73,17 @@ describe('DropdownMenu opening scroll position', () => {
         const { screen, scrollTo } = await openMenu(null);
         await act(async () => { screen.findByTestId('row:c:scroll-frame')!.props.onKeyDown({ nativeEvent: { key: 'ArrowDown' }, preventDefault() {}, stopPropagation() {} }); });
         expect(scrollTo).toHaveBeenCalled();
+    });
+
+    it('shows what a search found from its top, however far the list was scrolled', async () => {
+        const { screen, scrollTo, scroller } = await openMenu(null, true);
+        await act(async () => {
+            scroller.props.onScroll({ nativeEvent: {
+                contentOffset: { y: 90 }, layoutMeasurement: { height: 100 }, contentSize: { height: ITEMS.length * ROW },
+            } });
+        });
+        await act(async () => { screen.root.findAll(node => typeof node.props?.onChangeText === 'function')[0]!.props.onChangeText('b'); });
+        expect(scrollTo).toHaveBeenLastCalledWith({ y: 0, animated: false });
     });
 
     it.each([null, 'c'])('leaves manual scroll alone when pointer hover follows keyboard navigation (opening choice %s), then resumes following the keyboard', async selectedId => {
