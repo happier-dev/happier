@@ -53,6 +53,7 @@ import {
     executeExecutionRunAction,
     listExecutionRuns,
     normalizeExecutionRunRpcPayload,
+    readRetainedAttachedExecutionRun,
     sendExecutionRunMessage,
     startExecutionRun,
     startExecutionRunStream,
@@ -353,6 +354,69 @@ describe('listExecutionRuns', () => {
         expect(await get('run-requester', 'run-list-marker')).toBe('run-list-marker');
         expect(await get('other-requester', 'run-list-marker')).not.toBe('run-list-marker');
         expect(await get('run-requester', 'run-list-unattributed')).not.toBe('run-list-unattributed');
+    });
+
+    it('gives the same result for a finished Run after its Session stopped, as far as the caller asks for it', async () => {
+        const { retainExecutionRunState } = await vi.importActual<typeof import('@/daemon/executionRunRegistry')>('@/daemon/executionRunRegistry');
+        const sessionId = 'sess-stopped-parent';
+        const structuredMeta = { kind: 'delegate_output.v1', payload: { summary: 'Release notes tidied.' } };
+        await retainExecutionRunState({
+            runId: 'run-stopped-parent', callId: 'call', sidechainId: 'side', sessionId, depth: 0, intent: 'delegate', backendId: 'codex',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Work', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+            latestToolResult: { summary: 'Release notes tidied.' }, structuredMeta,
+        }, undefined, { serverId: 'home', accountId: 'run-requester', machineId: 'machine', installationId: 'installation' });
+        listExecutionRunMarkers.mockResolvedValue([]);
+        readRawSessionHistoryRows.mockResolvedValue([]);
+        const get = async (requesterAccountId: string, flags: Record<string, unknown>) => {
+            callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
+            return await getExecutionRun({ token: 'token', sessionId, mode: 'plain', ctx: null, requesterAccountId,
+                request: { runId: 'run-stopped-parent', ...flags } });
+        };
+        const run = expect.objectContaining({ runId: 'run-stopped-parent', status: 'succeeded' });
+        const latestToolResult = { summary: 'Release notes tidied.' };
+
+        expect(await get('run-requester', {})).toEqual({ ok: true, data: { run, latestToolResult } });
+        expect(await get('run-requester', { includeStructured: true })).toEqual({ ok: true, data: { run, latestToolResult, structuredMeta } });
+        expect(await get('run-requester', { includeLatestToolResult: false })).toEqual({ ok: true, data: { run } });
+        expect(await get('machine-owner', { includeStructured: true })).toMatchObject({ ok: false });
+        // The signed read of the same record on its computer answers alike.
+        expect(await readRetainedAttachedExecutionRun({ sessionId, requesterAccountId: 'run-requester',
+            request: { runId: 'run-stopped-parent', includeStructured: true } })).toEqual({ ok: true, data: { run, latestToolResult, structuredMeta } });
+    });
+
+    it("keeps another person's follow-up out of a guest's Review after the Session stopped", async () => {
+        const { retainExecutionRunState } = await vi.importActual<typeof import('@/daemon/executionRunRegistry')>('@/daemon/executionRunRegistry');
+        const sessionId = 'sess-review-requesters';
+        const runRef = { runId: 'run-review', callId: 'call-review', backendId: 'codex' };
+        const finding = (id: string, title: string) => ({ id, title, severity: 'high', category: 'correctness', summary: title });
+        const question = (status: string) => ({ id: 'policy', text: 'Which policy applies?', status });
+        const retain = async (accountId: string, runId: string, finishedAtMs: number, structuredMeta: { kind: string; payload: unknown }) =>
+            await retainExecutionRunState({
+                ...runRef, runId, callId: `call-${runId.slice('run-'.length)}`, sidechainId: runId, sessionId, depth: 0, intent: 'review',
+                backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Review', permissionMode: 'read_only',
+                retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs,
+                structuredMeta,
+            }, undefined, { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' });
+        const followUp = (threadId: string, updatedFindings: unknown[], extra: Record<string, unknown> = {}) => ({ kind: 'review_follow_up.v1',
+            payload: { parentRunRef: runRef, threadId, requestMarkdown: 'Look again', answerMarkdown: 'Done', generatedAtMs: 3, updatedFindings, ...extra } });
+        await retain('guest', 'run-review', 2, { kind: 'review_findings.v2', payload: { runRef, summary: 'Review', overviewMarkdown: 'Two findings',
+            findings: [finding('first', 'First'), finding('second', 'Second')], questions: [question('open')], assumptions: [], generatedAtMs: 2 } });
+        await retain('guest', 'run-own-follow-up', 3, followUp('own', [finding('first', 'First, settled')]));
+        await retain('someone-else', 'run-other-follow-up', 4, followUp('other',
+            [finding('second', 'Second, settled'), finding('private', 'Only for the other person')],
+            { replyToQuestionId: 'policy', questions: [question('answered')] }));
+        listExecutionRunMarkers.mockResolvedValue([]);
+        readRawSessionHistoryRows.mockResolvedValue([]);
+        callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
+        const request = { runId: 'run-review', includeStructured: true };
+        const effective = { reviewFindings: { questions: [{ id: 'policy', status: 'open' }],
+            findings: [{ id: 'first', title: 'First, settled' }, { id: 'second', title: 'Second' }] } };
+
+        expect(await getExecutionRun({ token: 'token', sessionId, mode: 'plain', ctx: null, requesterAccountId: 'guest', request }))
+            .toMatchObject({ ok: true, data: effective });
+        expect(await readRetainedAttachedExecutionRun({ sessionId, requesterAccountId: 'guest', request }))
+            .toMatchObject({ ok: true, data: effective });
     });
 
     it('gives the conversation’s Runs only to the computer’s own Account, because its rows name no requester', async () => {

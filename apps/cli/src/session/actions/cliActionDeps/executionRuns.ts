@@ -491,7 +491,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       return executionRunActionFailure('execution_run_target_unavailable');
     }
     const { readRetainedAttachedExecutionRun, projectTerminalExecutionRunWaitResult } = await import('@/session/services/executionRuns');
-    const retained = await readRetainedAttachedExecutionRun({ sessionId: transport.sessionId, runId: request.runId,
+    const retained = await readRetainedAttachedExecutionRun({ sessionId: transport.sessionId,
+      // A wait answers with the whole result, as it does while the Session runs.
+      request: actionId === EXECUTION_RUN_GET_ACTION_ID_V1 ? request : { runId: request.runId, includeStructured: true },
       requesterAccountId: binding.accountId, signal: opts.signal });
     if (!retained.ok) return executionRunActionFailure(retained.code, retained.message);
     if (actionId === EXECUTION_RUN_GET_ACTION_ID_V1) return { ok: true, result: retained.data };

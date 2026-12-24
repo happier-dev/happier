@@ -1,7 +1,7 @@
 import { readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { ExecutionRunListRequestSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunPublicStateSchema, ExecutionRunWaitResultSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { executionRunAttentionWaitEndsAtTerminal, normalizeExecutionRunWaitTimeoutMs, isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
-import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetResponse } from '@happier-dev/protocol';
+import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetRequest, ExecutionRunGetResponse } from '@happier-dev/protocol';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { ActionFailureCauseV1Schema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -12,7 +12,9 @@ import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErro
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { listExecutionRunMarkers, readExecutionRunMarker, reconcileRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
-import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
+import { projectExecutionRunGetResponse, projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
+import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
+import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
 import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import type { RetainedExecutionRunRecord } from '@/agent/runtime/bridges/executionRun/retainedState';
 import type {
@@ -235,21 +237,35 @@ async function listRetainedExecutionRuns(sessionId: string, requesterAccountId?:
         .map((record) => projectExecutionRunPublicState(record.state));
 }
 
+type RetainedExecutionRunRequest = Pick<ExecutionRunGetRequest, 'runId' | 'includeStructured' | 'includeLatestToolResult'>;
+
 async function getRetainedExecutionRun(
-    params: Readonly<{ sessionId: string; runId: string; requesterAccountId?: string }>,
+    params: Readonly<{ sessionId: string; request: RetainedExecutionRunRequest; requesterAccountId?: string }>,
 ): Promise<ExecutionRunServiceResult<ExecutionRunGetResponse>> {
-    const record = await reconcileRetainedExecutionRunRecord(params.runId, { nowMs: Date.now() });
+    const record = await reconcileRetainedExecutionRunRecord(params.request.runId, { nowMs: Date.now() });
     if (record === 'unavailable') return { ok: false, code: 'execution_run_target_unavailable' };
     if (!record || record.state.sessionId !== params.sessionId) return executionRunNotFound();
     if (!isRetainedRunInRequesterScope(record, params.requesterAccountId)) return executionRunNotFound();
     if (record.state.status === 'running') return { ok: false, code: 'execution_run_target_unavailable' };
-    return { ok: true, data: { run: projectExecutionRunPublicState(record.state) } };
+    const data = await projectExecutionRunGetResponse(record.state, params.request, {
+        projectPublicState: projectExecutionRunPublicState,
+        // Later follow-up Runs of the same Session settle findings, as they do while it runs.
+        projectReviewFindings: async (run) => {
+            const original = readRetainedReviewFindings(run);
+            if (!original) return null;
+            const records = await reconcileRetainedExecutionRunRecords({ nowMs: Date.now() });
+            return readEffectiveReviewFindings(run, new Map(records
+                .filter((candidate) => isRetainedRunInRequesterScope(candidate, params.requesterAccountId))
+                .map((candidate) => [candidate.state.runId, candidate.state])), original);
+        },
+    });
+    return { ok: true, data: ExecutionRunGetResponseSchema.parse(data) };
 }
 
 /** The installed Action can inspect retained state for its admitted requester. */
 export async function readRetainedAttachedExecutionRun(params: Readonly<{
     sessionId: string;
-    runId: string;
+    request: RetainedExecutionRunRequest;
     requesterAccountId: string;
     signal?: AbortSignal;
 }>): Promise<ExecutionRunServiceResult<ExecutionRunGetResponse>> {
@@ -336,16 +352,6 @@ async function tryListTranscriptBackedExecutionRuns(
     }
 }
 
-async function tryGetTranscriptBackedExecutionRun(
-    params: ExecutionRunRpcContext & Readonly<{ runId: string }>,
-): Promise<ExecutionRunPublicState | null> {
-    try {
-        return await getTranscriptBackedExecutionRun(params);
-    } catch {
-        return null;
-    }
-}
-
 async function buildExecutionRunListFallbackRuns(
     params: ExecutionRunRpcContext & Readonly<{ request: ExecutionRunListRequest }>,
 ): Promise<Readonly<{ runs: readonly ExecutionRunPublicState[] }>> {
@@ -373,29 +379,17 @@ async function buildExecutionRunListFallbackRuns(
     };
 }
 
-async function buildExecutionRunGetFallbackRun(
-    params: ExecutionRunRpcContext & Readonly<{ runId: string }>,
-): Promise<ExecutionRunPublicState | null> {
-    const retained = await getRetainedExecutionRun(params);
-    if (retained.ok) return retained.data.run;
-    const transcriptRun = await tryGetTranscriptBackedExecutionRun(params);
-    if (transcriptRun) {
-        return transcriptRun;
-    }
-
-    return await getMarkerBackedExecutionRun(params);
-}
-
-async function tryBuildExecutionRunGetFallbackRun(
-    params: ExecutionRunRpcContext & Readonly<{ runId: string }>,
-): Promise<Readonly<{ ok: true; run: ExecutionRunPublicState | null }> | Readonly<{ ok: false }>> {
-    const retained = await getRetainedExecutionRun(params);
-    if (retained.ok) return { ok: true, run: retained.data.run };
+async function buildExecutionRunGetFallback(
+    context: ExecutionRunRpcContext & Readonly<{ request: RetainedExecutionRunRequest }>,
+): Promise<Readonly<{ ok: true; data: ExecutionRunGetResponse | null }> | Readonly<{ ok: false }>> {
+    const retained = await getRetainedExecutionRun(context);
+    if (retained.ok) return { ok: true, data: retained.data };
+    const params = { ...context, runId: context.request.runId };
     let transcriptLookupOk = true;
     try {
         const transcriptRun = await getTranscriptBackedExecutionRun(params);
         if (transcriptRun) {
-            return { ok: true, run: transcriptRun };
+            return { ok: true, data: { run: transcriptRun } };
         }
     } catch {
         transcriptLookupOk = false;
@@ -404,10 +398,10 @@ async function tryBuildExecutionRunGetFallbackRun(
     try {
         const markerRun = await getMarkerBackedExecutionRun(params);
         if (markerRun) {
-            return { ok: true, run: markerRun };
+            return { ok: true, data: { run: markerRun } };
         }
 
-        return transcriptLookupOk ? { ok: true, run: null } : { ok: false };
+        return transcriptLookupOk ? { ok: true, data: null } : { ok: false };
     } catch {
         return { ok: false };
     }
@@ -556,14 +550,14 @@ async function fallbackForUnavailableExecutionRunControl(
         return executionRunControlUnavailable();
     }
 
-    const fallback = await tryBuildExecutionRunGetFallbackRun({
+    const fallback = await buildExecutionRunGetFallback({
         ...params,
-        runId,
+        request: { runId },
     });
     if (!fallback.ok) {
         return executionRunControlUnavailable();
     }
-    return fallback.run ? executionRunControlUnavailable() : executionRunNotFound();
+    return fallback.data ? executionRunControlUnavailable() : executionRunNotFound();
 }
 
 /** The Session host decided this start and named its reason; no fallback replaces it. */
@@ -751,7 +745,6 @@ export async function getExecutionRun(
 ): Promise<ExecutionRunServiceResult<unknown>> {
     params.signal?.throwIfAborted();
     const request = ExecutionRunGetRequestSchema.parse(params.request);
-    const runId = request.runId;
 
     try {
         const result = await callExecutionRunRpc({
@@ -777,14 +770,11 @@ export async function getExecutionRun(
             return result;
         }
 
-        const fallback = await tryBuildExecutionRunGetFallbackRun({
-            ...params,
-            runId,
-        });
+        const fallback = await buildExecutionRunGetFallback({ ...params, request });
         if (!fallback.ok) {
             return result;
         }
-        if (!fallback.run) {
+        if (!fallback.data) {
             const fallbackExhaustedCode = classifyExecutionRunServiceFallback(result);
             return fallbackExhaustedCode
                 ? toExecutionRunFallbackExhaustedError(result.message, fallbackExhaustedCode)
@@ -793,24 +783,21 @@ export async function getExecutionRun(
 
         return {
             ok: true,
-            data: ExecutionRunGetResponseSchema.parse({ run: fallback.run }),
+            data: ExecutionRunGetResponseSchema.parse(fallback.data),
         };
     } catch (error) {
         if (!isFallbackSafeExecutionRunRpcError(error)) {
             throw error;
         }
 
-        const fallback = await tryBuildExecutionRunGetFallbackRun({
-            ...params,
-            runId,
-        });
+        const fallback = await buildExecutionRunGetFallback({ ...params, request });
         if (!fallback.ok) {
             return toExecutionRunFallbackExhaustedError(
                 error,
                 classifyExecutionRunRpcFallback(error) ?? 'execution_run_target_unavailable',
             );
         }
-        if (!fallback.run) {
+        if (!fallback.data) {
             return toExecutionRunFallbackExhaustedError(
                 error,
                 classifyExecutionRunRpcFallback(error) ?? 'execution_run_target_unavailable',
@@ -819,7 +806,7 @@ export async function getExecutionRun(
 
         return {
             ok: true,
-            data: ExecutionRunGetResponseSchema.parse({ run: fallback.run }),
+            data: ExecutionRunGetResponseSchema.parse(fallback.data),
         };
     }
 }

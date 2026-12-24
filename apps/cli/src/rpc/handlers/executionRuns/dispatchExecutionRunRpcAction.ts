@@ -3,6 +3,7 @@ import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/r
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
 import { bindRequesterReviewRunPorts } from '@/agent/executionRuns/profiles/review/reviewComments';
 import type { ExecutionRunRequestedBy, ExecutionRunReviewRoundCustody, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
 import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -543,21 +544,6 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       : undefined };
   }
 
-  // Run output leaves the hosting process only through these reads. Its writers already
-  // redacted registered secrets (publishExecutionRunTurn, finishExecutionRun, exact-input turns).
-  async function projectExecutionRunGetResponse(runState: NonNullable<Awaited<ReturnType<ExecutionRunHostBridgeContract['getForRequest']>>>, includeStructured: boolean, includeLatestToolResult = true) {
-    const reviewFindings = includeStructured ? await params.manager.projectReviewFindings(runState) : null;
-    const run = params.manager.projectPublicState(runState);
-    const hasLatestToolResult = Object.prototype.hasOwnProperty.call(runState, 'latestToolResult');
-    const structuredMeta = includeStructured ? runState.structuredMeta ?? null : null;
-    return {
-      run,
-      ...(hasLatestToolResult && includeLatestToolResult ? { latestToolResult: runState.latestToolResult ?? null } : {}),
-      ...(structuredMeta !== null ? { structuredMeta } : {}),
-      ...(reviewFindings !== null ? { reviewFindings } : {}),
-    };
-  }
-
   async function startAdmittedRun(
     raw: unknown,
     sessionId: string | null,
@@ -1046,7 +1032,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? await readObservedRun(parsed.runId, sessionId, opts, false)
         : admittedRun;
       if (!run) return executionRunNotFound();
-      const projected = await projectExecutionRunGetResponse(run, parsed.includeStructured === true, parsed.includeLatestToolResult !== false);
+      const projected = await projectExecutionRunGetResponse(run, parsed, params.manager);
       const attention = projected.run.attention;
       const questionRequestIds = attention?.kind === 'user_action_required' ? attention.requestIds : attention?.questionRequestIds;
       const questionOffers = sessionId === null && parsed.includeStructured === true && questionRequestIds?.length
@@ -1490,7 +1476,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           if (!run) {
             return { ok: false, code: 'execution_run_not_found', message: 'Not found' } as const;
           }
-          const result = await projectExecutionRunGetResponse(run, true);
+          const result = await projectExecutionRunGetResponse(run, { includeStructured: true }, params.manager);
           return result
             ? { ok: true, data: result } as const
             : { ok: false, code: 'execution_run_not_found', message: 'Not found' } as const;

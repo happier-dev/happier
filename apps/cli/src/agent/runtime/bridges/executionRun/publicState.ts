@@ -3,6 +3,7 @@ import { projectExecutionRunRequestedConfiguration, projectExecutionRunResolvedS
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ExecutionRunInputTurnV1, ExecutionRunPublicState } from '@happier-dev/protocol';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
+import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import type { ExecutionRunState } from './executionRunTypes';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { readChosenTeamCredentialModel } from './resolveExecutionRunResumeBackendOptions';
@@ -74,6 +75,31 @@ export function projectExecutionRunPublicState(
     startedAtMs: run.startedAtMs, ...(run.resumeHandle ? { resumeHandle: run.resumeHandle } : {}),
     ...(run.finishedAtMs !== undefined ? { finishedAtMs: run.finishedAtMs } : {}), ...(run.error ? { error: run.error } : {}),
   });
+}
+
+/**
+ * What Get and Wait answer for a Run, whether its Session still runs or only its retained record is left.
+ * Run output leaves its computer only through this read; its writers already redacted registered secrets
+ * (publishExecutionRunTurn, finishExecutionRun, exact-input turns).
+ */
+export async function projectExecutionRunGetResponse(
+  run: ExecutionRunState,
+  request: Readonly<{ includeStructured?: boolean; includeLatestToolResult?: boolean }>,
+  owner: Readonly<{
+    projectPublicState: (run: ExecutionRunState) => ExecutionRunPublicState;
+    projectReviewFindings: (run: ExecutionRunState) => Promise<ReviewFindingsV2 | null>;
+  }>,
+) {
+  const includeStructured = request.includeStructured === true;
+  const reviewFindings = includeStructured ? await owner.projectReviewFindings(run) : null;
+  const structuredMeta = includeStructured ? run.structuredMeta ?? null : null;
+  return {
+    run: owner.projectPublicState(run),
+    ...(Object.hasOwn(run, 'latestToolResult') && request.includeLatestToolResult !== false
+      ? { latestToolResult: run.latestToolResult ?? null } : {}),
+    ...(structuredMeta !== null ? { structuredMeta } : {}),
+    ...(reviewFindings !== null ? { reviewFindings } : {}),
+  };
 }
 
 function projectInputTurnWitness({ result: _result, error: _error, ...witness }: ExecutionRunInputTurnV1) {
