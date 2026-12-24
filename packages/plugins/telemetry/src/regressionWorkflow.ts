@@ -33,7 +33,7 @@ export const TELEMETRY_REGRESSION_WORKFLOW_V1: Omit<PluginWorkflowContributionV1
     definition: {
         version: 1, defaults: {},
         inputs: [{ name: 'configuration', valueType: 'json', required: true,
-            description: 'Collector project/Run placement, serverId, environmentId, serviceName, measure, windowMs, observationDelayMs and changePercent.' },
+            description: 'Collector project/Run placement, serverId, environmentId, serviceName, measure, windowMs, observationDelayMs and changePercent: how many percent worse counts as a regression (a rise in duration, errors, use or spend; a fall in events or conversion).' },
         { name: 'diagnosis', valueType: 'json', required: true, description: 'The Role or Agent and model to investigate a regression.' }],
         blocks: [{ kind: 'if', id: 'occurrence', name: 'After deployment or at the scheduled time',
             when: { kind: 'exists', value: { kind: 'trigger_event', event: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded, path: ['deploymentId'] } },
@@ -53,10 +53,10 @@ export const TELEMETRY_REGRESSION_WORKFLOW_V1: Omit<PluginWorkflowContributionV1
             { kind: 'if', id: 'comparable', name: 'When both observation windows can be compared',
                 when: { kind: 'all', conditions: [
                     { kind: 'compare', operator: 'eq', left: result(['status']), right: { kind: 'literal', value: 'comparable' } },
-                    { kind: 'compare', operator: 'neq', left: result(['changePercent']), right: { kind: 'literal', value: null } },
+                    { kind: 'compare', operator: 'neq', left: result(['worsePercent']), right: { kind: 'literal', value: null } },
                 ] },
                 then: [{ kind: 'if', id: 'regression', name: 'When the authored regression condition matches',
-                    when: { kind: 'compare', operator: 'gt', left: result(['changePercent'], 1), right: configured('changePercent') },
+                    when: { kind: 'compare', operator: 'gt', left: result(['worsePercent'], 1), right: configured('changePercent') },
                     then: [{ kind: 'group', id: 'handle-regression', name: 'Report, reopen matching incidents and diagnose',
                         body: [publishComparison('regression', 3), settleIncidents('regression', 3)],
                         always: [{ kind: 'step', id: 'diagnose', name: 'Diagnose and verify the regression',

@@ -77,6 +77,9 @@ open the same views from the deployment rail's **Insights**.
 For deployments, **Compare each deploy with the one before** opens a Workflow
 draft for the selected Environment. In the trigger inputs, set the service,
 measure, observation window and regression threshold in **Configuration**.
+The threshold is how many percent worse the measure may get. Duration, errors,
+resource use and spend get worse when they rise. Events and funnel conversion
+get worse when they fall.
 Choose the Agent or Role in **Diagnosis**. Supply both inputs before enabling
 the deployment trigger and saving. The Workflow compares retained measurements
 after successful deploys and can start the diagnosis Session when it finds a

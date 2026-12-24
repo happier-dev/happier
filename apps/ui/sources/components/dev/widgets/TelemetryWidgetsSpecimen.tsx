@@ -160,6 +160,7 @@ function answers(state: FixtureState): BundledPluginFixtureAnswers {
           status: 'comparable',
           change: 224,
           changePercent: 119,
+          worsePercent: 119,
           liveDeploymentId: 'deploy-143',
           previousDeploymentId: 'deploy-142',
           before: { status: 'up', observedAt: Date.now(), measurements: { measure: 'p95', value: 188 } },

@@ -1466,7 +1466,7 @@ describe('ProductAnalyticsView', () => {
 
   it.each(['already open', 'still reading'] as const)('retires the %s comparison when switching named funnels', async (state) => {
     const compareResult = (after: number) => ({
-      status: 'comparable', change: 0, changePercent: 0,
+      status: 'comparable', change: 0, changePercent: 0, worsePercent: 0,
       liveDeploymentId: 'release-2', previousDeploymentId: 'release-1',
       productDetails: { deviceShares: [], funnel: [{ before: 1, after: 1 }, { before: 0.1, after }] },
     });

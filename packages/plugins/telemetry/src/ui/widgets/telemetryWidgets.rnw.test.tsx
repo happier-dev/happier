@@ -491,7 +491,7 @@ describe('Metric widget: route, comparison and Show', () => {
       });
     } finally {
       await act(async () => comparison.resolve({
-        status: 'comparable', change: 224, changePercent: 119,
+        status: 'comparable', change: 224, changePercent: 119, worsePercent: 119,
         before: { status: 'up', observedAt: 1, measurements: { measure: 'p95', value: 188 } },
       }));
     }

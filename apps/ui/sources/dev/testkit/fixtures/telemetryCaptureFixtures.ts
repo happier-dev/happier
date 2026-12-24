@@ -368,7 +368,7 @@ export function createTelemetryCaptureFixtureInvoke(
         : { value: 250, change: 162, changePercent: 64.8 };
       const beforeUntil = after.measurements.window.since;
       return {
-        status: 'comparable', change: earlier.change, changePercent: earlier.changePercent,
+        status: 'comparable', change: earlier.change, changePercent: earlier.changePercent, worsePercent: earlier.changePercent,
         previousDeploymentId: 'deployment-b', liveDeploymentId: 'deployment-a', after,
         before: { ...after, observedAt: beforeUntil, measurements: { ...after.measurements, value: earlier.value,
           ...(measure.kind === 'runtime' ? {} : { p95Ms: earlier.value }),

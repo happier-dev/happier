@@ -319,8 +319,8 @@ describe('Environment Telemetry tabs', () => {
       if (comparisonCount++ === 0) return { status: 'inconclusive', reasons: ['mixed_versions', 'no_traffic'] };
       const zeroBaseline = comparisonCount === 3;
       return { status: 'comparable',
-        ...(zeroBaseline ? { change: 320, changePercent: null, changePercentUnavailableReason: 'zero_baseline' }
-          : { change: 120, changePercent: 60 }),
+        ...(zeroBaseline ? { change: 320, changePercent: null, worsePercent: null, changePercentUnavailableReason: 'zero_baseline' }
+          : { change: 120, changePercent: 60, worsePercent: 60 }),
         previousDeploymentId: 'previous-release', liveDeploymentId: 'live-release',
         before: evidence(zeroBaseline ? 0 : 200, 'v1.41', Date.UTC(2026, 10, 17, 18)),
         after: evidence(320, 'v1.42', Date.UTC(2026, 10, 17, 19)) };

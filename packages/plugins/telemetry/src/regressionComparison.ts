@@ -110,8 +110,11 @@ export function compareWindows(
 ) {
     const comparison = compareDatabaseEvidenceWindowsV1(before!.measurements, after!.measurements, retainedExposure);
     const evidence = { ...basis, before: before!.evidence, after: after!.evidence };
+    // Product events and conversion hurt when they fall; duration, errors, use and spend hurt when they rise.
+    const fallIsWorse = after!.measurements.basis === 'product_events';
     return comparison.status === 'comparable'
         ? { ...evidence, status: comparison.status, change: comparison.change, changePercent: comparison.changePercent,
+            worsePercent: comparison.changePercent !== null && fallIsWorse ? 0 - comparison.changePercent : comparison.changePercent,
             ...(comparison.changePercentUnavailableReason === undefined ? {}
                 : { changePercentUnavailableReason: comparison.changePercentUnavailableReason }) }
         : { ...evidence, ...comparison };
