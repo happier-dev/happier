@@ -3385,6 +3385,34 @@ describe('WorkflowEditorHostScreen composition', () => {
             expect(editor.stored()).toMatchObject({ project: preset('preset-c'), triggers: [{ schedule: { everyMs: 3600000 } }] });
         });
 
+        it('keeps a saved cloud computer as the only place, and opens again on the last one saved', async () => {
+            const cloud = (presetId: string) => ({ directory: '~' as const, sessionPlacement: { kind: 'preset' as const, homeId, presetId } });
+            await serveMountedDraftActionHome(undefined, true, homeId);
+            const { sync } = await import('@/sync/sync');
+            await sync.awaitBootstrapForegroundAcquisition();
+            const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+            await waitForHomeGovernance(() => expect(readBodyProps()?.draftStore.get().name).toBe('Saved workflow'));
+            for (const presetId of ['preset-a', 'preset-b', 'preset-c']) {
+                await act(async () => { readBodyProps()!.onChangeProjectTarget!(cloud(presetId)); });
+                await saveDirectlyFromUi();
+            }
+            await act(async () => { readBodyProps()!.onChangeProjectTarget!(cloud('preset-b')); });
+            await saveDirectlyFromUi();
+            await screen.unmount();
+            // A restarted App knows nothing but what the Account kept.
+            initializePersonalWhereWriter();
+            await sync.prepareAuthoringMemory(captureActiveServerAccountScopeLifetime()!);
+            await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+            await waitForHomeGovernance(() => expect(readBodyProps()?.projectTarget).toEqual(cloud('preset-b')));
+            // A schedule that names no place of its own runs there too.
+            const section = readBodyProps()!.triggersSection;
+            if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Missing trigger editor');
+            await act(async () => section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft,
+                { kind: 'add', clientId: 'nightly', trigger: everyMs(86400000) })));
+            await saveDirectlyFromUi();
+            expect(Object.values(getStorage().getState().workflowTriggerSetsById).map(set => set.project)).toEqual([cloud('preset-b')]);
+        });
+
         it('takes both back with one Undo and moves both again with Redo', async () => {
             const editor = await open(preset('preset-a'), preset('preset-a'));
             const places = () => {
@@ -3922,8 +3950,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             expectedDraftRevision: beforeNoop.draftRevision, settings: { triggers: initial.settings.triggers } }, context); });
         await act(async () => { expect(await executor.execute('workflow.authoring.draft.save', address,
             { ...context, surface: 'ui', authority: 'present_user' }))
-            .toEqual({ ok: true, result: { status: 'applied' },
-                automationNotices: [{ code: 'action_automations_not_checked', reason: 'not_found' }] }); });
+            .toEqual({ ok: true, result: { status: 'applied' } }); });
         expect(boundary.creates, JSON.stringify(boundary.requests.map(request => ({ path: request.path, method: request.method })))).toHaveLength(1);
         const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
         const { WorkflowDefinitionArtifactHeaderV1Schema } = await import('@happier-dev/protocol/workflows/workflowDefinitionV1');
