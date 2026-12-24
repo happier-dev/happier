@@ -1211,9 +1211,9 @@ export function resolveManagedMachinePresetAcquireOverrideV1(params: Readonly<{
     ...(launchNameChanged ? { launchName: overrideLaunch!.name } : {}),
     ...(identityChanged ? { enrollmentIdentity: override.data.enrollmentIdentity! } : {}),
   };
-  // A name-only caller may submit its unchanged base carrier. It is an
-  // idempotent no-op, and the existing name helper has always accepted it.
-  return baseLaunch !== undefined && base.data.reviewedFacts === undefined ? { launchName: baseLaunch.name } : null;
+  // A caller may send the unchanged base carrier: it changes nothing. A cloud computer the Home provides has no
+  // launch to name.
+  return baseLaunch !== undefined && base.data.reviewedFacts === undefined ? { launchName: baseLaunch.name } : {};
 }
 
 /** Backwards-compatible name-only specialization of the canonical acquire resolver. */

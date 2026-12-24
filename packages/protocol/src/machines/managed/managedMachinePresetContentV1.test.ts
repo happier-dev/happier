@@ -651,6 +651,12 @@ describe('managed machine preset content envelope', () => {
       overrideContent: { ...overrideContent!, setup: { scripts: [{ body: 'not permitted', affects: 'none' }] } },
     })).toBeNull();
 
+    // A cloud computer the Home provides has no launch. Its start sends the content as it was saved.
+    const provided = { v: 1 as const, name: 'Cloud computer', funding: { kind: 'home' as const, size: 'small' as const } };
+    expect(resolveManagedMachinePresetAcquireOverrideV1({ baseContent: provided, overrideContent: provided })).toEqual({});
+    expect(resolveManagedMachinePresetAcquireOverrideV1({ baseContent: provided,
+      overrideContent: { ...provided, funding: { kind: 'home', size: 'xlarge' } } })).toBeNull();
+
     const setupOnly = { v: 1 as const, name: 'Setup only', setup: content.setup };
     const plainProjection = projectManagedMachinePresetForRecipientV1({
       content: { t: 'plain', v: setupOnly }, recipients: [], recipientAccountId: 'owner',
