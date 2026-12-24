@@ -130,7 +130,7 @@ async function connect(scope: PluginWebhookDiscordInstallationScopeV1) {
 
 type Connected = Pick<Awaited<ReturnType<typeof connect>>, 'accountId' | 'sourceInstanceId' | 'scope'>;
 
-async function ask(from: Connected | Pick<Connected, 'accountId'>, request: Record<string, unknown>, callerPluginId = targetMaterialization.pluginId) {
+async function ask(from: Connected | Pick<Connected, 'accountId'>, request: Record<string, unknown>, callerPluginId: string = targetMaterialization.pluginId) {
     const app = createAuthenticatedTestApp();
     registerPluginWebhookDaemonRoutes(app, {
         claim: vi.fn(), renew: vi.fn(), complete: vi.fn(), fail: vi.fn(), checkCorrespondence: vi.fn(), convergeTarget: vi.fn(),

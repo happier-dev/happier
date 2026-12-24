@@ -1402,7 +1402,7 @@ export async function admitAutomationEventV1(
             event: VerifiedSep3415WebhookEventInputV1;
         }>,
 ): Promise<AutomationEventAdmitHttpResultV1 | VerifiedSep3415WebhookEventAdmissionResultV1> {
-    if ("kind" in params && params.kind === "verifiedSep3415Webhook") {
+    if ("kind" in params) {
         if (params.tx) {
             return await admitVerifiedSep3415WebhookEventInTx({
                 tx: params.tx,

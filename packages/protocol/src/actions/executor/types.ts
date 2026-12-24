@@ -288,6 +288,7 @@ import type {
   PluginWebhookEndpointCredentialConfigureInputV1,
   PluginWebhookEndpointCredentialFinishRotationInputV1,
   PluginWebhookEndpointCredentialRotateInputV1,
+  PluginWebhookEndpointDiscordRequestInputV1,
   PluginWebhookEndpointEnsureInputV1,
   PluginWebhookEndpointReadInputV1,
   PluginWebhookEndpointRetargetInputV1,
@@ -589,6 +590,7 @@ export type PluginWebhookActionArgs = Readonly<{
     | PluginWebhookEndpointRevokeInputV1
     | PluginWebhookEndpointRetargetInputV1
     | PluginWebhookEndpointCheckCorrespondenceInputV1
+    | PluginWebhookEndpointDiscordRequestInputV1
     | PluginWebhookDeliveryMovePendingInputV1
     | PluginWebhookDeliveryReplayInputV1
     | PluginWebhookDeliveryDiscardInputV1
