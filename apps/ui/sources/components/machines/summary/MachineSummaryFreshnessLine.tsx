@@ -160,20 +160,20 @@ export function useMachineSummaryFreshnessFacts(machineKeys: readonly MachineRes
 /**
  * "As of 10:42 · Retry" while the summaries a surface shows stopped answering (MPG-18 stale, or a read that
  * failed twice): the oldest held sample's time and the one recovery, as the machine page's chip says it. A
- * first read that failed names its Machine, and a first failed watch is only "Slow to answer · Retry" with every value kept (M-15). Otherwise the surface's
- * own line (`fallback`) stands. The strips themselves dim one step; this line is the only words about it.
+ * first read that failed says Unavailable (a popover has no room for the Machine's name), and a first failed
+ * watch is only "Slow to answer · Retry" with every value kept (M-15). Otherwise the surface's own line
+ * (`fallback`) stands. The strips themselves dim one step; this line is the only words about it.
  * The chip gives way before Retry does, so it fits a 372 px popover in any locale.
  */
 export function MachineSummaryFreshnessLine(props: Readonly<{ machineKeys: readonly MachineResourceKey[]; fallback: React.ReactNode }>) {
     const { staleSince, unread, slow, retry } = useMachineSummaryFreshness(props.machineKeys);
-    const unreadText = useUnreadText(unread);
-    if (staleSince === null && unreadText === null && !slow) return <>{props.fallback}</>;
+    if (staleSince === null && unread === null && !slow) return <>{props.fallback}</>;
     return (
         <SurfaceFreshnessLine
             testID="machines.summary.stale"
             presentation="chip"
             asOf={staleSince}
-            reason={staleSince === null ? unreadText ?? t('machineSummary.slowReason') : ''}
+            reason={staleSince !== null ? '' : t(unread === null ? 'machineSummary.slowReason' : 'common.unavailable')}
             action={{ label: t('common.retry'), onPress: retry }}
         />
     );

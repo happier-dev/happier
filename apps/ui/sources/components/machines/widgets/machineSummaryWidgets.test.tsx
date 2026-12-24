@@ -734,7 +734,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
     const page = await renderHook(() => useMachineSummaryFreshnessFacts(keys, 'page'));
     try {
       expect(page.getCurrent().map(fact => fact.testID)).toEqual(['page.unread', 'page.retry']);
-      expect(popover.getTextContent()).toContain('machineVitals.states.unreadableTitle');
+      expect(popover.getTextContent()).toContain('common.unavailable');
       boundary.rpc.mockClear();
       await popover.pressByTestIdAsync('machines.summary.stale-action');
       await vi.waitFor(() => expect(boundary.rpc).toHaveBeenCalled());
