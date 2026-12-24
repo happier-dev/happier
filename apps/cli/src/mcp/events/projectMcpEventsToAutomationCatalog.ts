@@ -197,7 +197,7 @@ export function projectMcpEventsToAutomationCatalog(
               id: `${pluginId}/${historyGapResetActionLocalId}`,
               identity: historyGapResetActionRef,
               occurrenceId,
-              title: 'Acknowledge an MCP event history gap',
+              title: 'Catch up on missed MCP events',
               description: null,
               inputSchema: PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
               inputHints: null,

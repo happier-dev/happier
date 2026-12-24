@@ -92,7 +92,7 @@ export function declareMachineMcpEvents(input: Readonly<{
             ...(hasWatcherAlternative ? { delivery } : {}),
         } };
         const inputSchema: PluginJsonSchemaV2 = { type: 'object', additionalProperties: false, properties: {
-            input: sourceConfigSchema.properties?.input ?? { type: 'object' },
+            ...(descriptor.inputSchema && sourceConfigSchema.properties?.input ? { input: sourceConfigSchema.properties.input } : {}),
             ...(hasWatcherAlternative ? { delivery } : {}),
         } };
         return [{ entry, setupId, serverId: server.id, name: descriptor.name,
@@ -128,15 +128,15 @@ export function declareMachineMcpEvents(input: Readonly<{
                 },
             }])),
             ...(hasHistoryGapRecovery ? { [DEFAULT_MCP_EVENTS_HISTORY_GAP_RESET_ACTION_LOCAL_ID]: {
-                title: 'Acknowledge an MCP event history gap',
+                title: 'Catch up on missed MCP events',
                 execution: { target: 'daemon' } as const,
                 surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'] as const,
                 placementBindings: [] as const,
                 dangerLevel: 'writesRemote' as const,
                 confirmation: {
-                    title: 'Acknowledge this MCP event history gap?',
-                    body: 'Clear the history gap warning for this trigger while retaining the current replay checkpoint.',
-                    confirmLabel: 'Acknowledge gap',
+                    title: 'Continue after the missed events?',
+                    body: 'The MCP server no longer has some events, so they can’t start this workflow. Later events still do.',
+                    confirmLabel: 'Continue',
                 },
                 inputSchema: PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
                 resultSchema: PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
