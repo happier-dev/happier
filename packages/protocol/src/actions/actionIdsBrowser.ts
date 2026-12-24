@@ -99,6 +99,7 @@ export function isBrowserVoiceActionIdV1(actionId: string): actionId is BrowserV
   return Object.hasOwn(BROWSER_VOICE_ACTION_BINDINGS, actionId);
 }
 
-export function readBrowserVoiceActionBindingV1(actionId: string) {
+export function readBrowserVoiceActionBindingV1(actionId: string):
+  (Readonly<{ id: BrowserVoiceActionIdV1 }> & (typeof BROWSER_VOICE_ACTION_BINDINGS)[BrowserVoiceActionIdV1]) | null {
   return isBrowserVoiceActionIdV1(actionId) ? { id: actionId, ...BROWSER_VOICE_ACTION_BINDINGS[actionId] } : null;
 }
