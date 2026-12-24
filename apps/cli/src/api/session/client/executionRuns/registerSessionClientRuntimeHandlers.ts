@@ -129,7 +129,7 @@ import { isProtectedSessionContributorRun } from '@/agent/runtime/bridges/execut
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { ExecutionRunHostBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readAdmittedActionRequesterAccountId, RequesterWorkAttributionV1Schema } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readAdmittedActionRequesterAccountId, RequesterWorkAttributionV1Schema, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { findSessionMarkerTrackingKey, hashProcessCommand, readSessionMarker } from '@/daemon/sessionRegistry';
@@ -495,7 +495,7 @@ export function registerSessionClientRuntimeHandlers(
     const readProtectedRunSettings: ExecutionRunRpcHandlerContext['readProtectedRunSettings'] =
         protectedRequesterLaunch ? async (context) => {
             const signal = context?.signal;
-            const requesterAccountId = readAdmittedActionRequesterAccountId(context);
+            const requesterAccountId = readAdmittedActionRequesterAccountId(withoutSessionOwnerReceipt(params.sessionId, context));
             if (isProtectedSessionContributor(requesterAccountId)) {
                 const authorization = context?.externalActionExecutionAuthorization ?? context?.callerInputAuthorization;
                 const requester = readRequesterAccountActionContext(authorization);

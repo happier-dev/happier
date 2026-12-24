@@ -93,7 +93,7 @@ import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY } from '../connecte
 import { createSessionGrantConnectedAccounts, type SessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import type { LentConnectedAccounts } from '../connectedServices/sessionGrants/lentConnectedAccounts';
 import { resolveProjectFilesForManagedLaunch } from './projectFilesLaunchSelection';
-import { resolveEffectiveSpawnTerminalRequest, routeSpawnModeAndWaitForWebhook } from '../spawn/routeSpawnModeAndWaitForWebhook';
+import { resolveEffectiveSpawnTerminalRequest, routeSpawnModeAndWaitForWebhook, runsInSessionHost } from '../spawn/routeSpawnModeAndWaitForWebhook';
 import { resolveConnectedServiceAuthForSpawn } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
 import { readConnectedServiceMaterializationIdentityFromSpawnOptions } from '../connectedServices/materialization/identity';
 import type { ConnectedServiceLaunchAuthGroupCoordinatorFactory } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
@@ -193,7 +193,7 @@ import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/
 import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
-import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, refuseScopedSessionCredential, resolveScopedSessionCredentialRefusal } from '../spawn/scopedSessionLaunch';
+import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, refuseScopedSessionCredential, resolveScopedSessionCredentialRefusal, type ScopedSessionRequester } from '../spawn/scopedSessionLaunch';
 import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readProfileSettingsFromAccountSnapshot,
     readAccountLaunchProfiles, ProfileCatalogUnavailableError } from '@/settings/profiles/readProfilesFromAccountSettings';
@@ -206,7 +206,9 @@ import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import { resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWorkAttribution';
 import { readStoredCredentialLaunchIdentity } from '@/agent/runtime/lifecycle/sessionHostCredentialHold';
 import { projectSessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
-import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
+import { createRequesterSessionCredentialCustody, requesterSessionCredentialPath, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
+import { decodeStoredCredentials } from '@/persistence';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readRequesterAgentStartPolicyV1 } from '../sessionEncryption/requesterAgentStartPolicy';
 import { resolveSessionMemoryCeilingBytes } from '../platform/linux/sessionMemoryCeiling';
 import { readRequesterHomeWithinActionLifetime } from '../sessionEncryption/requesterCurrentness';
@@ -259,6 +261,8 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     checkRegistryUpdates?: () => Promise<void>;
     options: SpawnSessionOptions;
     requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
+    /** Opens the runtime of a scoped Session's person from the sign-in kept for that Session. */
+    resolveRequesterSessionRuntimeContext?: import('../sessionEncryption/requesterSessionCredentials').ResolveRequesterSessionRuntimeContext;
     readRequesterModelProjection?: import('@/providers/spawn/runtimeCatalog').ProviderRuntimeModelProjectionReader;
     projectProviderModelsForAccount?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['projectModelsForAccount'];
     retainedTerminalRecovery?: 'adopt';
@@ -327,6 +331,37 @@ async function refreshAccountSettingsForSpawn(
     }
 }
 
+/**
+ * Keeps the sign-in another person's Full start brought for its Session and opens their runtime with it. A reopening
+ * finds the one kept at the start. Null when there is none, or when it no longer counts at their Home.
+ */
+async function openScopedSessionSignIn(input: Readonly<{
+    sessionId: string;
+    requester: ScopedSessionRequester;
+    authorization: ExternalActionExecutionAuthorizationV1;
+    materializationKey: string | undefined;
+    resolveRuntime: ExecuteSpawnSessionRequestParams['resolveRequesterSessionRuntimeContext'];
+    launchResourceScope: ReturnType<typeof createProviderLaunchResourceScope>;
+    signal?: AbortSignal;
+}>): Promise<RequesterSessionRuntimeContext | null> {
+    const { sessionId, requester, authorization, signal } = input;
+    // The Home names itself in the signed start; this Machine keeps custody under its own name for that Home.
+    const attribution = { ...requester.attribution, serverId: configuration.activeServerId };
+    const sent = readRestrictedSessionBirthCarrier(authorization)?.birth.credentials;
+    if (sent) {
+        const credentials = decodeStoredCredentials(sent);
+        if (!credentials) throw new Error('The sign-in sent with this Session start is not readable');
+        const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: configuration.happyHomeDir, sessionId, attribution,
+            credentials, homeServerIdentityId: requester.homeServerIdentityId,
+            machineAdmission: { custodianAccountId: authorization.binding.custodianAccountId },
+            ...(input.materializationKey ? { materializationKey: input.materializationKey } : {}) });
+        input.launchResourceScope.register({ onFailure: custody.cleanup, onExit: () => undefined });
+    }
+    const runtime = await input.resolveRuntime?.(sessionId, attribution, signal) ?? null;
+    if (!runtime) logger.warn('[DAEMON RUN] Another person\'s Session runs without their sign-in', { sessionId });
+    return runtime;
+}
+
 export async function executeSpawnSessionRequest(
     params: ExecuteSpawnSessionRequestParams,
 ): Promise<SpawnSessionResult> {
@@ -357,7 +392,9 @@ export async function executeSpawnSessionRequest(
     const preparationSignal = options.projectSetupOperation?.signal;
     const requesterRuntime = options.requesterSessionBootstrap ? params.requesterSessionRuntimeContext : undefined;
     const scopedSession = !options.requesterSessionBootstrap && isScopedSessionLaunch({ token: params.credentials.token, options });
-    // The shared Session host holds the installed Account for its other Sessions; this one gets its own process.
+    // The shared Session host holds the installed Account for its other Sessions; one without a sign-in of its own
+    // gets its own process.
+    const sharedSessionHost = params.sessionHost;
     if (scopedSession) params = { ...params, sessionHost: undefined };
     // A person's start on another person's Machine brings the Agent entry and launch profile it selected.
     const scopedStartAuthorization = scopedSession ? options.spawnActionContext?.externalActionExecutionAuthorization : undefined;
@@ -1361,6 +1398,7 @@ export async function executeSpawnSessionRequest(
             let launchOptions: SpawnSessionOptions = optionsWithProviderIsolation;
             let admittedAgentCliLaunch = cloudAgentCliAdmission;
             let committedLaunchSession: CommittedDaemonLaunchSession | null = null;
+            let scopedRequesterRuntime: RequesterSessionRuntimeContext | null = null;
             // A Restricted birth's picked connected accounts, served only from its own grants.
             let sessionGrantConnectedAccounts: SessionGrantConnectedAccounts | undefined;
             let lentConnectedAccounts: LentConnectedAccounts = new Map();
@@ -1572,6 +1610,24 @@ export async function executeSpawnSessionRequest(
                 }
                 launchOptions = { ...launchOptions, requesterSessionCredentialFile: custody.path };
                 launchResourceScope.register({ onFailure: custody.cleanup, onExit: () => undefined });
+            }
+            // With Full access the person's sign-in came sealed in the start, beside the Session's key. Without a
+            // current one the Session runs as on a restricted computer; the installed Account never stands in for it.
+            if (scopedSessionRequester && launchExistingSessionId
+                && scopedStartAuthorization?.binding.sealsRequesterSignIn === true) {
+                scopedRequesterRuntime = await openScopedSessionSignIn({ sessionId: launchExistingSessionId,
+                    requester: scopedSessionRequester, authorization: scopedStartAuthorization,
+                    materializationKey: readConnectedServiceMaterializationIdentityFromSpawnOptions(launchOptions)?.id,
+                    resolveRuntime: params.resolveRequesterSessionRuntimeContext, launchResourceScope, signal: params.signal });
+                // Its runner gets the sign-in only in the shared host, which receives what this Machine may read of
+                // the person's settings. In a terminal the Session itself has none; its Agent's Actions still do.
+                if (scopedRequesterRuntime && sharedSessionHost && runsInSessionHost({ terminalPresentation,
+                    terminalRequest: selectedTerminalRequest, options: launchOptions, processEnv: params.processEnv ?? process.env })) {
+                    params = { ...params, sessionHost: sharedSessionHost };
+                    launchOptions = { ...launchOptions, requesterSessionCredentialFile: requesterSessionCredentialPath({
+                        happyHomeDir: configuration.happyHomeDir, sessionId: launchExistingSessionId,
+                        attribution: scopedRequesterRuntime.bootstrap.attribution }) };
+                }
             }
             recordPreparationPhase('requester_custody');
 
@@ -2269,7 +2325,8 @@ export async function executeSpawnSessionRequest(
             const spawnLifecycle = await prepareDaemonSpawnLifecycle({
                 ...(agentLaunchMaterials ? { agentLaunchMaterials } : {}),
                 ...(effectiveOptionsForSpawn.projectSetupOperation ? { projectSetupOperation: effectiveOptionsForSpawn.projectSetupOperation } : {}),
-                ...(requesterRuntime ? { requesterSessionRuntimeContext: requesterRuntime } : {}),
+                ...(requesterRuntime ?? scopedRequesterRuntime
+                    ? { requesterSessionRuntimeContext: requesterRuntime ?? scopedRequesterRuntime } : {}),
                 // One registry lease per spawn: its post-report reconciliation reads this one.
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
@@ -2403,9 +2460,10 @@ export async function executeSpawnSessionRequest(
             const launchResources = params.readMachineResourcesPolicy?.();
             // The launch record's Account: the Machine Account's own stored sign-in only (requester
             // custody and API tokens keep their per-launch read in the Session).
-            const sessionHostLaunchIdentity = params.sessionHost && !requesterRuntime && params.machineId
+            const sessionHostLaunchIdentity = params.sessionHost && !requesterRuntime && !scopedSession && params.machineId
                 ? readStoredCredentialLaunchIdentity(params.credentials) : null;
-            const protectedBootstrap = requesterRuntime?.bootstrap;
+            const protectedRuntime = requesterRuntime ?? scopedRequesterRuntime;
+            const protectedBootstrap = protectedRuntime?.bootstrap;
             const protectedSessionId = protectedBootstrap?.getBoundSessionId();
             const sessionHostProtectedCurrentness = params.sessionHost && protectedBootstrap?.subscribeEncryptionCurrentness
                 && protectedSessionId && protectedSessionId === launchExistingSessionId && launchOptions.requesterSessionCredentialFile
@@ -2416,15 +2474,16 @@ export async function executeSpawnSessionRequest(
                     }),
                     subscribe: protectedBootstrap.subscribeEncryptionCurrentness,
                 } : undefined;
-            const requesterSettings = params.sessionHost && requesterRuntime && protectedSessionId
+            const requesterSettings = params.sessionHost && protectedRuntime && protectedSessionId
                 && protectedSessionId === launchExistingSessionId && launchOptions.requesterSessionCredentialFile
-                && ((protectedBootstrap?.accountEncryptionMode === 'e2ee' && protectedBootstrap.allowNativeAccountCredentials)
+                && (scopedRequesterRuntime
+                    || (protectedBootstrap?.accountEncryptionMode === 'e2ee' && protectedBootstrap.allowNativeAccountCredentials)
                     || spawnLifecycle.runnerAgentSessionBootstrapAuthorization?.bootstrap?.launch?.agentIsolationRuntimeHome)
                 ? {
-                    accountId: requesterRuntime.bootstrap.attribution.accountId,
-                    serverId: requesterRuntime.bootstrap.attribution.serverId, sessionId: protectedSessionId,
-                    ...(requesterRuntime.bootstrap.homeServerIdentityId
-                        ? { homeServerIdentityId: requesterRuntime.bootstrap.homeServerIdentityId } : {}),
+                    accountId: protectedRuntime.bootstrap.attribution.accountId,
+                    serverId: protectedRuntime.bootstrap.attribution.serverId, sessionId: protectedSessionId,
+                    ...(protectedRuntime.bootstrap.homeServerIdentityId
+                        ? { homeServerIdentityId: protectedRuntime.bootstrap.homeServerIdentityId } : {}),
                     ...(committedLaunchSession?.launchPlacement && committedLaunchSession.sessionId === protectedSessionId
                         ? { launchPlacement: committedLaunchSession.launchPlacement } : {}),
                     versionFloor: Math.max(admittedRequesterSettings?.settingsVersion ?? 0, options.accountSettingsVersionHint ?? 0),
@@ -2439,12 +2498,12 @@ export async function executeSpawnSessionRequest(
             let spawnResult = await routeSpawnModeAndWaitForWebhook({
                 launchSignal,
                 ...(onInFlightHostLaunchCancellation ? { onInFlightHostLaunchCancellation: result => {
-                    requesterRuntime?.bootstrap.transferLaunchCleanup();
+                    protectedBootstrap?.transferLaunchCleanup();
                     onInFlightHostLaunchCancellation(committedBirth ? { ...result, sessionId: committedBirth.sessionId } : result);
                 } } : {}),
                 launchCorrelation: { requestId: diagnosticRequestId, operationId: diagnosticOperationId },
                 ...(requesterSettings ? { sessionHostRequesterSettings: projectSessionHostRequesterSettings(
-                    requesterSettings, requesterRuntime?.readAccountSettingsSnapshot(), effectiveBackendTargetV2, protectedBootstrap?.settingsWithheld,
+                    requesterSettings, protectedRuntime?.readAccountSettingsSnapshot(), effectiveBackendTargetV2, protectedBootstrap?.settingsWithheld,
                 ) } : {}),
                 ...(sessionHostProtectedCurrentness ? { sessionHostProtectedCurrentness: {
                   ...sessionHostProtectedCurrentness,

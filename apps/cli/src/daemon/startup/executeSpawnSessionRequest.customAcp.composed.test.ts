@@ -5445,6 +5445,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     if (!paired) throw new Error('Expected the installation binding');
     const dataKey = new Uint8Array(randomBytes(32));
     const birth = { sessionId, sessionDataKey: encodeBase64(dataKey),
+      credentials: { token: 'synthetic-person-sign-in' },
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) },
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: { v: 1 }, randomBytes }),
       dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', contentRoot: randomBytes(32), purpose: 'session', dataKey, randomBytes })) };
@@ -5455,6 +5456,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
       accountId: 'another-person', custodianAccountId, serverIdentityId: homeId, machineId, installationId: identity.installationId,
       requestId: 'another-person-picked-account', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
       restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
+      // Full access on both sides: the start carries the person's sign-in.
+      sealsRequesterSignIn: true,
     } as const;
     const { requesterAccountContext } = sealManagedControllerActionCodecV1({
       authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding }),

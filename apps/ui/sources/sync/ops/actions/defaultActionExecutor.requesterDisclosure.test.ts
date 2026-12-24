@@ -846,7 +846,7 @@ describe('requester credential disclosure at the human Action front door', () =>
 
     // PQ-PATH2 U5: a start the Home makes scoped carries no sign-in. Its first use says what the owner can see, on Full
     // and Restricted alike, never that the sign-in is stored there, and offers no Restrict: the start is already scoped.
-    it.each(['full', 'restricted', 'dismissed', 'told'] as const)('tells the person once before their first start without a sign-in (%s)', async choice => {
+    it.each(['full', 'restricted', 'dismissed', 'told'] as const)('tells the person once before their first start that keeps their Account closed (%s)', async choice => {
         // The start reads the Machine list through the app's Sync runtime, which the app always has loaded.
         await loadSyncSingletonForTests();
         const homeId = 'srv_scoped_first_start';
@@ -894,6 +894,9 @@ describe('requester credential disclosure at the human Action front door', () =>
                 title: t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Alice' }),
                 buttons: [t('common.cancel'), t('machines.sharing.accessClass.scopedStartContinue')] }]);
             expect(choiceAnswer.asked[0]?.message).toContain('Alice');
+            // A plain Account's scoped start brings no sign-in, on Full either.
+            expect(choiceAnswer.asked[0]?.message?.replaceAll('\u2060', '')).toBe(t('machines.sharing.accessClass.scopedStartBody',
+                { owner: 'Alice', machine: 'alice-machine', sendsSignIn: false }));
         }
         expect(minted, JSON.stringify(result)).toBe(choice === 'dismissed' ? 0 : 1);
         if (choice === 'dismissed') expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });
@@ -971,6 +974,12 @@ describe('requester credential disclosure at the human Action front door', () =>
         const scopedTitle = t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Alice' });
         expect(choiceAnswer.titles).toEqual(scenario === 'answers-restrict'
             ? [t('machines.sharing.accessClass.firstUseTitle', { owner: 'Alice' })] : [scopedTitle]);
+        // Only a start on a Full Machine brings the sign-in made for that Machine, and the person is told before it goes.
+        if (scenario !== 'answers-restrict') {
+            const scopedBody = choiceAnswer.asked.find(({ title }) => title === scopedTitle)?.message?.replaceAll('\u2060', '');
+            expect(scopedBody).toBe(t('machines.sharing.accessClass.scopedStartBody',
+                { owner: 'Alice', machine: 'alice-machine', sendsSignIn: scenario === 'full-post-quantum' }));
+        }
         // An encrypted guest's Full start is scoped already, so there is nothing to restrict.
         expect(choiceAnswer.asked.some(({ buttons }) => buttons.includes(t('machines.sharing.accessClass.firstUseRestrict'))))
             .toBe(scenario === 'answers-restrict');

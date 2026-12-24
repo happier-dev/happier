@@ -31,6 +31,8 @@ export function reportRequesterMachineUse(input: Readonly<{
     surface: 'cli' | 'agent';
     /** The Home made this Session start scoped: the line says what the owner sees, not that the sign-in is stored. */
     startsScoped?: boolean;
+    /** That scoped start brought the sign-in made for the Machine. */
+    sendsSignIn?: boolean;
 }>): void {
     const scopeKey = buildNoticeScopeKey({
         serverBaseUrl: input.serverBaseUrl,
@@ -78,7 +80,8 @@ export function reportRequesterMachineUse(input: Readonly<{
             ? requesterMachineNoticeEnglish.runsOn({ owner: input.owner, machine })
             : requesterMachineNoticeEnglish.runsOnSomeoneElses({ machine });
         const terminalTitle = stripVTControlCharacters(title).replace(/\p{Cc}/gu, ' ');
-        const told = input.startsScoped ? requesterMachineNoticeEnglish.scopedStart : requesterMachineNoticeEnglish.toldOnce;
+        const told = input.startsScoped
+            ? input.sendsSignIn ? requesterMachineNoticeEnglish.scopedStartWithSignIn : requesterMachineNoticeEnglish.scopedStart : requesterMachineNoticeEnglish.toldOnce;
         process.stderr.write(`${terminalTitle}. ${told}\n`);
     })()
         .catch(() => { /* The notice is best effort and independent of the Action. */ })

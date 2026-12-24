@@ -2222,6 +2222,9 @@ export class ApiClient {
         ?? { kind: 'owner', credentials: this.credential, readCurrentCredentials: readStoredCredentials },
       ...(sessionOptions.actionsSettingsProvider ? { actionsSettingsProvider: sessionOptions.actionsSettingsProvider } : {}),
       ...(runtimePrincipalAccountId ? { runtimePrincipalAccountId } : {}),
+      // With Full access the process also holds the sign-in of the person its signed start runs for.
+      ...(restrictedRuntime && authenticatedAccountId && authenticatedAccountId === runtimePrincipalAccountId
+        ? { runtimePrincipalCredentials: this.credential } : {}),
       getBrowserDaemonControlRoutes: this.getBrowserDaemonControlRoutes,
       getBrowserDaemonContextRoutes: this.getBrowserDaemonContextRoutes,
       getBrowserDaemonAutomationRoutes: this.getBrowserDaemonAutomationRoutes,

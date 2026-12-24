@@ -24,7 +24,7 @@ export type MachineSharingCopy = Readonly<{
         restrictedForMe: string; restrictedForMeDetail: string; reasonMachine: string; reasonSource: string; reasonDirect: string; reasonRestricted: string;
         reasonThrough: string; firstUseTitle: string; firstUseBody: string; firstUseContinue: string; firstUseRestrict: string; thisMachine: string;
         /** Before the first Session start the Home made scoped: what the Machine's owner can see, with no sign-in sent. */
-        scopedStartTitle: string; scopedStartBody: string; scopedStartContinue: string }>;
+        scopedStartTitle: string; scopedStartBody: string; scopedStartNoSignIn: string; scopedStartSignIn: string; scopedStartContinue: string }>;
     /** Guest execution without separate users: the people added run as the owner. */
     fallback: Readonly<{ lead: string;
         /** Said to the owner when sharing a Machine whose isolation is off: the people added work as them. */
@@ -50,7 +50,7 @@ export type MachineSharingCopy = Readonly<{
 /** Locale-owned templates retain the typed interpolation contract. */
 export function createMachineSharingTranslations(copy: MachineSharingCopy) {
     const format = (value: string, parameters: Readonly<Record<string, string>>) =>
-        value.replace(/\{(machine|person|people|work|audience|team|owner|platform|draft|current)\}/g, (match, name: string) => parameters[name] ?? match);
+        value.replace(/\{(machine|person|people|work|audience|team|owner|platform|draft|current|given)\}/g, (match, name: string) => parameters[name] ?? match);
     const machine = (value: string) => (parameters: Readonly<{ machine: string }>) => format(value, parameters);
     return { machines: { sharing: {
         title: copy.title, description: machine(copy.description), recipientDescription: machine(copy.recipientDescription),
@@ -93,7 +93,8 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
             firstUseContinue: copy.accessClass.firstUseContinue, firstUseRestrict: copy.accessClass.firstUseRestrict,
             thisMachine: copy.accessClass.thisMachine,
             scopedStartTitle: (parameters: Readonly<{ owner: string }>) => format(copy.accessClass.scopedStartTitle, parameters),
-            scopedStartBody: (parameters: Readonly<{ owner: string; machine: string }>) => format(copy.accessClass.scopedStartBody, parameters),
+            scopedStartBody: ({ sendsSignIn, ...parameters }: Readonly<{ owner: string; machine: string; sendsSignIn: boolean }>) => format(copy.accessClass.scopedStartBody,
+                { ...parameters, given: format(sendsSignIn ? copy.accessClass.scopedStartSignIn : copy.accessClass.scopedStartNoSignIn, parameters) }),
             scopedStartContinue: copy.accessClass.scopedStartContinue,
         },
         fallback: {

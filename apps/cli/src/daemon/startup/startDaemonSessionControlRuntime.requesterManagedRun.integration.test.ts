@@ -84,6 +84,48 @@ it("refuses an E2EE guest's Review on another person's Machine through the Run s
   }
 });
 
+it("starts an E2EE guest's Session and its Run without the skills and tool servers the daemon can't read, and lets the Session end", async () => {
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest',
+    requesterEncryption: 'e2ee', coldProviderCatalog: true });
+  const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
+  const sessionRead = vi.mocked(fetchSessionById);
+  const readPlainSession = sessionRead.getMockImplementation();
+  const requester = fixture.requester;
+  if (!readPlainSession || !requester) throw new Error('Expected requester and Home transport');
+  // The guest's sign-in came with their start. Their Session's key and Account key are not with this daemon.
+  sessionRead.mockImplementation(async input => {
+    const row = await readPlainSession(input);
+    return row && { ...row, encryptionMode: 'e2ee' as const, metadata: 'c2VhbGVk', ownerMetadata: 'c2VhbGVk', dataEncryptionKey: 'c2VhbGVk' };
+  });
+  fixture.tracked.scopedSessionRequester = { attribution: requester.bootstrap.attribution, homeServerIdentityId: 'home' };
+  const read = async (demand: Readonly<Record<string, unknown>>) => await fixture.dispatch({ kind: 'admitted_facts.read', demand })
+    .catch((error: unknown) => ({ dispatcherError: String(error) }));
+  const noServers = { mcpServers: {}, mcpServerIdentities: {}, mcpToolApprovalSettings: {} };
+  try {
+    expect(requester.bootstrap.settingsWithheld).toBe(true);
+    expect.soft(await read({ kind: 'selected_mcp' })).toMatchObject({ ok: true, result: { facts: { kind: 'selected_mcp', ...noServers } } });
+    expect.soft(await read({ kind: 'selected_run_capabilities', runId: 'guest-run', executionRunOccurrenceId: 'guest-occurrence',
+      skills: true, agentId: 'claude', directory: fixture.directory })).toMatchObject({ ok: true, result: { facts: {
+      kind: 'selected_run_capabilities', mcp: noServers, skills: { plan: { plan: 'none', items: [] }, indexItems: [] },
+    } } });
+    // Nothing a Run was asked for with goes missing without a word.
+    for (const capabilitySelection of [{ skills: { forceIncludeSkillIds: ['happier:happier'] } }, { mcp: { forceIncludeServerIds: ['journal'] } }]) {
+      expect.soft(await read({ kind: 'selected_run_capabilities', runId: 'guest-run', executionRunOccurrenceId: 'guest-occurrence',
+        skills: true, agentId: 'claude', directory: fixture.directory, capabilitySelection: SessionCapabilitySelectionV1Schema.parse(capabilitySelection) }))
+        .toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+    }
+    // The Session is told that its skills are missing.
+    expect.soft(await read({ kind: 'selected_skills', lifecycle: 'start' }))
+      .toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+
+    await fixture.runtime.onChildExited(fixture.tracked.pid, { reason: 'process-exited', code: 1, signal: null });
+    expect(await fixture.context.isCurrent()).toBe(false);
+  } finally {
+    sessionRead.mockImplementation(readPlainSession);
+    await fixture.cleanup();
+  }
+});
+
 it('prepares an explicitly selected attached Run skill through the captured requester facts', async () => {
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true });
   const requester = fixture.requester;

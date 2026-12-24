@@ -42,15 +42,16 @@ export function tellRequesterMachineUseOnce(
 
 /**
  * Before the first use of another person's Machine, say what that person can see (owner ruling 12-10, wording
- * 3.11–3.13). A Full use hands over the Account key and offers Restricted; a start the Home made scoped
- * (`startsScoped`, PQ-PATH2 U5) carries no sign-in, so it says what the Sessions expose and only asks to Start.
+ * 3.11–3.13). A Full use hands over a sign-in made for that Machine and offers Restricted; a start the Home made scoped
+ * (`startsScoped`, PQ-PATH2 U5) says what the Sessions expose and only asks to Start. An encrypted Account's scoped
+ * start on a Full Machine brings such a sign-in too, and the question says so; every other scoped start brings none.
  * The Account KV told-once row is the memory, so an answer on any device counts. Continue and Restrict both record
  * it, so the same news isn't told again; Cancel leaves it unrecorded. An unreadable row asks rather than skipping.
  */
 export async function askBeforeFirstMachineUse(account: NoticeAccount, params: Readonly<{
-    serverId: string; machineId: string; owner: string; canRestrict: boolean; startsScoped: boolean;
+    serverId: string; machineId: string; owner: string; canRestrict: boolean; startsScoped: boolean; fullAccess: boolean;
 }>): Promise<'told' | 'continue' | 'restrict' | 'dismissed'> {
-    const { encryption } = await account.resolveAccountEncryption();
+    const { accountMode, encryption } = await account.resolveAccountEncryption();
     const transport = createAccountKvJsonTransport({ credentials: account.credentials, request: account.request,
         shouldContinue: account.accountLifetime.isCurrent, encryption, key: requesterMachineNoticeKey(params.machineId) });
     const row = await transport.read().catch(() => null);
@@ -62,7 +63,7 @@ export async function askBeforeFirstMachineUse(account: NoticeAccount, params: R
     const cancel = { text: t('common.cancel'), style: 'cancel' as const };
     if (params.startsScoped) await Modal.alertAsync(
         t('machines.sharing.accessClass.scopedStartTitle', { owner: params.owner }),
-        t('machines.sharing.accessClass.scopedStartBody', { owner: params.owner, machine }),
+        t('machines.sharing.accessClass.scopedStartBody', { owner: params.owner, machine, sendsSignIn: params.fullAccess && accountMode === 'e2ee' }),
         [cancel, { text: t('machines.sharing.accessClass.scopedStartContinue'), onPress: () => { answer = 'continue'; } }],
     );
     else await Modal.alertAsync(

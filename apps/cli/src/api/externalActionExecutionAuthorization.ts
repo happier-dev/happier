@@ -2264,7 +2264,10 @@ async function prepareOriginalAccountAction(
         if (ownerMetadata.t !== 'encrypted' || !key.dataEncryptionKey) return fail('requester_account_material_unavailable');
         restrictedSessionDataKey = key.encryptionKey;
         restrictedSessionBirth = { sessionId, ownerMetadata, dataEncryptionKey: encodeBase64(key.dataEncryptionKey),
-          sessionDataKey: encodeBase64(key.encryptionKey) };
+          sessionDataKey: encodeBase64(key.encryptionKey),
+          // With Full access the Session acts at the Home as this person, so the sign-in made for that Machine lies in the same box as its key.
+          ...(root.sealsRequesterSignIn ? { credentials: await prepareRequesterCredentials(input.credentials, {
+            machineId: root.machineId, ownMachine: false, serverHttpBaseUrl: homeUrl, signal: input.signal }) } : {}) };
       } catch (error) {
         return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');
       }
@@ -2427,9 +2430,9 @@ async function prepareOriginalAccountAction(
               reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
                 owner: access?.custodian?.displayName || null });
             } else if (restrictedSpawn && surface === 'cli') {
-              // The person's own scoped start sends no sign-in; an Agent's start leaves the notice for the app, as before.
+              // The line says whether the person's own scoped start brought a sign-in; an Agent's start leaves the notice for the app, as before.
               reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
-                owner: access?.custodian?.displayName || null, startsScoped: true });
+                owner: access?.custodian?.displayName || null, startsScoped: true, sendsSignIn: root.sealsRequesterSignIn === true });
             }
             if (wake?.target.controller && wake.requesterCredentialDisclosure) {
               reportRequesterMachineUse({ ...notice, machineId: wake.target.controller.machineId,

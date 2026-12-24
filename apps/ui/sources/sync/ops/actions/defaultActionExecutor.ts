@@ -1210,7 +1210,8 @@ function deferActionPort<T>(create: () => T): () => T {
         const answer = await askBeforeFirstMachineUse(accountContext, { serverId, machineId: executionTarget.machineId,
           owner: disposition.disclosure.custodian.displayName || disposition.disclosure.custodian.accountId,
           canRestrict: restrictableSources.length > 0 && await isRuntimeFeatureEnabled({ featureId: 'machines.restrictedChoice',
-            scope: { scopeKind: 'spawn', serverId }, ...(signal ? { signal } : {}) }), startsScoped });
+            scope: { scopeKind: 'spawn', serverId }, ...(signal ? { signal } : {}) }), startsScoped,
+          fullAccess: disposition.accessClass?.effective === 'full' });
         accountContext.assertCurrent();
         if (answer === 'dismissed') return { type: 'error' as const, code: 'cancelled' as const, retryable: false as const };
         if (answer === 'restrict') for (const principal of restrictableSources) {

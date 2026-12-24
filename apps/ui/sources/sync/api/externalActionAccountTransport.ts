@@ -1190,6 +1190,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         sessionId, sessionDataKey: encodeBase64(key.dataKey), dataEncryptionKey: key.dataEncryptionKey,
                         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: ownerMaterial, writePolicy,
                             ownerMetadata: { ...projection.ownerMetadata, sessionId }, randomBytes: getRandomBytes }),
+                        // With Full access the Session acts at the Home as this person, so the sign-in made for that Machine lies in the same box as its key.
+                        ...(root.sealsRequesterSignIn ? { credentials: await prepareRequesterAccountCredentials(account,
+                            { machineId: root.machineId, ownMachine: false }, params.signal) } : {}),
                     };
                 } catch (error) {
                     if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;

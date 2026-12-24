@@ -548,6 +548,8 @@ const RestrictedSessionBirthV1Schema = lazyZodSchema(() => z.strictObject({
   ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema.check(z.refine(value => value.t === 'encrypted')),
   dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),
   sessionDataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
+  /** The person's sign-in for a computer with Full access. It opens nothing: no Account key ever travels here. */
+  credentials: z.optional(SessionRequesterBootstrapCredentialsV1Schema),
 }));
 export type RestrictedSessionBirthV1 = Readonly<z.infer<typeof RestrictedSessionBirthV1Schema>>;
 
@@ -570,6 +572,8 @@ const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObje
   (authorization.binding.restrictedReviewStartCodec === true) === (restrictedReviewBirth !== undefined)),
 z.refine(({ authorization, restrictedSessionBirth }) =>
   (authorization.binding.restrictedSessionSpawnCodec === true) === (restrictedSessionBirth !== undefined)),
+z.refine(({ authorization, restrictedSessionBirth }) => !restrictedSessionBirth
+  || (authorization.binding.sealsRequesterSignIn === true) === (restrictedSessionBirth.credentials !== undefined)),
 z.refine(({ restrictedSessionBirth, startValues }) => startValues === undefined || restrictedSessionBirth !== undefined),
 z.refine(({ authorization, telemetryEnvironmentContentKey }) => telemetryEnvironmentContentKey === undefined
   || isTelemetryCollectorKeyPinRequiredV1(authorization.binding) && readTelemetryEnvironmentContentV1(authorization.binding) !== undefined),

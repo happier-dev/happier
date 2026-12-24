@@ -69,6 +69,7 @@ import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/s
 import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
 import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
+import { readKeptScopedSession } from '../sessionRegistry';
 import { reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions } from '../sessions/reopenScopedSession';
 import { fetchInactiveSessionFollowObservations } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
 import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
@@ -2365,6 +2366,8 @@ export async function bootstrapMachineSyncRuntime(
                   .catch(error => logger.warn('[DAEMON RUN] Requester Pending reset demand remains held', error));
                 await machineRpcLifecycleRegistration.restoreSessionAccountUsageLimitRecovery(binding.sessionId)
                   .catch(error => logger.warn('[DAEMON RUN] Requester usage-limit wait remains pending', serializeAxiosErrorForLog(error)));
+                // A Session with a kept start is reopened from it below, and only there.
+                if (await readKeptScopedSession(binding.sessionId)) return;
                 await activateRequesterSession(binding, undefined, retryAfterEndpointPublication, pendingBootstraps.get(binding.sessionId)).catch(error => logger.warn('[DAEMON RUN] Requester pending recovery item failed; custody retained', {
                   sessionId: binding.sessionId, error: serializeAxiosErrorForLog(error),
                 }));

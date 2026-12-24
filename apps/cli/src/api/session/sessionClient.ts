@@ -586,6 +586,8 @@ export type ApiSessionClientOptions = Readonly<{
     workingDirectory?: string;
     /** Stable execution Account from a verified restricted-runtime principal. */
     runtimePrincipalAccountId?: string;
+    /** That person's own sign-in, when they lent it for this Session. Its work uses it; the connection keeps the Machine's. */
+    runtimePrincipalCredentials?: StoredCredentials;
     /** The person of a start on somebody else's computer whose Agent runs as this process's own user: this Session takes their files itself. */
     startAttachmentRequester?: import('@/rpc/handlers/fileSystem/sessionAttachmentIntake').SessionAttachmentRequester;
     /** Account already admitted for this Session client’s exact credential and Home. */
@@ -2073,12 +2075,12 @@ export class ApiSessionClient extends EventEmitter {
             rpcHandlerManager: this.rpcHandlerManager,
             readSessionAttachmentNativeRuntime: () => this.sessionAttachmentNativeRuntime
                 ?? (options.startAttachmentRequester ? { requester: options.startAttachmentRequester } : null),
-            token: this.token,
+            token: options.runtimePrincipalCredentials?.token ?? this.token,
             ...this.serverBinding,
             ...(this.runtimePrincipalAccountId
                 ? { runtimePrincipalAccountId: this.runtimePrincipalAccountId }
                 : {}),
-            readOwnerAccountCredentials: () => this.readCurrentOwnerCredentials(),
+            readOwnerAccountCredentials: async () => options.runtimePrincipalCredentials ?? await this.readCurrentOwnerCredentials(),
             ...(options.actionsSettingsProvider ? { actionsSettingsProvider: options.actionsSettingsProvider } : {}),
             metadataPath: options.workingDirectory ?? this.metadata?.path ?? sessionWorkingDirectory(),
             metadata: this.metadata,

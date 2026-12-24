@@ -1,3 +1,4 @@
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { PROFILE_RECORD_READ_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -924,9 +925,10 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account', 'own connected account, Restricted access'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account', 'own connected account, Restricted access', 'refused sign-in for the Machine'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const unfinishedUpgrade = caller === 'unfinished Account upgrade';
         const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply';
+        const refusedSignIn = caller === 'refused sign-in for the Machine';
         const ownAccount = caller === 'own connected account' || caller === 'own connected account, Restricted access';
         const { composeConnectedServiceTeamCredentialBindingIntents } = await import('@/components/sessions/new/modules/connectedServicesNewSessionBindings');
         const { deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
@@ -983,6 +985,7 @@ describe('captured Account Action response decoding', () => {
             if (!restrictedSpawnBeforeActionSelection) return { status: 403, body: { error: 'credential_scope_denied' } };
             return { body: { v: 1, token: 'home-restricted-birth', binding: { ...root, machineId, installationId,
                 custodianAccountId: recipient.accountId, accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection,
+                ...(teamPick || refusedSignIn || caller === 'own connected account' ? { sealsRequesterSignIn: true as const } : {}),
                 machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
                 sessionSpawnInstallation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding, custodianRecipient } } };
         } });
@@ -1006,6 +1009,10 @@ describe('captured Account Action response decoding', () => {
                 installationXWing: { recipient: installedXWing, kem: installedKem } });
             if (!opened?.restrictedSessionBirth) throw new Error('Expected the requester-prepared birth');
             sessionDataKey = decodeBase64(opened.restrictedSessionBirth.sessionDataKey);
+            // Full access on both sides brings the sign-in made for that Machine in the same box; any other start says nothing of it.
+            expect(opened.restrictedSessionBirth.credentials).toEqual(teamPick || caller === 'own connected account'
+                ? { token: createOtherComputerSignInTokenForTests(binding.accountId, machineId), accountXWingPublicKey: expect.any(String) } : undefined);
+            expect(JSON.stringify(opened)).not.toContain(captured!.credentials.token);
             expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(opened.restrictedSessionBirth.dataEncryptionKey),
                 contentRoot: deriveAccountContentRootV2(requesterSecret), purpose: 'session' })).toEqual(sessionDataKey);
             // The other person's Machine can't add to these later, and the person's app finds the Session by them.
@@ -1104,6 +1111,8 @@ describe('captured Account Action response decoding', () => {
         const cancellation = new AbortController();
         const retiresAccount = caller === 'Account retirement';
         const cancelsCaller = caller === 'caller cancellation';
+        if (refusedSignIn) setRuntimeFetch(async (input, init) => String(input).endsWith(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1)
+            ? Response.json({ error: 'present_user_required' }, { status: 403 }) : await homes.request(input, init));
         if (retiresAccount || cancelsCaller) setRuntimeFetch(async (input, init) => {
             const response = await homes.request(input, init);
             if (String(input) === `${captured.endpointUrl}${accessPath}` && init?.method === 'POST') {
@@ -1139,6 +1148,9 @@ describe('captured Account Action response decoding', () => {
                     t('session.startFailure.teamCredentialBinding.access_removed')].join(' '));
             } else if (caller === 'lost Team pick reply') {
                 await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+            } else if (refusedSignIn) {
+                await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false });
+                expect(sessionDataKey).toBeUndefined();
             } else if (cancelsCaller) {
                 await expect(result).rejects.toMatchObject({ name: 'AbortError' });
             } else {
@@ -1146,7 +1158,7 @@ describe('captured Account Action response decoding', () => {
                     ? { ok: false, errorCode: 'action_account_scope_changed' }
                     : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
             }
-            expect(published).toEqual(retiresAccount || cancelsCaller ? [] : caller === 'Team pick' ? ['pick', 'open', 'set']
+            expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn ? [] : caller === 'Team pick' ? ['pick', 'open', 'set']
                 : teamPick ? ['pick'] : ['set']);
         } finally { installHomeGovernanceBoundaries(homes); }
     }, 25_000);

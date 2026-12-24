@@ -61,6 +61,19 @@ export function readAdmittedActionRequesterAccountId(
     ?? (carriesNonLocalRequesterAuthority(context) ? undefined : context?.runtimeAccountId);
 }
 
+/**
+ * This Session's owner receipt names the host's own Account, so a request that carries nothing else is the owner's own.
+ * Any other requester authority on it stays, and decides who asks.
+ */
+export function withoutSessionOwnerReceipt(
+  sessionId: string | null,
+  context: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutorContext | undefined,
+): import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutorContext | undefined {
+  const { rpcSessionAuthorization: receipt, ...withoutReceipt } = context ?? {};
+  return sessionId !== null && receipt?.kind === 'session.write' && receipt.authority === 'sessionOwner'
+    && receipt.sessionId === sessionId ? withoutReceipt : context;
+}
+
 /** Principal equality only; the caller must still verify the admission's currentness. */
 export function isCustodianMachineAdmission(admission: Pick<NonNullable<RpcHandlerContext['machineAdmission']>,
   'actorAccountId' | 'custodianAccountId'>): boolean {

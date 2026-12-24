@@ -11,7 +11,7 @@ import type { RequesterSessionCredentialBindingsResult } from '@/daemon/sessionE
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
-import { createAccountEncryptionCurrentnessFixture, createSessionListResponseFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionListResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt, type BootstrapMachineSyncRuntimeParams } from './bootstrapMachineSyncRuntime';
 
 /** Runs right after this computer looked for a file; the file system itself is real. */
@@ -61,6 +61,8 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
     custody?: () => RequesterSessionCredentialBindingsResult;
     handOvers?: () => unknown[];
     onWaitingStartsRead?: () => void;
+    resolveSignIn?: BootstrapMachineSyncRuntimeParams['resolveRequesterSessionRuntimeContext'];
+    reopen?: BootstrapMachineSyncRuntimeParams['spawnSessionForInternalResume'];
   }> = {}) {
     const refused: unknown[] = [];
     let onConnect: (() => void | Promise<void>) | undefined;
@@ -92,12 +94,12 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
       attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
       startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
       spawnSession: async () => { throw new Error('Nothing may start'); },
-      spawnSessionForInternalResume: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'not here' }),
+      spawnSessionForInternalResume: options.reopen ?? (async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'not here' })),
       stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => false,
       requesterServerId: configuration.activeServerId,
       resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId }),
       readRequesterSessionCredentialBindings: async () => options.custody?.() ?? { status: 'ready', bindings: [] },
-      resolveRequesterSessionRuntimeContext: async () => null,
+      resolveRequesterSessionRuntimeContext: options.resolveSignIn ?? (async () => null),
       releaseRequesterSessionRuntimeContext: async () => {},
       loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
       directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
@@ -155,6 +157,44 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
     held = 'hand-over';
     await askBoth();
     expect(f.refused).toEqual([]);
+  });
+
+  it.each([
+    { label: 'reopened from its kept start and reports no failed start', kept: true, opens: true, failed: [] },
+    { label: 'refused once, for the reason its reopening gave', kept: true, opens: false, failed: ['spawn-rejected'] },
+    { label: 'started with the sign-in when no start is kept', kept: false, opens: true, failed: ['identity-unavailable'] },
+  ])('after a full stop, a guest Session that also left a sign-in is $label', async ({ kept, opens, failed }) => {
+    const { installationId } = readOrCreateInstallationIdentitySync();
+    if (kept) await removeSessionMarker(await keepStart());
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId };
+    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, share: null,
+      ownerMetadata: { t: 'plain', v: { v: 1 } }, pendingActivationAuthorization: { status: 'waiting', requestId: start.requestId,
+        requestedAt: start.requestedAt, admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId, installationId } } });
+    const read = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, ...rest) => url.includes(`/v2/sessions/${sessionId}`)
+      ? { status: 200, data: { session, accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } } : await read(url, ...rest));
+    const reported: unknown[] = [];
+    const write = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+      if (!url.includes('/pending/activation/fail')) return await write(url, body, config);
+      reported.push(JSON.parse(config!.params.failureDetails).reason);
+      return { status: 200, data: { ok: true, didFail: true } };
+    });
+    const reopened: unknown[] = [];
+    const f = await computer({
+      custody: () => ({ status: 'ready', bindings: [{ sessionId, attribution }] }),
+      // The sealed Session can't be read with the sign-in alone, which its owner reports as a refused start.
+      resolveSignIn: async (_sessionId, _attribution, _signal, refuse) => {
+        await refuse?.({ sessionId, attribution, credentials: { token: 'guest-sign-in', encryption: null }, serverHttpBaseUrl: 'http://home.test' });
+        return null;
+      },
+      reopen: async options => {
+        reopened.push(options.scopedSessionReopen?.sessionId);
+        return opens ? { type: 'success', sessionId } : { type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'refused' };
+      } });
+    await f.reconnect();
+    expect(reopened).toEqual(kept ? [sessionId] : []);
+    expect(reported).toEqual(failed);
   });
 
   it('says nothing while a waiting hand-over becomes a sign-in here', async () => {

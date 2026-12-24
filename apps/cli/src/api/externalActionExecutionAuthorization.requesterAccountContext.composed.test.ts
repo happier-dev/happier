@@ -74,7 +74,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import * as fsPromises from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 import { ed25519 } from '@noble/curves/ed25519';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
@@ -1658,6 +1658,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   managedEnrollmentAccountId?: string;
   scopedControllerMismatch?: 'parent' | 'installation' | 'resource' | 'account-owned';
   onRequestAuthorization?: (authorization: string | undefined) => void;
+  refusedOtherComputerSignIn?: string;
   launchProfile?: Readonly<{ service: { pluginId: string; localId: string }; profileId: string;
     onRead(authorization: string | undefined): void }>;
   onRequestPath?: (path: string | undefined) => void;
@@ -1709,6 +1710,10 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     options.onRequestAuthorization?.(request.headers.authorization);
     const respond = (value: unknown) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(value)); };
     if (request.method === 'POST' && request.url === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1) {
+      if (options.refusedOtherComputerSignIn) {
+        response.statusCode = 403;
+        return respond({ error: options.refusedOtherComputerSignIn });
+      }
       return respond(answerOtherComputerSignIn(`http://fixture${request.url}`, await text(request), request)?.data);
     }
     if (options.restrictedProfile && request.method === 'GET' && request.url) {
@@ -2060,6 +2065,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         ...(options.reviewInstallation ? { restrictedReviewStartCodec: true as const, admittedMachineRole: 'manage' as const,
           ...(prepared.sessionActionOrigin ? { sessionActionOrigin: prepared.sessionActionOrigin,
             sessionActionSource: prepared.sessionActionSource } : {}) } : {}),
+        // The Home signs Full access on both sides for these starts, so they carry the sign-in made for that Machine.
+        ...(options.teamPick ? { sealsRequesterSignIn: true as const } : {}),
       } };
       if (options.finiteWake) authorization.managedFiniteWake = {
         target: ManagedWakeTargetV1Schema.parse({ homeId: homeIdentityId, managedId: 'managed-guest',
@@ -2120,8 +2127,12 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       expect(openExternalActionRequesterAccountContextV1({ ...request, purpose: { kind: 'external_action' } })).toBeNull();
       expect(openManagedControllerActionCodecV1(request)).toBeNull();
       const opened = openManagedControllerActionCodecV1({ ...request, includeInvocation: true, installationXWing: options.encryptedBirth.installationXWing });
-      expect(JSON.stringify(opened)).not.toContain(token());
       if (!opened?.restrictedSessionBirth) throw new Error('Expected the requester-owned Session birth');
+      // Only a start the Home signed as Full on both sides brings a sign-in, in the box that holds the Session's key.
+      const { credentials, ...birth } = opened.restrictedSessionBirth;
+      expect(credentials?.token).toBe(options.teamPick ? tokenOnAliceMachine : undefined);
+      expect(JSON.stringify({ ...opened, restrictedSessionBirth: birth })).not.toContain(tokenOnAliceMachine);
+      expect(JSON.stringify(opened)).not.toContain(token());
       options.encryptedBirth.observeBirth(opened.restrictedSessionBirth);
       const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
         actionId, requestId: 'request-1', target: { kind: 'machine' as const, machineId: machine.id } };
@@ -3029,9 +3040,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     { selection: 'empty Before-Action selection', triggerSelection: [], teamPick: undefined },
     { selection: 'unfinished Account upgrade', triggerSelection: [beforeAction], teamPick: undefined },
     { selection: 'refused Team pick', triggerSelection: [beforeAction], teamPick: 'refused' },
-    { selection: 'lost Team pick reply', triggerSelection: [beforeAction], teamPick: 'lost' },
-  ] as const)('publishes the accepted Restricted E2EE Session with $selection', async ({ selection, triggerSelection, teamPick }) => {
+    { selection: 'lost Team pick reply', triggerSelection: [beforeAction], teamPick: 'lost', tellsOnce: true },
+    { selection: 'refused sign-in for the Machine', triggerSelection: [beforeAction], teamPick: 'lost', refusedSignIn: 'present_user_required' },
+  ] as const)('publishes the accepted Restricted E2EE Session with $selection', async ({ selection, triggerSelection, teamPick, ...row }) => {
     const unfinishedUpgrade = selection === 'unfinished Account upgrade';
+    const refusedSignIn = 'refusedSignIn' in row ? row.refusedSignIn : undefined;
+    const requesterMachineNotices = 'tellsOnce' in row ? new Map<string, { value: string; version: number }>() : undefined;
+    const stderr = requesterMachineNotices ? vi.spyOn(process.stderr, 'write').mockReturnValue(true) : undefined;
+    onTestFinished(() => stderr?.mockRestore());
     const { ACCOUNT_SCOPED_BLOB_V2_PREFIX } = await import('@happier-dev/protocol/crypto/accountScopedCipherEnvelope');
     const { openMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
     const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
@@ -3059,6 +3075,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const target = await home('e2ee', events, { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true,
       ...(unfinishedUpgrade ? { requesterAccountScopedWriteV2At: null } : {}),
       ...(teamPick ? { teamPick: { bindings: teamCredentialBindings, response: teamPick } } : {}),
+      ...(refusedSignIn ? { refusedOtherComputerSignIn: refusedSignIn } : {}),
+      ...(requesterMachineNotices ? { requesterMachineNotices } : {}),
       onRequestPath: path => { if (path) requestPaths.push(path); },
       encryptedBirth: { installationXWing: receiver.opener, beforeActionSelection: triggerSelection, requesterFingerprint, installation: receiver.installation,
         observeBirth: birth => {
@@ -3093,14 +3111,25 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       }).execute(actionId, input, { surface: 'cli', authority: 'present_user', actionRequestId: 'request-1' })
       : await dispatchOriginalAccountAction({ actionId, requestId: 'request-1', input, target: { kind: 'machine', machineId },
         credentials, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
-        restrictedSpawnBeforeActionSelection: triggerSelection });
+        restrictedSpawnBeforeActionSelection: triggerSelection,
+        ...(requesterMachineNotices ? { invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } } : {}) });
+    if (stderr) {
+      // The start brings the sign-in made for that Machine, so the one-time line names it.
+      await vi.waitFor(() => expect(stderr.mock.calls.map(([value]) => String(value)))
+        .toContainEqual(expect.stringContaining(requesterMachineNoticeEnglish.scopedStartWithSignIn)));
+    }
+    if (refusedSignIn) {
+      expect(result).toMatchObject({ ok: false, errorCode: refusedSignIn, effectAttempted: false });
+      expect(events).toEqual(['home-authorized']);
+      return;
+    }
     if (teamPick) {
       expect(result, JSON.stringify({ result, requestPaths })).toMatchObject(teamPick === 'refused'
         ? { ok: false, errorCode: 'team_credential_access_removed', error: 'team_credential_access_removed',
           effectAttempted: true, details: { sessionId: 'created-session' },
           failureCause: { phase: 'external_action.session_birth.publish', errorCode: 'team_credential_access_removed' } }
         : { ok: false, errorCode: 'outcome_unknown' });
-      expect(events).toEqual(['home-authorized', 'dispatch', 'requester-access-key', 'requester-team-pick']);
+      expect(events.filter(event => event !== 'notice-claim')).toEqual(['home-authorized', 'dispatch', 'requester-access-key', 'requester-team-pick']);
       return;
     }
     expect(result, JSON.stringify({ result, requestPaths })).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'created-session' } });

@@ -50,14 +50,16 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   publishNotice: NonNullable<McpPreparationInput['publishAdmittedCapabilityNotice']>;
 }>): Promise<Readonly<{ facts: SelectedMcpFacts; dispose(): Promise<void> }> | null> {
   const { bootstrap, sessionId, machineId, directory, agentId, lifetime } = input;
+  const withoutServers = { facts: { kind: 'selected_mcp' as const, mcpServers: {}, mcpServerIdentities: {}, mcpToolApprovalSettings: {},
+    mcpServersStrictMode: false }, dispose: async () => {} };
+  // The person's servers and their choice stay sealed for this Machine, so their work here runs without them,
+  // unless a Run was asked for with one of them.
+  if (bootstrap.settingsWithheld) return input.capabilitySelection?.mcp?.forceIncludeServerIds.length ? null : withoutServers;
   const source = input.admittedSource ?? await readAdmittedSessionCapabilitySource(input);
   if (!source) return null;
   if (input.capabilitySelection?.mcp
     ? hasExplicitlyEmptyManagedMcpSelection({ mcpSelectionV1: input.capabilitySelection.mcp })
-    : hasExplicitlyEmptyManagedMcpSelection(source.metadata)) {
-    return { facts: { kind: 'selected_mcp', mcpServers: {}, mcpServerIdentities: {}, mcpToolApprovalSettings: {}, mcpServersStrictMode: false },
-      dispose: async () => {} };
-  }
+    : hasExplicitlyEmptyManagedMcpSelection(source.metadata)) return withoutServers;
   if (!input.admittedSource && !await bootstrap.ensureAccountSettingsCurrent(input.signal)) return null;
   const operationContext = bootstrap.savedSecretOperationContext;
   const serverBinding = { serverId: bootstrap.attribution.serverId, serverUrl: bootstrap.serverHttpBaseUrl };

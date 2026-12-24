@@ -223,8 +223,8 @@ function isApiTokenChildMintRoot(token: Pick<VerifiedApiTokenPrincipal, "parentT
 }
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'fullRequesterStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'fullRequesterStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
@@ -1023,6 +1023,8 @@ class AuthModule {
         if (!this.externalActionExecutionAuthorizationTokens) {
             throw new Error("Auth module not initialized");
         }
+        // Only this mint decides Full on both sides; a caller never supplies it.
+        if (Object.hasOwn(input, 'sealsRequesterSignIn')) throw refuse('requester_sign_in', 'invalid_envelope');
         const admitted = context.managedMachineAdmission;
         const selection = context.httpMintSelection;
         if (selection && (!admitted || selection.actorAccountId !== input.accountId || selection.machineId !== input.machineId
@@ -1061,9 +1063,13 @@ class AuthModule {
             ?? (admitted?.requesterStart?.placement === 'scoped' ? true : undefined);
         const requesterSignInId = restrictedTarget && input.accountId !== machine.accountId
             ? selection?.requesterSignInId : undefined;
+        // The same decision, kept for a sealed start: only Full on both sides takes the person's sign-in, and only for a start of their own.
+        const sealsRequesterSignIn = input.restrictedSessionSpawnCodec && !admitted?.requesterStart?.startsWithoutSignIn
+            && !readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
         const bindingIdentity = { custodianAccountId: machine.accountId, installationId: machine.installationId, accountEncryptionMode,
             ...(custodianDisplayName ? { custodianDisplayName } : {}),
             ...(restrictedTarget ? { restrictedTarget } : {}),
+            ...(sealsRequesterSignIn ? { sealsRequesterSignIn: true as const } : {}),
             ...(selection?.fullRequesterStart ? { fullRequesterStart: true as const } : {}) };
         const workflowRequesterConfirmation = context.workflowRequesterConfirmation;
         const requesterBinding = input.requesterOperationRead
@@ -1669,7 +1675,7 @@ class AuthModule {
         });
         if (!admittedPeer) throw refuse('machine', 'target_unavailable');
         const { machine, installation, effectiveAccessClass } = admittedPeer;
-        const { restrictedTarget: _originalAccessClass, ...originalBinding } = root;
+        const { restrictedTarget: _originalAccessClass, sealsRequesterSignIn: _originalSignIn, ...originalBinding } = root;
         const restrictedTarget = readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
         // The TARGET preflight admits the workspace capture; it carries the admission this issuance just decided.
         const workspaceTargetAdmission = phase.kind === 'preflight' && machine.machineId === root.handoffAdmission.targetMachineId

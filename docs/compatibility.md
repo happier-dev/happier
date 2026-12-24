@@ -334,10 +334,15 @@ unreadable Saved Secret, a Pool without a usable account of the requester, and a
 that adds instructions or skills from the requester's library. A variable counts
 as a secret by its name unless the profile marks it otherwise, as in the editor.
 
-The Agent of such a Session has no sign-in to act with. The daemon refuses its
+With Full access on both sides, the packet also carries a sign-in the Home made for
+that Machine, never the person's own sign-in or Account key. The one-time notice says so. The daemon keeps it for that Session only and uses it for
+the Agent's Actions and Runs. The person's settings, skills and tool servers stay
+closed there, so the Session and its Runs start without them.
+
+Without that sign-in, the Agent of such a Session can't act. The daemon refuses its
 Account and Machine Actions with `requester_account_material_unavailable` and the
 reason `session_runs_without_requester_sign_in` before it reads anything, and never
-uses the Machine owner's credentials instead (`runsWithoutRequesterSignIn`). This
+uses the Machine owner's credentials instead (`resolveSessionAccountContext`). This
 includes stopping the person's other work on the same Machine: `confirmSessionAction`
 can't ask in such a Session, because Home admits only owner-tuple changes from it.
 

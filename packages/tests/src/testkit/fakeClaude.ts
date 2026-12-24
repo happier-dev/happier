@@ -55,6 +55,8 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   runtimeContinuityReleaseFile?: string;
   /** Observe the native vendor's startup file before the runtime cleans it up. */
   captureStartupInstructions?: boolean;
+  /** Keep its conversations where the launch puts them, as the real Agent does on a connected account. */
+  keepLaunchConfigDir?: boolean;
 }>): Promise<Readonly<{
   executablePath: string;
   logPath: string;
@@ -78,13 +80,13 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
     ...(params.runtimeContinuityReleaseFile === undefined ? {} : {
       HAPPIER_E2E_FAKE_CLAUDE_RUNTIME_CONTINUITY_RELEASE_FILE: params.runtimeContinuityReleaseFile,
     }),
-    CLAUDE_CONFIG_DIR: configDir,
   } satisfies Record<string, string>;
   const source = [
     '// Scenario-owned fake-Claude controls intentionally live inside this test-only child shim.',
     ...Object.entries(controlledEnvironment).map(
       ([key, value]) => `process.env[${JSON.stringify(key)}] = ${JSON.stringify(value)};`,
     ),
+    `process.env.CLAUDE_CONFIG_DIR ${params.keepLaunchConfigDir ? '||=' : '='} ${JSON.stringify(configDir)};`,
     ...(params.captureStartupInstructions ? [
       "const { appendFileSync, readFileSync } = await import('node:fs');",
       // Match the native parser's probes for these two undocumented flags.

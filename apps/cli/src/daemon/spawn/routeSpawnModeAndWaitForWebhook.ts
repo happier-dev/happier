@@ -60,6 +60,19 @@ export function resolveEffectiveSpawnTerminalRequest(
   return terminalPresentation?.kind === 'runner' ? terminalRequest : { requested: 'plain' };
 }
 
+/** Whether a launch may join the shared session host: a Session shown in a terminal or console gets its own process. */
+export function runsInSessionHost(input: Readonly<{
+  terminalRequest: ResolvedTerminalRequest;
+  terminalPresentation?: Parameters<typeof resolveEffectiveSpawnTerminalRequest>[1];
+  options: Pick<SpawnSessionOptions, 'windowsRemoteSessionLaunchMode' | 'windowsRemoteSessionConsole'>;
+  processEnv: NodeJS.ProcessEnv;
+}>): boolean {
+  const { requested } = resolveEffectiveSpawnTerminalRequest(input.terminalRequest, input.terminalPresentation);
+  const windowsLaunchMode = resolveWindowsRemoteSessionConsoleMode({ platform: process.platform,
+    requested: input.options.windowsRemoteSessionLaunchMode ?? input.options.windowsRemoteSessionConsole, env: input.processEnv });
+  return (requested === null || requested === 'plain') && windowsLaunchMode !== 'windows_terminal' && windowsLaunchMode !== 'console';
+}
+
 export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   terminalRequest: ResolvedTerminalRequest;
   terminalPresentation?: Awaited<ReturnType<NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']>>>;
@@ -178,10 +191,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     requested: params.options.windowsRemoteSessionLaunchMode ?? params.options.windowsRemoteSessionConsole,
     env: params.processEnv,
   });
-  const joiningLiveSessionHost = params.sessionHost?.isRunning?.() === true
-    && (effectiveTerminalRequest.requested === null || effectiveTerminalRequest.requested === 'plain')
-    && windowsLaunchMode !== 'windows_terminal'
-    && windowsLaunchMode !== 'console';
+  const joiningLiveSessionHost = params.sessionHost?.isRunning?.() === true && runsInSessionHost(params);
 
   if (joiningLiveSessionHost) {
     params.logDebug('[DAEMON RUN] Joining already-live session host (skipping subprocess preflight)');

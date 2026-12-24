@@ -35,7 +35,17 @@ export async function prepareAdmittedSessionSkills(input: Parameters<typeof read
   capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   projectContext?: import('@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1').ProjectSessionDefaultsContextSelectionV1;
 }>): Promise<SelectedSkillsFacts | null> {
-  if (!input.admittedSource && input.bootstrap.settingsWithheld) return null;
+  if (input.bootstrap.settingsWithheld) {
+    // The Session tells its person that their skills are missing here. A Run in it starts without them,
+    // unless it was asked for with a skill or Project of its own.
+    if (input.runId === undefined) return null;
+    const { plan, indexItems, unavailable } = await resolveRunnerSkills({ ownerKey: `${input.sessionId}/runs/${input.runId}`, agentId: input.agentId,
+      machineId: input.machineId, directory: input.directory, sessionMetadata: null, run: { kind: 'sealed' },
+      ...(input.capabilitySelection ? { capabilitySelection: input.capabilitySelection } : {}),
+      ...(input.projectContext ? { projectContext: input.projectContext } : {}),
+      agentHasActionChannel: input.agentHasActionChannel, isCurrent: input.isCurrent });
+    return unavailable ? null : SelectedSkillsFactsSchema.parse({ kind: 'selected_skills', plan, indexItems });
+  }
   const source = input.admittedSource ?? await readAdmittedSessionCapabilitySource(input);
   if (!source || (!input.admittedSource && !await input.bootstrap.ensureAccountSettingsCurrent(input.signal))) return null;
   if (input.accountChangesCursor !== undefined) {

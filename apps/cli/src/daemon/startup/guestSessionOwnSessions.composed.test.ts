@@ -371,6 +371,26 @@ it.each(['plain', 'e2ee'] as const)("reads the %s guest's own Sessions and compu
   expect(fixture.signatures).toEqual([]);
 }, 180_000);
 
+it.each(['plain', 'e2ee'] as const)("never changes by itself who may open the %s guest's Sessions or computers", async encryptionMode => {
+  const grants = ['session.access.grant.set', 'machines.access.grant.set'] as const;
+  const { fixture, guest, ownId, run } = await openGuestJourney(encryptionMode, Object.fromEntries(grants.map(id => [id, {}])));
+  const { home } = fixture;
+  const owner = { kind: 'account', accountId: home.accountId };
+  const readAccess = async () => JSON.stringify([await db.sessionGrant.findMany({ where: { sessionId: ownId } }),
+    await db.machineGrant.findMany({ where: { machineId: guest.machineId } })]);
+  const before = await readAccess();
+  // A plain guest is asked. For an encrypted guest this computer can't even write the question.
+  for (const [actionId, input] of [
+    ['session.access.grant.set', { sessionId: ownId, subject: owner, accessLevel: 'view', canApprovePermissions: false }],
+    ['machines.access.grant.set', { serverId: home.serverId, machineId: guest.machineId, principal: owner, level: 'view', accessClass: 'full' }],
+  ] as const) {
+    const settled = await run(actionId, input).catch((error: unknown) => ({ ok: false, error: String(error) }));
+    expect.soft(settled, `${actionId} ${JSON.stringify(settled)}`).toMatchObject(encryptionMode === 'plain'
+      ? { ok: true, result: { kind: 'approval_request_created' } } : { ok: false });
+  }
+  expect(await readAccess()).toBe(before);
+}, 180_000);
+
 it("reads the guest's own Account from the owner's computer, and what the owner's computer answers needs Manage there", async () => {
   const { fixture, guest, unsharedId, run } = await openGuestJourney('plain');
   const { home } = fixture;

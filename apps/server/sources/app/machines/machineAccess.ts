@@ -686,6 +686,8 @@ export async function readMachineDataKeyForCallerInTx(tx: Tx, input: MachineActo
 export type RequesterStartSelection = Readonly<{
     placement: ReturnType<typeof readSessionStartOnMachine>;
     effectiveAccessClass: MachineAccessClassV1 | null;
+    /** The person's API key, Agent or program started it, so their sign-in stays with them. */
+    startsWithoutSignIn?: true;
 }>;
 type RequesterStartAdmission = MachineAdmission & Readonly<{ requesterStart?: RequesterStartSelection }>;
 
@@ -1425,7 +1427,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
             });
             const account = postQuantumAccountsById?.get(input.actorAccountId)
                 ?? await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
-            requesterStart = { effectiveAccessClass, placement: readSessionStartOnMachine({
+            requesterStart = { effectiveAccessClass, ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}), placement: readSessionStartOnMachine({
                 requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId, effectiveAccessClass,
                 installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), reviewedWorkflow, startsWithoutSignIn,
             }) };

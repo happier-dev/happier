@@ -25,7 +25,7 @@ import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
-import { canSaveOwnTokenReview, canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { canSaveOwnTokenReview, canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -316,12 +316,12 @@ function readRunAdmission(
   caller: RpcActionExecutorContext | undefined,
   authorization?: ActionExecutorContext['externalActionExecutionAuthorization'],
 ): Pick<ExecutionRunReviewRoundCustody, 'admittedAccountId' | 'admittedWithoutAccount'> {
-  const { rpcSessionAuthorization: receipt, ...withoutReceipt } = caller ?? {};
+  const request = withoutSessionOwnerReceipt(sessionId, caller);
+  const { rpcSessionAuthorization: receipt, ...withoutReceipt } = request ?? {};
   const sessionReceipt = sessionId !== null && receipt?.kind === 'session.write' && receipt.sessionId === sessionId;
-  const ownsSession = sessionReceipt && receipt.authority === 'sessionOwner';
-  const admittedAccountId = readAdmittedActionRequesterAccountId(ownsSession ? withoutReceipt : caller, authorization) ?? null;
+  const admittedAccountId = readAdmittedActionRequesterAccountId(request, authorization) ?? null;
   // A Home that names the owner never sends a start with only this receipt.
-  return { admittedAccountId, admittedWithoutAccount: admittedAccountId === null && sessionReceipt && !ownsSession
+  return { admittedAccountId, admittedWithoutAccount: admittedAccountId === null && sessionReceipt
     && !carriesNonLocalRequesterAuthority(withoutReceipt) ? 'session_receipt' : undefined };
 }
 

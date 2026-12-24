@@ -44,7 +44,7 @@ export type RequesterSessionAccountContextCustody = Readonly<{
   /**
    * For work that needs no Account of the Session's person from here: this Machine stops its process, asks its
    * runner or reads what was applied to it, and a binding uses the accounts it was made with. A Session whose
-   * person's sign-in isn't here gets null, and Home still decides each request.
+   * person's Account content stays closed here gets null, and Home still decides each request.
    * Never choose Account settings, connected accounts or keys through it.
    */
   withSessionProcessContext: <T>(sessionId: string | null,
@@ -91,16 +91,16 @@ export function isAnotherAccountsSession(session: Parameters<typeof readTrackedR
 }
 
 /**
- * This Session runs for another person without their sign-in. This Machine can't act as them for their Agent,
- * and the credentials of its owner are never a substitute.
+ * This Session runs for another person whose encrypted Account can't be read here: its key stays on their devices,
+ * also when their sign-in came along with the start. Settings, accounts and native login are only what the start lent.
  */
-export function runsWithoutRequesterSignIn(tracked: TrackedSession | null | undefined, custodianAccountId: string | null | undefined): boolean {
+export function keepsAccountContentClosed(tracked: TrackedSession | null | undefined, custodianAccountId: string | null | undefined): boolean {
   return startsOnlyByItsPerson(tracked) && tracked?.scopedSessionRequester?.attribution.accountId !== custodianAccountId;
 }
 
 /** A Session on one signed start: this Machine can neither open its content nor start it again by itself. */
 export function startsOnlyByItsPerson(tracked: TrackedSession | null | undefined): boolean {
-  return tracked?.scopedSessionRequester !== undefined && !tracked.requesterSessionRuntimeContext;
+  return tracked?.scopedSessionRequester !== undefined;
 }
 
 /**
@@ -182,7 +182,8 @@ export function createRequesterSessionAccountContextCustody(params: Readonly<{
         throw error;
       }
     }
-    if (runsWithoutRequesterSignIn(tracked, params.externalActionAccountId)) {
+    // The credentials of this Machine's owner are never a substitute.
+    if (keepsAccountContentClosed(tracked, params.externalActionAccountId)) {
       throw new PluginError({ code: refuseActionOnSessionWithoutRequesterSignInV1().errorCode, retryable: false,
         message: SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 });
     }
@@ -219,16 +220,16 @@ export function createRequesterSessionAccountContextCustody(params: Readonly<{
         ?.requesterSessionRuntimeContext ?? null,
     });
   };
-  const isWithoutRequesterSignIn = (sessionId: string | null) => sessionId !== null
-    && runsWithoutRequesterSignIn(findTrackedSessionByHappySessionId(params.trackedSessions.values(), sessionId), params.externalActionAccountId);
+  const usesOnlyWhatWasLent = (sessionId: string | null) => sessionId !== null
+    && keepsAccountContentClosed(findTrackedSessionByHappySessionId(params.trackedSessions.values(), sessionId), params.externalActionAccountId);
   return {
     resolveSessionAccountContext,
     releaseSessionAccountContext,
     withSessionAccountContext,
-    withSessionProcessContext: async (sessionId, operation, retainedAttribution, signal) => isWithoutRequesterSignIn(sessionId)
+    withSessionProcessContext: async (sessionId, operation, retainedAttribution, signal) => usesOnlyWhatWasLent(sessionId)
       ? await operation(null) : await withSessionAccountContext(sessionId, operation, retainedAttribution, signal),
     assertSessionProcessCurrent: async (sessionId, expected, retainedAttribution, signal) => {
-      if (expected === null && isWithoutRequesterSignIn(sessionId)) return;
+      if (expected === null && usesOnlyWhatWasLent(sessionId)) return;
       await assertSessionAccountCurrent(sessionId, expected, retainedAttribution, signal);
     },
     assertSessionAccountCurrent,

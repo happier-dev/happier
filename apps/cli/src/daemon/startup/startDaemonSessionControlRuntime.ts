@@ -119,7 +119,7 @@ import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { reportScopedSessionGivenUp } from '@/daemon/sessions/reopenScopedSession';
-import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, isAnotherAccountsSession, readScopedRequesterSessionCustody, readTrackedRequester, runsWithoutRequesterSignIn, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
+import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, isAnotherAccountsSession, readScopedRequesterSessionCustody, readTrackedRequester, keepsAccountContentClosed, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { readGuestRuntimeActionAdmission } from '../sessionRuntimeActionAdmission';
 
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
@@ -1855,7 +1855,6 @@ export async function startDaemonSessionControlRuntime(
     const unavailable = { status: 'not_current', reason: 'runtime_unavailable' } as const;
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId);
     if (!tracked) return unavailable;
-    if (runsWithoutRequesterSignIn(tracked, params.externalActionAccountId)) return { status: 'not_current', reason: 'identity_mismatch' };
     const signal = shutdownCancellationDomains.daemonWorkSignal;
     return await withSessionAccountContext(input.sessionId, async requester => {
       const custodianAccountId = params.externalActionAccountId ?? readPreviewAccountIdFromToken(params.credentials.token);
@@ -3608,8 +3607,8 @@ export async function startDaemonSessionControlRuntime(
   const runnerExecutionRunSnapshots = createRunnerExecutionRunSnapshots({
     controller: pluginRuntimeController,
     withNativeModelAccount: async (context, read) => {
-      // Without their sign-in the native model is read with no Account's settings or credentials.
-      if (runsWithoutRequesterSignIn(context.trackedSession, params.externalActionAccountId)) return await read({ accountSettings: {} });
+      // The native model of a Session whose Account stays closed is read with no Account's settings or credentials.
+      if (keepsAccountContentClosed(context.trackedSession, params.externalActionAccountId)) return await read({ accountSettings: {} });
       return await withSessionAccountContext(context.sessionId, async (requester) => {
         await assertSessionAccountCurrent(context.sessionId, requester);
         const credentials = requester ? requester.bootstrap.credentials : params.credentials;
@@ -3842,7 +3841,7 @@ export async function startDaemonSessionControlRuntime(
           let accountContext: RequesterSessionRuntimeContext | null;
           let lentAccounts: Awaited<ReturnType<typeof openLentConnectedAccounts>> | null;
           try {
-            lentAccounts = runsWithoutRequesterSignIn(tracked, params.externalActionAccountId)
+            lentAccounts = keepsAccountContentClosed(tracked, params.externalActionAccountId)
               ? await openLentConnectedAccounts({ read: createSessionLentConnectedAccountsReader(tracked),
                 connectedServices: parsedBindings.data, reloadController: pluginRuntimeController })
               : null;
@@ -5047,6 +5046,8 @@ export async function startDaemonSessionControlRuntime(
             async () =>
               await (await import('./executeSpawnSessionRequest')).executeSpawnSessionRequest({
                 requiredWorkspaceDirectory,
+                ...(params.resolveRequesterSessionRuntimeContext
+                  ? { resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext } : {}),
                 sessionHost: sessionHostPlacement.place(),
                 onInFlightHostLaunchCancellation,
                 readAccountChangesCheckpoint: () => spawnParams.getApiMachineForSessions()?.readAccountChangesCheckpoint(),
@@ -8403,8 +8404,9 @@ export async function startDaemonSessionControlRuntime(
       const runner = resolveTrackedSessionRunnerIdentity(tracked);
       // Explicit Stop retains the runner tuple until its attachment-fenced
       // control retirement publishes `stopped`. Unexpected exits, including
-      // startup refusals, have no such later publisher.
-      if (sessionId && !/^PID-\d+$/.test(sessionId) && tracked.stopRequestedAtMs === undefined
+      // startup refusals, have no such later publisher. A Session whose content
+      // stays closed here has nothing this Machine could write.
+      if (sessionId && !keepsAccountContentClosed(tracked, params.externalActionAccountId) && !/^PID-\d+$/.test(sessionId) && tracked.stopRequestedAtMs === undefined
         && runner?.processStartTimeMs !== undefined) {
         const expectedRunner = { pid: runner.pid, startTimeMs: runner.processStartTimeMs };
         const retire = async (context: NonNullable<StopSessionOptions['metadataContext']>) => {
@@ -12028,7 +12030,7 @@ export async function startDaemonSessionControlRuntime(
     const sessionId = target.sessionId;
     if (!sessionId || !resolveCurrentRuntimeGenerationTarget(target)) return;
     // Its accounts were lent at its start; no Account here holds a newer generation of them.
-    if (runsWithoutRequesterSignIn(findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId),
+    if (keepsAccountContentClosed(findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId),
       params.externalActionAccountId)) return;
     return await withSessionAccountContext(sessionId, async (accountContext) =>
       await withSessionAccountHome(accountContext, async () => {
@@ -13314,8 +13316,6 @@ export async function startDaemonSessionControlRuntime(
     typeof createDaemonSessionAccountActionExecutor
   > | null = externalActionIngressOwner
     ? (operation, authority) => withWebLatencyTrace(operation.requestId, async (): Promise<ActionExecuteResult> => {
-        if (runsWithoutRequesterSignIn(findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), authority.sessionId),
-          params.externalActionAccountId)) return refuseAgentActionWithoutRequesterSignInV1();
         const requesterStartedAt = Date.now();
         let requesterResolved = false;
         let requesterRuntime: RequesterSessionRuntimeContext | null = null;
@@ -13383,7 +13383,8 @@ export async function startDaemonSessionControlRuntime(
           });
           // Requester custody names why this Session's sign-in is unavailable.
           if (!requesterResolved && isPluginError(error)) {
-            return { ok: false, errorCode: failure.errorCode, error: failure.errorCode, failureCause: failure.failureCause };
+            const withoutSignIn = refuseAgentActionWithoutRequesterSignInV1();
+            return error.code === withoutSignIn.errorCode ? withoutSignIn : { ok: false, errorCode: failure.errorCode, error: failure.errorCode, failureCause: failure.failureCause };
           }
           return { ok: false, errorCode: 'internal_error', error: 'internal_error', failureCause: failure.failureCause };
         } finally {
@@ -14058,7 +14059,7 @@ export async function startDaemonSessionControlRuntime(
   };
   const runnerPluginMcp = createDaemonRunnerPluginMcp({ acquireRegistry: acquireDaemonPluginRuntimeRegistryLease,
     readAllowNativeAccountState: async context => {
-      if (runsWithoutRequesterSignIn(context.trackedSession, params.externalActionAccountId)) return false;
+      if (keepsAccountContentClosed(context.trackedSession, params.externalActionAccountId)) return false;
       const attribution = context.trackedSession?.requesterWorkAttributionV1 ?? context.trackedSession?.spawnOptions?.requesterWorkAttributionV1;
       return await withSessionAccountContext(context.sessionId, async requester =>
         requester ? requester.bootstrap.allowNativeAccountCredentials === true : true,
@@ -14312,10 +14313,6 @@ export async function startDaemonSessionControlRuntime(
         authorizeExecutionRunAction: async (operation, { sessionId, trackedSession, signal: requestSignal }) => {
           const child = operation.executionRun;
           if (!child || !isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)) return false;
-          if (runsWithoutRequesterSignIn(trackedSession, params.externalActionAccountId)) {
-            const { errorCode, error } = refuseAgentActionWithoutRequesterSignInV1();
-            throw new PluginError({ code: errorCode, retryable: false, message: error });
-          }
           const signal = AbortSignal.any([requestSignal, shutdownCancellationDomains.daemonWorkSignal]);
           return await withSessionAccountContext(sessionId, async requester => {
             const credentials = requester?.bootstrap.credentials ?? params.credentials;
@@ -14519,9 +14516,8 @@ export async function startDaemonSessionControlRuntime(
               const directory = attached?.directory ?? context.invocationContext.cwd;
               const agentId = attached?.agentId ?? context.retainedAgent.agentId;
               const { readAdmittedSessionCapabilitySource } = await import('../agentRuntime/readAdmittedSessionCapabilitySource');
-              const admittedSource = attached
+              const admittedSource = attached && !bootstrap.settingsWithheld
                 ? await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
-                  if (attached.skills && bootstrap.settingsWithheld) return null;
                   const source = await readAdmittedSessionCapabilitySource({ sessionId, bootstrap, signal });
                   return source && await bootstrap.ensureAccountSettingsCurrent(signal) ? source : null;
                 })
@@ -15654,7 +15650,7 @@ export async function startDaemonSessionControlRuntime(
               const withRunnerSessionRequester = async <T>(
                 operate: (requester: TargetHookSessionRequester | null) => Promise<T>,
                 settings: 'eager' | 'onDemand' = 'eager',
-              ) => runsWithoutRequesterSignIn(trackedSession, params.externalActionAccountId) ? await operate(null) :
+              ) => keepsAccountContentClosed(trackedSession, params.externalActionAccountId) ? await operate(null) :
                 await withSessionAccountContext(sessionId, async requester => {
                   if (requester) return await operate({
                     sessionId, account: requester.bootstrap.savedSecretOperationContext,
@@ -17580,9 +17576,9 @@ export async function startDaemonSessionControlRuntime(
               // A daemon restart drops that registration. The saved start alone can be out of date: a live
               // account change is saved to the Home before it reaches the Agent, so both must name none.
               const readRegistered = () => connectedServiceRuntimeRegistry.getSessionTarget(tracked.pid, input.sessionId, tracked.trackingKey);
-              // A guest whose sign-in isn't here can't change accounts while the Session runs, so what they lent
+              // A guest whose Account stays closed here can't change accounts while the Session runs, so what they lent
               // at its start is the whole answer. A start without that list lent none.
-              const lentOnly = runsWithoutRequesterSignIn(tracked, params.externalActionAccountId);
+              const lentOnly = keepsAccountContentClosed(tracked, params.externalActionAccountId);
               if (!readRegistered() && lentOnly && tracked.spawnOptions) {
                 return connectedServiceRuntimeRegistry.projectAppliedBindings(
                   tracked.spawnOptions.connectedServices ?? { v: 2, bindingsByServiceId: {} });

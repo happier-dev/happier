@@ -23,7 +23,7 @@ import { projectExternalActionRequesterHttpAuthorization, type ExternalActionMac
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
-import type { StoredCredentials } from '@/persistence';
+import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
 
 import { deriveHeldWorkflowStepSessionId } from './heldWorkflowStepSession';
 import { WorkflowSessionCompositionError } from './workflowConversation';
@@ -100,8 +100,10 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     if (directory.kind !== 'path' && directory.kind !== 'managed') throw new WorkflowSessionCompositionError('target_unavailable');
     const owner = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata(machineId, { ...input.admission.input, directory }) });
     if (!owner.ok) throw new WorkflowSessionCompositionError('target_unavailable');
-    const birth = sealWorkflowStepSessionBirthV1({ runDataKey, sessionId, ownerMetadata: { ...owner.ownerMetadata, sessionId },
-      recipient, kem: await loadXWingDraft11(), randomBytes });
+    // The step's Session acts at the Home with the sign-in this Run already holds, never with this computer's own.
+    const birth = { ...sealWorkflowStepSessionBirthV1({ runDataKey, sessionId, ownerMetadata: { ...owner.ownerMetadata, sessionId },
+      recipient, kem: await loadXWingDraft11(), randomBytes }),
+      ...(binding.sealsRequesterSignIn ? { credentials: await encodeRequesterCredentials(credentials) } : {}) };
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: signed, serverId: input.serverId,
       serverIdentityId, serverHttpBaseUrl, target, installationId: installation.installationId, privateKey: installation.privateKey,
       isCurrent: input.isCurrent, rootAdmitted: true, ...(signal ? { signal } : {}) });

@@ -3,7 +3,7 @@ import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actio
 import { resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
 
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { runsWithoutRequesterSignIn } from './sessionEncryption/requesterSessionAccountContextCustody';
+import { keepsAccountContentClosed } from './sessionEncryption/requesterSessionAccountContextCustody';
 import type { TrackedSession } from './types';
 
 type MachineAdmission = NonNullable<RpcHandlerContext['machineAdmission']>;
@@ -31,7 +31,7 @@ export function readGuestRuntimeActionAdmission(input: Readonly<{
 }>): MachineAdmission | undefined {
   const { tracked, custodianAccountId } = input;
   const family = resolveRuntimeActionExecutionFamily(input.actionId);
-  if (!tracked?.scopedSessionRequester || !custodianAccountId || !runsWithoutRequesterSignIn(tracked, custodianAccountId)
+  if (!tracked?.scopedSessionRequester || !custodianAccountId || !keepsAccountContentClosed(tracked, custodianAccountId)
     || (family !== 'browser' && family !== 'computer')) return undefined;
   const encryptionMode = input.readMachineEncryptionMode();
   const { accountId, machineId, installationId } = tracked.scopedSessionRequester.attribution;

@@ -1616,7 +1616,8 @@ export function createDaemonControlApp({
       if (tracked?.requesterSessionRuntimeContext || (!attribution && !tracked?.scopedSessionRequester)) {
         return await execute(tracked?.requesterSessionRuntimeContext);
       }
-      const guest = readGuestRuntimeActionAdmission?.(tracked, request.body.actionId);
+      // A guest whose sign-in is kept here acts through it, below.
+      const guest = attribution ? undefined : readGuestRuntimeActionAdmission?.(tracked, request.body.actionId);
       if (guest) return await execute(null, guest);
       // "No requester context yet" never means the Machine owner: an attributed Session
       // (after a restart, or a withdrawn guest) resolves its own custody before admission.

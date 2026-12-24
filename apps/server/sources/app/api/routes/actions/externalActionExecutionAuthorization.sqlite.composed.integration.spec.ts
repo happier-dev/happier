@@ -4619,7 +4619,7 @@ describe("external Action execution authorization", () => {
                 return await makeOtherComputerSignIn(app, personToken, machineId);
             };
             const mint = async (actionId: string, input: unknown, options: Readonly<{ accountId?: string; agent?: true;
-                signIn?: Parameters<typeof signInFor>[1];
+                signIn?: Parameters<typeof signInFor>[1]; startsWithoutSignIn?: true;
                 workflowRequesterConfirmation?: unknown }> = {}) => {
                 const accountId = options.accountId ?? requester.accountId;
                 const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
@@ -4638,6 +4638,7 @@ describe("external Action execution authorization", () => {
                 return { bearer, response: await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                     headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId, envelope,
                         ...(actionId === spawnAction && !options.agent ? { restrictedSpawnBeforeActionSelection: [] } : {}),
+                        ...(options.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),
                         ...(options.workflowRequesterConfirmation ? { workflowRequesterConfirmation: options.workflowRequesterConfirmation } : {}),
                         ...(options.agent ? { sessionActionOrigin: origin, sessionActionSource: source,
                             installationProof: signMachineInstallationProof({ privateKey: agentHost.keyPair.secretKey,
@@ -4691,6 +4692,15 @@ describe("external Action execution authorization", () => {
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(started.json());
                 expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
                     restrictedTarget: true, restrictedSessionSpawnCodec: true });
+                // The person's sign-in travels only with Full access on both sides, and only the Home's mint says so.
+                expect(authorization.binding.sealsRequesterSignIn).toBe(accessClass === 'full' ? true : undefined);
+                await expect(auth.mintExternalActionExecutionAuthorization({ ...authorization.binding, sealsRequesterSignIn: true } as never))
+                    .rejects.toMatchObject({ code: 'invalid_envelope' });
+                // Their Agent isn't the person: its start there is sealed the same way and leaves the sign-in at home.
+                const byAgent = (await shared.mint(spawnAction, shared.spawnInput, { startsWithoutSignIn: true })).response;
+                expect(byAgent.statusCode, byAgent.body).toBe(200);
+                expect(byAgent.json().binding).toMatchObject({ restrictedTarget: true, restrictedSessionSpawnCodec: true });
+                expect(byAgent.json().binding).not.toHaveProperty('sealsRequesterSignIn');
                 expect(readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'))
                     .toMatchObject({ errorCode: 'requester_account_material_unavailable' });
                 expect(authorization.sessionSpawnInstallation).toEqual({ installationId, accessClass: 'full',
@@ -4831,7 +4841,7 @@ describe("external Action execution authorization", () => {
                 const otherStart = ExternalActionExecutionAuthorizationV1Schema.parse((await shared.mint(spawnAction, shared.spawnInput)).response.json());
                 expect(otherStart.binding).toMatchObject({ accountId: requester.accountId });
                 const { custodianAccountId: _custodian, installationId: _installation, accountEncryptionMode: _mode, custodianDisplayName: _name,
-                    restrictedTarget: _restricted, ...samePlace } = authorization.binding;
+                    restrictedTarget: _restricted, sealsRequesterSignIn: _signIn, ...samePlace } = authorization.binding;
                 const othersStart = await auth.mintExternalActionExecutionAuthorization({ ...samePlace, accountId: classic.id } as never);
                 expect(othersStart.binding).toMatchObject({ accountId: classic.id, machineId });
                 for (const { token } of [otherStart, othersStart]) {
