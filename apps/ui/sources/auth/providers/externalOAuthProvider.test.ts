@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HappyError } from '@/utils/errors/errors';
+import { describeSignInError } from '@/components/account/auth/accountServiceFailurePresentation';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { resetEndpointSupervisorPoolForTests } from '@/sync/runtime/connectivity/endpointSupervisorPool';
 import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
@@ -339,6 +340,14 @@ describe('createExternalOAuthProvider', () => {
             'external-auth-unavailable',
         );
     });
+
+    it('says the sign-in service is unavailable when the Home still cannot reach it after trying again', async () => {
+        const fetchMock = stubFetch(async () => ({ ok: false, status: 500, body: { error: 'internal' } }));
+
+        const failure = await createProvider().getConnectUrl({ token: 't', secret: 's' }).catch((error: unknown) => error);
+        expect(fetchMock.mock.calls.filter(([input]) => String(input).includes('/params?')).length).toBeGreaterThan(1);
+        expect(describeSignInError(failure).title).toBe('settingsAccount.accountServiceOAuth.errors.unavailable.title');
+    }, 30_000);
 
     it('requests authenticated credential adoption for connect callbacks', async () => {
         const fetchMock = stubFetch(async () => ({

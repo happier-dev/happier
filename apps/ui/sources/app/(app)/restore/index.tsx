@@ -7,6 +7,7 @@ import { RestoreIndexEmbedded } from '@/components/onboarding/restore/RestoreInd
 import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { RestoreScanComputerQrView } from '@/components/account/restore/RestoreScanComputerQrView';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { admitOpaqueInternalReturnPath } from '@/utils/path/routeUtils';
 import { t } from '@/text';
 import { LEGACY_PAIRING_UPDATE_REQUIRED_RESTORE_ROUTE_PARAM } from '@/auth/pairing/legacyPairingUpdateRequiredRoute';
 import {
@@ -31,6 +32,7 @@ export default function RestoreIndex() {
         entryIntent?: string | string[];
         provider?: string | string[];
         reason?: string | string[];
+        returnTo?: string | string[];
         view?: string | string[];
     }>>();
     const routedEntryIntent = parseHomeQrEntryIntentRouteParam(
@@ -84,6 +86,7 @@ export default function RestoreIndex() {
     const hasProviderRestoreRedirect = restoreRedirectReason === 'provider_already_linked'
         && typeof restoreRedirectProvider === 'string'
         && restoreRedirectProvider.trim().length > 0;
+    const returnTo = admitOpaqueInternalReturnPath(Array.isArray(params.returnTo) ? params.returnTo[0] : params.returnTo) ?? undefined;
     const handleBack = React.useCallback(() => {
         safeRouterBack({
             router,
@@ -127,6 +130,7 @@ export default function RestoreIndex() {
                     <View testID="restore-route-content">
                         <RestoreIndexEmbedded
                             entryIntent={entryIntent}
+                            returnTo={returnTo}
                             initialView={hasProviderRestoreRedirect ? 'qr' : requestedView === 'link' ? 'paste' : undefined}
                             onBack={handleBack}
                             initialPairingLink={initialPairingLink}

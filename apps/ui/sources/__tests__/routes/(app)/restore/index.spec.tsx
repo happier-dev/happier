@@ -8,6 +8,11 @@ type ReactActEnvironmentGlobal = typeof globalThis & {
 };
 (globalThis as ReactActEnvironmentGlobal).IS_REACT_ACT_ENVIRONMENT = true;
 
+const boundary = vi.hoisted(() => ({
+    params: { provider: 'github', reason: 'provider_already_linked' } as Record<string, string>,
+    push: vi.fn(),
+}));
+
 installRestoreRouteCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -29,14 +34,15 @@ installRestoreRouteCommonModuleMocks({
             },
         });
     },
+    text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+        translate: (key: string, params?: Record<string, unknown>) =>
+            typeof params?.provider === 'string' ? `${key}:${params.provider}` : key,
+    }),
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
         const routerMock = createExpoRouterMock({
-            router: { back: vi.fn(), push: vi.fn(), replace: vi.fn() },
-            params: {
-                provider: 'github',
-                reason: 'provider_already_linked',
-            },
+            router: { back: vi.fn(), push: boundary.push, replace: vi.fn() },
+            params: boundary.params,
         });
         return routerMock.module;
     },
@@ -78,5 +84,16 @@ describe('/restore', () => {
         const joined = screen.getTextContent();
         expect(joined).toContain(notice.title);
         expect(joined).toContain(notice.body);
+    });
+
+    it('names a Team\'s own sign-in and carries the way back to the Team into the recovery key step', async () => {
+        const returnTo = '/teams/team-1/sign-in?target=srv_home';
+        Object.assign(boundary.params, { provider: 'dea22e5a', providerName: 'Acme SSO', returnTo });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><Screen /></InjectedAuthProvider>);
+
+        expect(screen.getTextContent()).toContain('Acme SSO');
+        expect(screen.getTextContent()).not.toContain('Dea22e5a');
+        await screen.pressByTestIdAsync('restore-open-manual');
+        expect(boundary.push).toHaveBeenCalledWith({ pathname: '/restore/manual', params: expect.objectContaining({ returnTo }) });
     });
 });

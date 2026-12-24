@@ -249,6 +249,21 @@ it.each(['access_denied', 'oauth_not_configured'])('returns a failed Team connec
     expect(boundary.request).not.toHaveBeenCalled();
 });
 
+it('returns a connected Account to the Team link it opened, with the address the link carries', async () => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    // A Team link carries the Home's whole connection descriptor, addresses included.
+    const returnTo = `/teams/team-1/sign-in?target=${encodeURIComponent(JSON.stringify(fixture.home.connectionDescriptor))}`;
+    expect(decodeURIComponent(returnTo)).toContain('://');
+    await TokenStorage.setPendingExternalConnect({ provider: 'github', returnTo,
+        serverId: home.id, serverUrl: home.serverUrl });
+    Object.assign(boundary.params, { flow: 'connect', error: 'access_denied' });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalled());
+    expect(router.replace).toHaveBeenCalledWith(returnTo);
+});
+
 it('returns canceled fresh Team authentication to its stored Team continuation', async () => {
     const fixture = createDirectoryHttpFixture();
     const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
@@ -270,6 +285,30 @@ it('returns canceled fresh Team authentication to its stored Team continuation',
     ));
     expect(await TokenStorage.getPendingExternalAuth()).toBeNull();
     expect(boundary.request).not.toHaveBeenCalled();
+});
+
+it('asks a person their company recognised for their key by the name of that sign-in, and keeps the way back to the Team', async () => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    boundary.params.provider = 'acme-oidc';
+    await TokenStorage.setPendingExternalAuth({ provider: 'acme-oidc', presentation: { displayName: 'Acme SSO' }, proof: 'team-proof',
+        serverUrl: home.serverUrl, serverId: fixture.home.homeServerIdentityId,
+        teamContinuation: {
+            v: 1, purpose: 'team_admission', admissionReference: 'team-attempt',
+            teamId: 'team-1', homeServerIdentityId: fixture.home.homeServerIdentityId,
+            destination: { kind: 'team_sign_in', teamId: 'team-1' },
+        },
+    }, { serverUrl: home.serverUrl, serverId: fixture.home.homeServerIdentityId });
+    Object.assign(boundary.params, { flow: 'auth', accountMode: 'e2ee', purpose: 'team_admission', admissionReference: 'team-attempt', teamId: 'team-1' });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalled());
+    const destination = new URL(String(vi.mocked(router.replace).mock.calls[0]?.[0]), 'https://app.invalid');
+    expect(destination.pathname).toBe('/restore');
+    expect(Object.fromEntries(destination.searchParams)).toEqual({
+        provider: 'acme-oidc', providerName: 'Acme SSO', reason: 'provider_already_linked',
+        returnTo: `/teams/team-1/sign-in?target=${encodeURIComponent(fixture.home.homeServerIdentityId)}`,
+    });
 });
 
 it('says that the Team does not admit a person the company sign-in did recognise', async () => {

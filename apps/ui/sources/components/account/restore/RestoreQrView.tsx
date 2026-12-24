@@ -202,6 +202,8 @@ export type RestoreQrViewProps = Readonly<{
     entryIntent: HomeQrEntryIntent;
     targetProfileId?: string | null;
     repairAccountId?: string;
+    /** Where the sign-in that led here started; both this approval and the recovery key go on there. */
+    returnTo?: string;
     embedded?: boolean;
     onBack?: () => void;
     onOpenSecretKeyLogin?: () => void;
@@ -353,8 +355,8 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
             return;
         }
         if (signInEntry && shellNavigationRequested === 'opened') return;
-        resolvePostAuthLanding({ replace: router.replace, resumePendingTerminal: shellNavigationRequested === 'opened' });
-    }, [claimOwnsNavigation, props.repairAccountId, router, shellNavigationRequested, signInEntry]);
+        resolvePostAuthLanding({ replace: router.replace, returnTo: props.returnTo, resumePendingTerminal: shellNavigationRequested === 'opened' });
+    }, [claimOwnsNavigation, props.repairAccountId, props.returnTo, router, shellNavigationRequested, signInEntry]);
 
     React.useEffect(() => () => {
         openGenerationRef.current += 1;
@@ -365,7 +367,9 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
         const reason = parseRestoreRedirectReason(paramString(params, 'reason'));
         if (!providerId || !reason) return null;
 
-        const provider = getAuthProvider(providerId);
+        // A Team's own sign-in is known here only by the name it carried from the Home.
+        const displayName = paramString(params, 'providerName')?.trim();
+        const provider = getAuthProvider(providerId, displayName ? { displayName } : undefined);
         if (!provider?.getRestoreRedirectNotice) return null;
         return provider.getRestoreRedirectNotice({ reason });
     }, [params]);
@@ -398,13 +402,16 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
         const target = props.targetProfileId
             ? resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: props.targetProfileId })
             : null;
-        moveToRoute(() => router.push(props.targetProfileId ? {
-            pathname: '/restore/manual',
-            params: {
+        const manualParams = {
+            ...(props.targetProfileId ? {
                 targetServerId: props.targetProfileId,
                 targetServerUrl: target?.canonicalServerUrl ?? '',
-            },
-        } : '/restore/manual'));
+            } : {}),
+            ...(props.returnTo ? { returnTo: props.returnTo } : {}),
+        };
+        moveToRoute(() => router.push(Object.keys(manualParams).length > 0
+            ? { pathname: '/restore/manual', params: manualParams }
+            : '/restore/manual'));
     };
 
     if (requiresComputerSetup && pairing.phase === 'succeeded' && canLeaveApproved) {

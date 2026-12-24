@@ -260,7 +260,7 @@ export function createExternalOAuthProvider(params: {
                         kind: response.status === 401 || response.status === 403 ? 'auth' : 'config',
                     });
                 }
-                throw new Error(`Failed to get ${providerName} OAuth params: ${response.status}`);
+                throw new RetryableServerResponseError(response.status, `Failed to get ${providerName} OAuth params: ${response.status}`);
             }
 
             const data = (await response.json()) as any;

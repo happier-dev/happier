@@ -864,7 +864,7 @@ describe('oauth/[provider] return (keyless)', () => {
             expect(fetchMock).not.toHaveBeenCalled();
             expect(clearPendingExternalAuthMock).not.toHaveBeenCalled();
             await expect(TokenStorage.getCredentials()).resolves.toEqual(null);
-            expect(replaceSpy).toHaveBeenCalledWith('/restore');
+            expect(replaceSpy).toHaveBeenCalledWith('/restore?provider=github&reason=provider_already_linked');
         });
     });
 });

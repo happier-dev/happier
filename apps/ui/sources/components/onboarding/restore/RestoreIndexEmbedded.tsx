@@ -43,6 +43,7 @@ export type RestoreIndexEmbeddedProps = Readonly<{
     repairAccountId?: string;
     onBack: () => void;
     onOpenSecretKeyLogin?: () => void;
+    returnTo?: RestoreQrViewProps['returnTo'];
     renderAdditionalSignInWays?: RestoreQrViewProps['renderAdditionalSignInWays'];
     initialPairingLink?: string | null;
     initialResult?: RestoreScanComputerQrViewProps['initialResult'];
@@ -233,6 +234,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                     entryIntent={props.entryIntent}
                     targetProfileId={reverseTargetProfileId}
                     repairAccountId={props.repairAccountId}
+                    returnTo={props.returnTo}
                     embedded
                     onBack={onBack}
                     onOpenSecretKeyLogin={props.onOpenSecretKeyLogin}

@@ -249,10 +249,17 @@ function tryResolveProviderIdFromWebPathname(): string | null {
     }
 }
 
-function buildRestoreRedirectUrl(params: { providerId: string; reason: 'provider_already_linked' }): `/restore?${string}` {
-    const provider = encodeURIComponent(params.providerId);
-    const reason = encodeURIComponent(params.reason);
-    return `/restore?provider=${provider}&reason=${reason}`;
+/** The provider recognised the Account; this device still needs its key, then goes on where the sign-in started. */
+function buildRestoreRedirectUrl(params: Readonly<{
+    providerId: string;
+    presentation?: PendingExternalAuth['presentation'];
+    returnTo?: string | null;
+}>): `/restore?${string}` {
+    const query = new URLSearchParams({ provider: params.providerId, reason: 'provider_already_linked' });
+    if (params.presentation?.displayName) query.set('providerName', params.presentation.displayName);
+    const returnTo = admitOpaqueInternalReturnPath(params.returnTo);
+    if (returnTo && returnTo !== '/') query.set('returnTo', returnTo);
+    return `/restore?${query.toString()}`;
 }
 
 function normalizeComparableServerUrl(value: unknown): string {
@@ -718,14 +725,14 @@ function OAuthProviderReturnBody() {
                 if (err === 'provider-already-linked') {
                     await TokenStorage.clearPendingExternalAuth();
                     pendingAuthContextRef.current = null;
-                    router.replace(buildRestoreRedirectUrl({ providerId: ctx.providerId, reason: 'provider_already_linked' }));
+                    router.replace(buildRestoreRedirectUrl(ctx));
                     return;
                 }
                 if (err === 'restore-required') {
                     if (await returnHomeAuthenticationRequired(ctx)) return;
                     await TokenStorage.clearPendingExternalAuth();
                     pendingAuthContextRef.current = null;
-                    router.replace('/restore');
+                    router.replace(buildRestoreRedirectUrl(ctx));
                     return;
                 }
                 if (err === 'username-required' || err === 'username-taken') {
@@ -1280,7 +1287,7 @@ function OAuthProviderReturnBody() {
                 ? null
                 : await TokenStorage.getPendingExternalConnect();
             const boundConnect = pendingConnect?.provider === providerId ? pendingConnect : null;
-            const connectReturnTo = normalizeInternalReturnPath(boundConnect?.returnTo) ?? '/settings/account';
+            const connectReturnTo = admitOpaqueInternalReturnPath(boundConnect?.returnTo) ?? '/settings/account';
             const channelAppReturn = flow === 'connect'
                 ? readHomeChannelAppReturnParams(providerId, resolvedChannelInstallation, resolvedChannelAppError) : null;
             if (channelAppReturn) {
@@ -1612,7 +1619,7 @@ function OAuthProviderReturnBody() {
 
                     if (resolvedAccountMode === 'e2ee') {
                         if (await returnHomeAuthenticationRequired(pendingAuthContextRef.current)) return;
-                        safeReplace('/restore');
+                        safeReplace(buildRestoreRedirectUrl({ providerId, presentation: state.presentation, returnTo }));
                         return;
                     }
 
