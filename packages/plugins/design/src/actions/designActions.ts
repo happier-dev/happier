@@ -33,7 +33,7 @@ import { findDesignLayers } from '../artifacts/designCode.js';
 import { exportDesignCode, type DesignCodeExportFormat } from '../artifacts/designExport.js';
 import { copyDesignFrames } from '../artifacts/designFrameCopy.js';
 import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
-import {
+import { deepestIssue,
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignPageNodeV1Schema, DesignViewportV1Schema,
     DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, designLayerEditUsesMode, editDesignWorkLayers, restoreDesignWork,
     setDesignWorkModeTokens, setDesignWorkViewports, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1,
@@ -458,14 +458,6 @@ export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof des
     return exportDesignCode(input.format, {
         frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...media, nodeId: input.nodeId,
     });
-}
-
-/** The mistake furthest inside the input: a union reports its own place, which says nothing about the layer or field to correct. */
-function deepestIssue(issues: readonly z.core.$ZodIssue[]): Readonly<{ path: readonly PropertyKey[]; message: string }> | undefined {
-    return issues.map((issue) => {
-        const nested = issue.code === 'invalid_union' ? deepestIssue(issue.errors.flat()) : undefined;
-        return nested ? { path: [...issue.path, ...nested.path], message: nested.message } : issue;
-    }).reduce<ReturnType<typeof deepestIssue>>((deepest, issue) => deepest && deepest.path.length >= issue.path.length ? deepest : issue, undefined);
 }
 
 const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;

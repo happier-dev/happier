@@ -319,6 +319,11 @@ it('refuses a proposal that cannot be applied, with the reason, before anyone ha
             target: { v: 1, ref, frameId, frameRevision, nodeId: 'card', baseRevision: revision },
             operations: [{ op: 'set_text', nodeId: 'card', text: 'Choose a plan' }], localId: 'proposal-on-a-box',
         })).rejects.toMatchObject({ code: 'design_invalid_edit', message: 'The selected layer has no text value.' });
+        // A style written the script way names the CSS way, so the author can correct it.
+        await expect(f.invoke(ids.proposalsCreate, {
+            target: { v: 1, ref, frameId, frameRevision, nodeId: 'card', baseRevision: revision },
+            operations: [{ op: 'set_styles', nodeId: 'card', styles: { fontSize: '1.5rem' } }], localId: 'proposal-script-style',
+        })).rejects.toMatchObject({ code: 'design_invalid_edit', message: expect.stringContaining('font-size') });
         expect(f.proposals).toHaveLength(0);
     } finally { await f.dispose(); }
 });

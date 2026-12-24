@@ -142,6 +142,14 @@ export function designLayerEditUsesMode(edit: DesignLayerEditV1): boolean {
     return edit.op === 'make_token' || edit.op === 'restore_token_binding';
 }
 
+/** The mistake furthest inside the input: a union reports its own place, which says nothing about the layer or field to correct. */
+export function deepestIssue(issues: readonly z.core.$ZodIssue[]): Readonly<{ path: readonly PropertyKey[]; message: string }> | undefined {
+    return issues.map((issue) => {
+        const nested = issue.code === 'invalid_union' ? deepestIssue(issue.errors.flat()) : undefined;
+        return nested ? { path: [...issue.path, ...nested.path], message: nested.message } : issue;
+    }).reduce<ReturnType<typeof deepestIssue>>((deepest, issue) => deepest && deepest.path.length >= issue.path.length ? deepest : issue, undefined);
+}
+
 function invalidEdit(message: string): never {
     throw new PluginError({ code: 'design_invalid_edit', message });
 }
@@ -824,7 +832,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
     if (!Number.isSafeInteger(frameRevision) || frameRevision <= 0) invalidEdit('The batch contains invalid layer properties.');
     if (frameStylesDirty) {
         const parsedStyles = DesignStylesV1Schema.safeParse(frameStyles);
-        if (!parsedStyles.success) invalidEdit('The batch contains invalid layer properties.');
+        if (!parsedStyles.success) invalidEdit(`The batch contains invalid layer properties. ${deepestIssue(parsedStyles.error.issues)?.message}`);
         frameStyles = parsedStyles.data;
     }
     for (const id of insertedIds) {
@@ -833,7 +841,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
     for (const id of dirtyNodes) {
         if (!Object.hasOwn(nodes, id)) continue;
         const parsedLayer = DesignLayerV1Schema.safeParse(nodes[id]);
-        if (!parsedLayer.success) invalidEdit('The batch contains invalid layer properties.');
+        if (!parsedLayer.success) invalidEdit(`The batch contains invalid layer properties. ${deepestIssue(parsedLayer.error.issues)?.message}`);
         nodes[id] = parsedLayer.data;
     }
     if (structuralChanged && !isDesignForest(tree.roots, nodes, layer => layer.kind === 'element' ? layer.children : [])) {

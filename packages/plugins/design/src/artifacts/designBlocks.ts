@@ -168,6 +168,39 @@ export function readDesignBlockBaseline(root: DesignLayerV1) {
     catch { return undefined; }
 }
 
+/**
+ * A placed copy, turned back into its block's own content so it can be saved there again: the block's layer ids and
+ * parameter keys instead of this placement's, no library link, and the block's position rather than this copy's.
+ */
+export function releaseDesignBlockInstance(tree: DesignLayerTreeV1, parameters: DesignParameterV1[] | undefined) {
+    const rootId = tree.roots.at(-1)!;
+    const root = tree.nodes[rootId]!;
+    const base = readDesignBlockBaseline(root);
+    const placed = base?.tree.nodes[rootId];
+    if (root.kind !== 'element' || placed?.kind !== 'element') return { tree, parameters };
+    const suffix = designPlacementScopedKey('', rootId);
+    const unscope = (name: string) => name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
+    const unscopeToken = (name: string) => name.startsWith('--param-') ? unscope(name) : name;
+    const nodes = Object.fromEntries(Object.entries(tree.nodes).map(([id, layer]) => {
+        if (layer.kind !== 'element') return [id, layer];
+        const attributes = Object.fromEntries(Object.entries(layer.attributes)
+            .filter(([name]) => id !== rootId || !designBlockProvenanceAttributes.has(name)));
+        if (attributes[parameterAttribute] !== undefined) attributes[parameterAttribute] = unscope(attributes[parameterAttribute]);
+        const styles = Object.fromEntries(Object.entries(layer.styles)
+            .filter(([name]) => id !== rootId || !placement(name))
+            .map(([name, value]) => [unscopeToken(name), renameDesignCssVariables(value, unscopeToken)]));
+        if (id === rootId) {
+            for (const [name, value] of Object.entries(placed.styles)) if (placement(name)) styles[name] = value;
+        }
+        return [id, { ...layer, attributes, styles }];
+    }));
+    const ids = Object.keys(nodes);
+    return {
+        tree: remapDesignLayerIds({ roots: tree.roots, nodes }, index => base!.sourceIds[ids[index]!] ?? ids[index]!),
+        parameters: parameters && copyDesignLayerParameters(parameters, Object.fromEntries(parameters.map(({ key }) => [key, unscope(key)]))),
+    };
+}
+
 function nodePaths(tree: DesignLayerTreeV1) {
     const result = new Map<string, string>();
     const pending = tree.roots.map((id, index) => ({ id, path: `${index}` }));

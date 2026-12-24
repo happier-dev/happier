@@ -4,7 +4,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { collectDesignBlockLayer, designBlockParameters, detachDesignBlockInstance, placeDesignBlock, readDesignBlockProvenance, refreshDesignBlockInstance, selectDesignBlockParameters } from '../artifacts/designBlocks.js';
+import { collectDesignBlockLayer, designBlockParameters, detachDesignBlockInstance, placeDesignBlock, readDesignBlockProvenance, refreshDesignBlockInstance, releaseDesignBlockInstance, selectDesignBlockParameters } from '../artifacts/designBlocks.js';
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
 import { DesignParameterKeyV1Schema } from '../artifacts/designParameterSchema.js';
@@ -294,7 +294,7 @@ export const designBlockActions = {
             const frame = workFrame(source.work, input.fromWork.frameId);
             tree = collectDesignBlockLayer(frame.layerTree, input.fromWork.nodeId);
             if (input.fromWork.editableParameterKeys !== undefined) tree = selectDesignBlockParameters(tree, input.fromWork.editableParameterKeys);
-            parameters = designBlockParameters(tree, source.work.parameters);
+            ({ tree, parameters } = releaseDesignBlockInstance(tree, designBlockParameters(tree, source.work.parameters)));
             const faces = collectDesignFontFaces(source.media?.fontFaces, [{ layerTree: tree }]);
             const ids = new Set([...designBlockAssetIds(tree, parameters), ...faces.map(face => face.assetId)]);
             const assets = [...ids].filter(id => !installed.has(id) || !basis?.media?.assets.has(id))

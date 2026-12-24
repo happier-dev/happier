@@ -401,6 +401,50 @@ it('rejects refresh when it would replace a locked descendant', async () => {
     expect(readWork('target')).toEqual(before);
 });
 
+it('publishes an edited placement back into its block, and other placements take it and keep their own values', async () => {
+    const { rows, seed, invoke, readWork } = setup();
+    seed('second', makeWork('<p>Before</p>'));
+    const systemRef = ref('system');
+    const hero = importDesignHtml('<article style="position: absolute; left: 40px"><h2 data-design-param="title">Default</h2></article>');
+    await invoke(ids.put, { ref: systemRef, expectedRevision: revision, blockId: 'hero', title: 'Hero', layerTree: hero,
+        parameters: [{ kind: 'text', key: 'title', label: 'Title', defaultValue: 'Default' }] });
+    for (const id of ['target', 'second']) {
+        await invoke(ids.insert, { ref: ref(id), expectedRevision: revision, frameId: 'frame', systemRef, blockId: 'hero' });
+    }
+    function placement(id: string) {
+        const tree = readWork(id).frames.frame!.layerTree;
+        const rootId = tree.roots[1]!;
+        const headingId = Object.entries(tree.nodes).find(([, node]) => node.kind === 'element' && node.tag === 'h2')![0];
+        const heading = tree.nodes[headingId]!;
+        return { rootId, headingId, textId: heading.kind === 'element' ? heading.children[0]! : '', tree };
+    }
+    const own = placement('second');
+    rows.get('second')!.body = JSON.stringify(editDesignWorkLayers(readWork('second'), 'frame',
+        [{ op: 'set_text', nodeId: own.textId, text: 'Second' }], 3).work);
+    const edited = placement('target');
+    rows.get('target')!.body = JSON.stringify(editDesignWorkLayers(readWork('target'), 'frame', [
+        { op: 'set_styles', nodeId: edited.rootId, styles: { left: '400px', background: 'navy' } },
+        { op: 'set_styles', nodeId: edited.headingId, styles: { color: 'red' } },
+    ], 3).work);
+
+    const published = await invoke(ids.put, { ref: systemRef, expectedRevision: rows.get('system')!.revision, blockId: 'hero', title: 'Hero',
+        fromWork: { ref: ref('target'), frameId: 'frame', nodeId: edited.rootId } });
+    expect(published).toMatchObject({ block: { parameters: [{ key: 'title', label: 'Title' }] } });
+    expect(JSON.stringify(published)).not.toContain('data-design-block');
+
+    const refresh = (id: string) => invoke(ids.refresh, { ref: ref(id), expectedRevision: rows.get(id)!.revision, frameId: 'frame',
+        systemRef, nodeId: placement(id).rootId });
+    await expect(refresh('second')).resolves.toMatchObject({ droppedSlots: [] });
+    const second = placement('second');
+    expect(second.tree.nodes[second.rootId]).toMatchObject({ styles: { left: '40px', background: 'navy' } });
+    expect(second.tree.nodes[second.headingId]).toMatchObject({ styles: { color: 'red' } });
+    expect(second.tree.nodes[second.textId]).toEqual({ kind: 'text', text: 'Second' });
+    // The published copy stays where the person put it.
+    await refresh('target');
+    const target = placement('target');
+    expect(target.tree.nodes[target.rootId]).toMatchObject({ styles: { left: '400px', background: 'navy' } });
+});
+
 it('refreshes a placement, restores it with the inverse, and deletes the library block', async () => {
     const { rows, seed, invoke, readWork } = setup();
     seed('second', makeWork('<p>Before</p>'));
