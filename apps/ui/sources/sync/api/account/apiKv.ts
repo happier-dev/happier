@@ -231,8 +231,10 @@ export async function kvMutate(
         }, { includeAuth: false, ...(options.retry ? { retry: options.retry } : {}) });
 
         if (response.status === 409) {
-            const data = await response.json() as KvMutateErrorResponse;
-            return data;
+            const data = await response.json() as KvMutateErrorResponse | { error: string };
+            if ('errors' in data) return data;
+            // The Account's write form changed: the Home stored nothing and names no conflicting row.
+            throw new HappyError(data.error, false, { status: 409, code: data.error });
         }
 
         if (!response.ok) {

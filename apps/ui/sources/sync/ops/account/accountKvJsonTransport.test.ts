@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { bindAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { decodeBase64StoredJsonContentEnvelope, encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { createAccountKvJsonTransport } from './accountKvJsonTransport';
@@ -17,6 +18,7 @@ import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttp
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import { createSocketAccountEncryptionObservation } from '@/sync/api/account/apiAccountEncryptionMode';
+import { parseToken } from '@/utils/auth/parseToken';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createOperationAccountCurrentnessSource } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
 import { TODO_INDEX_KEY } from '@/sync/domains/todos/todoStoredContent';
@@ -106,7 +108,14 @@ describe('Account KV JSON transport', () => {
             accountEncryptionObservation: observation.binding });
         return {
             kv, request, readCount: () => currentnessReads,
+            binding: observation.binding,
             commitModeWithoutPush: (next: AccountEncryptionCurrentnessResponse) => { fact = next; },
+            commitMode: (next: AccountEncryptionCurrentnessResponse) => {
+                fact = next;
+                expect(observation.binding.peek()).not.toBeNull();
+                observation.update({ id: 'account-change', seq: 1, createdAt: 1,
+                    body: { t: 'update-account', id: parseToken(accountCredentials.token), encryptionCurrentness: next } });
+            },
             seed: async (rowKey: string, value: string) => {
                 const response = await fetch(`${endpointUrl}/v1/kv`, { method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -145,7 +154,7 @@ describe('Account KV JSON transport', () => {
         await expect(transport.read()).rejects.toMatchObject({ code: 'account_kv_unavailable' });
     });
 
-    it('borrows one owned identity for repeated current-format KV reads while explicit writes remain fresh', async () => {
+    it('borrows one owned identity for repeated current-format KV reads while readable writes ask the Home first', async () => {
         const boundary = await observedKvBoundary(credentials, { ...currentness, mode: 'plain' });
         const admission = createOperationAccountCurrentnessSource({ credentials, request: boundary.request });
         try {
@@ -175,6 +184,63 @@ describe('Account KV JSON transport', () => {
         await expect(account.encryption.decryptRaw(body.mutations[0].value)).resolves.toEqual({ tabs: ['local', 'é🚀'], future: [null, false, 0, ''] });
     });
 
+    it('seals repeated encrypted writes with the held Account identity without asking the Home again', async () => {
+        const account = await encryptedAccount();
+        const boundary = await observedKvBoundary(account.credentials, account.currentness);
+        try {
+            const transport = createAccountKvJsonTransport({ key, credentials: account.credentials, request: boundary.request,
+                encryption: account.encryption, shouldContinue: () => true });
+            for (let version = 0; version < 3; version++) {
+                await expect(transport.compareAndSet({ tabs: [version] }, version - 1)).resolves.toEqual({ success: true, version });
+            }
+            expect(boundary.readCount()).toBe(1);
+            await expect(account.encryption.decryptRaw(boundary.kv.read(key)?.value ?? '')).resolves.toEqual({ tabs: [2] });
+        } finally { await boundary.close(); }
+    });
+
+    it('asks the Home before readable content leaves when the held encrypted identity gives way to an older Plain answer', async () => {
+        const account = await encryptedAccount();
+        const boundary = await observedKvBoundary(account.credentials, account.currentness);
+        try {
+            // The socket observation is withdrawn between the held fact and its use.
+            const request = bindAccountEncryptionObservation(
+                createServerFetchAtEndpoint({ endpointUrl: boundary.binding.endpointUrl, credentials: account.credentials }),
+                { ...boundary.binding, read: async () => ({ mode: 'plain', signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 }) });
+            const transport = createAccountKvJsonTransport({ key, credentials: account.credentials, request,
+                encryption: account.encryption, shouldContinue: () => true });
+            await expect(transport.compareAndSet({ tabs: ['private'] }, -1)).resolves.toEqual({ success: true, version: 0 });
+            expect(boundary.readCount()).toBe(2);
+            await expect(account.encryption.decryptRaw(boundary.kv.read(key)?.value ?? '')).resolves.toEqual({ tabs: ['private'] });
+        } finally { await boundary.close(); }
+    });
+
+    it.each([1, 2])('asks the Home once and seals again when it refuses the held write form (%i refusals)', async refusals => {
+        const account = await encryptedAccount();
+        const boundary = await observedKvBoundary(account.credentials, account.currentness);
+        try {
+            const next = { ...account.currentness, version: account.currentness.version + 1, accountScopedWriteV2At: 5 };
+            boundary.commitModeWithoutPush(next);
+            const sent: string[] = [];
+            const request: ServerFetch = async (path, init, options) => {
+                if (path !== '/v1/kv') return await boundary.request(path, init, options);
+                sent.push(JSON.parse(String(init?.body)).mutations[0].value);
+                return sent.length <= refusals
+                    ? json({ error: 'account_scoped_write_policy_changed', currentness: next }, 409)
+                    : await boundary.request(path, init, options);
+            };
+            const transport = createAccountKvJsonTransport({ key, credentials: account.credentials,
+                request: bindAccountEncryptionObservation(request, boundary.binding), encryption: account.encryption, shouldContinue: () => true });
+            const write = transport.compareAndSet({ tabs: ['local'] }, -1);
+            if (refusals === 1) await expect(write).resolves.toEqual({ success: true, version: 0 });
+            else await expect(write).rejects.toMatchObject({ code: 'account_scoped_write_policy_changed' });
+            expect(sent).toHaveLength(2);
+            expect(boundary.readCount()).toBe(2);
+            // The second attempt carries the write form the Home named, not the refused one.
+            expect(decodeBase64StoredJsonContentEnvelope(sent[1])).toEqual({ t: 'encrypted',
+                c: expect.stringMatching(new RegExp(`^${ACCOUNT_SCOPED_BLOB_V2_PREFIX}`)) });
+        } finally { await boundary.close(); }
+    });
+
     it('updates a predecessor row using the newly admitted Account write policy', async () => {
         const account = await encryptedAccount();
         const boundary = await observedKvBoundary(account.credentials, account.currentness);
@@ -188,7 +254,7 @@ describe('Account KV JSON transport', () => {
             });
             await expect(transport.read()).resolves.toEqual({ value: previous, version: 0 });
 
-            boundary.commitModeWithoutPush({ ...account.currentness, accountScopedWriteV2At: 5 });
+            boundary.commitMode({ ...account.currentness, version: account.currentness.version + 1, accountScopedWriteV2At: 5 });
             await expect(transport.compareAndSet(next, 0)).resolves.toEqual({ success: true, version: 1 });
             const updated = boundary.kv.read(key);
             expect(updated?.version).toBe(1);
@@ -228,7 +294,7 @@ describe('Account KV JSON transport', () => {
             await expect(transport.compareAndSet({ tabs: ['current'] }, -1)).resolves.toEqual({ success: true, version: 0 });
             await expect(transport.read()).resolves.toEqual({ value: { tabs: ['current'] }, version: 0 });
 
-            boundary.commitModeWithoutPush({ ...fact, rotatedContentKeyFingerprint: signingKeyFingerprint });
+            boundary.commitMode({ ...fact, version: fact.version + 1, rotatedContentKeyFingerprint: signingKeyFingerprint });
             await expect(transport.compareAndSet({ tabs: ['foreign'] }, 0)).rejects.toMatchObject({
                 reason: 'encryption-material-unavailable',
             });

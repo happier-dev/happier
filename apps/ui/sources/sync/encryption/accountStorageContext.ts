@@ -106,7 +106,8 @@ export function isRawAccountStorageEncryption(
  * observation, another credential or a retired Account re-admits over the operation's own HTTP
  * read. A mode change committed but not yet delivered takes effect at the next read (the next
  * natural boundary). Sealing, mutation, cleanup-before-write and cursor witnesses keep
- * `usage: 'fresh-authority'`.
+ * `usage: 'fresh-authority'`; an Account KV write (`accountKvJsonTransport.ts`) seals with a held
+ * E2EE identity, because the Home refuses a retired one.
  */
 export function resolveAccountStorageContextForDisclosure(
     credentials: AuthCredentials,

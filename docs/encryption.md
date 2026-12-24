@@ -447,11 +447,12 @@ Earlier publishers' unclassified `self` changes still request full recovery.
 Outside plugin Account Data admission below, UI exact cursor witnesses, sealing, mutation and cleanup-before-write
 keep a fresh server observation point; mode/storage
 readers identify that phase with `usage:'fresh-authority'`. They do not join an
-earlier identity bootstrap or wait for a socket update. One exception: a CLI
-Account KV write borrows the held observation while that observation is E2EE.
-After a mode or write-form change the Home refuses the row, and replacing the
-recovery key signs out every credential, so a write under the previous identity
-stores nothing. A write without a held E2EE observation, including every Plain write,
+earlier identity bootstrap or wait for a socket update. One exception: an
+Account KV write from the CLI or the App borrows the held observation while that
+observation is E2EE. After a mode or write-form change the Home refuses the row, and
+replacing the recovery key signs out every credential, so a write under the previous
+identity stores nothing. When the Home refuses the write form, the App reads fresh
+authority once, seals again and sends the row one more time. A write without a held E2EE observation, including every Plain write,
 still reads fresh authority first, so readable content never leaves for an
 Account that turned encryption on. The CLI Machine
 registration writer makes this same fresh read before sending its prepared

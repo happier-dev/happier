@@ -6,9 +6,11 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { createUiAccountKvCipher } from '@/sync/encryption/accountKvCipher';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { isRawAccountStorageEncryption, resolveAccountStorageContext, type AccountStorageContext } from '@/sync/encryption/accountStorageContext';
+import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import type { ServerFetch } from '@/sync/http/client';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { readServerUnreachableFetchCode, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { HappyError } from '@/utils/errors/errors';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 export type AccountKvJsonSnapshot = Readonly<{ value: unknown | null; version: number; tombstone?: true }>;
@@ -76,7 +78,7 @@ export function createAccountKvJsonTransport(params: Readonly<{
     readTransport?: CapturedServerReadTransport;
     shouldContinue: () => boolean;
     encryption?: AccountStorageContext['encryption'];
-    /** Share the containing read's identity; CAS always acquires fresh authority. */
+    /** Share the containing read's identity; CAS never uses it. */
     readIdentity?: () => Promise<AccountEncryptionIdentity>;
 }>): AccountKvJsonTransport {
     const checkCurrent = () => {
@@ -87,8 +89,7 @@ export function createAccountKvJsonTransport(params: Readonly<{
         try { return await operation(); }
         finally { checkCurrent(); }
     };
-    const request: ServerFetch = (path, init, options) => whileCurrent(() => params.request(path, init, options));
-    const requestOptions = { request, retry: 'none' as const };
+    const requestOptions = { request: params.request, retry: 'none' as const };
     const decode = (row: Pick<KvItem, 'key' | 'version'> & Readonly<{ value: string | null }>, context: AccountStorageContext) =>
         openUiAccountKvJsonRow({ credentials: params.credentials, row, context, requireCurrent: checkCurrent });
     return {
@@ -100,9 +101,7 @@ export function createAccountKvJsonTransport(params: Readonly<{
                 ...(params.readIdentity ? { readIdentity: params.readIdentity } : {}),
                 ...(params.encryption !== undefined ? { encryption: params.encryption } : {}) }));
             checkCurrent();
-            const item = await whileCurrent(() => kvGet(params.credentials, params.key, {
-                ...requestOptions, request: params.request,
-            })).catch((error: unknown) => {
+            const item = await whileCurrent(() => kvGet(params.credentials, params.key, requestOptions)).catch((error: unknown) => {
                 if ((error instanceof RetryableServerResponseError && error.status >= 500 && error.status < 600)
                     || readServerUnreachableFetchCode(error)) {
                     throw new AccountKvReadUnavailableError();
@@ -115,16 +114,28 @@ export function createAccountKvJsonTransport(params: Readonly<{
         },
         async compareAndSet(value, version) {
             checkCurrent();
-            const context = await whileCurrent(() => resolveAccountStorageContext(params.credentials, { ...requestOptions, usage: 'fresh-authority',
-                acceptsRotatedContentRoot: true,
+            const resolveContext = (usage: 'identity' | 'fresh-authority') => whileCurrent(() => resolveAccountStorageContext(params.credentials, {
+                request: params.request, usage, acceptsRotatedContentRoot: true,
                 ...(params.encryption !== undefined ? { encryption: params.encryption } : {}) }));
-            checkCurrent();
-            const encoded = await whileCurrent(() => sealUiAccountKvJsonValue(params.credentials, context, value));
-            checkCurrent();
-            // Currentness was checked immediately before issuance. Preserve an
-            // acknowledged write's receipt even if its captured scope then retires.
-            const result = await kvMutate(params.credentials, [{ key: params.key, value: encoded, version }], {
-                ...requestOptions, request: params.request,
+            // A held encrypted identity seals without asking again: once the mode or key changed, the Home refuses the row.
+            // Readable content cannot be taken back, so without that held identity the Home is asked before it leaves.
+            const held = readAccountEncryptionObservationBinding(params.request, params.credentials)?.peek();
+            const borrowed = held?.mode === 'e2ee' ? await resolveContext('identity') : null;
+            // The held identity can go away before it is used; an older answer must not turn this write readable.
+            const sealsHeld = borrowed?.mode === 'e2ee';
+            const context = sealsHeld ? borrowed : await resolveContext('fresh-authority');
+            const send = async (admitted: AccountStorageContext) => {
+                checkCurrent();
+                const encoded = await whileCurrent(() => sealUiAccountKvJsonValue(params.credentials, admitted, value));
+                checkCurrent();
+                // Currentness was checked immediately before issuance. Preserve an
+                // acknowledged write's receipt even if its captured scope then retires.
+                return await kvMutate(params.credentials, [{ key: params.key, value: encoded, version }], requestOptions);
+            };
+            const result = await send(context).catch(async (error: unknown) => {
+                // The held identity can miss the Account's change of write form. The Home stored nothing: ask it once and seal again.
+                if (!sealsHeld || !(error instanceof HappyError) || error.code !== 'account_scoped_write_policy_changed') throw error;
+                return await send(await resolveContext('fresh-authority'));
             });
             if (result.success) {
                 const stored = result.results.find(item => item.key === params.key);
