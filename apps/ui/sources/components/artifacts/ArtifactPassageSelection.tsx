@@ -87,9 +87,10 @@ type Rect = Readonly<{
   height: number;
 }>;
 
-/** The Comment affordance sits above the selection's middle, kept inside the body column. */
+/** The Comment affordance sits above the selection's first line, kept inside the body column. */
 const AFFORDANCE_HALF_WIDTH = 56;
 const AFFORDANCE_LIFT = 44;
+const AFFORDANCE_GAP = 8;
 /** The margin opens beside the passage only when the body keeps a readable measure next to it. */
 const MARGIN_MIN_FRAME_WIDTH = 860;
 /** The Doc comments column beside the body: its thread cards and their specimens share this width. */
@@ -398,12 +399,17 @@ function WebPassageSelection(
       if (!local) return setSelected(null);
       const source = { start: local.start + run.segment.start, end: local.end + run.segment.start };
       // The affordance belongs to where the selection starts, not the middle of a multi-line block.
-      const box = range.getClientRects()[0] ?? range.getBoundingClientRect();
+      const lines = range.getClientRects();
+      const box = lines[0] ?? range.getBoundingClientRect();
+      const end = lines[lines.length - 1] ?? box;
       const frame = element.getBoundingClientRect();
       const middle = box.left - frame.left + box.width / 2;
       setSelected({
         range: source,
-        top: Math.max(0, box.top - frame.top - AFFORDANCE_LIFT),
+        // In the Doc's first lines there is no room above: it follows the selection instead of covering it.
+        top: box.top - frame.top >= AFFORDANCE_LIFT
+          ? box.top - frame.top - AFFORDANCE_LIFT
+          : end.bottom - frame.top + AFFORDANCE_GAP,
         left: Math.min(
           Math.max(0, middle - AFFORDANCE_HALF_WIDTH),
           Math.max(0, frame.width - AFFORDANCE_HALF_WIDTH * 2),

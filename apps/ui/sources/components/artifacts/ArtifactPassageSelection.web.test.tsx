@@ -124,6 +124,25 @@ describe('web passage click routing', () => {
   });
 });
 
+describe('web passage comment button', () => {
+  it.each([
+    { name: 'above the selection where there is room', from: 60, top: 60 - 44 },
+    { name: 'below the selection in the first lines, never over the selected words', from: 0, top: 0 + 40 + 8 },
+  ])('stands $name', async ({ from, top }) => {
+    Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [
+      new DOMRect(172, 50 + from, 100, 20), new DOMRect(100, 70 + from, 60, 20)] });
+    const { screen } = await mountPassages(1000);
+    const selected = document.createRange();
+    selected.setStart(body.firstChild!, 9);
+    selected.setEnd(body.firstChild!, 26);
+    document.getSelection()!.addRange(selected);
+    await act(async () => { document.dispatchEvent(new Event('selectionchange')); });
+    const anchor = screen.findAll(node => typeof node.type === 'string' && node.props.style?.[1]?.top !== undefined
+      && node.findAll(child => child.props?.testID === 'artifact:passage-comment').length > 0)[0];
+    expect(anchor?.props.style[1].top).toBe(top);
+  });
+});
+
 describe('web passage re-attachment', () => {
   it('hands the selection, captured at the current revision, to the thread being re-attached instead of starting a comment', async () => {
     const complete = vi.fn();

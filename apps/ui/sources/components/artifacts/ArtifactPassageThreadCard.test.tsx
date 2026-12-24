@@ -12,17 +12,19 @@ import { Avatar } from '@/components/ui/avatar/Avatar';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
 import { buildDiscussionRequesterApprovalArtifact } from '@/dev/testkit/fixtures/discussionRequesterApprovalArtifact';
 
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit');
   return createTextModuleMock();
 });
 vi.mock('expo-router', async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit');
-  return createExpoRouterMock().module;
+  return createExpoRouterMock({ router: { push: navigation.push } }).module;
 });
 
 const { createArtifactActionsClient } = await import('./artifactActionsClient');
 const { ArtifactPassageThreadCard } = await import('./ArtifactPassageThreadCard');
+const { getSessionComposerDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { ArtifactPassageThreadReply } = await import('./ArtifactPassageThreadReply');
 
 afterEach(() => standardCleanup());
@@ -265,6 +267,33 @@ describe('ArtifactPassageThreadCard re-attachment', () => {
       || (typeof node.type === 'string' && node.props?.testID === `${id}.proposal`)).map((node) => node.type === ArtifactPassageThreadReply ? 'composer' : 'proposal');
     expect(order[0]).toBe('proposal');
     expect(order.at(-1)).toBe('composer');
+  });
+
+  it('asks for a new suggestion in the thread beside the Doc, without leaving the Doc', async () => {
+    const source = thread({ state: 'detached' });
+    const proposal: DiscussionOpenedMessageV1 = {
+      ...root, id: 'm2', seq: 2, createdAt: 2,
+      messageRef: { ...root.messageRef, messageId: 'm2' }, replyTarget: { kind: 'message', messageId: 'm1' },
+      content: { kind: 'doc_edit_proposal', proposal: {
+        target: firstPassage, baseRevision: firstPassage.revision, before: firstPassage.quote, after: 'Up to 3 attempts', reason: 'Budget changed.',
+      } },
+    };
+    const docRead = { status: 'ready', value: { ref, openCommentCount: 1, artifact: {
+      artifactId: 'runbook', ownerAccountId: 'alice', access: 'owner', publicAudience: 'none', header: { title: 'Runbook' },
+      seq: 1, createdAt: 1, updatedAt: 2, body: 'No limit any more', revision: laterPassage.revision,
+    } } } as unknown as React.ComponentProps<typeof ArtifactPassageThreadCard>['docRead'];
+    const onFocus = vi.fn();
+    const screen = await renderScreen(
+      <ArtifactPassageThreadCard thread={{ ...source, replies: [proposal], proposal }} focused={false} attaching={false}
+        client={createArtifactActionsClient({ serverId: 'home', accountId: 'alice' }, vi.fn() as never)}
+        docRead={docRead} mountThread={() => () => {}} viewerAccountId="alice"
+        onFocus={onFocus} onOpen={() => {}} onReattach={vi.fn()} onCancelReattach={vi.fn()} onOpenHistory={vi.fn()} />,
+    );
+    await act(async () => { await screen.pressByTestIdAsync(`${id}.proposal.askRedo`); });
+    expect(getSessionComposerDraftSnapshot({ serverId: 'home', accountId: 'alice' }, { kind: 'discussion', discussionId: 'thread-1' })
+      ?.composer.text.value).toContain('artifacts.browser.proposal.redoRequest');
+    expect(onFocus).toHaveBeenCalledOnce();
+    expect(navigation.push).not.toHaveBeenCalled();
   });
 
   it('names an agent suggestion by its Session on the proposal card, not as the Account that runs it', async () => {

@@ -80,6 +80,13 @@ export function ArtifactPassageThreadCard(
         : (labels.get(accountId) ?? null),
     [labels, props.viewerAccountId],
   );
+  // An open composer took the caret when it opened; a prepared reply opens it again, so writing continues in it.
+  const [preparedReplies, setPreparedReplies] = React.useState(0);
+  const { onFocus } = props;
+  const showPreparedReply = React.useCallback(() => {
+    setPreparedReplies((count) => count + 1);
+    onFocus();
+  }, [onFocus]);
   const root = thread.root;
   // A suggestion is told by the card below, never a second time as the text of a reply.
   const latestReply =
@@ -327,10 +334,11 @@ export function ArtifactPassageThreadCard(
           proposer={proposer}
           namesProposer
           diffInBody={props.diffInBody}
+          onReplyPrepared={showPreparedReply}
         />
       ) : null}
       {/* The reply composer closes the thread: after the message, its outcome and any notice, never between them. */}
-      {props.focused ? <ArtifactPassageThreadReply serverId={serverId} discussionId={thread.discussionId}
+      {props.focused ? <ArtifactPassageThreadReply key={preparedReplies} serverId={serverId} discussionId={thread.discussionId}
         resolveAccountLabel={resolveAccountLabel} resolveSessionLabel={resolveSessionLabel} onOpen={props.onOpen} /> : null}
     </View>
   );

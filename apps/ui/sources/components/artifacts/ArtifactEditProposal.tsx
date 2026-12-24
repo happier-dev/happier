@@ -195,6 +195,8 @@ type ArtifactEditProposalProps = Readonly<{
     diffInBody?: boolean;
     /** A later suggestion in its thread replaced this one: it stays readable and offers no decision. */
     superseded?: boolean;
+    /** Where the thread is already open beside the Doc: Ask to redo continues there instead of opening its page. */
+    onReplyPrepared?: () => void;
   }>;
 
 export function ArtifactEditProposal(props: ArtifactEditProposalProps): React.ReactElement {
@@ -380,18 +382,21 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
   const proposedByViewer = proposer !== null && 'accountId' in proposer.mention && proposer.mention.accountId === props.viewerAccountId;
   const askable = proposalRef !== null && proposer !== null && !proposedByViewer;
   // Ask to redo prepares an addressed reply in this thread; the person still reads and sends it.
+  const { onReplyPrepared } = props;
   const askToRedo = React.useCallback(() => {
     if (!proposalRef || !proposer) return;
     const reference = 'accountId' in proposer.mention
       ? buildDiscussionAccountMentionPayload(proposer.mention.accountId, proposer.label)
       : { kind: MENTION_KIND_V1.session, ref: buildMentionRefForKindV1(MENTION_KIND_V1.session, proposer.mention.sessionId), label: proposer.label };
     const mention = formatInlineReferenceTokenV1(reference);
-    router.push(client.beginProposalReply({
+    const threadHref = client.beginProposalReply({
       proposalRef,
       text: `${mention} ${t('artifacts.browser.proposal.redoRequest')}`,
       mentions: [{ ...reference, start: 0, end: mention.length, tokenText: mention }],
-    }) as never);
-  }, [client, proposalRef, proposer, router]);
+    });
+    if (onReplyPrepared) onReplyPrepared();
+    else router.push(threadHref as never);
+  }, [client, onReplyPrepared, proposalRef, proposer, router]);
 
   // The thread names its authors; whoever decided may have written nothing in it, so their Home is asked for the name.
   const deciderAccountId = disposition.state === 'open' ? null : disposition.decidedBy.accountId;
