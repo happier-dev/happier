@@ -4229,7 +4229,6 @@
     "sources/voice/binding/voiceConversationBindingTypes.ts",
     "sources/voice/context/redactVoiceToolResult.ts",
     "sources/voice/context/voiceHooksRegistry.ts",
-    "sources/voice/credentials/confirmAccountVoiceCredentialWrite.ts",
     "sources/voice/credentials/providerValidationFailure.ts",
     "sources/voice/credentials/sourceEligibility.ts",
     "sources/voice/credentials/voiceRecipientContract.ts",

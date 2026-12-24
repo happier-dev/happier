@@ -216,7 +216,6 @@ describe('VoiceSettingsScreen external provider credentials', () => {
       testID: 'settings.voice.externalCredential.acme.voice%2Fconversation.api_key',
       contribution: { pluginId: 'acme.voice', localId: 'conversation' },
       credentialSlotId: 'api_key',
-      disclosePlainStorage: true,
     });
     expect(credential.props).not.toHaveProperty('machineId');
   });

@@ -194,7 +194,6 @@ function ConnectKeySheetLeaf(
           suggestedName={suggestedName}
           valueLabel={keyKind ? t(`secrets.catalog.kinds.${keyKind}`) : undefined}
           guide={presentation?.guide}
-          confirmTypedValueStorage={props.request.confirmTypedValueStorage}
           submitLabel={requested ? t('connectedServicesSettings.keySave') : undefined}
           onResult={props.onResult}
           onCancel={close}

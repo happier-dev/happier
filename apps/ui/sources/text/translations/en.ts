@@ -18125,10 +18125,6 @@ const enSettingsVoice = {
         `Your account key · on ${machine}`,
       notSetWithFallback: ({ machine }: { machine: string }) =>
         `Not set for ${machine}; an account credential will be used when available`,
-      plainStorageTitle: 'Save API key without end-to-end encryption?',
-      plainStorageBody:
-        'This account stores settings without end-to-end encryption. Saving this API key makes its plaintext visible to the server.',
-      plainStorageConfirm: 'Save API key',
       deleteAccountBody:
         'Remove this saved API key? Other bindings that reference the same saved secret will keep it.',
       machineUnavailable: 'Select an online voice execution machine',
@@ -18172,16 +18168,7 @@ const enSettingsVoice = {
     openAiCompatEndpoint: {
       executionMachine: ({ machine }: { machine: string }) =>
         `Requests run on ${machine}. Localhost refers to that machine.`,
-      insecureTitle: 'Allow insecure local HTTP?',
-      insecureBody: ({
-        origin,
-        machine,
-      }: {
-        origin: string;
-        machine: string;
-      }) =>
-        `Allow credentials to be sent over HTTP to ${origin} from ${machine}? Localhost refers to ${machine}. Only loopback and private-network addresses are accepted; public HTTP is rejected.`,
-      allowAction: 'Allow HTTP',
+      httpNotice: 'This address has no HTTPS, so others on its network can read your key.',
       invalidBody:
         'Enter an HTTPS URL, or an HTTP loopback/private-network URL without a username, password, or query string.',
     },

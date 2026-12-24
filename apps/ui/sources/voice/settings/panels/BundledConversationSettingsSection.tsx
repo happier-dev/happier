@@ -229,7 +229,6 @@ export function BundledConversationSettingsSection(props: Readonly<{
           : undefined}
         credentialSourceDeclaration={credentialProviderDeclaration ?? undefined}
         rawCredentialReviewGrants={selectedSavedSecretRawReviewGrants}
-        disclosePlainStorage={true}
         onStatusChanged={onCredentialStatusChanged}
         onChanged={onCredentialChanged}
       />}

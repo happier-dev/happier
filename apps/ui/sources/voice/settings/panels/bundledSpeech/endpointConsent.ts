@@ -1,58 +1,38 @@
 import { normalizeProviderEndpointUrlSyntax } from '@happier-dev/protocol/providers/safety/url';
+import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 
-export type SpeechEndpointConsentPatch = Readonly<{
+export type SpeechEndpointPatch = Readonly<{
   baseUrl: string;
   insecureLocalOriginConsent: string;
   insecureLocalConsentMachineId: string;
 }>;
 
-export async function promptSpeechEndpointChange(params: Readonly<{
-  currentBaseUrl: string;
-  currentConsent: string;
-  currentConsentMachineId: string;
-  machineId: string | null;
-  machineLabel: string | null;
-  promptBaseUrl(): Promise<string | null>;
-  confirmInsecureOrigin(input: Readonly<{ origin: string; machineLabel: string }>): Promise<boolean>;
-  showInvalidEndpoint(reason: 'endpoint_invalid' | 'machine_unavailable'): void | Promise<void>;
-}>): Promise<SpeechEndpointConsentPatch | null> {
-  const raw = await params.promptBaseUrl();
-  if (raw === null) return null;
-  const trimmed = raw.trim();
+/** Whether the key crosses a network without HTTPS; a loopback address keeps it on the computer. */
+export function sendsSpeechKeyOverPlainNetwork(baseUrl: string): boolean {
+  return baseUrl.startsWith('http:') && URL.canParse(baseUrl) && !isLoopbackHostname(new URL(baseUrl).hostname);
+}
+
+/**
+ * The stored form of an entered endpoint. Plain HTTP is saved for the computer that will send the key;
+ * that computer accepts it only for a loopback or private-network address when it connects.
+ */
+export function resolveSpeechEndpointPatch(input: Readonly<{ value: string; machineId: string | null }>):
+  SpeechEndpointPatch | 'endpoint_invalid' | 'machine_unavailable' {
+  const trimmed = input.value.trim();
   if (!trimmed) return { baseUrl: '', insecureLocalOriginConsent: '', insecureLocalConsentMachineId: '' };
   let endpoint: ReturnType<typeof normalizeProviderEndpointUrlSyntax>;
   try {
     endpoint = normalizeProviderEndpointUrlSyntax(trimmed, { allowQuery: false });
   } catch {
-    await params.showInvalidEndpoint('endpoint_invalid');
-    return null;
+    return 'endpoint_invalid';
   }
   if (endpoint.protocol !== 'http:') {
-    return {
-      baseUrl: endpoint.normalizedUrl,
-      insecureLocalOriginConsent: '',
-      insecureLocalConsentMachineId: '',
-    };
+    return { baseUrl: endpoint.normalizedUrl, insecureLocalOriginConsent: '', insecureLocalConsentMachineId: '' };
   }
-  if (
-    params.currentConsent === endpoint.origin
-    && params.machineId !== null
-    && params.currentConsentMachineId === params.machineId
-  ) {
-    return {
-      baseUrl: endpoint.normalizedUrl,
-      insecureLocalOriginConsent: endpoint.origin,
-      insecureLocalConsentMachineId: params.machineId,
-    };
-  }
-  if (!params.machineId || !params.machineLabel) {
-    await params.showInvalidEndpoint('machine_unavailable');
-    return null;
-  }
-  if (!await params.confirmInsecureOrigin({ origin: endpoint.origin, machineLabel: params.machineLabel })) return null;
+  if (!input.machineId) return 'machine_unavailable';
   return {
     baseUrl: endpoint.normalizedUrl,
     insecureLocalOriginConsent: endpoint.origin,
-    insecureLocalConsentMachineId: params.machineId,
+    insecureLocalConsentMachineId: input.machineId,
   };
 }

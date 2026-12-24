@@ -407,7 +407,6 @@ async function renderRow(options: Readonly<{
                         credentialSlotId="api-key"
                         credentialSourcePurpose={options.credentialSourcePurpose}
                         credentialSourceDeclaration={declaration}
-                        disclosePlainStorage={false}
                         onChanged={() => { options.onChanged?.(); credentialChanged.resolve(); }}
                     />
                 </ModalProvider>

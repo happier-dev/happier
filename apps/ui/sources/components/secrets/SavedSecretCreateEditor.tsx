@@ -79,7 +79,6 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     /** One quiet action beside the value's label: where to create it (the Connect sheet's "Create one on … ↗"). */
     valueLabelAction?: React.ReactNode;
     fixedKind?: SavedSecret['kind'];
-    confirmTypedValueStorage?: () => Promise<boolean>;
     /** The primary's words where the sheet names what it saves ("Save key"); "Save secret" by default. */
     submitLabel?: string;
     /** `sheet`: the Connect sheet's card supplies the gutter, so the form adds none of its own. */
@@ -286,30 +285,11 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     const submit = React.useCallback(async () => {
         const trimmedName = effectiveName;
         if ((named && !trimmedName) || !material || operationInFlight.current || props.approvalPending) return;
-        if (props.confirmTypedValueStorage && !linkedSource) {
-            operationInFlight.current = true;
-            setSubmitting(true);
-            setFailure(null);
-            try {
-                const confirmed = await props.confirmTypedValueStorage();
-                if (!confirmed || currentScopeKey.current !== scopeKey) return;
-            } catch (cause) {
-                if (currentScopeKey.current === scopeKey) {
-                    setFailure(resolveActionExecutionErrorMessage(cause, t('secrets.catalog.operationFailed')), cause);
-                }
-                return;
-            } finally {
-                if (currentScopeKey.current === scopeKey) {
-                    operationInFlight.current = false;
-                    setSubmitting(false);
-                }
-            }
-        }
         if (vaultMode === 'existing') await submitLink();
         else if (storage === 'personal') await submitPersonal(trimmedName);
         else await submitShared(trimmedName);
-    }, [effectiveName, linkedSource, material, named, props.approvalPending, props.confirmTypedValueStorage,
-        scopeKey, storage, submitLink, submitPersonal, submitShared, vaultMode]);
+    }, [effectiveName, material, named, props.approvalPending,
+        storage, submitLink, submitPersonal, submitShared, vaultMode]);
 
     const actionFailure = failure?.cause ? projectSavedSecretResourceOperationError(failure.cause).failure?.actionFailure : undefined;
     const failureDetail = actionFailure ? presentActionExecutionFailure(actionFailure).technicalDetails

@@ -21572,9 +21572,6 @@ const voiceLocalCredentialTranslations = { 'zh-Hant': defineVoiceLocalCredential
       notSetOnAccount: '未儲存到你的帳戶',
       setOnMachineOverride: ({ machine }) => `你的帳戶金鑰 · 在 ${machine} 上`,
       notSetWithFallback: ({ machine }) => `未為 ${machine} 設定；可用時將使用帳戶憑證`,
-      plainStorageTitle: '在沒有端對端加密的情況下儲存 API 金鑰？',
-      plainStorageBody: '此帳戶儲存設定時不使用端對端加密。儲存此 API 金鑰會讓其明文對伺服器可見。',
-      plainStorageConfirm: '儲存 API 金鑰',
       deleteAccountBody: '要移除這個已儲存的 API 金鑰嗎？參照同一個已儲存密鑰的其他繫結仍會保留它。',
       machineUnavailable: '請選擇一台在線的語音執行機器',
       machineUnavailableTitle: '語音機器無法使用',
@@ -21598,9 +21595,7 @@ const voiceLocalCredentialTranslations = { 'zh-Hant': defineVoiceLocalCredential
     },
     openAiCompatEndpoint: {
       executionMachine: ({ machine }) => `請求在 ${machine} 上執行。Localhost 指的是那台機器。`,
-      insecureTitle: '允許不安全的本機 HTTP？',
-      insecureBody: ({ origin, machine }) => `允許從 ${machine} 透過 HTTP 向 ${origin} 傳送憑證嗎？Localhost 指的是 ${machine}。僅接受回送位址與私有網路位址；公用 HTTP 會被拒絕。`,
-      allowAction: '允許 HTTP',
+      httpNotice: '此位址未使用 HTTPS，因此其網路中的其他人可以讀取你的金鑰。',
       invalidBody: '請輸入 HTTPS URL，或不含使用者名稱、密碼與查詢字串的 HTTP 回送／私有網路 URL。',
     },
   }) } as const;

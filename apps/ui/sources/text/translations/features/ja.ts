@@ -21612,9 +21612,6 @@ const voiceLocalCredentialTranslations = { ja: defineVoiceLocalCredential({
       notSetOnAccount: 'アカウントに未保存',
       setOnMachineOverride: ({ machine }) => `アカウントのキー · ${machine} 上`,
       notSetWithFallback: ({ machine }) => `${machine} には未設定です。利用できる場合はアカウントの認証情報を使用します`,
-      plainStorageTitle: 'エンドツーエンド暗号化なしで API キーを保存しますか？',
-      plainStorageBody: 'このアカウントは設定をエンドツーエンド暗号化せずに保存します。この API キーを保存すると、平文がサーバーから見える状態になります。',
-      plainStorageConfirm: 'API キーを保存',
       deleteAccountBody: '保存済みのこの API キーを削除しますか？同じ保存済みシークレットを参照する他のバインディングでは保持されます。',
       machineUnavailable: 'オンラインの音声実行マシンを選択してください',
       machineUnavailableTitle: '音声マシンを利用できません',
@@ -21638,9 +21635,7 @@ const voiceLocalCredentialTranslations = { ja: defineVoiceLocalCredential({
     },
     openAiCompatEndpoint: {
       executionMachine: ({ machine }) => `リクエストは ${machine} 上で実行されます。Localhost はそのマシンを指します。`,
-      insecureTitle: '安全でないローカル HTTP を許可しますか？',
-      insecureBody: ({ origin, machine }) => `${machine} から ${origin} へ HTTP で認証情報を送信することを許可しますか？Localhost は ${machine} を指します。ループバックとプライベートネットワークのアドレスのみが許可され、公開 HTTP は拒否されます。`,
-      allowAction: 'HTTP を許可',
+      httpNotice: 'このアドレスは HTTPS ではないため、同じネットワーク上の他の人がキーを読み取れます。',
       invalidBody: 'HTTPS の URL、またはユーザー名・パスワード・クエリ文字列を含まない HTTP のループバック／プライベートネットワーク URL を入力してください。',
     },
   }) } as const;

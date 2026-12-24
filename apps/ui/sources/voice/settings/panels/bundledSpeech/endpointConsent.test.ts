@@ -1,42 +1,20 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { promptSpeechEndpointChange } from './endpointConsent';
+import { resolveSpeechEndpointPatch } from './endpointConsent';
 
-describe('speech endpoint consent interaction', () => {
-  it('binds HTTP consent to the exact normalized origin and selected machine', async () => {
-    const confirmInsecureOrigin = vi.fn(async () => true);
-    await expect(promptSpeechEndpointChange({
-      currentBaseUrl: '', currentConsent: '', currentConsentMachineId: '',
-      machineId: 'machine-a', machineLabel: 'Machine A',
-      promptBaseUrl: async () => 'http://localhost:11434/v1',
-      confirmInsecureOrigin,
-      showInvalidEndpoint: vi.fn(),
-    })).resolves.toEqual({
+describe('speech endpoint', () => {
+  it('saves plain HTTP for its exact address and the computer that sends the key', () => {
+    expect(resolveSpeechEndpointPatch({ value: ' http://localhost:11434/v1 ', machineId: 'machine-a' })).toEqual({
       baseUrl: 'http://localhost:11434/v1',
       insecureLocalOriginConsent: 'http://localhost:11434',
       insecureLocalConsentMachineId: 'machine-a',
     });
-    expect(confirmInsecureOrigin).toHaveBeenCalledWith({ origin: 'http://localhost:11434', machineLabel: 'Machine A' });
+    expect(resolveSpeechEndpointPatch({ value: 'http://localhost:11434/v1', machineId: null })).toBe('machine_unavailable');
   });
 
-  it('clears prior consent for HTTPS and refuses HTTP without a selected machine', async () => {
-    await expect(promptSpeechEndpointChange({
-      currentBaseUrl: '', currentConsent: 'http://old', currentConsentMachineId: 'machine-a',
-      machineId: 'machine-a', machineLabel: 'Machine A',
-      promptBaseUrl: async () => 'https://speech.example/v1',
-      confirmInsecureOrigin: vi.fn(), showInvalidEndpoint: vi.fn(),
-    })).resolves.toEqual({
-      baseUrl: 'https://speech.example/v1',
-      insecureLocalOriginConsent: '',
-      insecureLocalConsentMachineId: '',
+  it('ties HTTPS to no computer', () => {
+    expect(resolveSpeechEndpointPatch({ value: 'https://speech.example/v1', machineId: null })).toEqual({
+      baseUrl: 'https://speech.example/v1', insecureLocalOriginConsent: '', insecureLocalConsentMachineId: '',
     });
-    const invalid = vi.fn();
-    await expect(promptSpeechEndpointChange({
-      currentBaseUrl: '', currentConsent: '', currentConsentMachineId: '',
-      machineId: null, machineLabel: null,
-      promptBaseUrl: async () => 'http://localhost:11434/v1',
-      confirmInsecureOrigin: vi.fn(), showInvalidEndpoint: invalid,
-    })).resolves.toBeNull();
-    expect(invalid).toHaveBeenCalledWith('machine_unavailable');
   });
 });

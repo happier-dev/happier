@@ -1112,13 +1112,13 @@ export function VoiceDuringConversationSection(props: Readonly<{ voice: VoiceSet
     >
       {voice.providerId === null ? null : (
         <SettingRow
-          setting={VOICE_CONVERSATIONS_SETTINGS.settings.audibleWaitingCue}
+          setting={VOICE_CONVERSATIONS_SETTINGS.settings.waitingSound}
           rightElement={(
             <Switch
-              testID="settings.voice.audibleWaitingCue"
-              accessibilityLabel={t(VOICE_CONVERSATIONS_SETTINGS.settings.audibleWaitingCue.titleKey)}
-              value={voice.audibleWaitingCue === true}
-              onValueChange={(audibleWaitingCue) => props.setVoice({ ...voice, audibleWaitingCue })}
+              testID="settings.voice.waitingSound"
+              accessibilityLabel={t(VOICE_CONVERSATIONS_SETTINGS.settings.waitingSound.titleKey)}
+              value={voice.waitingSound}
+              onValueChange={(waitingSound) => props.setVoice({ ...voice, waitingSound })}
             />
           )}
         />
@@ -1393,7 +1393,6 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
             rawCredentialReviewGrants={selectedExternalRow.sourceSelection?.kind === 'savedSecret'
               ? selectedExternalRawReviewGrants
               : undefined}
-            disclosePlainStorage={true}
           />}
           {selectedExternalHasSavedSecret || !selectedExternalConnectedRawReviewEligible ? null : selectedExternalRawReviewGrants.map((rawGrant, index) => (
             <VoiceRawCredentialAccessReview

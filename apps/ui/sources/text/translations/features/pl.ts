@@ -21704,9 +21704,6 @@ const voiceLocalCredentialTranslations = { pl: defineVoiceLocalCredential({
       notSetOnAccount: 'Niezapisane na Twoim koncie',
       setOnMachineOverride: ({ machine }) => `Klucz Twojego konta · na ${machine}`,
       notSetWithFallback: ({ machine }) => `Nieustawione dla ${machine}; gdy będzie dostępne, zostanie użyte poświadczenie konta`,
-      plainStorageTitle: 'Zapisać klucz API bez szyfrowania end-to-end?',
-      plainStorageBody: 'To konto przechowuje ustawienia bez szyfrowania end-to-end. Zapisanie tego klucza API sprawi, że jego jawna treść będzie widoczna dla serwera.',
-      plainStorageConfirm: 'Zapisz klucz API',
       deleteAccountBody: 'Usunąć ten zapisany klucz API? Inne powiązania wskazujące ten sam zapisany sekret zachowają go.',
       machineUnavailable: 'Wybierz maszynę wykonawczą głosu, która jest online',
       machineUnavailableTitle: 'Maszyna głosowa niedostępna',
@@ -21730,9 +21727,7 @@ const voiceLocalCredentialTranslations = { pl: defineVoiceLocalCredential({
     },
     openAiCompatEndpoint: {
       executionMachine: ({ machine }) => `Żądania są wykonywane na ${machine}. Localhost odnosi się do tej maszyny.`,
-      insecureTitle: 'Zezwolić na niezabezpieczony lokalny HTTP?',
-      insecureBody: ({ origin, machine }) => `Zezwolić na wysyłanie poświadczeń przez HTTP do ${origin} z ${machine}? Localhost odnosi się do ${machine}. Akceptowane są tylko adresy pętli zwrotnej i sieci prywatnych; publiczny HTTP jest odrzucany.`,
-      allowAction: 'Zezwól na HTTP',
+      httpNotice: 'Ten adres nie używa HTTPS, więc inne osoby w jego sieci mogą odczytać twój klucz.',
       invalidBody: 'Wprowadź adres HTTPS albo adres HTTP w pętli zwrotnej lub sieci prywatnej, bez nazwy użytkownika, hasła i ciągu zapytania.',
     },
   }) } as const;

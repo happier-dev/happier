@@ -253,7 +253,7 @@ describe('VoiceProviderSection raw credential review reachability', () => {
       credentialSlotId={fixture.declaration.credentials!.slot.id}
       credentialSourcePurpose={fixture.declaration.credentials!.slot.purpose}
       credentialSourceDeclaration={fixture.declaration} rawCredentialReviewGrants={[rawGrant]}
-      title="API key" promptTitle="API key" promptDescription="API key" disclosePlainStorage
+      title="API key" promptTitle="API key" promptDescription="API key"
       testID="linked-secret" />);
     if (relationship === 'owner') {
       expect(screen.findHostByTestId('linked-secret-raw-credential-access') === null).toBe(true);

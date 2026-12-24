@@ -21552,9 +21552,6 @@ const voiceLocalCredentialTranslations = { 'zh-Hans': defineVoiceLocalCredential
       notSetOnAccount: '未保存到你的账户',
       setOnMachineOverride: ({ machine }) => `你的账户密钥 · 在 ${machine} 上`,
       notSetWithFallback: ({ machine }) => `未为 ${machine} 设置；可用时将使用账户凭据`,
-      plainStorageTitle: '在没有端到端加密的情况下保存 API 密钥？',
-      plainStorageBody: '此账户在保存设置时不使用端到端加密。保存此 API 密钥会让其明文对服务器可见。',
-      plainStorageConfirm: '保存 API 密钥',
       deleteAccountBody: '要移除这个已保存的 API 密钥吗？引用同一个已保存密钥的其他绑定仍会保留它。',
       machineUnavailable: '请选择一台在线的语音执行机器',
       machineUnavailableTitle: '语音机器不可用',
@@ -21578,9 +21575,7 @@ const voiceLocalCredentialTranslations = { 'zh-Hans': defineVoiceLocalCredential
     },
     openAiCompatEndpoint: {
       executionMachine: ({ machine }) => `请求在 ${machine} 上运行。Localhost 指的是那台机器。`,
-      insecureTitle: '允许不安全的本地 HTTP？',
-      insecureBody: ({ origin, machine }) => `允许从 ${machine} 通过 HTTP 向 ${origin} 发送凭据吗？Localhost 指的是 ${machine}。仅接受回环地址和私有网络地址；公网 HTTP 会被拒绝。`,
-      allowAction: '允许 HTTP',
+      httpNotice: '此地址未使用 HTTPS，因此其网络中的其他人可以读取你的密钥。',
       invalidBody: '请输入 HTTPS URL，或不含用户名、密码和查询字符串的 HTTP 回环／私有网络 URL。',
     },
   }) } as const;

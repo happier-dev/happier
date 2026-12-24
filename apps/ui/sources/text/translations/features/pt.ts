@@ -21661,9 +21661,6 @@ const voiceLocalCredentialTranslations = { pt: defineVoiceLocalCredential({
       notSetOnAccount: 'Não guardada na sua conta',
       setOnMachineOverride: ({ machine }) => `A sua chave da conta · em ${machine}`,
       notSetWithFallback: ({ machine }) => `Não definida para ${machine}; será usada uma credencial da conta quando estiver disponível`,
-      plainStorageTitle: 'Guardar a chave de API sem encriptação ponta a ponta?',
-      plainStorageBody: 'Esta conta guarda as definições sem encriptação ponta a ponta. Ao guardar esta chave de API, o seu texto simples fica visível para o servidor.',
-      plainStorageConfirm: 'Guardar chave de API',
       deleteAccountBody: 'Remover esta chave de API guardada? As outras associações que referenciam o mesmo segredo guardado mantêm-na.',
       machineUnavailable: 'Selecione uma máquina de execução de voz online',
       machineUnavailableTitle: 'Máquina de voz indisponível',
@@ -21687,9 +21684,7 @@ const voiceLocalCredentialTranslations = { pt: defineVoiceLocalCredential({
     },
     openAiCompatEndpoint: {
       executionMachine: ({ machine }) => `Os pedidos são executados em ${machine}. Localhost refere-se a essa máquina.`,
-      insecureTitle: 'Permitir HTTP local não seguro?',
-      insecureBody: ({ origin, machine }) => `Permitir o envio de credenciais por HTTP para ${origin} a partir de ${machine}? Localhost refere-se a ${machine}. Só são aceites endereços de loopback e de rede privada; o HTTP público é rejeitado.`,
-      allowAction: 'Permitir HTTP',
+      httpNotice: 'Este endereço não usa HTTPS, por isso outras pessoas na mesma rede podem ler a sua chave.',
       invalidBody: 'Introduza um URL HTTPS, ou um URL HTTP de loopback ou de rede privada sem nome de utilizador, palavra-passe ou cadeia de consulta.',
     },
   }) } as const;

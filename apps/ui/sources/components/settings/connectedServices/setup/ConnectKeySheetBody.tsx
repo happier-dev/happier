@@ -43,7 +43,6 @@ export function ConnectKeySheetBody(
     valueLabel?: string;
     /** How to create this key, when what asked for it declares that; nothing to create for a saved one. */
     guide?: ConnectedAccountGuideContent | null;
-    confirmTypedValueStorage?: () => Promise<boolean>;
     /** The primary's words for a requested key ("Save key"); a bare secret keeps "Save secret". */
     submitLabel?: string;
     onResult: (
@@ -147,7 +146,6 @@ export function ConnectKeySheetBody(
             initialName={props.suggestedName}
             valueLabel={props.valueLabel}
             valueLabelAction={guide ? <ConnectedAccountGuideLink guide={guide} /> : undefined}
-            confirmTypedValueStorage={props.confirmTypedValueStorage}
             submitLabel={props.submitLabel}
             onCreatePersonal={props.catalog.personalMutations.create}
             sharedAvailable={props.catalog.sharedEnabled}

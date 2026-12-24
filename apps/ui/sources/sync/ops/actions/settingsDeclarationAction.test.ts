@@ -170,13 +170,13 @@ describe('personal list Settings approval defaults', () => {
     });
     it.each([true, false])('discovers and changes Waiting sound through Voice Settings Actions (canApprove=%s)', async canApproveRequests => {
         const owner = createOwner(undefined, true, true, settingsParse({
-            voiceSettingsV1: { ...settingsDefaults.voice, canApproveRequests, audibleWaitingCue: true },
+            voiceSettingsV1: { ...settingsDefaults.voice, canApproveRequests, waitingSound: true },
         }));
         const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1);
         const context = { surface: 'voice', authority: 'account_automation' } as const;
         const discovery = await executor.execute('settings.list', { query: 'Waitng sound' }, context);
         expect(discovery).toMatchObject({ ok: true, result: { items: [
-            { anchor: 'voiceConversations.audibleWaitingCue', writable: true },
+            { anchor: 'voiceConversations.waitingSound', writable: true },
         ] } });
         if (!discovery.ok) throw new Error('Expected the Waiting sound declaration');
         const page = SettingsDeclarationActionOutputSchemasV1['settings.list'].parse(discovery.result);
@@ -185,7 +185,7 @@ describe('personal list Settings approval defaults', () => {
             presentUserConfirmation: { actionId: 'settings.set' },
         });
         expect(write, JSON.stringify(write)).toMatchObject({ ok: true, result: { value: false } });
-        expect(owner.account().voice.audibleWaitingCue).toBe(false);
+        expect(owner.account().voice.waitingSound).toBe(false);
     });
 
     it('discovers Account choices and device availability through the connected Settings Actions', async () => {
@@ -2952,7 +2952,7 @@ describe('declared settings owner', () => {
         expect(retiredOwner.account().voice.assistantLanguage).toBe('he-IL');
     });
 
-    it('requires exact speech endpoint and machine consent and rejects a prepared HTTP intent on a different CAS machine', async () => {
+    it('saves a plain HTTP speech endpoint without asking and rejects a prepared one on a different CAS machine', async () => {
         const beforeStorage = storage.getState();
         onTestFinished(() => storage.setState(beforeStorage, true));
         storage.setState({ settingsScope: { serverId: 'fixture-home', accountId: 'fixture-account' }, machines: {
@@ -2969,20 +2969,15 @@ describe('declared settings owner', () => {
         };
         const owner = createOwner(undefined, true, true, applySettings(settingsDefaults, { voiceSettingsV1: voice }));
         const anchor = `voiceDictation.provider.${providerId}.baseUrl`;
-        const initial = owner.account().voice;
-        humanConfirmation.confirm.mockResolvedValueOnce(false);
-        expect(await owner.action({ actionId: 'settings.set', input: { anchor, value: 'http://localhost:11434/v1' } }))
-            .toMatchObject({ errorCode: 'setting_value_unavailable' });
-        expect(owner.account().voice).toEqual(initial);
-        humanConfirmation.confirm.mockResolvedValueOnce(true);
+        humanConfirmation.confirm.mockClear();
         expect(await owner.action({ actionId: 'settings.set', input: { anchor, value: 'http://localhost:11434/v1' } }))
             .toMatchObject({ anchor });
         expect(owner.account().voice.providers[providerId]?.config).toMatchObject({
             baseUrl: 'http://localhost:11434/v1', insecureLocalOriginConsent: 'http://localhost:11434', insecureLocalConsentMachineId: 'machine-a',
         });
-        humanConfirmation.confirm.mockResolvedValueOnce(true);
         const intent = await prepareSpeechEndpointSettingChange({ entry, settings: owner.account(), value: 'http://localhost:11435/v1', isCurrent: () => true });
-        if (!intent) throw new Error('expected confirmed endpoint intent');
+        if (!intent) throw new Error('expected an endpoint intent');
+        expect(humanConfirmation.confirm).not.toHaveBeenCalled();
         const latest = applySettings(owner.account(), { voiceSettingsV1: { ...owner.account().voice,
             executionMachine: { mode: 'fixed', machineId: 'machine-b' },
         } });

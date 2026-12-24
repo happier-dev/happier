@@ -21611,9 +21611,6 @@ const voiceLocalCredentialTranslations = { es: defineVoiceLocalCredential({
       notSetOnAccount: 'No guardada en tu cuenta',
       setOnMachineOverride: ({ machine }) => `La clave de tu cuenta · en ${machine}`,
       notSetWithFallback: ({ machine }) => `Sin configurar para ${machine}; se usará una credencial de cuenta cuando esté disponible`,
-      plainStorageTitle: '¿Guardar la clave de API sin cifrado de extremo a extremo?',
-      plainStorageBody: 'Esta cuenta guarda los ajustes sin cifrado de extremo a extremo. Si guardas esta clave de API, su texto sin cifrar será visible para el servidor.',
-      plainStorageConfirm: 'Guardar clave de API',
       deleteAccountBody: '¿Quitar esta clave de API guardada? Otras vinculaciones que usen el mismo secreto guardado la conservarán.',
       machineUnavailable: 'Selecciona una máquina de ejecución de voz en línea',
       machineUnavailableTitle: 'Máquina de voz no disponible',
@@ -21637,9 +21634,7 @@ const voiceLocalCredentialTranslations = { es: defineVoiceLocalCredential({
     },
     openAiCompatEndpoint: {
       executionMachine: ({ machine }) => `Las solicitudes se ejecutan en ${machine}. Localhost se refiere a esa máquina.`,
-      insecureTitle: '¿Permitir HTTP local sin cifrar?',
-      insecureBody: ({ origin, machine }) => `¿Permitir que se envíen credenciales por HTTP a ${origin} desde ${machine}? Localhost se refiere a ${machine}. Solo se aceptan direcciones de bucle invertido y de red privada; el HTTP público se rechaza.`,
-      allowAction: 'Permitir HTTP',
+      httpNotice: 'Esta dirección no usa HTTPS, así que otras personas de su red pueden leer tu clave.',
       invalidBody: 'Introduce una URL HTTPS, o una URL HTTP de bucle invertido o red privada sin usuario, contraseña ni cadena de consulta.',
     },
   }) } as const;

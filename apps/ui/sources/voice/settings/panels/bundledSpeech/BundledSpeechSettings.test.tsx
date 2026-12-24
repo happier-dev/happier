@@ -414,7 +414,24 @@ describe('BundledSpeechSettings', () => {
     expect(account.settings.voice).toEqual(previousVoice);
   });
 
-  it.each(['execution machine', 'Account', 'provider', 'retired provider', 'retired projection', 'unrelated settings', 'installed first-party'] as const)('applies an endpoint approval only to its current context while retaining unrelated changes: %s', async (change) => {
+  it.each([
+    { baseUrl: 'http://192.168.1.20:8000/v1', subtitle: 'settingsVoice.local.openAiCompatEndpoint.httpNotice' },
+    { baseUrl: 'http://localhost:11434/v1', subtitle: 'settingsVoice.local.ttsBaseUrlDescription' },
+    { baseUrl: 'https://speech.example/v1', subtitle: 'settingsVoice.local.ttsBaseUrlDescription' },
+  ])('says under the field what plain HTTP means for the key: $baseUrl', async ({ baseUrl, subtitle }) => {
+    const { createBundledLocalTtsProviderSpec } = await import('./BundledSpeechSettings');
+    const entry = createDefaultVoiceProviderRegistry().get(OPENAI_COMPAT_TTS_ID)!;
+    const voice = voiceWithRootProviderConfig(OPENAI_COMPAT_TTS_ID, { ...entry.providerSettings!.defaultConfig, baseUrl });
+    settingsActionState.voice = voice;
+    const rendered = await renderScreen(React.createElement(createBundledLocalTtsProviderSpec(entry)!.Settings, {
+      cfgTts: VoiceLocalTtsSchema.parse({ provider: OPENAI_COMPAT_TTS_ID }), setTts: vi.fn(), voice, setVoice: vi.fn(), popoverBoundaryRef: null, networkTimeoutMs: 15_000,
+    }));
+    expect(rendered.tree.findByTestId('voice-speech-setting:baseUrl')).not.toBeNull();
+    expect(rendered.tree.findAll(node => node.props.testID === 'voice-speech-setting:baseUrl'
+      && typeof node.props.subtitle === 'string')[0]?.props.subtitle).toBe(tLoose(subtitle));
+  });
+
+  it.each(['Account', 'provider', 'retired provider', 'retired projection', 'unrelated settings', 'installed first-party'] as const)('applies a plain HTTP endpoint without asking, only to its current context while retaining unrelated changes: %s', async (change) => {
     const { createBundledLocalTtsProviderSpec } = await import('./BundledSpeechSettings');
     const entry = createDefaultVoiceProviderRegistry().get(OPENAI_COMPAT_TTS_ID);
     if (!entry?.providerSettings) throw new Error('missing canonical speech entry');
@@ -443,44 +460,34 @@ describe('BundledSpeechSettings', () => {
     const rendered = await renderScreen(React.createElement(spec.Settings, {
       cfgTts: VoiceLocalTtsSchema.parse({ provider: OPENAI_COMPAT_TTS_ID }), setTts: vi.fn(), voice, setVoice, popoverBoundaryRef: null, networkTimeoutMs: 15_000,
     }));
-    let approveEndpoint: (() => void) | undefined;
-    const endpointApprovalPresented = createDeferred<void>();
-    nativeAlert.mockImplementationOnce((_title, _message, buttons) => {
-      approveEndpoint = buttons?.find(button => button.style !== 'cancel')?.onPress;
-      endpointApprovalPresented.resolve();
-    });
+    nativeAlert.mockClear();
     expect(rendered.tree.root.findAllByType(CredentialComponent)[0]?.props.machineId).toBe('machine-a');
     await act(async () => { rowField(rendered, 'settingsVoice.local.ttsBaseUrl').props.onChangeText('http://localhost:11434/v1'); });
     expect(rowField(rendered, 'settingsVoice.local.ttsBaseUrl').props.value).toBe('http://localhost:11434/v1');
-    await act(async () => { rowField(rendered, 'settingsVoice.local.ttsBaseUrl').props.onBlur(); });
-    await endpointApprovalPresented.promise;
-    expect(approveEndpoint).toBeTypeOf('function');
-    if (change === 'execution machine') {
-      executionMachine.machineId = 'machine-b';
-      executionMachine.machineLabel = 'Machine B';
-      account.replaceVoice({ ...account.settings.voice, executionMachine: { mode: 'fixed', machineId: 'machine-b' } });
-    } else if (change === 'Account') {
-      settingsActionState.settingsScope = { serverId: 'server-1', accountId: 'account-2' };
-    } else if (change === 'provider') {
-      const other = createBundledLocalTtsProviderSpec(createDefaultVoiceProviderRegistry().get(GOOGLE_CLOUD_TTS_ID)!);
-      if (!other) throw new Error('missing other real speech provider');
-      await rendered.update(React.createElement(other.Settings, {
-        cfgTts: VoiceLocalTtsSchema.parse({ provider: GOOGLE_CLOUD_TTS_ID }), setTts: vi.fn(), voice, setVoice, popoverBoundaryRef: null, networkTimeoutMs: 15_000,
-      }));
-    } else if (change === 'retired provider') {
-      // Retire the real activation record without rerendering the pending field.
-      await act(async () => removeExternalVoiceProviderRegistration(registrationToken));
-    } else if (change === 'retired projection') {
-      // Retire admission while retaining the same activation registration.
-      await act(async () => replaceExternalVoiceProviderProjectionAuthority(null, registrationToken, new Map()));
-    } else {
-      settingsActionState.voice = writeVoiceProviderSettingsConfig(voice, OPENAI_COMPAT_TTS_ID, {
-        ...entry.providerSettings.defaultConfig, baseUrl: 'https://speech.example/v1', model: 'new-model',
-      });
-    }
-    await act(async () => { approveEndpoint!(); });
-    // After the modal decision this owner only has promise continuations and React work;
-    // drain them through the canonical testkit before checking a stale-context no-write.
+    await act(async () => {
+      rowField(rendered, 'settingsVoice.local.ttsBaseUrl').props.onBlur();
+      // The context changes while the save is still being prepared.
+      if (change === 'Account') {
+        settingsActionState.settingsScope = { serverId: 'server-1', accountId: 'account-2' };
+      } else if (change === 'provider') {
+        const other = createBundledLocalTtsProviderSpec(createDefaultVoiceProviderRegistry().get(GOOGLE_CLOUD_TTS_ID)!);
+        if (!other) throw new Error('missing other real speech provider');
+        await rendered.update(React.createElement(other.Settings, {
+          cfgTts: VoiceLocalTtsSchema.parse({ provider: GOOGLE_CLOUD_TTS_ID }), setTts: vi.fn(), voice, setVoice, popoverBoundaryRef: null, networkTimeoutMs: 15_000,
+        }));
+      } else if (change === 'retired provider') {
+        // Retire the real activation record without rerendering the pending field.
+        removeExternalVoiceProviderRegistration(registrationToken);
+      } else if (change === 'retired projection') {
+        // Retire admission while retaining the same activation registration.
+        replaceExternalVoiceProviderProjectionAuthority(null, registrationToken, new Map());
+      } else {
+        settingsActionState.voice = writeVoiceProviderSettingsConfig(voice, OPENAI_COMPAT_TTS_ID, {
+          ...entry.providerSettings.defaultConfig, baseUrl: 'https://speech.example/v1', model: 'new-model',
+        });
+      }
+    });
+    expect(nativeAlert).not.toHaveBeenCalled();
     await flushHookEffects();
     if (change === 'unrelated settings' || change === 'installed first-party') {
       expect(setVoice).toHaveBeenLastCalledWith(expect.objectContaining({ providers: expect.objectContaining({
@@ -1409,7 +1416,6 @@ describe('BundledSpeechSettings', () => {
       contribution: { pluginId: 'happier.voice.google', localId: 'gemini-stt' },
       credentialSlotId: 'api_key',
       credentialSourcePurpose: 'voice.speech.transcribe',
-      disclosePlainStorage: true,
     });
     expect(credential.props).toHaveProperty('machineId');
     expect(credential.props).not.toHaveProperty('operations');

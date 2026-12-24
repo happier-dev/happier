@@ -21749,9 +21749,6 @@ const voiceLocalCredentialTranslations = { fr: defineVoiceLocalCredential({
       notSetOnAccount: 'Non enregistrée dans ton compte',
       setOnMachineOverride: ({ machine }) => `Ta clé de compte · sur ${machine}`,
       notSetWithFallback: ({ machine }) => `Non définie pour ${machine} ; un identifiant de compte sera utilisé lorsqu’il est disponible`,
-      plainStorageTitle: 'Enregistrer la clé API sans chiffrement de bout en bout ?',
-      plainStorageBody: 'Ce compte stocke les réglages sans chiffrement de bout en bout. Enregistrer cette clé API rend son texte en clair visible par le serveur.',
-      plainStorageConfirm: 'Enregistrer la clé API',
       deleteAccountBody: 'Supprimer cette clé API enregistrée ? Les autres liaisons qui référencent le même secret enregistré la conservent.',
       machineUnavailable: 'Sélectionne une machine d’exécution vocale en ligne',
       machineUnavailableTitle: 'Machine vocale indisponible',
@@ -21775,9 +21772,7 @@ const voiceLocalCredentialTranslations = { fr: defineVoiceLocalCredential({
     },
     openAiCompatEndpoint: {
       executionMachine: ({ machine }) => `Les requêtes s’exécutent sur ${machine}. Localhost désigne cette machine.`,
-      insecureTitle: 'Autoriser le HTTP local non sécurisé ?',
-      insecureBody: ({ origin, machine }) => `Autoriser l’envoi d’identifiants en HTTP vers ${origin} depuis ${machine} ? Localhost désigne ${machine}. Seules les adresses de bouclage et de réseau privé sont acceptées ; le HTTP public est refusé.`,
-      allowAction: 'Autoriser HTTP',
+      httpNotice: 'Cette adresse n’utilise pas HTTPS : d’autres personnes sur son réseau peuvent lire ta clé.',
       invalidBody: 'Saisis une URL HTTPS, ou une URL HTTP de bouclage ou de réseau privé, sans nom d’utilisateur, mot de passe ni chaîne de requête.',
     },
   }) } as const;

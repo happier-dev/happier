@@ -226,7 +226,7 @@ async function render(options: Partial<React.ComponentProps<typeof VoiceCredenti
   }
   return renderScreen(<InjectedAuthProvider credentials={account!.credentials}><ModalProvider><React.Profiler id="voice-credential" onRender={onRender ?? (() => {})}><VoiceCredentialItem testID="credential" title="API key" promptTitle="Connect" promptDescription="Paste key"
     contribution={contribution} credentialSlotId="api-key" credentialSourcePurpose="voice.client-auth"
-    credentialSourceDeclaration={credentialSourceDeclaration} disclosePlainStorage={true} {...options}
+    credentialSourceDeclaration={credentialSourceDeclaration} {...options}
     onChanged={() => { options.onChanged?.(); credentialChanged.resolve(); }} /></React.Profiler></ModalProvider></InjectedAuthProvider>, {
     // The dropdown measures its non-collapsible wrapper, whose child owns the credential test ID.
     createNodeMock: element => (element.props.testID === 'credential' || element.props.collapsable === false) ? {
@@ -401,7 +401,7 @@ describe('VoiceCredentialItem', () => {
     expect(review?.props.rawGrant).toEqual(credentialSourceDeclaration.credentials?.sources[0]?.rawGrants?.[0]);
     await screen.update(<InjectedAuthProvider credentials={account!.credentials}><ModalProvider><VoiceCredentialItem testID="credential" title="API key" promptTitle="Connect" promptDescription="Paste key"
       contribution={contribution} credentialSlotId="api-key" credentialSourcePurpose="voice.client-auth"
-      credentialSourceDeclaration={credentialSourceDeclaration} rawCredentialReviewGrants={[]} disclosePlainStorage /></ModalProvider></InjectedAuthProvider>);
+      credentialSourceDeclaration={credentialSourceDeclaration} rawCredentialReviewGrants={[]} /></ModalProvider></InjectedAuthProvider>);
     expect(screen.tree.findAllByType(VoiceRawCredentialAccessReview)).toHaveLength(0);
   });
 
@@ -529,17 +529,14 @@ describe('VoiceCredentialItem', () => {
     expect(failures()[0]).toContain('saved_secret_binding_outcome_unknown');
   });
 
-  it('creates and links an own credential without a second recipient approval', async () => {
+  it('creates and links an own credential without asking anything', async () => {
     await setup();
     const screen = await render({ recipientContract });
     await gesture(screen);
     await credentialChanged.promise;
-    expect(boundary.confirm).toHaveBeenCalledExactlyOnceWith(
-      t('settingsVoice.local.voiceCredential.plainStorageTitle'),
-      t('settingsVoice.local.voiceCredential.plainStorageBody'),
-    );
+    // Saved like any other key, also on this Account without encryption.
+    expect(boundary.confirm).not.toHaveBeenCalled();
     expect(account!.resources).toHaveLength(1);
-    expect(JSON.stringify(boundary.confirm.mock.calls)).not.toContain('new-secret');
   });
 
   it('uses a retained linked credential without rewriting its material', async () => {

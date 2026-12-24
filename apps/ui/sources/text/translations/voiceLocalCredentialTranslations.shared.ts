@@ -6,9 +6,6 @@ export type VoiceLocalCredentialCopy = Readonly<{
     notSetOnAccount: string;
     setOnMachineOverride: (args: { machine: string }) => string;
     notSetWithFallback: (args: { machine: string }) => string;
-    plainStorageTitle: string;
-    plainStorageBody: string;
-    plainStorageConfirm: string;
     deleteAccountBody: string;
     machineUnavailable: string;
     machineUnavailableTitle: string;
@@ -32,9 +29,7 @@ export type VoiceLocalCredentialCopy = Readonly<{
   }>;
   openAiCompatEndpoint: Readonly<{
     executionMachine: (args: { machine: string }) => string;
-    insecureTitle: string;
-    insecureBody: (args: { origin: string; machine: string }) => string;
-    allowAction: string;
+    httpNotice: string;
     invalidBody: string;
   }>;
 }>;

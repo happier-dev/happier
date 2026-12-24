@@ -21689,9 +21689,6 @@ const voiceLocalCredentialTranslations = { ca: defineVoiceLocalCredential({
       notSetOnAccount: 'No desada al teu compte',
       setOnMachineOverride: ({ machine }) => `La clau del teu compte · a ${machine}`,
       notSetWithFallback: ({ machine }) => `No definida per a ${machine}; s’utilitzarà una credencial del compte quan estigui disponible`,
-      plainStorageTitle: 'Vols desar la clau de l’API sense xifratge d’extrem a extrem?',
-      plainStorageBody: 'Aquest compte desa la configuració sense xifratge d’extrem a extrem. Si deses aquesta clau de l’API, el seu text en clar serà visible per al servidor.',
-      plainStorageConfirm: 'Desa la clau de l’API',
       deleteAccountBody: 'Vols suprimir aquesta clau de l’API desada? Els altres enllaços que fan referència al mateix secret desat la conservaran.',
       machineUnavailable: 'Selecciona una màquina d’execució de veu en línia',
       machineUnavailableTitle: 'Màquina de veu no disponible',
@@ -21715,9 +21712,7 @@ const voiceLocalCredentialTranslations = { ca: defineVoiceLocalCredential({
     },
     openAiCompatEndpoint: {
       executionMachine: ({ machine }) => `Les sol·licituds s’executen a ${machine}. Localhost fa referència a aquesta màquina.`,
-      insecureTitle: 'Vols permetre HTTP local no segur?',
-      insecureBody: ({ origin, machine }) => `Vols permetre que s’enviïn credencials per HTTP a ${origin} des de ${machine}? Localhost fa referència a ${machine}. Només s’accepten adreces de bucle local i de xarxa privada; l’HTTP públic es rebutja.`,
-      allowAction: 'Permet HTTP',
+      httpNotice: 'Aquesta adreça no té HTTPS, de manera que altres persones de la seva xarxa poden llegir la teva clau.',
       invalidBody: 'Introdueix un URL HTTPS, o bé un URL HTTP de bucle local o de xarxa privada sense nom d’usuari, contrasenya ni cadena de consulta.',
     },
   }) } as const;

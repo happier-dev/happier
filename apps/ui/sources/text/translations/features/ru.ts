@@ -21715,9 +21715,6 @@ const voiceLocalCredentialTranslations = { ru: defineVoiceLocalCredential({
       notSetOnAccount: 'Не сохранено в вашем аккаунте',
       setOnMachineOverride: ({ machine }) => `Ключ вашего аккаунта · на ${machine}`,
       notSetWithFallback: ({ machine }) => `Не задано для ${machine}; при наличии будут использованы учётные данные аккаунта`,
-      plainStorageTitle: 'Сохранить ключ API без сквозного шифрования?',
-      plainStorageBody: 'В этом аккаунте настройки хранятся без сквозного шифрования. Если сохранить этот ключ API, его открытый текст будет виден серверу.',
-      plainStorageConfirm: 'Сохранить ключ API',
       deleteAccountBody: 'Удалить этот сохранённый ключ API? Другие привязки, ссылающиеся на тот же сохранённый секрет, сохранят его.',
       machineUnavailable: 'Выберите машину выполнения голоса в сети',
       machineUnavailableTitle: 'Голосовая машина недоступна',
@@ -21741,9 +21738,7 @@ const voiceLocalCredentialTranslations = { ru: defineVoiceLocalCredential({
     },
     openAiCompatEndpoint: {
       executionMachine: ({ machine }) => `Запросы выполняются на ${machine}. Localhost относится к этой машине.`,
-      insecureTitle: 'Разрешить небезопасный локальный HTTP?',
-      insecureBody: ({ origin, machine }) => `Разрешить отправку учётных данных по HTTP на ${origin} с ${machine}? Localhost относится к ${machine}. Принимаются только адреса loopback и частных сетей; публичный HTTP отклоняется.`,
-      allowAction: 'Разрешить HTTP',
+      httpNotice: 'Этот адрес работает без HTTPS, поэтому другие в его сети могут прочитать ваш ключ.',
       invalidBody: 'Введите URL с HTTPS или HTTP-адрес loopback либо частной сети без имени пользователя, пароля и строки запроса.',
     },
   }) } as const;

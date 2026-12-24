@@ -8,9 +8,9 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import { readBundledSpeechSettingsDescriptorFromEntry } from './descriptor';
-import { promptSpeechEndpointChange } from './endpointConsent';
+import { resolveSpeechEndpointPatch } from './endpointConsent';
 
-/** Confirm once, then apply the endpoint-only intent to each current Account snapshot. */
+/** Check the endpoint once, then apply only it to each current Account snapshot. */
 export async function prepareSpeechEndpointSettingChange(input: Readonly<{
   entry: VoiceProviderRegistryEntry;
   settings: Settings;
@@ -33,33 +33,18 @@ export async function prepareSpeechEndpointSettingChange(input: Readonly<{
     ...storage.getState(), settings,
   });
   if (!current()) return null;
-  const config = readConfig(input.settings);
-  if (!config) return null;
+  if (!readConfig(input.settings)) return null;
   const machine = machineFor(input.settings);
-  const text = (fieldId: string) => typeof config[fieldId] === 'string' ? config[fieldId] as string : '';
-  const patch = await promptSpeechEndpointChange({
-    currentBaseUrl: text(consent.baseUrlFieldId),
-    currentConsent: text(consent.originConsentFieldId),
-    currentConsentMachineId: text(consent.machineConsentFieldId),
-    machineId: machine.machineId,
-    machineLabel: machine.machineLabel,
-    promptBaseUrl: async () => current() ? input.value : null,
-    confirmInsecureOrigin: async ({ origin, machineLabel }) => current() && await Modal.confirm(
-      t('settingsVoice.local.openAiCompatEndpoint.insecureTitle'),
-      t('settingsVoice.local.openAiCompatEndpoint.insecureBody', { origin, machine: machineLabel }),
-      { confirmText: t('settingsVoice.local.openAiCompatEndpoint.allowAction') },
-    ),
-    showInvalidEndpoint: async (reason) => {
-      if (!current()) return;
-      if (reason === 'machine_unavailable') {
-        await Modal.alert(t('settingsVoice.local.voiceCredential.machineUnavailableTitle'),
-          t('settingsVoice.local.voiceCredential.machineUnavailable'));
-      } else {
-        await Modal.alert(t('common.error'), t('settingsVoice.local.openAiCompatEndpoint.invalidBody'));
-      }
-    },
-  });
-  if (!patch || !current()) return null;
+  const patch = resolveSpeechEndpointPatch({ value: input.value, machineId: machine.machineLabel ? machine.machineId : null });
+  if (patch === 'machine_unavailable') {
+    await Modal.alert(t('settingsVoice.local.voiceCredential.machineUnavailableTitle'),
+      t('settingsVoice.local.voiceCredential.machineUnavailable'));
+    return null;
+  }
+  if (patch === 'endpoint_invalid') {
+    await Modal.alert(t('common.error'), t('settingsVoice.local.openAiCompatEndpoint.invalidBody'));
+    return null;
+  }
   return (settings) => {
     if (!current()) return null;
     if (patch.insecureLocalOriginConsent && machineFor(settings).machineId !== patch.insecureLocalConsentMachineId) return null;
