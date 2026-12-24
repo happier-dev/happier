@@ -17,10 +17,14 @@ const openCommand = {
 async function openTab() {
   const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
   let tabs = 0;
+  const closed: unknown[] = [];
   const connect = () => bridge.attachBridgeWriter((frame) => {
     if (frame.kind === 'open_tab') bridge.handleIncomingBridgeMessage({ kind: 'bridge_reply', requestId: frame.requestId, ok: true,
       result: { targetId: `tab-${++tabs}`, sessionId: `ext-tab-${tabs}`, mine: true } });
-    if (frame.kind === 'close_tab') bridge.handleIncomingBridgeMessage({ kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: { closed: true } });
+    if (frame.kind === 'close_tab') {
+      closed.push(frame.targetId);
+      bridge.handleIncomingBridgeMessage({ kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: { closed: true } });
+    }
   });
   let disconnect = connect();
   bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] });
@@ -29,7 +33,7 @@ async function openTab() {
   broker.registerAdapter(adapter);
   await broker.dispatchCommand(openCommand, alice);
   return {
-    bridge, broker, adapter,
+    bridge, broker, adapter, closed,
     views: (scope: typeof alice | typeof bob = alice) => broker.listViews('sess-1', scope),
     detached: (reason: string) => bridge.handleIncomingBridgeMessage({ kind: 'tab_lifecycle', event: 'detached', targetId: `tab-${tabs}`, reason }),
     disconnect: () => disconnect(),
@@ -56,7 +60,25 @@ describe('a Chrome tab that ended', () => {
 
       // Reopen in group is the same open again, under the same view.
       await expect(tab.broker.dispatchCommand({ ...openCommand, commandId: 'open-2' }, alice)).resolves.toMatchObject({ status: 'dispatched' });
-      expect(tab.views()).toEqual([expect.objectContaining({ ...view, events: [expect.objectContaining({ kind: 'viewOpened' })] })]);
+      expect(tab.views()).toEqual([expect.objectContaining({ ...view, events: [
+        expect.objectContaining({ kind: 'viewOpened' }),
+        expect.objectContaining({ kind: 'navigationStateChanged', currentUrl: 'https://example.test/login' })] })]);
+    } finally { tab.dispose(); }
+  });
+
+  it('lets go of its earlier tab when the same view opens another page', async () => {
+    const tab = await openTab();
+    try {
+      const lifecycle: string[] = [];
+      tab.adapter.subscribeViewLifecycle((event) => { lifecycle.push(event.type); });
+      const next = { ...openCommand, commandId: 'open-2', target: { ...openCommand.target, url: 'https://example.test/next' } };
+      await expect(tab.broker.dispatchCommand(next, alice)).resolves.toMatchObject({ status: 'dispatched' });
+      expect(tab.closed).toEqual(['tab-1']);
+      expect(lifecycle).toEqual(['unbound', 'bound']);
+      expect(tab.views()).toMatchObject([{ ...view, target: { url: 'https://example.test/next' } }]);
+
+      await tab.broker.dispatchCommand({ kind: 'closeView', commandId: 'close', ...view }, alice);
+      expect(tab.closed).toEqual(['tab-1', 'tab-2']);
     } finally { tab.dispose(); }
   });
 
@@ -66,7 +88,9 @@ describe('a Chrome tab that ended', () => {
       tab.disconnect();
       expect(tab.views()[0]?.events).toEqual([expect.objectContaining({ kind: 'adapterUnavailable', reasonCode: 'extension_disconnected' })]);
       tab.reconnect([{ targetId: 'tab-1', sessionId: 'ext-tab-1', ...view, url: 'https://example.test/login' }]);
-      expect(tab.views()).toEqual([expect.objectContaining({ ...view, events: [expect.objectContaining({ kind: 'viewOpened' })] })]);
+      expect(tab.views()).toEqual([expect.objectContaining({ ...view, events: [
+        expect.objectContaining({ kind: 'viewOpened' }),
+        expect.objectContaining({ kind: 'navigationStateChanged', currentUrl: 'https://example.test/login' })] })]);
 
       tab.disconnect();
       tab.reconnect([]);

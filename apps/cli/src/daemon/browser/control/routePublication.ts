@@ -218,6 +218,10 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       sessionId,
       signal: signal ? AbortSignal.any([shutdownSignal, signal]) : shutdownSignal,
     });
+  const browserAutomationOwners = createBrowserAutomationOwnerRegistry();
+  const resolveBrowserInputControl = (
+    view: Readonly<{ browserSessionId: string; viewId: string }>,
+  ) => browserAutomationOwners.getInputControl(view);
   const extensionBridgeControlAdapter = params.extensionBridge
     ? createExtensionBridgeControlAdapter({
         bridge: params.extensionBridge,
@@ -225,6 +229,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           ? { custodianAccountId: params.extensionBridgeCustodianAccountId }
           : {}),
         readSessionBrowserPolicy: readExtensionBridgeSessionPolicy,
+        resolveInputControl: resolveBrowserInputControl,
         ownsView: (view) => browserControlBroker.ownsView(view),
       })
     : null;
@@ -634,12 +639,8 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   };
   const browserViewDiscovery = createBrowserDaemonViewDiscovery({ broker: browserControlBroker,
     captureRegistry: params.liveStreamCaptureRegistry });
-  const browserAutomationOwners = createBrowserAutomationOwnerRegistry();
   let browserAutomationCdpTransport: BrowserAutomationCdpTransport | null =
     null;
-  const resolveBrowserInputControl = (
-    view: Readonly<{ browserSessionId: string; viewId: string }>,
-  ) => browserAutomationOwners.getInputControl(view);
   const browserUiAutomation: BrowserUiAutomationRouteOwner = {
     ownsAutomationView: browserControlBroker.ownsView,
     uiAutomation: createBrowserAutomationReverseDispatcher({

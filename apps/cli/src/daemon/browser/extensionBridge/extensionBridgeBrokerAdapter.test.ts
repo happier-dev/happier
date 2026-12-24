@@ -2,6 +2,7 @@ import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessio
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createBrowserAutomationOwnerRegistry } from '../automation/owners';
 import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserDaemonControlRoutes } from '../control/routes';
 import { createBrowserRawRequestAdmission } from '@/rpc/handlers/daemonBrowserRequestAdmission';
@@ -270,6 +271,66 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     handler.dispose();
     unregister();
     adapter.dispose();
+    detach();
+    bridge.dispose();
+  });
+
+  it('names the page an attached tab shows and follows it, except while a person types something private', async () => {
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
+    const frameTreeRead = Promise.withResolvers<void>();
+    const detach = bridge.attachBridgeWriter((frame) => {
+      if (frame.kind !== 'cdp_command') return;
+      bridge.handleIncomingBridgeMessage({
+        kind: 'bridge_reply',
+        requestId: frame.requestId,
+        ok: true,
+        result: frame.method === 'Page.getFrameTree'
+          ? { frameTree: { frame: { id: 'main', url: 'https://docs.example.com/guide' } } }
+          : {},
+      });
+      if (frame.method === 'Page.getFrameTree') frameTreeRead.resolve();
+    });
+    const owners = createBrowserAutomationOwnerRegistry();
+    const adapter = createExtensionBridgeControlAdapter({
+      bridge,
+      custodianAccountId: 'acct-alice',
+      resolveInputControl: (view) => owners.getInputControl(view),
+    });
+    const scope = { requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' } };
+    const view = { browserSessionId: 'sess-address', viewId: 'ext-view-tab-5' };
+    const published: unknown[] = [];
+    adapter.contextCapture.subscribeBrowserEvents?.((event) => {
+      if (event.kind === 'navigationStateChanged') published.push(event.currentUrl);
+    });
+    const listedUrl = () => adapter.listViews('sess-address', scope)[0]?.events
+      .flatMap((event) => event.kind === 'navigationStateChanged' ? [event.currentUrl] : []);
+    const pageEvent = (method: string, params: Record<string, unknown>) =>
+      bridge.handleIncomingBridgeMessage({ kind: 'cdp_event', sessionId: 'ext-tab-5', method, params });
+
+    // Chrome returns with a tab it kept: its inventory has no address.
+    bridge.handleIncomingBridgeMessage({
+      kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true },
+      attachedTabs: [{ targetId: 'tab-5', sessionId: 'ext-tab-5', browserSessionId: 'sess-address', mine: false }],
+    });
+    await frameTreeRead.promise;
+    await vi.waitFor(() => expect(listedUrl()).toEqual(['https://docs.example.com/guide']));
+
+    pageEvent('Page.frameNavigated', { frame: { id: 'main', url: 'https://docs.example.com/next' } });
+    pageEvent('Page.frameNavigated', { frame: { id: 'ad', parentId: 'main', url: 'https://ads.example.com/' } });
+    pageEvent('Page.navigatedWithinDocument', { frameId: 'ad', url: 'https://ads.example.com/2' });
+    pageEvent('Page.navigatedWithinDocument', { frameId: 'main', url: 'https://docs.example.com/next/part' });
+    expect(listedUrl()).toEqual(['https://docs.example.com/next/part']);
+    expect(published).toEqual([
+      'https://docs.example.com/guide', 'https://docs.example.com/next', 'https://docs.example.com/next/part',
+    ]);
+
+    await owners.getInputControl(view).beginConfidentialityHold();
+    pageEvent('Page.navigatedWithinDocument', { frameId: 'main', url: 'https://docs.example.com/?q=typed-in-private' });
+    expect(listedUrl()).toEqual([undefined]);
+    expect(JSON.stringify(published)).not.toContain('typed-in-private');
+    expect(adapter.contextCapture.getNavigationState?.(view)?.currentUrl).toBe('https://docs.example.com/?q=typed-in-private');
+
+    await adapter.dispose();
     detach();
     bridge.dispose();
   });

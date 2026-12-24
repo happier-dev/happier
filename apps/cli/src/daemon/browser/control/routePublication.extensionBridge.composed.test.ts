@@ -940,7 +940,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       const sourceId = browserViewKey({ browserSessionId: 'sess-diag-1', viewId: 'view-diag-1' });
       const streamFamily = 'browser.streamed';
       expect(publishedControlRoutes!.listViews('sess-diag-1', custodianScope)).toMatchObject([
-        { viewId: 'view-diag-1', sourceId, events: opened.events,
+        { viewId: 'view-diag-1', sourceId, events: [...opened.events, { kind: 'navigationStateChanged', currentUrl: 'https://app.example.com/diag' }],
           captureSource: { health: { status: 'available' } } },
       ]);
       const admitted = publishedControlRoutes!.admitSourceViewing?.({ sourceId, streamFamily }, custodianScope);

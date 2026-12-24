@@ -122,8 +122,8 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     bridge.handleIncomingBridgeMessage({ kind: 'hello', capabilities: { cdpAutomation: false } });
     expect(broker.ownsView(view)).toBe(false);
     expect(bridge.readTabGroups()).toEqual([]);
-    // Only the positive hello reached the tab: admitting it asks Chrome for its file chooser events.
-    expect(frames).toMatchObject([{ kind: 'cdp_command', method: 'Page.enable' }]);
+    // Only the positive hello reached the tab: admitting it asks Chrome for its page events and address.
+    expect(frames).toMatchObject([{ kind: 'cdp_command', method: 'Page.enable' }, { kind: 'cdp_command', method: 'Page.getFrameTree' }]);
   });
 
   it('rejects unauthenticated or wrong-token bridge connections with 401', async () => {
@@ -160,7 +160,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     expect((await first.post({ kind: 'hello', capabilities: { cdpAutomation: true }, attachedTabs: [{ ...tab, ...firstView }] })).status).toBe(200);
     expect(broker.ownsView(firstView)).toBe(true);
     expect(broker.listViews(firstView.browserSessionId, scope)).toMatchObject([{
-      ...firstView, events: [{ kind: 'viewOpened', target: { kind: 'streamedBrowser', daemonView: firstView } }],
+      ...firstView, events: [{ kind: 'viewOpened', target: { kind: 'streamedBrowser', daemonView: firstView } }, { kind: 'navigationStateChanged' }],
     }]);
     expect(broker.listViews(firstView.browserSessionId, scope)[0].events[0]).not.toHaveProperty('currentUrl');
     const firstHandle = adapter.contextCapture.resolvePageHandle(firstView)!;
@@ -174,7 +174,8 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     await first.readToEnd();
     expect(broker.ownsView(secondView)).toBe(true);
     expect(broker.listViews(secondView.browserSessionId, scope)).toMatchObject([{
-      ...secondView, events: [{ kind: 'viewOpened', target: { kind: 'externalUrl' }, currentUrl: 'https://example.test/' }],
+      ...secondView, events: [{ kind: 'viewOpened', target: { kind: 'externalUrl' }, currentUrl: 'https://example.test/' },
+        { kind: 'navigationStateChanged', currentUrl: 'https://example.test/' }],
     }]);
     await expect(navigate(firstView)).resolves.toMatchObject({ status: 'failed', error: { code: 'view_not_found' } });
     await expect(adapter.contextCapture.transport.dispatchPageCommand({

@@ -27,10 +27,14 @@ import {
 } from '../control/types';
 import type {
   BrowserSidecarCdpPageHandle,
+  BrowserSidecarNavigationState,
   BrowserSidecarContextCaptureSurface,
 } from '../sidecar/controlAdapter';
 import { createBrowserViewportOwner } from '../sidecar/viewport';
 import { createBrowserSidecarInteractions } from '../sidecar/interactions';
+import { readSidecarFrameAddress } from '../sidecar/frame';
+import { projectBrowserNavigationEvent, type BrowserNavigationEvent } from '../sidecar/navigationEvent';
+import type { SurfaceInputControl } from '../../surfaces/inputControl';
 import {
   redactSidecarContextUrl,
   redactSidecarDiagnosticsHeaders,
@@ -53,6 +57,10 @@ type BoundExtensionView = {
   platform: BrowserPlatformV1;
   handle: BrowserSidecarCdpPageHandle;
   navigationGeneration: number;
+  /** Chrome's main frame, so an embedded frame never names the page. */
+  frameId?: string;
+  currentUrl?: string;
+  navigationEvent?: BrowserNavigationEvent;
   opened?: ReturnType<typeof BrowserViewOpenedEventV1Schema.parse>;
 };
 
@@ -135,6 +143,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
   bridge: ExtensionCdpControlTransport;
   custodianAccountId?: string;
   readSessionBrowserPolicy?: (sessionId: string) => Promise<AdmittedSessionBrowserPolicyV1 | null>;
+  resolveInputControl?: (view: BrowserDaemonControlViewIdentity) => SurfaceInputControl | undefined;
   /** Whether any registered browser shows this view now. */
   ownsView?: (view: BrowserDaemonControlViewIdentity) => boolean;
 }>): ExtensionBridgeControlAdapter {
@@ -142,9 +151,60 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
   /** Views whose Chrome tab is gone, with why, until the same view opens again or the person closes it. */
   const endedViews = new Map<string, BrowserDaemonViewV1>();
   const lifecycleListeners = new Set<(event: BrowserDaemonViewLifecycleEvent) => void>();
+  const browserEventListeners = new Set<(event: BrowserEventV1) => void>();
   let openingSequence = 0;
+  let navigationSequence = 0;
 
-  function bindView(view: BoundExtensionView): void {
+  function navigationState(view: BoundExtensionView): BrowserSidecarNavigationState {
+    return {
+      navigationGeneration: view.navigationGeneration,
+      ...(view.currentUrl ? { currentUrl: view.currentUrl } : {}),
+      // The extension does not yet publish loading or history observations.
+      loadingState: 'idle',
+      canGoBack: false,
+      canGoForward: false,
+    };
+  }
+
+  function navigationEvent(view: BoundExtensionView): BrowserNavigationEvent {
+    return view.navigationEvent = projectBrowserNavigationEvent({
+      view, state: navigationState(view),
+      observationHeld: input.resolveInputControl?.(view)?.isObservationHeld() === true,
+      previous: view.navigationEvent, nextEventId: () => `extension-navigation:${++navigationSequence}`,
+    });
+  }
+
+  function showAddress(view: BoundExtensionView, address: unknown): void {
+    const url = BrowserHttpUrlV1Schema.safeParse(address);
+    if (url.success) view.currentUrl = url.data;
+    const previous = view.navigationEvent;
+    const event = navigationEvent(view);
+    if (event === previous) return;
+    for (const listener of [...browserEventListeners]) {
+      try {
+        listener(event);
+      } catch {
+        // A subscriber cannot break navigation delivery.
+      }
+    }
+  }
+
+  /** An attached tab arrives without its address, and Chrome only announces the next navigation. */
+  async function readAddress(view: BoundExtensionView): Promise<void> {
+    const reply = await dispatchPageCommand({ ...view.handle, method: 'Page.getFrameTree' }) as
+      { frameTree?: { frame?: { id?: unknown } } } | undefined;
+    const frame = reply?.frameTree?.frame;
+    // A navigation that arrived meanwhile is newer than this reply.
+    if (viewsByKey.get(browserViewKey(view)) !== view || view.frameId || typeof frame?.id !== 'string') return;
+    view.frameId = frame.id;
+    showAddress(view, readSidecarFrameAddress(frame));
+  }
+
+  function bindView(binding: BoundExtensionView): BoundExtensionView {
+    const view: BoundExtensionView = {
+      ...binding, frameId: undefined, navigationEvent: undefined,
+      currentUrl: binding.currentUrl ?? (binding.target.kind === 'externalUrl' ? binding.target.url : undefined),
+    };
     if (view.handle.sessionId) {
       view.opened = BrowserViewOpenedEventV1Schema.parse({
         kind: 'viewOpened', eventId: `extension-opened:${++openingSequence}`, occurredAt: Date.now(),
@@ -163,6 +223,8 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     viewsByKey.set(browserViewKey(view), view);
     endedViews.delete(browserViewKey(view));
     emitLifecycle({ browserSessionId: view.browserSessionId, viewId: view.viewId, type: 'bound' });
+    void readAddress(view).catch(() => { /* The next navigation names the page. */ });
+    return view;
   }
 
   function emitLifecycle(event: BrowserDaemonViewLifecycleEvent): void {
@@ -294,12 +356,20 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
 
   const unsubscribeBridgeCdpEvents = input.bridge.subscribeCdpEvents
     ? input.bridge.subscribeCdpEvents((event) => {
-        if (event.method !== 'Page.frameNavigated' || !event.sessionId) return;
+        if (!event.sessionId) return;
         const frame = event.params?.frame as Record<string, unknown> | undefined;
-        if (frame && frame.parentId) return;
-        for (const bound of viewsByKey.values()) {
-          if (bound.handle.sessionId === event.sessionId) {
+        if (event.method === 'Page.frameNavigated' && !frame?.parentId) {
+          for (const bound of viewsByKey.values()) {
+            if (bound.handle.sessionId !== event.sessionId) continue;
             bound.navigationGeneration += 1;
+            if (typeof frame?.id === 'string') bound.frameId = frame.id;
+            showAddress(bound, readSidecarFrameAddress(frame));
+          }
+        } else if (event.method === 'Page.navigatedWithinDocument') {
+          for (const bound of viewsByKey.values()) {
+            if (bound.handle.sessionId === event.sessionId && bound.frameId && bound.frameId === event.params?.frameId) {
+              showAddress(bound, event.params?.url);
+            }
           }
         }
       })
@@ -397,7 +467,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         target: bound.target,
         platform: bound.platform,
         adapterKind: 'userBrowserExtension',
-        events: bound.opened ? [bound.opened] : [],
+        events: [...(bound.opened ? [bound.opened] : []), navigationEvent(bound)],
       });
     }
     return out;
@@ -443,15 +513,18 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           browserSessionId: command.browserSessionId,
           viewId: command.viewId,
         });
-        const bound: BoundExtensionView = {
+        const replaced = viewsByKey.get(browserViewKey(command));
+        if (replaced) unbindView(replaced);
+        const bound = bindView({
           browserSessionId: command.browserSessionId,
           viewId: command.viewId,
           target: command.target,
           platform: command.platform,
           handle,
-          navigationGeneration: 0,
-        };
-        bindView(bound);
+          navigationGeneration: replaced ? replaced.navigationGeneration + 1 : 0,
+        });
+        // Nothing names the earlier tab any more: let it go as closing the view would. The new page is open either way.
+        if (replaced) await input.bridge.closeTab({ ...scope, targetId: replaced.handle.targetId }).catch(() => undefined);
         return {
           v: 1,
           commandId: command.commandId,
@@ -564,14 +637,15 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     resolveViewportOwner: view => ownsView(view) ? viewportOwner : undefined,
     getNavigationState: (view) => {
       const bound = viewsByKey.get(browserViewKey(view));
-      if (!bound) return null;
-      return {
-        navigationGeneration: bound.navigationGeneration,
-        // The extension does not yet publish loading or history observations.
-        loadingState: 'idle',
-        canGoBack: false,
-        canGoForward: false,
-      };
+      return bound ? navigationState(bound) : null;
+    },
+    getNavigationEvent: (view) => {
+      const bound = viewsByKey.get(browserViewKey(view));
+      return bound ? navigationEvent(bound) : null;
+    },
+    subscribeBrowserEvents: (listener) => {
+      browserEventListeners.add(listener);
+      return () => { browserEventListeners.delete(listener); };
     },
     subscribeCdpEvents,
     subscribeViewLifecycle,
@@ -606,6 +680,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       viewsByKey.clear();
       endedViews.clear();
       lifecycleListeners.clear();
+      browserEventListeners.clear();
       await retireInteractions;
     },
   };

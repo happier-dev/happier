@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BrowserDaemonViewV1 } from '@happier-dev/protocol/browser/control/v1';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { BrowserEventV1Schema, BrowserNavigationStateChangedEventV1Schema, BrowserTitleChangedEventV1Schema } from '@happier-dev/protocol/browser/events/v1';
+import { BrowserEventV1Schema, BrowserTitleChangedEventV1Schema } from '@happier-dev/protocol/browser/events/v1';
 import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 import type { BrowserEventV1, BrowserCommandDispatchResultV1, BrowserCommandErrorCodeV1, BrowserCommandV1, BrowserSidecarErrorCodeV1, BrowserProfileV1, BrowserViewTargetV1, BrowserPlatformV1 } from '@happier-dev/protocol';
 import type { SurfaceInputControl } from '../../surfaces/inputControl';
@@ -16,6 +15,7 @@ import type { BrowserExtensionRecordV1 } from '@happier-dev/protocol/browser/pro
 import { createBrowserViewportOwner, type BrowserViewportOwner } from './viewport';
 import { SIDECAR_CDP_DIAGNOSTICS_FIDELITY } from './diagnostics/cdpEventSource';
 import { readSidecarFrameAddress } from './frame';
+import { projectBrowserNavigationEvent } from './navigationEvent';
 
 import {
     browserCommandDispatchFailure,
@@ -352,21 +352,9 @@ export function createBrowserSidecarCdpControlAdapter(
     void input.transport.closed?.then(error => dispose(error.code));
 
     function stateEvent(view: BoundView): Extract<BrowserEventV1, { kind: 'navigationStateChanged' }> {
-        // Page script can copy entered material into title or a navigation URL. Public events,
-        // inventories and command results share this projection; private target proof/human
-        // capture continue to read the unmodified engine state through getNavigationState.
-        const state = input.resolveInputControl?.(view)?.isObservationHeld()
-            ? { navigationGeneration: view.state.navigationGeneration, loadingState: view.state.loadingState,
-                canGoBack: view.state.canGoBack, canGoForward: view.state.canGoForward }
-            : view.state;
-        const previous = view.navigationEvent;
-        const projection = { kind: 'navigationStateChanged', eventId: previous?.eventId ?? '',
-            browserSessionId: view.browserSessionId, viewId: view.viewId, occurredAt: previous?.occurredAt ?? 0, ...state };
-        if (previous && sameStrictJsonValue(previous, projection)) return previous;
-        // Discovery and command responses read the same published fact as live metadata. A read
-        // must not mint another event identity or timestamp for unchanged navigation.
-        return view.navigationEvent = BrowserNavigationStateChangedEventV1Schema.parse({ ...projection,
-            eventId: `cdp:${++eventSequence}`, occurredAt: Date.now() });
+        return view.navigationEvent = projectBrowserNavigationEvent({ view, state: view.state,
+            observationHeld: input.resolveInputControl?.(view)?.isObservationHeld() === true,
+            previous: view.navigationEvent, nextEventId: () => `cdp:${++eventSequence}` });
     }
     function publishState(view: BoundView): void {
         const previous = view.navigationEvent;
