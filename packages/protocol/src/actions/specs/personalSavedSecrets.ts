@@ -46,7 +46,8 @@ const secretCli = z.strictObject({ secretId: z.string().check(z.minLength(1)), r
   source: z.optional(SavedSecretExternalSourceV1Schema) });
 function createPersonalSavedSecretActionSpecsV1() {
   return [
-  secretSpec('secrets.list', 'List Saved Secrets', 'See the Saved Secrets in your account.'),
+  { ...secretSpec('secrets.list', 'List Saved Secrets', 'See the Saved Secrets in your account.'),
+    description: 'List the Saved Secrets in the caller Account, without their values. An entry in older with the status unreadable exists but cannot be opened on this computer. It may be fine on the person\'s own devices, so do not suggest deleting or replacing it.' },
   { ...secretSpec('secrets.usedBy', 'Read Saved Secret Used-by'),
     description: 'List value-free references to a managed Saved Secret in the caller Account. Null means census coverage is unavailable.',
     inputHints: { description: 'See where this Account references the selected Saved Secret, with its value hidden.', fields: [{ path: 'ref', title: 'Saved Secret reference', widget: 'text' }] },

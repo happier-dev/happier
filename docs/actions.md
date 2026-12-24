@@ -12374,7 +12374,9 @@ returns owned resource metadata only, including `secretRef`, the canonical refer
 for binding consumers. A Deployment secret source uses that `secretRef` and
 `updatedAt` as its `resourceRevision`; `secretId` remains the lifecycle operand
 for update/delete and is not a binding reference. Create also returns the canonical
-resource ref.
+resource ref. A Saved Secret that this computer can't open is listed in `older` with
+the status `unreadable`, its ID and an empty name. It may open on the person's own
+devices, so no surface may call it outdated or offer to delete it because of this row.
 Supplying `secretId` to `secrets.list` selects one resource and includes `usedBy`,
 the existing value-free Saved Secret reference census (`owner`, diagnostic `path`,
 and optional owner-supplied `referrer: { kind, id, displayName? }`). Ordinary lists

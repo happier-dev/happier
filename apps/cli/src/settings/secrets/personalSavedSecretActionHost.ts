@@ -337,7 +337,8 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 const resources = await read();
                 const reader = materializer();
                 return resources.flatMap(resource => {
-                    if (resource.ownerAccountId !== accountId || resource.relationship === 'recipient' || !resource.displayName) return [];
+                    if (resource.ownerAccountId !== accountId || resource.relationship === 'recipient') return [];
+                    if (!resource.displayName) return [{ secretId: resource.resourceId, name: null }];
                     const opened = resource.storedContent?.storage?.kind === 'external'
                         ? reader.resolveContent(formatSharedSavedSecretRefV1(resource.resourceId)) : null;
                     const source = opened?.status === 'ready' && opened.content.v === 2 && opened.content.source.kind === 'external'

@@ -238,6 +238,7 @@ import { bindDaemonDesignRenderAction } from '@/daemon/browser/sidecar/designRen
 import type { DaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { createManagedProviderAuthorityError, type ManagedProviderRefusalPredicate } from '@/daemon/agentRuntime/managedProviderAuthorityError';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -4174,18 +4175,22 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 const answeredBy = await resolveAnsweredBy(actionId, input, context);
                 if (answeredBy === 'computer') return await own.execute(actionId, input, context);
                 let usable = requester === 'unavailable' ? null : requester;
+                let settingsLocked = false;
                 let refusal: ActionExecuteFailure = requesterSignInMissing;
                 try {
-                    // Without their settings nobody knows which tools this person allows; an encrypted Account's stay locked here.
+                    // Without their settings nobody knows which tools this person allows.
                     await usable?.prepareSettings?.(context?.signal);
                     if (!usable?.readSnapshot()) usable = null;
                 } catch (error) {
                     context?.signal.throwIfAborted();
                     refusal = parseActionExecuteFailure(error) ?? refusal;
-                    usable = null;
+                    // An encrypted Account's settings stay locked here; its admission brought the read-only rule Agents follow instead.
+                    settingsLocked = readRecord(refusal.failureCause).nativeErrorReason === REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1
+                        && Boolean(usable?.readSnapshot());
+                    if (!settingsLocked) usable = null;
                 }
-                if (!usable) return answeredBy === 'account' ? refuseBeforeStart(actionId, refusal)
-                    : await own.execute(actionId, input, context);
+                if (answeredBy === 'session' && (!usable || settingsLocked)) return await own.execute(actionId, input, context);
+                if (!usable) return refuseBeforeStart(actionId, refusal);
                 // The tool now runs as its requester, so rules that compare the asker with the running Account see one person.
                 const accountId = readAccountIdFromToken(usable.credentials.token);
                 return await bind(readRequesterPluginActionExecutor(usable))

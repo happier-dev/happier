@@ -53,7 +53,7 @@ const reads: readonly (readonly [ActionId, readonly object[], readonly object[]]
     'deployments.receipts.list', 'deployments.logs.read', 'deployments.environments.list', 'projects.sources.list', 'review.history.list',
     // A computer answers these with the Account's sign-ins, other work or other Sessions.
     'sessions.external.candidates.list', 'sessions.external.transcript.page', 'machines.runs.list', 'machines.agents.list', 'machines.terminal.list', 'machines.terminal.read',
-    'plugins.settings.list', 'secrets.sources.verify', 'paths.list_recent', 'providers.models.projection',
+    'plugins.settings.list', 'policy.templates', 'secrets.sources.verify', 'paths.list_recent', 'providers.models.projection',
   ] as const).map(id => [id, [{}], []] as const),
   ['projects.sessionDefaults.get', [{}, { projectRef: { serverId: 'home', projectKey: 'other' } }], [{ projectRef: { serverId: 'home', projectKey: 'project' } }]],
   ['projects.inspect', [{ workspace: { workspaceId: 'other' } }], [{ workspace: { workspaceId: 'checkout', machineId: 'machine' } }]],
@@ -70,12 +70,16 @@ const reads: readonly (readonly [ActionId, readonly object[], readonly object[]]
   ['scm.status.snapshot', [], [{ cwd: '/work' }]],
   // What Happier and its Agents can do, and what the Agent works with.
   ['action.spec.search', [], [{ query: 'run' }]], ['skills.list', [], [{}]], ['session.transcript.get', [], [{ sessionId: 'session' }]],
-  ['providers.models.list', [], [{}]],
+  ['providers.models.list', [], [{}]], ['agents.backends.list', [], [{}]],
 ];
 
 const ids = { account: '11111111-1111-4111-8111-111111111111', project: '22222222-2222-4222-8222-222222222222' };
 
 describe('What a guest\'s work may read', () => {
+  it('keeps the owner\'s Agent list out of work without a Session', () => {
+    expect(readActionAccountReadRefusalV1('agents.backends.list', {}, turnOf('guest', { defaultSessionId: undefined }))).toMatchObject(refusal);
+    expect(readActionAccountReadRefusalV1('agents.backends.list', {}, turnOf('owner', { defaultSessionId: undefined }))).toBeNull();
+  });
   it.each(reads)('%s', async (actionId, refused, open) => {
     for (const input of refused) {
       const { executor, reached } = home();

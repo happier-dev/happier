@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import axios from 'axios';
+import tweetnacl from 'tweetnacl';
 import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createFiniteExecutionRunHostRuntime, type AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -8,6 +10,10 @@ import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -49,12 +55,24 @@ const ownerReaching: readonly (readonly [ActionId, unknown])[] = [
   ['deployments.cancel', { serverId: 'home', environmentId: 'environment', deploymentId: 'deployment', expectedReceiptRevision: 1 }],
   ['session.messages.recent.get', { sessionId: 'another-session' }],
   ['skills.found.list', { machineId: 'another-machine' }],
+  // Outside a Session these answer with the asking Account's settings.
+  ['agents.backends.list', {}],
+  ['policy.templates', { format: 'mobileconfig' }],
 ];
 const commit = ['scm.commit.create', { cwd: '/work', message: 'Change' }] as const;
-/** The computer itself answers this one, after asking its owner's settings what an Agent may do here. */
-const ownAnswer = ['agents.backends.list', {}] as const;
 /** Names no Session; the computer keeps everybody's background Runs. */
 const runs = ['execution.run.list', {}] as const;
+const sealedDataKey = new Uint8Array(32).fill(17);
+const sealedKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sealedDataKey,
+  recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes })).toString('base64');
+const secretContent = { v: 1 as const, name: 'Private name', kind: 'token' as const, value: 'private-value' };
+/** A saved secret of an encrypted Account, as Home returns it: only that Account's own computers hold its key. */
+const sealedSecret = { resourceId: 'credential', encryptionMode: 'e2ee',
+  storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'credential', mode: 'e2ee', content: secretContent,
+    resourceDataKey: sealedDataKey, randomBytes: tweetnacl.randomBytes }),
+  recipientEnvelope: { encryptedDataKey: sealedKey, recipientContentPublicKeyFingerprint: 'recipient' },
+  entry: { ref: formatSharedSavedSecretRefV1('credential'), source: 'shared_resource', relationship: 'owner', ownerAccountId: 'guest',
+    name: null, kind: 'token', revision: 3, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } };
 const settingValue = { owner: 'manual', guest: 'when_available' };
 const signIn = (accountId: string) => ({ token: `e30.${Buffer.from(JSON.stringify({ sub: accountId,
   provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null });
@@ -72,21 +90,24 @@ it.each([
   { name: 'a guest admitted without anything of theirs', actor: 'guest', carries: 'nothing' },
   { name: 'an encrypted guest whose settings stay locked here', actor: 'guest', carries: 'settingsLocked' },
   { name: 'an encrypted guest whose signed start is here and whose settings stay locked', actor: 'guest', carries: 'signedSettingsLocked' },
+  { name: 'a guest whose settings could not be loaded here', actor: 'guest', carries: 'settingsFailed' },
   { name: "a guest's own Session on this computer", actor: 'guest', carries: 'ownRuntime' },
   { name: "the owner's Workflow step", actor: 'owner', carries: 'signIn' },
   { name: "the owner's own background Run", actor: 'owner', carries: 'nothing' },
   { name: 'work without an admitted caller', actor: 'owner', carries: 'noAdmission' },
 ] as const)('uses the sign-in of the person who asked: $name', async ({ actor, carries }) => {
   const runtimeAccountId = carries === 'ownRuntime' ? 'guest' : 'owner';
-  const refusesAccount = carries === 'signedRootOnly' || carries === 'settingsLocked' || carries === 'signedSettingsLocked' || (actor === 'guest' && carries === 'nothing');
-  const used = [...calls, ...(actor !== runtimeAccountId ? [runs] : []), ...(refusesAccount ? ownerReaching : []), ...(refusesAccount ? [ownAnswer] : []), ...(actor !== runtimeAccountId ? [commit] : [])];
+  const settingsLocked = carries === 'settingsLocked' || carries === 'signedSettingsLocked';
+  const refusesAccount = carries === 'signedRootOnly' || carries === 'settingsFailed' || (actor === 'guest' && carries === 'nothing');
+  const used = [...calls, ...(actor !== runtimeAccountId ? [runs] : []), ...(refusesAccount || settingsLocked ? ownerReaching : []), ...(actor !== runtimeAccountId ? [commit] : [])];
   const runReaders: unknown[] = [];
+  const fileWriters: unknown[] = [];
   const homeRequests: { action: string | null; method: string; path: string; account: string | null }[] = [];
   let action: ActionId | null = null;
   const settings: Record<string, Record<string, unknown>> = Object.fromEntries((['owner', 'guest'] as const).map(accountId => [accountId, {
     sessionInactiveResumePolicy: settingValue[accountId],
-    actionsSettingsV1: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'settings.set',
-      surface: 'agent', approvalRequired: false }) }]));
+    actionsSettingsV1: (['settings.set', 'daemon.filesystem.writeFile'] as const).reduce((saved, actionId) =>
+      setActionApprovalOverride({ settings: saved, actionId, surface: 'agent', approvalRequired: false }), normalizeActionsSettingsV1(undefined)) }]));
   const f = await createProjectSessionRuntimeFixture({ serverId: 'home', serverUrl: `https://${randomUUID()}.home.test`,
     homeServerIdentityId: 'srv_home', accountId: actor, credentials: signIn(actor),
     machineAccess: { custodianAccountId: 'owner', role: 'manage', admitted: true },
@@ -94,6 +115,16 @@ it.each([
       const path = new URL(url).pathname;
       const account = accountOf(request?.headers);
       if (action) homeRequests.push({ action, method: 'GET', path, account });
+      if (settingsLocked && account === 'guest') {
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: null,
+          contentKeyFingerprint: null, updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } } };
+        if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'encrypted', c: 'sealed-settings' }, version: 1 } };
+        if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [sealedSecret] } };
+        if (path === '/v1/artifacts/document') return { status: 200, data: { id: 'document', ownerAccountId: 'guest', access: 'owner',
+          encryptionMode: 'e2ee', publicAudience: 'none', dataEncryptionKey: sealedKey, header: 'sealed-header', body: 'sealed-body',
+          headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+      }
       if (path === '/v2/account/settings' && account) return { status: 200, data: { content: { t: 'plain', v: settings[account] }, version: 0 } };
       if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [] } };
       if (path === '/v1/machines') return { status: 200, data: [] };
@@ -108,6 +139,7 @@ it.each([
     if (action) homeRequests.push({ action, method: 'POST', path, account });
     const availability = absentAccountPluginAvailabilityHttpResponse(String(url), body);
     if (availability) return availability;
+    if (path === '/v1/artifacts/read') return artifactReadResponse(body, () => null);
     if (path === '/v2/account/settings') {
       if (account) settings[account] = readRecord(readRecord(readRecord(body).content).v); return { status: 200, data: { success: true, version: 1 } }; }
     throw new Error(`Unexpected Home write: ${path}`);
@@ -125,7 +157,9 @@ it.each([
           unsupportedSendDiagnostic: { code: 'fixture_single_shot', severity: 'error' },
           mapFailure: error => ({ code: 'fixture_execution_failed', severity: 'error', message: String(error) }),
           async execute({ signal }) {
-            for (const [actionId, input] of used) {
+            const file = ['daemon.filesystem.writeFile', { rootPath: f.directory, path: join(f.directory, 'step.txt'),
+              content: Buffer.from('step').toString('base64'), expectedHash: null }] as const;
+            for (const [actionId, input] of [...used, ...(refusesAccount || settingsLocked ? [file] : [])]) {
               action = actionId;
               answers.set(actionId, await context.services.actions.execute(actionId, input, { signal }).catch((error: unknown) => error));
             }
@@ -140,6 +174,10 @@ it.each([
       // The daemon's receiver in the same process: it lists only the Runs of the person its caller names.
       machineActionDirectTargetTransport: { machineId: 'machine', invoke: async (method, _request, context) => {
         if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return { ok: false, errorCode: 'method_not_found', error: 'method_not_found' };
+        if (method === RPC_METHODS.DAEMON_FILESYSTEM_WRITE_FILE || method === RPC_METHODS.WRITE_FILE) {
+          fileWriters.push(context?.rpcContext?.machineAdmission?.actorAccountId ?? null);
+          return { success: true, hash: 'a'.repeat(64) };
+        }
         runReaders.push(context?.localActionContext?.externalActionExecutionAuthorization?.binding.accountId ?? null);
         return { runs: [] };
       } }, agentIsolation: {
@@ -155,26 +193,27 @@ it.each([
   const machineAdmission = { actorAccountId: actor, custodianAccountId: 'owner', machineId: 'machine', installationId,
     role: 'manage' as const, encryptionMode: 'plain' as const };
   const signedRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
-      accountId: actor, custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+      accountId: actor, custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: settingsLocked ? 'e2ee' : 'plain',
       serverIdentityId: 'srv_home', machineId: 'machine', installationId, actionId: 'execution.run.start', requestId: randomUUID(),
       requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' } } });
   // The daemon admits a signed start together with the sign-in its person left on this computer.
   // Another person's computer never holds the key to an encrypted Account's settings.
-  const locked = createInvocationSavedSecretOperationContextV1({ credentials: signIn(actor), settingsWithheld: true,
-    snapshot: f.bootstrap.savedSecretOperationContext.readSnapshot(), serverHttpBaseUrl: f.bootstrap.serverHttpBaseUrl, isCurrent: async () => true });
+  expect(f.bootstrap.settingsWithheld ?? false).toBe(settingsLocked);
+  const failed = createInvocationSavedSecretOperationContextV1({ credentials: signIn(actor), snapshot: null,
+    loadSettingsSnapshot: async () => { throw new Error('Home did not answer'); }, serverHttpBaseUrl: f.bootstrap.serverHttpBaseUrl, isCurrent: async () => true });
   const signed = carries === 'signedRoot' || carries === 'signedSettingsLocked' ? await admitRequesterAccountActionContext({ authorization: signedRoot, credentials: signIn(actor),
     serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: f.bootstrap.serverHttpBaseUrl,
     isCurrent: async () => true, isCustodyCurrent: async () => true }) : null;
   if ((carries === 'signedRoot' || carries === 'signedSettingsLocked') && !signed) throw new Error('The signed start was not admitted');
   if (signed) onTestFinished(() => signed.dispose());
   const authorization = signed && carries === 'signedSettingsLocked' ? rebindRequesterAccountActionContext(signed.authorization, signed.authorization,
-    { ...readRequesterAccountActionContext(signed.authorization)!, savedSecretOperationContext: locked }) : signed?.authorization ?? signedRoot;
+    { ...readRequesterAccountActionContext(signed.authorization)!, savedSecretOperationContext: f.bootstrap.savedSecretOperationContext }) : signed?.authorization ?? signedRoot;
   const root = retainVerifiedExternalActionRequester({ isCurrent: async () => true, authorization });
   const ingress: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'account_automation',
     verifyMachineAdmissionCurrent: async () => true,
     ...(carries === 'noAdmission' ? {} : { machineAdmission }),
-    ...(carries === 'settingsLocked' ? { requesterSessionBootstrap: { ...f.bootstrap, savedSecretOperationContext: locked } } : {}),
-    ...(carries === 'signIn' || carries === 'signInUnnamed' ? { requesterSessionBootstrap: f.bootstrap } : {}),
+    ...(carries === 'settingsFailed' ? { requesterSessionBootstrap: { ...f.bootstrap, savedSecretOperationContext: failed } } : {}),
+    ...(carries === 'settingsLocked' || carries === 'signIn' || carries === 'signInUnnamed' ? { requesterSessionBootstrap: f.bootstrap } : {}),
     ...(carries === 'signedRoot' || carries === 'signedRootOnly' || carries === 'signedSettingsLocked' || carries === 'ownRuntime' ? { callerInputAuthorization: root,
       localActionContext: { authority: 'account_automation', externalActionExecutionAuthorization: root } } : {}) };
   const bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: f.directory, machineId: 'machine', happyHomeDir: f.directory,
@@ -191,10 +230,10 @@ it.each([
   await bridge.waitForTerminal(started.runId);
   const run = JSON.stringify(bridge.getPublic(started.runId));
   const seen = JSON.stringify({ run, homeRequests, answers: [...answers].map(([id, answer]) => [id, answer instanceof Error ? String(answer) : answer]) });
-  expect([...answers.keys()], seen).toEqual(used.map(([id]) => id));
+  expect([...answers.keys()], seen).toEqual([...used.map(([id]) => id), ...(refusesAccount || settingsLocked ? ['daemon.filesystem.writeFile'] : [])]);
   if (actor !== runtimeAccountId) {
     // No commit in the owner's name: the Action's own rule says so where the person is named.
-    expect(readRecord(answers.get('scm.commit.create')).code, seen).toBe(carries === 'signIn' || carries === 'nothing' || carries === 'settingsLocked' ? 'permission_denied' : 'requester_account_material_unavailable');
+    expect(readRecord(answers.get('scm.commit.create')).code, seen).toBe(carries === 'signIn' || carries === 'nothing' || carries === 'settingsLocked' || carries === 'settingsFailed' ? 'permission_denied' : 'requester_account_material_unavailable');
     answers.delete('scm.commit.create');
     // Everybody sees their own background Runs: the receiver gets the signed person, or nothing is asked.
     const signedHere = carries === 'signedRoot' || carries === 'signedSettingsLocked';
@@ -203,12 +242,34 @@ it.each([
     else if (refusesAccount) expect(readRecord(answers.get(runs[0])).code, seen).toBe('requester_account_material_unavailable');
     answers.delete(runs[0]);
   }
+  if (refusesAccount || settingsLocked) {
+    // What the computer itself does stays possible, and it is told for whom. A signed start can't be spent on another Action, as before.
+    const writes = carries !== 'signedRootOnly' && carries !== 'signedSettingsLocked';
+    expect(fileWriters, seen).toEqual(writes ? ['guest'] : []);
+    if (writes) expect(answers.get('daemon.filesystem.writeFile'), seen).toMatchObject({ success: true });
+    answers.delete('daemon.filesystem.writeFile');
+  }
+  if (settingsLocked) {
+    // The guest's Agent only reads, as in their own Session.
+    for (const id of ['settings.set', 'session.message.send', 'workflow.run.start', 'deployments.cancel'] as const) {
+      expect(readRecord(answers.get(id)).code, seen).toBe('action_disabled');
+      expect(homeRequests.filter(request => request.action === id), seen).toEqual([]);
+    }
+    expect(settings.guest!.sessionInactiveResumePolicy).toBe(settingValue.guest);
+    expect(answers.get('agents.backends.list'), seen).not.toBeInstanceOf(Error);
+    // Sealed content is named as sealed, never shown as empty.
+    expect(answers.get('settings.get'), seen).toBeInstanceOf(Error);
+    expect(answers.get('artifact.get'), seen).toBeInstanceOf(Error);
+    expect(answers.get('secrets.list'), seen).toMatchObject({ secrets: [], older: [{ secretId: 'credential', status: 'unreadable' }] });
+    const reads = homeRequests.filter(request => request.action !== 'daemon.filesystem.writeFile');
+    expect(reads.map(request => request.action), seen).toEqual(expect.arrayContaining(['secrets.list', 'settings.get', 'artifact.get']));
+    expect([...new Set(reads.map(request => request.account).filter(account => account !== null))], seen).toEqual(['guest']);
+    return;
+  }
   if (refusesAccount) {
-    expect(answers.get(ownAnswer[0]), seen).not.toBeInstanceOf(Error);
-    answers.delete(ownAnswer[0]);
     expect([...answers.values()].map(answer => readRecord(answer).code), seen)
       .toEqual([...calls, ...ownerReaching].map(() => 'requester_account_material_unavailable'));
-    expect(homeRequests.filter(request => request.action !== ownAnswer[0])).toEqual([]);
+    expect(homeRequests.filter(request => request.action !== 'daemon.filesystem.writeFile')).toEqual([]);
     return;
   }
   expect([...new Set(homeRequests.map(request => request.account).filter(account => account !== null))], seen).toEqual([actor]);

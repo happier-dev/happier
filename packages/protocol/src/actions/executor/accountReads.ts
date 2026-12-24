@@ -4,7 +4,7 @@ import { hasEntries } from '../specs/accountChangingInput.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import type { ActionExecutorContext } from './types.js';
 
-type ReadContext = Pick<ActionExecutorContext, 'actionCaller' | 'defaultSessionMachineId' | 'defaultSessionProjectIds' | 'actionRequestAttributionV1'>;
+type ReadContext = Pick<ActionExecutorContext, 'actionCaller' | 'defaultSessionId' | 'defaultSessionMachineId' | 'defaultSessionProjectIds' | 'actionRequestAttributionV1'>;
 type ReadAnswer = boolean | ((input: Readonly<Record<string, unknown>>, context: ReadContext) => boolean);
 
 const namesNo = (...fields: readonly string[]) => (input: Readonly<Record<string, unknown>>) =>
@@ -62,7 +62,10 @@ const answers: Readonly<Partial<Record<ActionId, ReadAnswer>>> = {
   'projects.inspect': otherProject(input => readRecord(input.workspace).workspaceId),
   'projects.worker.preferences.get': otherWorkspace, 'projects.worker.status': otherWorkspace,
   'projects.worker.copy.inspect': otherWorkspace, 'projects.service.placement.get': otherWorkspace,
+  // An Agent in a Session may see which Agents it can start there; outside one, this lists the Account's own choice.
+  'agents.backends.list': (_input, context) => !context.defaultSessionId,
   // A Machine answers these with the Account's settings, sign-ins, other work or other Sessions.
+  'policy.templates': true,
   'projects.readiness.read': true, 'connectedServices.pools.selection.get': true, 'usage.sources.discover': true, 'usage.sources.get': true,
   'mcp.found.list': true, 'launch_profiles.legacy.preview': true, 'secrets.sources.verify': true, 'search.settings.get': true,
   'plugins.settings.list': true, 'plugins.settings.get': true, 'plugins.settings.secret.status': true, 'plugins.logs.read': true,
