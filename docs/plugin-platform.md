@@ -9422,10 +9422,6 @@ validation starts a fresh checkpoint; neither another issuance nor a credential
 request can reuse a settled proof. File-only phase diagnostics separate catalog
 admission, initial admission, capability-directory preparation and final commit
 without recording resource URLs, capability paths or credential content.
-Legacy catalog transfer and source maintenance leave preparation reuse while
-they capture source, promote Secrets, activate the catalog or clean retained
-source/history. Their existing effect checks stay fresh, and returning to
-preparation invalidates its earlier requester observation.
 
 The remote bridge's existing lifetime redaction lease covers per-request OAuth
 bearers and supplied static-header credential representations, including Basic
