@@ -208,7 +208,8 @@ function DesignPreflightSummary({ images, missingAlt }: Readonly<{
       })}
       <Text variant="meta" tone={missingAlt ? 'warning' : 'secondary'} value={missingAlt
         ? t('plugins.social.compose.designChecks.missingAlt', 'Missing alt text')
-        : t('plugins.social.compose.designChecks.altText', 'Alt text')} />
+        : t('plugins.social.compose.designChecks.result', '{check}: {status}', {
+          check: t('plugins.social.compose.designChecks.altText', 'Alt text'), status: words.passed })} />
     </Row>
   );
 }

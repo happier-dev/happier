@@ -2459,6 +2459,23 @@ describe('Growth → Social → New post', () => {
     expect(await page.findByRole('menuitemradio', { name: 'Site second' })).toBeDefined();
   });
 
+  it('says when the Sites could not be read, and reads them again on Retry', async () => {
+    let reads = 0;
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+      'action.spec.get': () => ({}),
+      [SOCIAL_ACTIONS.draftsList]: () => ({ items: [] }),
+      'sites/list': () => {
+        reads += 1;
+        if (reads === 1) throw new PluginError({ code: 'provider_unavailable' });
+        return { items: [{ id: 'site-1', displayName: 'Lumen', baseUrl: 'https://lumen.dev', serverId: 'home' }], nextCursor: null };
+      },
+    });
+    await page.press(await page.findByRole('button', { name: 'Track links for a Site' }));
+    await page.press(await page.findByRole('button', { name: 'Retry' }));
+    await vi.waitFor(() => expect(byTestId('social.compose.trackLinks')).toBeNull());
+    expect(await buttonNamed(page, 'Site')).toBeDefined();
+  });
+
   it('says that Home delivery needs a plan with Cloud Social posts', async () => {
     const project = { machineId: 'machine-1', directory: '/work/lumen', sessionPlacement: { kind: 'machineDefault' } };
     const page = await liveComposer(['x', 'bluesky'], () => ({ status: 'published' }), {}, {

@@ -176,11 +176,11 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
 
   const [scheduleSitesRequested, setScheduleSitesRequested] = useState(false);
   const needSites = plugins?.seo === 'available' && scheduleSitesRequested;
-  const [sitesRead] = useSocialRead(hostApi, needSites ? readSeoSites : null);
+  const [sitesRead, reloadSites] = useSocialRead(hostApi, needSites ? readSeoSites : null);
   const sites = sitesRead?.status === 'fulfilled' ? sitesRead.value : [];
   const [cloudCredentialsRequested, setCloudCredentialsRequested] = useState(false);
   const credentialReader = useCallback((host: typeof hostApi, signal: AbortSignal) => readHostedCredentials(host, signal, accounts), [accounts]);
-  const [credentialsRead] = useSocialRead(hostApi, cloudCredentialsRequested ? credentialReader : NO_CREDENTIALS);
+  const [credentialsRead, reloadCredentials] = useSocialRead(hostApi, cloudCredentialsRequested ? credentialReader : NO_CREDENTIALS);
   const replies = inbox.loaded ? inbox.items : undefined;
   const published = useMemo(() => projectSocialPublished({
     posts: activeTab === 'calendar' ? rows.filter(row => recordedPublicationTime(row.outcome) !== undefined) : rows,
@@ -452,6 +452,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       {accountsRead?.status === 'rejected'
         ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')}
           {...(historyFailed ? {} : { onRetry: retryFailedReads })} /> : null}
+      {([[sitesRead, reloadSites], [credentialsRead, reloadCredentials]] as const).map(([read, reload], index) => read?.status === 'rejected'
+        ? <ErrorState key={`composer-read:${index}`} layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={reload} /> : null)}
       {!isPluginActionConfirmationDeclined(update.execution) && <Action.Failure execution={update.execution} />}
       {composerSchedule.execution.status === 'error' && composerSchedule.execution.code === 'growth_social_plan_required'
         ? <Text tone="warning" value={t('plugins.social.compose.cloud.planRequired',
