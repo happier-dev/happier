@@ -270,9 +270,36 @@ function buildRevisionView(repo, git, rev, contents, trackedOnly, changedOnDisk,
     resolutions.set(key, result);
     return result;
   };
+  const quoted = specifier => ["'", '"', '\\'].map(end => specifier + end);
+  const bareSource = file => file.replace(/(?:\.d)?\.[cm]?[jt]sx?$/u, '');
+  // The specifier a wildcard mapping gives this file, wherever its target has the star.
+  const wildcardSpecifier = (pattern, target, file) => {
+    const [head, tail] = target.split('*');
+    const own = bareSource(file);
+    const end = tail === undefined ? tail : bareSource(tail);
+    if (end === undefined || !own.startsWith(head) || !own.endsWith(end) || own.length < head.length + end.length) return [];
+    return quoted(pattern.replace('*', () => own.slice(head.length, own.length - end.length)));
+  };
+  // The package specifiers that load this file. The bare package name also
+  // matches every importer of its other modules.
+  const packageSpecifiers = (file, { name, dir }) => {
+    const manifest = ts.parseConfigFileTextToJson(`${dir}/package.json`, read(`${dir}/package.json`)).config;
+    const targets = value => typeof value === 'string' ? [value] : Object.values(value ?? {}).flatMap(targets);
+    const { exports = [manifest.main ?? './index', manifest.module, manifest.types, manifest.browser] } = manifest;
+    const subpaths = Object.keys(exports).some(key => key.startsWith('.')) ? exports : { '.': exports };
+    const path = posix.relative(dir, file);
+    const own = bareSource(path);
+    return Object.entries(subpaths).flatMap(([subpath, declaration]) => {
+      const specifier = name + subpath.slice(1);
+      const loaded = targets(declaration).map(target => posix.normalize(target));
+      if (subpath.includes('*')) return loaded.flatMap(target => wildcardSpecifier(specifier, target, path));
+      return loaded.some(target => [own, own.replace(/\/index$/u, '')].includes(bareSource(target))) ? quoted(specifier) : [];
+    });
+  };
   // Default imports need not spell the export name or a filename. Include exact
   // tsconfig aliases and the owning workspace's public package spelling.
   let exactAliases;
+  const wildcardAliases = new Map();
   // Match a module stem at a path boundary, not a keyword such as "new"
   // throughout every function body. Include extensions, index paths, escaped
   // characters and any suffix a TypeScript wildcard alias appends.
@@ -281,8 +308,14 @@ function buildRevisionView(repo, git, rev, contents, trackedOnly, changedOnDisk,
     if (!exactAliases) {
       exactAliases = new Map();
       for (const config of configPaths) {
-        for (const alias of Object.keys(optionsFor(config).paths ?? {})) {
+        const options = optionsFor(config);
+        for (const [alias, targets] of Object.entries(options.paths ?? {})) {
           if (alias.includes('*')) {
+            const base = ts.getPathsBasePath(options, host);
+            for (const target of targets) {
+              const path = repoPath(resolve(base, target));
+              wildcardAliases.set(alias + '\0' + path, [alias, path]);
+            }
             const suffix = alias.slice(alias.indexOf('*') + 1);
             if (suffix) moduleEndings.add(suffix);
             continue;
@@ -297,12 +330,13 @@ function buildRevisionView(repo, git, rev, contents, trackedOnly, changedOnDisk,
     const stem = stemOf(file);
     const terms = [...moduleEndings].map(ending => stem + ending);
     terms.push(...exactAliases.get(file) ?? []);
+    for (const [alias, target] of wildcardAliases.values()) terms.push(...wildcardSpecifier(alias, target, file));
     let owner;
     for (const [name, dir] of workspaces) {
       if (file.startsWith(`${dir}/`) && (!owner || dir.length > owner.dir.length)) owner = { name, dir };
     }
-    if (owner) terms.push(owner.name);
-    return terms;
+    if (owner) terms.push(...packageSpecifiers(file, owner));
+    return [...new Set(terms)];
   };
   // Bundlers load a non-module asset (fonts, images) by its path, relative or through a
   // tsconfig path alias; TypeScript resolves modules only. A tracked asset is present.

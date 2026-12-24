@@ -188,12 +188,12 @@ test('source-first publication renders a newly authored Protocol package alias n
   assert.ok(notices.some(entry => entry.includes(consumer) && entry.includes('@happier-dev/protocol/new-alias')), notices.join('\n'));
 });
 
-test('source-first publication renders the generated table that still imports a deleted module', async t => {
+function deletedModuleFixture(t, files = {}) {
   allowFixtureCapture(t);
   const table = 'packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts';
   const removed = 'packages/protocol/src/removed.ts';
   const reader = 'packages/protocol/src/reader.ts';
-  const { repo, git, base } = fixture(t, {
+  const { repo, git, base, commit } = fixture(t, {
     'packages/protocol/package.json': JSON.stringify({ name: '@happier-dev/protocol', exports: { './*': { 'happier-source': './src/*.ts' } } }),
     'packages/protocol/export-aliases.json': '{}',
     'packages/protocol/src/kept.ts': 'export const kept = 1;',
@@ -214,6 +214,7 @@ test('source-first publication renders the generated table that still imports a 
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
     'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    ...files,
   });
   const ref = 'refs/heads/v0.3';
   git('update-ref', ref, base);
@@ -222,7 +223,11 @@ test('source-first publication renders the generated table that still imports a 
     git('rm', '-q', '--cached', '--', ...paths);
     return git('commit-tree', git('write-tree'), '-p', base, '-m', 'fix: remove a module\n\nLane: FIXTURE');
   };
+  return { repo, git, base, commit, ref, table, removed, reader, deletion };
+}
 
+test('source-first publication renders the generated table that still imports a deleted module', async t => {
+  const { repo, git, base, ref, table, removed, reader, deletion } = deletedModuleFixture(t);
   // An authored reader still needs the module, so rendering the table cannot make this packet valid.
   const refused = await finalizeFrozenCommit({ repo, candidate: deletion(removed), ref });
   assert.equal(refused.gate?.check, 'local import closure', JSON.stringify(refused));
@@ -233,6 +238,93 @@ test('source-first publication renders the generated table that still imports a 
   assert.ok(result.commit, JSON.stringify(result));
   assert.equal(git('diff', '--name-only', base, ref), [table, reader, removed].join('\n'));
   assert.equal(git('show', ref + ':' + table), "export const modules = { kept: () => import('../../kept.js') };");
+});
+
+test('a repaired table keeps its render when an unrelated landing imports the same package', async t => {
+  const { repo, git, base, commit, ref, removed, reader, deletion } = deletedModuleFixture(t, {
+    'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+    'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': "throw new Error('the table does not need this writer');",
+  });
+  const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+  mkdirSync(join(repo, 'node_modules'), { recursive: true });
+  await publishDependencyRefreshMarker({ installDir: repo, identity: 'fixture' });
+  const candidate = deletion(removed, reader);
+  git('read-tree', base);
+  const parent = commit('apps/example/consumer.ts', "export { kept } from '@happier-dev/protocol/kept';\n");
+  const logs = [];
+  t.mock.method(console, 'error', line => logs.push(String(line)));
+  let moved = false;
+  const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (options, run) => {
+    if (!moved && logs.some(line => line.includes('"segment":"runtime-generated"'))) {
+      moved = true;
+      git('update-ref', ref, parent, base);
+    }
+    return withCommitLock(options, run);
+  });
+  assert.ok(result.commit, JSON.stringify(result));
+  assert.equal(git('rev-parse', ref + '^'), parent);
+  assert.equal(logs.filter(line => line.includes('"segment":"runtime-generated"')).length, 1, logs.join('\n'));
+  assert.equal(logs.filter(line => line.includes('"check":"local import closure"')).length, 2, 'the finished import check must be kept');
+});
+
+test('a second table render holds back a landing that would invalidate it again', async t => {
+  const { repo, git, base, commit, ref, table, removed, reader, deletion } = deletedModuleFixture(t);
+  const candidate = deletion(removed, reader);
+  git('read-tree', base);
+  const parent = commit('packages/protocol/src/kept.ts', 'export const kept = 2;');
+  const competing = commit('packages/protocol/src/later.ts', 'export const later = 1;');
+  const logs = [];
+  let peer;
+  t.mock.method(console, 'error', line => {
+    logs.push(String(line));
+    if (String(line).includes('"segment":"render-protection-started"')) {
+      peer = finalizeFrozenCommit({ repo, candidate: competing, ref });
+    }
+  });
+  let moved = false;
+  const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (options, run) => {
+    if (!moved && logs.some(line => line.includes('"segment":"runtime-generated"'))) {
+      moved = true;
+      git('update-ref', ref, parent, base);
+    }
+    return withCommitLock(options, run);
+  });
+  assert.ok(peer, logs.join('\n'));
+  const later = await peer;
+  assert.ok(result.commit, JSON.stringify(result));
+  assert.ok(later.commit, JSON.stringify(later));
+  assert.equal(git('rev-parse', result.commit + '^'), parent);
+  assert.equal(git('rev-parse', later.commit + '^'), result.commit);
+  assert.equal(git('show', ref + ':' + table), "export const modules = { kept: () => import('../../kept.js') };");
+});
+
+test('a removed default export is found through its package subpath but not through other subpaths', async t => {
+  const { repo, git, base, commit } = fixture(t, {
+    'packages/protocol/package.json': JSON.stringify({ name: '@happier-dev/protocol', exports: {
+      '.': { 'happier-source': './src/index.ts' }, './public-name': { 'happier-source': './src/inner.ts' },
+      './kit/*': { 'happier-source': './src/kit/*/entry.ts' }, './*': { 'happier-source': './src/*.ts' },
+    } }),
+    'packages/protocol/src/kit/tools/entry.ts': 'export default 1; export const other = 1;',
+    'apps/example/kit.ts': "import value from '@happier-dev/protocol/kit/tools'; export const read = value;",
+    'packages/protocol/src/index.ts': 'export default 1;',
+    'packages/protocol/src/inner.ts': 'export default 1; export const other = 1;',
+    'apps/example/subpath.ts': "import value from '@happier-dev/protocol/public-name'; export const read = value;",
+    'apps/example/root.ts': "import value from '@happier-dev/protocol'; export const read = value;",
+  });
+  for (const [path, consumer, other] of [
+    ['inner', 'apps/example/subpath.ts', 'apps/example/root.ts'],
+    ['index', 'apps/example/root.ts', 'apps/example/subpath.ts'],
+    ['kit/tools/entry', 'apps/example/kit.ts', 'apps/example/root.ts'],
+  ]) {
+    git('read-tree', base);
+    const candidate = commit(`packages/protocol/src/${path}.ts`, 'export const other = 1;');
+    const { commitLocalImportClosure } = await import('./commitProducerClosure.mjs');
+    const observe = { files: new Set(), missingDirectories: new Set(), reverseTerms: new Set(), workingSources: new Map(), memberProbes: new Map() };
+    const { findings } = commitLocalImportClosure({ repo, base, tree: candidate + '^{tree}', observe });
+    assert.equal(findings.length, 1, findings.join('\n'));
+    assert.ok(findings[0].includes(consumer), findings[0]);
+    assert.equal(observe.files.has(other), false, 'an importer of another subpath must not be read');
+  }
 });
 
 test('source-first publication assigns only Protocol package exports to the rolling owner', async t => {
@@ -3041,9 +3133,9 @@ const protectedRenderTest = (outcome, refuses, unrelated = false) => test('after
   const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (options, run) => {
     const competing = parents[turns++];
     if (competing) git('update-ref', ref, competing);
-    return withCommitLock(options, async () => {
+    return withCommitLock(options, async lock => {
       const start = logs.length;
-      const result = await run();
+      const result = await run(lock);
       lockedChecks.push(...logs.slice(start));
       return result;
     });
@@ -3052,10 +3144,12 @@ const protectedRenderTest = (outcome, refuses, unrelated = false) => test('after
   if (!refuses) {
     assert.ok(!lockedChecks.some(line => line.includes('"segment":"runtime-generated"')),
       'a render must never run under the ref lock, even after three invalidations');
-    assert.equal(logs.filter(line => line.includes('"segment":"runtime-generated"')).length, 4,
-      'each change to an action source must invalidate the previous render');
+    assert.equal(logs.filter(line => line.includes('"segment":"runtime-generated"')).length, 2,
+      'a render must not start for a parent that already moved');
+    assert.equal(logs.filter(line => line.includes('"segment":"render-protection-started"')).length, 1);
   }
-  assert.equal(turns, unrelated ? 2 : 4, 'the packet must retry and then settle on the newest parent');
+  // A completed render also takes the lock to reserve its next attempt. A refused one has no inputs to reserve.
+  assert.equal(turns, unrelated ? 2 : refuses ? 4 : 5, 'the packet must retry and then settle on the newest parent');
   if (refuses) {
     assert.equal(result.gate?.verdict, 'refused');
     assert.match(result.gate?.findings.join(' '), /fixture renderer refused/u);

@@ -731,38 +731,39 @@ async function publishFrozenCommit({
         if (replaying && !bundle && !preparation.protectedReplayAttempted) {
           releaseReplay ??= reserveRenderReplay(repo);
         }
+        const protectRender = (inputs, selected) => {
+          const paths = [...new Set([...inputs, ...sourcePaths])];
+          const protection = { ref: targetRef, candidate, paths, selected: selected ? [...selected] : null };
+          return withPublicationLock({ repo, lane }, ({ exclusive } = {}) => {
+            const currentHead = readHead();
+            if (currentHead !== head) {
+              reportCommitPublicationSegment('prepare-retry', {
+                candidate, head, currentHead, reason: 'parent-moved-before-render-grant',
+              });
+              return true;
+            }
+            finishReplay('broadened');
+            releaseReplay = reserveRenderReplay(repo, exclusive ? { bundled: true, protection } : { bundled: true });
+            if (releaseReplay?.protection) {
+              renderProtection = protection;
+              preparation.protectedReplayAttempted = true;
+              reportCommitPublicationSegment('render-protection-started', { candidate, head, inputs: paths.length });
+            } else reportCommitPublicationSegment('render-protection-unavailable', { candidate, head });
+            return false;
+          });
+        };
         const beforeBundledRender = replaying && bundle && !preparation.protectedReplayAttempted
           ? ({ inputs, selected }) => {
-            if (!inputs) {
-              releaseReplay ??= reserveRenderReplay(repo);
-              return false;
-            }
-            const paths = [...new Set([...inputs, ...sourcePaths, ...bundle.inputs.filter(path => bundle.verified(path))])];
-            const protection = { ref: targetRef, candidate, paths, selected: selected ? [...selected] : null };
-            return withPublicationLock({ repo, lane }, ({ exclusive } = {}) => {
-              const currentHead = readHead();
-              if (currentHead !== head) {
-                reportCommitPublicationSegment('prepare-retry', {
-                  candidate, head, currentHead, reason: 'parent-moved-before-render-grant',
-                });
-                return true;
-              }
-              finishReplay('broadened');
-              releaseReplay = reserveRenderReplay(repo, exclusive ? { bundled: true, protection } : { bundled: true });
-              if (releaseReplay?.protection) {
-                renderProtection = protection;
-                preparation.protectedReplayAttempted = true;
-                reportCommitPublicationSegment('render-protection-started', { candidate, head, inputs: paths.length });
-              }
-              return false;
-            });
+            if (inputs) return protectRender([...inputs, ...bundle.inputs.filter(path => bundle.verified(path))], selected);
+            releaseReplay ??= reserveRenderReplay(repo);
+            return false;
           }
           : undefined;
         const started = performance.now();
         let refusedInputs;
         try {
           const pathsToRender = [...new Set([...sourcePaths, ...selectedOutputs])];
-          const options = { repo, base: head, tree, paths: pathsToRender, env: process.env,
+          const options = { repo, base: head, tree, paths: pathsToRender, outputs: selectedOutputs, env: process.env,
             recordRefusedInputs: inputs => { refusedInputs = inputs; } };
           const bundled = preparedBundle ?? await renderBundledProductOutputs({
             ...options, scopedOnly, previous: bundle, beforeBundledRender,
@@ -807,6 +808,9 @@ async function publishFrozenCommit({
           const inlineTree = replaceOutputs(bundledTree, inline.entries, env);
           const inlineMs = Math.round(performance.now() - started) - bundledMs;
           const bundledInputs = bundled ? [...bundled.inputs, ...bundleEntries.map(([path]) => path)] : [];
+          // Without a bundle, these writers are the whole render and nothing has protected it yet.
+          if (replaying && !bundled && !preparation.protectedReplayAttempted && previousRuntime?.inputs.length
+            && await protectRender(previousRuntime.inputs, [])) return { retryOrigin: true };
           const projections = await renderRegisteredProductOutputs({
             ...options, tree: inlineTree, rollingOwnsOutputs: false, scopedOnly,
             recordRefusedInputs: inputs => { refusedInputs = [...bundledInputs, ...inputs, ...inline.inputs]; },
@@ -938,7 +942,7 @@ async function publishFrozenCommit({
       const inputs = useObservedBundle ? [...runtime.inline.inputs, ...runtime.projections.inputs,
         ...runtime.bundledInputs.filter(path => runtime.bundled.verified(path))] : runtime.inputs;
       if (runtimeGeneratedInputsChanged({
-        repo, base: head, tree: currentHead, paths: movedPaths, inputs, git, conservative: true,
+        repo, base: head, tree: currentHead, paths: movedPaths, outputs: selectedOutputs, inputs, git, conservative: true,
       })) return;
     }
     const imports = gate?.check === 'local import closure' ? replay.failedImports : replay.passed;
@@ -1030,7 +1034,7 @@ async function publishFrozenCommit({
       if (previous?.runtime) {
         const moved = commitChangedPaths({ repo, base: previous.head, tree: head }).map(({ path }) => path);
         if (!runtimeGeneratedInputsChanged({
-          repo, base: previous.head, tree: head, paths: moved, inputs: previous.runtime.inputs,
+          repo, base: previous.head, tree: head, paths: moved, outputs: selectedOutputs, inputs: previous.runtime.inputs,
         }) && !await protocolProjectionChanged({ repo }, previous.runtime.projections, moved)) {
           runtime = previous.runtime;
           reportCommitPublicationSegment('runtime-generated-reused', { candidate, head, checkedHead: previous.head });

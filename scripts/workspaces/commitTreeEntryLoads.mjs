@@ -1102,6 +1102,9 @@ export const PROTOCOL_EXPORTS_MANIFEST = 'packages/protocol/package.json';
 const isHostModuleProjection = path => /^packages\/protocol\/src\/plugins\/ui\/hostProvidedProtocol(?:ModuleLoaders|Modules|Subpaths)\.generated\.ts$/u.test(path);
 const isStandaloneProductOutput = path => standaloneProductProjections.some(({ outputs }) => outputs.includes(path));
 
+// A repair names the outputs it needs. Other writers stay with the rolling publisher.
+const needs = (outputs, owns) => !outputs || outputs.some(owns);
+
 /** Paths whose whole contents belong to one of the registered writers. */
 export function isRegisteredGeneratedOutput(path) {
   return isRollingGeneratedOutput(path) || isRuntimeGeneratedOutput(path) || isActionDtoOutput(path)
@@ -1549,8 +1552,10 @@ function runtimeGenerationScope(selected, standalone, paths) {
 
 const isPluginSource = path => /^packages\/plugins\/[a-z0-9-]+\/src\//u.test(path);
 
-function runtimeInputScope({ repo, base, tree, paths, inputs = [], git = gitAt(repo), conservative, inlinePaths }) {
+function runtimeInputScope({ repo, base, tree, paths, outputs, inputs = [], git = gitAt(repo), conservative, inlinePaths }) {
   if (recordedGeneratedInputsChanged(inputs, paths)) return 'full';
+  // Named outputs fix the set of writers, so a parent cannot select another one.
+  if (outputs) return 'none';
   // A parent's SDK declarations select their own writers, not the packet's.
   // Any inline writer that reads the SDK already matched its recorded inputs.
   if (inlinePaths) paths = paths.filter(path => !isSdkActionDtoOutput(path) || inlinePaths.includes(path));
@@ -1567,11 +1572,16 @@ export function runtimeGeneratedInputsChanged(options) {
   return runtimeInputScope(options) !== 'none';
 }
 
-export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, env, translations = true, scopedOnly, recordRefusedInputs }) {
+export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, outputs, env, translations = true, scopedOnly, recordRefusedInputs }) {
   const git = gitAt(repo);
   const selected = runtimeGeneratedSelection(repo, git, base, tree, paths);
-  if (!translations) selected.translations = false;
-  const standalone = selectStandaloneProductProjections(git, tree, paths);
+  selected.translations &&= translations && needs(outputs, isPluginTranslationOutput);
+  selected.routes &&= needs(outputs, path => ACTION_ROUTING_OUTPUTS.includes(path));
+  selected.metadata &&= needs(outputs, path => path === AUTO_APPROVAL_OUTPUT);
+  selected.api &&= needs(outputs, path => path === SDK_BROWSER_OUTPUT);
+  selected.toolchain &&= needs(outputs, path => path === SDK_TOOLCHAIN_OUTPUT);
+  const standalone = selectStandaloneProductProjections(git, tree, paths)
+    .filter(projection => needs(outputs, path => projection.outputs.includes(path)));
   const scope = runtimeGenerationScope(selected, standalone, paths);
   if (scope === 'none') return { files: [], inputs: [], verified: () => false };
   if (scopedOnly && scope === 'full') return { requiresFullPreparation: true };
@@ -1862,8 +1872,9 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous, tooli
   return { plan, reuse: !affected.size, walk: completedBundledWalk(observe) };
 }
 
-export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous,
+export async function renderBundledProductOutputs({ repo, base, tree, paths, outputs, env, scopedOnly, previous,
   toolingReloaded, recordRefusedInputs, beforeBundledRender }) {
+  if (!needs(outputs, path => isPluginProductOutput(path) && !isPluginTranslationOutput(path))) return;
   const git = gitAt(repo);
   const replay = await planBundledReplay({ repo, git, base, tree, paths, previous, toolingReloaded });
   if (replay?.reuse) return replay.walk ? { ...previous, sourceTree: tree, walk: replay.walk } : previous;
@@ -1982,11 +1993,12 @@ export async function protocolProjectionChanged({ repo, installDir = repo, env }
 }
 
 export async function renderRegisteredProductOutputs(options, previous) {
-  const { repo, tree, paths, env } = options;
+  const { repo, tree, paths, outputs, env } = options;
   const git = gitAt(repo);
   const selected = registeredGeneratedOutputChecks(git, tree, paths, options.base);
-  const { protocolExports } = selected;
-  const dto = selected.dto && needsInlineDto(git, tree, paths, options.rollingOwnsOutputs);
+  const protocolExports = selected.protocolExports
+    && needs(outputs, path => path === PROTOCOL_EXPORTS_MANIFEST || isHostModuleProjection(path));
+  const dto = selected.dto && needs(outputs, isActionDtoOutput) && needsInlineDto(git, tree, paths, options.rollingOwnsOutputs);
   if (options.scopedOnly && dto) return { requiresFullPreparation: true };
   // Compare the actual post-routing trees. Changes outside the mounted capture
   // cannot affect Protocol exports unless they change resolution or membership.
