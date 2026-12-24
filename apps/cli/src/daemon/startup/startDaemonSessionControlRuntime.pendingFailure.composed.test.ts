@@ -560,7 +560,7 @@ it.each([
       expect(publicResult).toMatchObject({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE',
         errorDetail: { kind: 'launch_error', code: 'intent_changed' } });
     }
-    if (scenario.route === 'owner') expect(result).toEqual({ status: 'not-needed', reason: 'spawn-retryable' });
+    if (scenario.route === 'owner') expect(result).toEqual({ status: 'not-needed', reason: 'held' });
   } else {
     if (brokered) expect(diagnostic).toHaveBeenCalledWith('[DAEMON RUN] Team credential launch binding', expect.objectContaining({
       code: 'accepted_brokered_provider_model', sessionId: h.sessionId, resourceId: 'pool' }));

@@ -44,6 +44,7 @@ type PendingInactiveSessionActivationResult =
         | 'already-running'
         | 'authorization-stale'
         | 'target-mismatch'
+        | 'held'
         | 'snapshot-stale'
         | 'account-key-pending'
         | 'spawn-retryable'
@@ -436,7 +437,7 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
 
 type PendingActivationSpawnOutcome =
   | Readonly<{ status: 'activated' }>
-  | Readonly<{ status: 'not-needed'; reason: 'spawn-retryable' | 'spawn-ambiguous' }>
+  | Readonly<{ status: 'not-needed'; reason: 'held' | 'spawn-retryable' | 'spawn-ambiguous' }>
   | Readonly<{
       status: 'rejected';
       failure?: SpawnFailureV1;
@@ -452,11 +453,14 @@ export function classifyPendingActivationSpawnResult(result: SpawnSessionResult,
     return { status: 'not-needed', reason: 'spawn-ambiguous' };
   }
   if (result.type === 'success') return { status: 'activated' };
+  const refusal = result.type === 'error' ? readSessionAutoResumeRefusalV1(result.errorDetail) : null;
+  // Only a person ends a Stop or an archive. Asking again would keep the change feed at this message.
+  if (refusal === 'held_by_person' || refusal === 'archived') return { status: 'not-needed', reason: 'held' };
   if (result.type === 'error' && (
     result.errorCode === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE
     || result.errorCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED && (
       result.runtimeFailureReason === 'transport_unavailable'
-      || readSessionAutoResumeRefusalV1(result.errorDetail) !== null
+      || refusal !== null
     )
     || isSessionSpawnBrokerUnavailable(result)
   )) {

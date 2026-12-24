@@ -31,7 +31,7 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 
 import { ConnectedServiceSpawnResumeUnreachableError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { buildSpawnResumeUnreachableErrorResult } from '@/daemon/connectedServices/buildSpawnResumeUnreachableErrorResult';
-import { activatePendingInactiveSession, type PendingInactiveSessionActivationRejected } from './activatePendingInactiveSession';
+import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from './activatePendingInactiveSession';
 import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from '../spawn/spawnRequestCoalescer';
 import { createActivityLog } from '../guard/activityLog';
 import { createMachineVitalsSampler } from '../vitals/createMachineVitalsSampler';
@@ -367,6 +367,16 @@ describe('activatePendingInactiveSession', () => {
         code, message: 'private path /home/person' })! });
     expect(result).toEqual({ status: 'rejected', reason: 'spawn-rejected', failureDetails: { reason: 'spawn-rejected',
       spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: code } });
+  });
+  it.each(['held_by_person', 'archived'] as const)('lets the change feed go on while a message waits for a person (%s)', async (code) => {
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+    const result = await activatePendingInactiveSession({ credentials: tokenOnlyCredentials, machineId: 'machine-1',
+      sessionId: 'session-1', requestId: 'pending-after-ui-death', pendingVersion: 9,
+      spawnSessionForInternalResume: async () => projectSessionRunnerLaunchAdmissionFailure({ kind: 'launch_error', code, message: 'Held' })! });
+    expect(() => assertPendingActivationReceiptApplied(result)).not.toThrow();
+    expect(result).toEqual({ status: 'not-needed', reason: 'held' });
+    expect(reportPendingSessionActivationFailure).not.toHaveBeenCalled();
   });
   it('retains a retryable transport spawn refusal as waiting without copying its private message', async () => {
     vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));
