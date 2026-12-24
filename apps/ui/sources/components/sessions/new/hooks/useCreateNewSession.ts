@@ -1,7 +1,7 @@
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { projectSessionDefaultsSelectionForHome } from '@/hooks/projects/useProjectSessionDefaults';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveMachineRetentionNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { resolveMachineRetentionNativeIntentV1, resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
 import { sessionModelPickerValueFromRef, sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { canCreateSessionWithInitialAccess, useSessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
@@ -189,6 +189,7 @@ import {
     completeManualSessionSpawnNewActionCustody,
     executeManualSessionSpawnNewAction,
     executeSessionSpawnNewAction,
+    findManualSessionCreation,
     projectManualSessionSpawnOperationResult,
     resolveSessionSpawnNewActionFailureMessage,
     resolveSessionSpawnNewResultFailureMessage,
@@ -221,7 +222,7 @@ import type { ManagedMachineSelectionDraft, ManagedMachineAcquisitionDraft } fro
 import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt, readManagedMachineSelectionName, managedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { getSessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
-import { isManagedAgentStartFailure, managedCreationThrownFailure, runManagedMachineCreation, settleEarlierManagedCreation, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
+import { managedCreationThrownFailure, runManagedMachineCreation, settleEarlierManagedCreation, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import { confirmManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { prepareNewSessionSpaceMembership } from '../organization/prepareNewSessionSpaceMembership';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
@@ -281,8 +282,6 @@ export type HandleCreateSessionOptions = Readonly<{
     /** What follows this Send, overriding the "After sending" setting. */
     afterSend?: NewSessionAfterSendMode;
     managedMachineSetupRecovery?: 'retry' | 'skip' | 'delete';
-    /** Ask the joined computer again for the Start it failed, as it was first sent. */
-    managedMachineStartAgain?: boolean;
     initialMessage?: 'send' | 'skip';
     inputTextOverride?: string;
     initialInputStructuredInput?: RawIngressStructuredInputV1;
@@ -342,11 +341,6 @@ type LaunchErrorScopeParams = Readonly<{
     spawnBackendTarget?: BackendTargetRefV2Input;
     selectedProfileId: string | null;
     authoringDraft?: SessionAuthoringDraft | null;
-    /** Canonical creation context already read by the mounted authoring owner. */
-    managedDefaultsContext?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['context'];
-    managedDefaultsUnavailable?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
-    /** Original authored choices, before automatic placement and Agent defaults. */
-    managedDefaultsAuthoredChoices?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['authoredChoices'];
     modelMode: ModelMode;
 }>;
 
@@ -487,7 +481,8 @@ export function useCreateNewSession(params: Readonly<{
     managedMachinePrewarm?: Readonly<{ draft: ManagedMachineSelectionDraft; accountId: string }> | null;
     onManagedMachineAcquisitionChange?: (value: ManagedMachineAcquisitionDraft | null) => void;
     /** Session continuation waits for the enrolled Agent; Machine-only creation just adopts the target. */
-    onManagedMachineEnrolled?: (machineId: string, signal: AbortSignal, options?: Readonly<{ waitForAgent?: boolean }>) => Promise<void>;
+    /** `asleep`: its Agents can't be read before the start wakes it, so only the selection is waited for. */
+    onManagedMachineEnrolled?: (machineId: string, signal: AbortSignal, options?: Readonly<{ waitForAgent?: boolean; asleep?: boolean }>) => Promise<void>;
     onManagedMachineDeleteRequested?: () => void;
 
     setIsCreating: (v: boolean) => void;
@@ -561,6 +556,11 @@ export function useCreateNewSession(params: Readonly<{
     /** `isHeldDraft` says whether the draft shown is still the one this Start submitted. */
     onHomeCloudConsentRequired?: (scope: ServerAccountScope, reason: string, isHeldDraft: () => boolean) => boolean;
     authoringDraft?: SessionAuthoringDraft | null;
+    /** Canonical creation context already read by the mounted authoring owner. */
+    managedDefaultsContext?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['context'];
+    managedDefaultsUnavailable?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
+    /** Original authored choices, before automatic placement and Agent defaults. */
+    managedDefaultsAuthoredChoices?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['authoredChoices'];
     /** Public source names already read by the mounted recipient catalog. Never executable input. */
     teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
     spaceMembership?: import('@happier-dev/protocol/actions').SessionSpaceMembershipTargetV1 | null;
@@ -647,8 +647,8 @@ export function useCreateNewSession(params: Readonly<{
     managedMachineCreationProgress: ManagedMachineCreationProgress;
     /** The draft's retained resource row while no operation reports for it: its stages and "Setup interrupted" (58d U5). */
     retainedManagedMachine: Readonly<{ machine: ManagedMachineV1; serverId: string }> | null;
-    /** Absent when the computer joined, its Start failed and this app no longer has that exact Start. */
-    retryManagedMachineCreation: 'send' | (() => void) | undefined;
+    /** Retry of a failed creation is an ordinary Send: what an earlier try left decides what it still does. */
+    retryManagedMachineCreation: 'send';
     retryManagedMachineSetup: () => void;
     continueWithoutManagedMachineSetup: () => void;
     /**
@@ -895,6 +895,8 @@ export function useCreateNewSession(params: Readonly<{
         let managedCreation: SessionManagedCreationV1 | undefined;
         let managedProjectFiles: SessionProjectFilesV1 | undefined;
         let managedChildSessionId: string | undefined;
+        /** The first request's id, where its start may have reached the computer: this start is that same one. */
+        let managedStartAttemptId: string | null = null;
         /** The Start asked for again is older than the draft: the edits since stay with the person. */
         let keepsEditedDraft = false;
         let managedAgentUpdate: SessionAgentUpdateNoticeV1 | undefined;
@@ -1089,11 +1091,7 @@ export function useCreateNewSession(params: Readonly<{
             managedCancelRef.current = cancelled;
             current.setIsCreating(true);
             // A new try takes the last one's failure off the card before it prepares anything.
-            const askedAgain = sentAgentStartRef.current;
-            keepsEditedDraft = askedAgain !== null && askedAgain.requestId === managedAcquisitionRef.current?.requestId
-                && askedAgain.signature !== signature
-                && managedAcquisitionRef.current.managedId !== undefined && opts.managedMachineStartAgain === true;
-            if (deletesManagedMachine || (managedProgressRef.current.kind === 'failed' || keepsEditedDraft) && !opts.managedMachineSetupRecovery) {
+            if (deletesManagedMachine || managedProgressRef.current.kind === 'failed' && !opts.managedMachineSetupRecovery) {
                 const managedId = managedAcquisitionRef.current?.managedId;
                 progress({ kind: 'acquiring', ...(deletesManagedMachine ? { stopping: true as const } : {}), ...(managedId ? { managedId } : {}) });
             }
@@ -1136,6 +1134,7 @@ export function useCreateNewSession(params: Readonly<{
                 const lastSent = sentAgentStartRef.current;
                 let replacesSent = false;
                 let installsAgain = false;
+                let startsOnly: Readonly<{ refused: boolean }> | null = null;
                 if (retained && !opts.managedMachineSetupRecovery && !cancelled.signal.aborted) {
                     const earlier = await settleEarlierManagedCreation(createFrontDoorActionExecute(), retained,
                         { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
@@ -1150,6 +1149,8 @@ export function useCreateNewSession(params: Readonly<{
                         // Without its answer nobody knows whether the first request still works, so it is asked for again.
                         installsAgain = earlier.kind === 'installation'
                             && (retained.managedId !== undefined || lastSent?.requestId !== retained.requestId);
+                        startsOnly = earlier.kind === 'start'
+                            && (retained.managedId !== undefined || lastSent?.requestId !== retained.requestId) ? earlier : null;
                         // A reopened draft no longer holds what was sent, so it goes on with the computer itself.
                         if (lastSent?.requestId !== retained.requestId) retained = { ...retained, managedId: earlier.managedId };
                     }
@@ -1163,7 +1164,17 @@ export function useCreateNewSession(params: Readonly<{
                 };
                 managedAcquisitionRef.current = acquisition;
                 current.onManagedMachineAcquisitionChange(acquisition);
-                current.onLaunchUserAttemptIdChange?.(acquisition.requestId);
+                // The computer keeps a start it refused under its key, so the next one there is a new attempt.
+                if (startsOnly?.refused) {
+                    if (launchUserAttemptIdForCurrentIntentRef.current === acquisition.requestId) {
+                        invalidatedLaunchUserAttemptIdRef.current = acquisition.requestId;
+                        launchUserAttemptIdForCurrentIntentRef.current = null;
+                        current.onLaunchUserAttemptIdChange?.(null);
+                    }
+                } else {
+                    if (invalidatedLaunchUserAttemptIdRef.current !== acquisition.requestId) managedStartAttemptId = acquisition.requestId;
+                    current.onLaunchUserAttemptIdChange?.(acquisition.requestId);
+                }
                 const cancels = cancelled.signal.aborted;
                 if (!cancels && !createsMachineOnly && !acquisition.managedId && !submitted.authoringDraft) {
                     progress({ kind: 'failed', code: 'managed_continuation_unavailable' });
@@ -1178,7 +1189,9 @@ export function useCreateNewSession(params: Readonly<{
                 const preparesStart = !cancels && !createsMachineOnly && !acquisition.managedId && !asksAgain;
                 // Installed again without the first request, the computer still has no Agent, so this press asks for it.
                 const asksInstallConsent = preparesStart || installsAgain && !createsMachineOnly;
-                if (asksInstallConsent && (!await collectAgentInstallConsent({ kind: 'newMachine', name: readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine') }) || !isCurrent())) {
+                const consentsToInstall = () => collectAgentInstallConsent({ kind: 'newMachine',
+                    name: readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine') });
+                if (asksInstallConsent && (!await consentsToInstall() || !isCurrent())) {
                     progress({ kind: 'idle' });
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
@@ -1224,12 +1237,14 @@ export function useCreateNewSession(params: Readonly<{
                     if (!isCurrent()) return;
                 }
                 const sentAgentStart = sentAgentStartRef.current;
-                // Once its computer exists, a Start is only asked for again by the Retry of its failure.
-                const agentStart = (!acquisition.managedId || opts.managedMachineStartAgain) && sentAgentStart?.requestId === acquisition.requestId
+                // Once its computer exists, the request that made it is never sent again.
+                const agentStart = !acquisition.managedId && sentAgentStart?.requestId === acquisition.requestId
                     ? sentAgentStart.agentStart : undefined;
                 keepsEditedDraft = agentStart !== undefined && sentAgentStart?.signature !== signature;
                 const result = await runManagedMachineCreation({
-                    draft: managedDraft, acquisition, scope, signal: cancellation.signal, isCurrent, cancelRequested: cancelled.signal,
+                    draft: managedDraft, scope, signal: cancellation.signal, isCurrent, cancelRequested: cancelled.signal,
+                    // A creation that is over has nothing left to wait for.
+                    acquisition: startsOnly ? { ...acquisition, operation: undefined } : acquisition,
                     teamCredentialPresentation: current.teamCredentialPresentation,
                     ...(agentStart ? { agentStart, sentRequest: sentAgentStart!.sentRequest } : {}),
                     retryInstallation: installsAgain,
@@ -1281,14 +1296,31 @@ export function useCreateNewSession(params: Readonly<{
                 managedProjectFiles = result.projectFiles;
                 managedAgentUpdate = result.agentUpdate;
                 managedChildSessionId = result.childSessionId;
+                if (startsOnly && !startsOnly.refused && !managedChildSessionId && !createsMachineOnly) {
+                    managedChildSessionId = await findManualSessionCreation(account, acquisition.requestId) ?? undefined;
+                    if (!isCurrent()) return;
+                    if (managedChildSessionId && lastSent?.signature !== signature) {
+                        // That Session got what was sent then. This draft may hold more, so it stays, ready for a new start.
+                        keepsEditedDraft = true;
+                        managedAcquisitionRef.current = null;
+                        current.onManagedMachineAcquisitionChange?.(null);
+                    }
+                }
                 if (createsMachineOnly) {
                     await onManagedMachineEnrolled(result.machine.enrolledMachineId, cancellation.signal, { waitForAgent: false });
                     return;
                 }
-                await onManagedMachineEnrolled(result.machine.enrolledMachineId, cancellation.signal);
+                // Nobody knows the first request's answer, so the computer may have no Agent; a Session it has needs none.
+                if (startsOnly && !managedChildSessionId && (!await consentsToInstall() || !isCurrent())) {
+                    progress({ kind: 'idle' });
+                    reportAfterCreatedSettlement({ status: 'rejected' });
+                    return;
+                }
+                const asleep = resolveManagedMachineRuntimeV1(result.machine, result.machine.enrolledMachineId).state !== null;
+                await onManagedMachineEnrolled(result.machine.enrolledMachineId, cancellation.signal, { asleep });
                 const enrolled = latestParamsRef.current;
                 if (!isCurrent() || enrolled.selectedMachineId !== result.machine.enrolledMachineId
-                    || enrolled.selectedMachine?.id !== result.machine.enrolledMachineId || !enrolled.daemonMergedProjectionInputs) {
+                    || enrolled.selectedMachine?.id !== result.machine.enrolledMachineId || !asleep && !enrolled.daemonMergedProjectionInputs) {
                     progress({ kind: 'failed', code: 'enrolled_target_not_ready' });
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
@@ -1297,7 +1329,8 @@ export function useCreateNewSession(params: Readonly<{
                 // the actual enrolled Machine's runtime observations are refreshed.
                 current = { ...submitted,
                     selectedMachineId: enrolled.selectedMachineId, selectedMachine: enrolled.selectedMachine,
-                    daemonMergedProjectionInputs: enrolled.daemonMergedProjectionInputs,
+                    // The Agent was chosen from what the submission read; a sleeping computer adds nothing to it.
+                    daemonMergedProjectionInputs: enrolled.daemonMergedProjectionInputs ?? submitted.daemonMergedProjectionInputs,
                     machineEnvPresence: enrolled.machineEnvPresence, selectedMachineCapabilities: enrolled.selectedMachineCapabilities,
                     pluginSettings: enrolled.pluginSettings, pluginSettingsReadiness: enrolled.pluginSettingsReadiness,
                     ...(submitted.authoringDraft && enrolled.authoringDraft ? { authoringDraft: {
@@ -2286,7 +2319,7 @@ export function useCreateNewSession(params: Readonly<{
                 prompt: normalizedSessionPrompt,
                 displayText: normalizedSessionPrompt,
                 scopeKey: launchScopeKey,
-                attemptId: launchUserAttemptIdForCurrentIntentRef.current,
+                attemptId: managedStartAttemptId ?? launchUserAttemptIdForCurrentIntentRef.current,
                 configurationUpdatedAtMs: spawnPermissionModeUpdatedAt,
                 meta: null,
             });
@@ -3490,11 +3523,6 @@ export function useCreateNewSession(params: Readonly<{
     const useOwnAccountForThisStart = visibleLaunchFailure?.kind === 'connectedAccount'
         && visibleLaunchFailure.intent === launchIntentSignature ? retryWithOwnAccount : undefined;
 
-    // Retry of any other failure is an ordinary Send.
-    const startManagedMachineAgain = React.useCallback(() => {
-        void handleCreateSession({ ...lastCreateOptionsRef.current, managedMachineSetupRecovery: undefined,
-            managedMachineStartAgain: true });
-    }, [handleCreateSession]);
     const retryManagedMachineSetup = React.useCallback(() => {
         if (!managedAcquisitionRef.current?.managedId || !latestParamsRef.current.managedMachineSelection) return;
         void handleCreateSession({ ...lastCreateOptionsRef.current, managedMachineSetupRecovery: 'retry' });
@@ -3561,11 +3589,6 @@ export function useCreateNewSession(params: Readonly<{
         && (managedOperation?.snapshot.state === 'failed' || managedOperation?.snapshot.state === 'cancelled');
     const observedManagedProgress: ManagedMachineCreationProgress = (recoveredManagedProgress.kind === 'acquiring' || recoveredManagedProgress.kind === 'session_starting') && managedOperation && !endedBeforeThisTry
         ? { ...recoveredManagedProgress, operation: managedOperation.snapshot, operationObservation: managedOperation.observation } : recoveredManagedProgress;
-    // A failure whose Retry repeats the sent Start says so once the draft differs from it.
-    const retryKeepsEdits = observedManagedProgress.kind === 'failed' && sentAgentStartRef.current !== null
-        && sentAgentStartRef.current.requestId === managedAcquisitionRef.current?.requestId
-        && sentAgentStartRef.current.signature !== launchIntentSignature
-        && managedAcquisitionRef.current.managedId !== undefined && isManagedAgentStartFailure(observedManagedProgress);
     // The retained row's recorded facts, where no operation says them: the stages of a creation nothing reports for
     // (the Account recipe this device runs, or one whose app was closed; 58B-U1), whether it was interrupted, and
     // whether a failed one left a computer.
@@ -3580,11 +3603,8 @@ export function useCreateNewSession(params: Readonly<{
         ? retainedInventory.machinesByServerId[managedOperationServerId]?.find(machine => machine.id === retainedRowId) : undefined;
     const retainedManagedMachine = React.useMemo(() => retainedRow && managedOperationServerId
         ? { machine: retainedRow, serverId: managedOperationServerId } : null, [retainedRow, managedOperationServerId]);
-    const managedMachineCreationProgress: ManagedMachineCreationProgress = retryKeepsEdits
-        ? { ...observedManagedProgress, keepsEdits: true } : observedManagedProgress;
+    const managedMachineCreationProgress = observedManagedProgress;
     managedProgressRef.current = managedMachineCreationProgress;
-    const retryManagedMachineCreation = !isManagedAgentStartFailure(managedMachineCreationProgress) ? 'send' as const
-        : sentAgentStartRef.current?.requestId === managedAcquisitionRef.current?.requestId ? startManagedMachineAgain : undefined;
     const configuredNewSessionAfterSend = useSetting('newSessionAfterSendV1');
     const newSessionAfterSendBackgroundable = isNewSessionLaunchBackgroundable(params, embeddedHost, hostSpawnExecutor);
     const newSessionAfterSendMode = newSessionAfterSendBackgroundable ? resolveNewSessionAfterSend({
@@ -3595,6 +3615,6 @@ export function useCreateNewSession(params: Readonly<{
     }) : undefined;
 
     return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, profileLaunchFailure, retryProviderLaunch, useOwnAccountForThisStart, managedMachineCreationProgress, retainedManagedMachine,
-        retryManagedMachineCreation, retryManagedMachineSetup, continueWithoutManagedMachineSetup,
+        retryManagedMachineCreation: 'send', retryManagedMachineSetup, continueWithoutManagedMachineSetup,
         releaseFailedCreationThen, cancelManagedMachineCreation };
 }

@@ -22,6 +22,7 @@ import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { HandleCreateSessionOptions, useCreateNewSession } from './useCreateNewSession';
@@ -93,6 +94,11 @@ const managedCancelRequests: unknown[] = [];
 let managedCancelRefused = false;
 let managedFailedOperationId: string | null = null;
 let managedOperationUnreadable = false;
+/** What the controller says of the first creation, where a case names it. */
+let managedFirstOperation: Record<string, unknown> | null = null;
+/** The Session Home holds under the first request's creation key. */
+let managedSessionLeft: string | null = null;
+const managedSessionLookups: unknown[] = [];
 let managedConsentHttp: ((path: string, init?: RequestInit) => Promise<Response | null>) | null = null;
 let managedConsentRpc: ((method: string, params: unknown) => Promise<unknown | null>) | null = null;
 const scopeRules = new Map<string, AutomationDefinitionDetail>();
@@ -128,6 +134,9 @@ beforeEach(async () => {
     managedCancelRefused = false;
     managedFailedOperationId = null;
     managedOperationUnreadable = false;
+    managedFirstOperation = null;
+    managedSessionLeft = null;
+    managedSessionLookups.length = 0;
     managedConsentRpc = null;
     scopeRules.clear();
     spawnResult = createDeferred<SessionSpawnNewResultV1>();
@@ -222,6 +231,14 @@ const runtime = installSessionPaneRuntimeTestHarness({
             managedMachine = { ...managedMachine, creationState: 'canceled', allocation: 'confirmed-absent', desired: 'delete',
                 intentRevision: managedMachine.intentRevision + 1 };
             return Response.json({ machine: managedMachine });
+        }
+        if (requestUrl.pathname === '/v2/sessions/lookup-by-tags') {
+            managedSessionLookups.push(JSON.parse(String(init?.body)));
+            const id = managedSessionLeft;
+            if (!id) return Response.json({ sessions: [] });
+            const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+            const row = createSessionMetadataHttpBoundary(() => ({ [id]: createSessionFixture({ id }) })).handle(`https://session-pane.test/v2/sessions/${id}`);
+            return Response.json({ sessions: [(await row!.json() as { session: unknown }).session] });
         }
         if (new URL(String(url)).pathname === managedMachineActionEndpointPathV1('machines.managed.get')) {
             if (!managedMachine) return Response.json({ code: 'managed_not_found' }, { status: 404 });
@@ -325,6 +342,10 @@ const runtime = installSessionPaneRuntimeTestHarness({
                 if (managedOperationUnreadable) return { ok: false, error: 'controller unreachable' };
                 const { operationId, waitForTerminal } = payload.params as { operationId: string; waitForTerminal?: true };
                 if (waitForTerminal) await managedOperationWait;
+                if (managedFirstOperation && operationId === 'bot-install') return { ok: true, result: managedFirstOperation.kind === 'not_found' ? managedFirstOperation
+                    : { kind: 'found', operation: { version: 1, operationId, revision: 2, actionId: 'machines.managed.acquire',
+                        scope: { accountId: 'account-a', machineId: 'controller' }, title: 'Install', createdAt: 1, startedAt: 1,
+                        cancellation: 'supported', ...managedFirstOperation } } };
                 const failed = operationId === managedFailedOperationId;
                 const state = failed ? 'failed' : managedOperationSettled ? 'succeeded' : 'running';
                 if (managedOperationSettled) managedMachine = { ...managedMachine, enrolledMachineId: 'm1' };
@@ -2130,6 +2151,86 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(managedAcquireRequests).toEqual([]);
             expect(acquisition).toMatchObject({ requestId: 'failed-send', managedId: failed.id, operation: { operationId: 'install-again' } });
             expect(spawnRequests[0]).toMatchObject({ executionTarget: { machineId: 'm1' }, initialInput: { text: 'Edited after the failure' } });
+        } finally {
+            spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
+            await act(async () => { await started; });
+            await hook.unmount();
+        }
+    });
+
+    // Every state a Retry can meet on a computer that joined, through the real settle, run and start. The states before
+    // it joined are 'sends ... for an earlier try', 'sends no second request beside' and the two tests around this one.
+    const over = { settledAt: 2 };
+    const failedStart = (errorCode: string, details?: unknown) => ({ ...over, state: 'failed', error: { errorCode, error: errorCode, ...(details ? { details } : {}) } });
+    const guestRefusal = { kind: 'managedAgentStart', machineId: 'm1', agentId: 'claude' };
+    it.each([
+        { left: 'its start failed before it reached the computer', operation: failedStart('plugin_action_execution_failed'), expected: 'sameKey' },
+        { left: 'the computer refused its start', operation: failedStart('agent_cli_missing', guestRefusal), expected: 'newKey' },
+        { left: 'its creation was cancelled', operation: { ...over, state: 'cancelled' }, expected: 'newKey' },
+        { left: 'the answer to its start was lost', operation: failedStart('outcome_unknown', guestRefusal), expected: 'sameKey' },
+        { left: 'its controller no longer knows the creation', operation: { kind: 'not_found' }, expected: 'sameKey' },
+        { left: 'its creation succeeded without a Session', operation: { ...over, state: 'succeeded' }, expected: 'sameKey' },
+        { left: 'its creation succeeded with a Session', operation: { ...over, state: 'succeeded' }, child: true, expected: 'opens' },
+        { left: 'the answer was lost and its Session exists', operation: failedStart('outcome_unknown'), session: true, expected: 'opens' },
+        { left: 'its controller forgot it and its Session exists', operation: { kind: 'not_found' }, session: true, expected: 'opens' },
+        { left: 'it was put to sleep since', operation: failedStart('plugin_action_execution_failed'), asleep: true, expected: 'sameKey' },
+        { left: 'its creation still runs', operation: { state: 'running' }, expected: 'waits' },
+        { left: 'its controller does not answer', operation: null, expected: 'waits' },
+    ])('goes on with a joined computer after a reload when $left: $expected', async ({ operation, expected, child, session, asleep }) => {
+        const selection = await createManagedDraft();
+        const resource = { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'retained-native' } };
+        managedMachine = { id: 'joined', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
+            launch: selection.receipt.launch, controller: selection.receipt.controller, allocation: 'bound', resource,
+            bootstrapInstalled: true, enrolledMachineId: 'm1', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            ...(asleep ? { observation: { availability: 'present', power: 'suspended', storage: 'retained', observedAt: 2 } } : {}),
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        managedOperationUnreadable = operation === null;
+        managedFirstOperation = operation && { ...operation, ...(child ? { domainRef: { kind: 'managedMachine', id: 'joined', resource,
+            controller: managedMachine.controller, childSessionId: 'created-session' } } : {}) };
+        managedSessionLeft = session ? 'created-session' : null;
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.acquire', tokenEpoch: 0,
+            execute: input => { managedAcquireRequests.push(input); return null; } });
+        const onManagedMachineEnrolled = vi.fn(async () => {
+            managedActionHttp = null;
+            await serveOwnMachineSpawnAdmission();
+            // Nobody can read the Agents of a sleeping computer; the start itself wakes it.
+            if (asleep) await hook.rerender({ ...hook.params, daemonMergedProjectionInputs: null });
+        });
+        const afterCreated = vi.fn();
+        const hook = await mount(await readCurrentProjection(), false, { managedMachineSelection: selection,
+            managedMachineAcquisition: { requestId: 'first-send', selection: selection.selection, managedId: 'joined', operation: { operationId: 'bot-install' } },
+            // An Agent with its own installer, which only a start may ask about.
+            ...(expected === 'opens' ? { agentType: 'claude', staticAgentId: 'claude', runtimeCarrierAgentId: 'claude',
+                backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } as const : {}),
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled });
+        let started: Promise<void> | undefined;
+        try {
+            hook.params.promptStore.setPrompt('Written after the reload');
+            // Two quick presses are one Retry.
+            await act(async () => { started = startCreation(hook, { afterCreated }); void hook.getCurrent().handleCreateSession(); });
+            const { Modal } = await import('@/modal');
+            const state = () => JSON.stringify({ progress: hook.getCurrent().managedMachineCreationProgress, spawns: spawnRequests.length,
+                stopped: hook.getCurrent().launchPreparationFailure, alerts: vi.mocked(Modal.alert).mock.calls.map(call => call.slice(0, 2)) });
+            if (expected === 'waits') {
+                await act(async () => { await started; });
+                expect(onManagedMachineEnrolled, state()).not.toHaveBeenCalled();
+                expect(spawnRequests).toEqual([]);
+            } else if (expected === 'opens') {
+                await vi.waitFor(() => expect(afterCreated, state()).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'created-session' })));
+                expect(spawnRequests).toEqual([]);
+                expect(Modal.confirm).not.toHaveBeenCalled();
+            } else {
+                await vi.waitFor(() => expect(spawnRequests, state()).toHaveLength(1));
+                expect(spawnRequests[0]).toMatchObject({ executionTarget: { machineId: 'm1' }, initialInput: { text: 'Written after the reload' } });
+                if (expected === 'sameKey') expect(spawnRequests[0]!.creationKey).toBe('manual:first-send');
+                // The computer keeps a refused start under its key and takes no other content for it.
+                else expect(spawnRequests[0]!.creationKey).not.toBe('manual:first-send');
+            }
+            if (session) expect(managedSessionLookups).toEqual([{ tags: [deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'manual:first-send' })] }]);
+            // The computer exists: the request that made it is never sent again.
+            expect(managedAcquireRequests).toEqual([]);
         } finally {
             spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
             await act(async () => { await started; });

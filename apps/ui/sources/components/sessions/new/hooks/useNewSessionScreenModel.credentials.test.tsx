@@ -1,3 +1,4 @@
+import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { rememberLastUsedBackendSelection, readLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
@@ -1875,6 +1876,96 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             await hook.unmount();
             authoringRoute.dataId = undefined;
         }
+    });
+
+    // The Home wakes a managed computer when it admits a start that demands its runtime (managedFiniteWake composed specs).
+    it('starts once on the sleeping computer an earlier try joined, however often Retry is pressed after a reload', async () => {
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { installRealActionExecutorModuleLoader, createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        const { managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+        const { createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+        onTestFinished(await installRealActionExecutorModuleLoader());
+        const accountId = 'catalog-authoring-asleep-retry';
+        const homeId = 'srv_asleep_retry';
+        const starts: unknown[] = [];
+        const managedCalls: string[] = [];
+        const answered = createDeferred<void>();
+        onTestFinished(() => answered.resolve());
+        const guest = await createExternalActionAccountHttpBoundary({ serverUrl: `https://${accountId}.test`,
+            serverIdentityId: homeId, accountId, machineId: 'sleeping-guest', installationId: 'guest-installation',
+            machine: { active: false, managedMachineRef: { homeId, managedId: 'sleeping' } },
+            actionId: 'session.spawn_new', tokenEpoch: 0,
+            execute: async (input, { envelope }) => {
+                starts.push({ input, machineRuntimeDemand: envelope.v === 2 ? envelope.machineRuntimeDemand
+                    : readExternalActionMachineRuntimeDemandV1('session.spawn_new', envelope) });
+                await answered.promise;
+                return { type: 'success', sessionId: 'started-session' };
+            } });
+        const selection = createManagedMachineSelectionDraft({
+            selection: { kind: 'preset', homeId, id: 'guest', revision: 1 },
+            receipt: { launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Guest', choices: {} },
+                controller: { machineId: 'credential-devbox', installationId: 'installation' }, optionStatus: 'current', prerequisites: [],
+                billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        const managed = ManagedMachineV1Schema.parse({ id: 'sleeping', homeId, custodianAccountId: accountId,
+            launch: selection.receipt.launch, controller: selection.receipt.controller, enrolledMachineId: 'sleeping-guest', allocation: 'bound',
+            resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: {} }, bootstrapInstalled: true,
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
+            observation: { availability: 'present', power: 'stopped', storage: 'retained', observedAt: 1 },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const fixture = await restoreCatalogAuthoringFixture({ name: 'asleep-retry', target: bundledTarget, seedDraft: false,
+            serverIdentityId: homeId, credentials: { token: createServedHomeAccountToken(accountId, true) },
+            externalActionRequest: async (request, init) => {
+                if (request.pathname.startsWith('/v1/machines/managed/actions/')) managedCalls.push(request.pathname);
+                if (request.pathname === managedMachineActionEndpointPathV1('machines.managed.get')) return Response.json(managed);
+                if (request.pathname === managedMachineActionEndpointPathV1('machines.managed.list')) return Response.json({ machines: [managed] });
+                if (request.pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
+                    return createMachineReadBatchResponseFixture(init.body, id => id === guest.machine.id ? guest.machine : null);
+                }
+                if (request.pathname === '/v2/sessions/lookup-by-tags') return Response.json({ sessions: [] });
+                return request.pathname.startsWith(`/v1/machines/${guest.machine.id}`) || request.pathname.startsWith('/v1/actions/session.spawn_new')
+                    ? guest.handle(request, init) : null;
+            } });
+        storage.getState().applyMachines([{ ...guest.machineProjection, active: false, activeAt: 1 }], false,
+            { sourceServerId: fixture.scope.serverId });
+        // Nobody answers for a sleeping computer.
+        const answer = rpc.getMockImplementation()!;
+        rpc.mockImplementation(async request => {
+            if (request.machineId === guest.machine.id) throw new Error('The computer sleeps');
+            return answer(request);
+        });
+        const acquisition = { requestId: 'retained-send', selection: selection.selection, managedId: managed.id };
+        writeNewSessionDraftToRepository({ ...fixture, draft: { input: 'Say hello', targetServerId: fixture.scope.serverId,
+            selectedMachineId: null, selectedPath: '/work', agentType: 'claude', backendTarget: bundledTarget,
+            acpSessionModeId: null, selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', updatedAt: 1,
+            managedMachineSelection: selection, managedMachineAcquisition: acquisition } });
+        const host: import('@/components/sessions/new/navigation/newSessionHost').NewSessionEmbeddedHost = {
+            kind: 'docked', demanded: true, params: { draftId: fixture.draftId, spawnServerId: fixture.scope.serverId },
+            setParams: () => {}, openDraft: vi.fn(), onHandedOff: vi.fn() };
+        const hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }), {
+            wrapper: ({ children }: React.PropsWithChildren) => <NewSessionEmbeddedHostProvider host={host}>{children}</NewSessionEmbeddedHostProvider>,
+        });
+        const model = () => {
+            const current = hook.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected simple composer');
+            return current;
+        };
+        const retry = () => act(() => { void model().simpleProps.handleCreateSession(); });
+        try {
+            await vi.waitFor(() => expect(model().managedMachineDraft?.acquisition).toEqual(acquisition));
+            act(() => { void model().simpleProps.handleCreateSession(); void model().simpleProps.handleCreateSession(); });
+            await vi.waitFor(() => expect(starts).toHaveLength(1), { timeout: 10_000 });
+            retry();
+            await flushHookEffects();
+            expect(starts).toEqual([{ machineRuntimeDemand: 'required', input: expect.objectContaining({
+                creationKey: 'manual:retained-send',
+                executionTarget: expect.objectContaining({ machineId: 'sleeping-guest' }) }) }]);
+            // The computer exists: Retry reads it, and neither installs it again nor asks for another.
+            expect(managedCalls.filter(path => path !== managedMachineActionEndpointPathV1('machines.managed.get')
+                && path !== managedMachineActionEndpointPathV1('machines.managed.list'))).toEqual([]);
+        } finally { await hook.unmount(); }
     });
 
     it.each(['route', 'temp-data', 'temporary-computer', 'linked-checkout', 'remounted-temp-data'] as const)('reviews the failed allocation before accepting a %s target request', async (entry) => {

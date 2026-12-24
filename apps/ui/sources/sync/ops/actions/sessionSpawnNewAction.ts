@@ -455,6 +455,24 @@ export function projectManualSessionSpawnOperationResult(
     return { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } };
 }
 
+/** The Session Home holds under one creation key, by its owner-only tag. Null says it holds none; no clear answer throws. */
+async function lookupManualSession(account: LazyActionAccountContext, creationKey: string) {
+    const response = await account.request('/v2/sessions/lookup-by-tags', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tags: [deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey })] }),
+    }, { retry: 'none' });
+    const { sessions } = response.ok ? SessionLookupByTagsResponseV2Schema.parse(await response.json()) : {};
+    account.assertCurrent();
+    if (!sessions || sessions.length > 1) throw Object.assign(new Error('session_lookup_unavailable'), { code: 'session_lookup_unavailable' });
+    return sessions[0] ?? null;
+}
+
+/** The Session a first request already started, asked before its Start goes out again. */
+export async function findManualSessionCreation(account: LazyActionAccountContext, userAttemptId: string): Promise<string | null> {
+    return (await lookupManualSession(account, buildManualSessionCreationKey(userAttemptId)))?.id ?? null;
+}
+
 /**
  * Reconcile an acknowledgement, never create or re-admit input. The authenticated
  * owner-only tag read proves this attempt's committed Session; its first-input
@@ -471,19 +489,8 @@ async function reconcileManualSessionCreation(
         if (!isSourceCurrent()) return null;
         account = await captureLazyActionAccountContext(custody.scope.serverId);
         if (account.accountId !== custody.scope.accountId || !isSourceCurrent()) return null;
-        const response = await account.request('/v2/sessions/lookup-by-tags', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ tags: [deriveSessionCreationTagV1({
-                callerCreationNamespace: 'user', creationKey: input.creationKey,
-            })] }),
-        }, { retry: 'none' });
-        if (!response.ok) return null;
-        const lookup = SessionLookupByTagsResponseV2Schema.safeParse(await response.json());
-        account.assertCurrent();
-        if (!isSourceCurrent() || !lookup.success || lookup.data.sessions.length !== 1) return null;
-        const session = lookup.data.sessions[0]!;
-        if (session.archivedAt != null) return null;
+        const session = await lookupManualSession(account, input.creationKey);
+        if (!isSourceCurrent() || !session || session.archivedAt != null) return null;
         let initialInput: SessionSpawnNewInitialInputDispositionV1 = { status: 'notRequested' };
         if (input.initialInput) {
             initialInput = { status: 'outcomeUnknown', localId: custody.firstTurnLocalId, code: 'session_input_admission_outcome_unknown' };

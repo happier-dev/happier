@@ -4818,11 +4818,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [buildCurrentPersistedDraft, persistDraftIfEnabled]);
     const managedEnrollmentWaiterRef = React.useRef<Readonly<{
         machineId: string;
+        asleep?: boolean;
         resolve: () => void;
         reject: (error: Error) => void;
         dispose: () => void;
     }> | null>(null);
-    const onManagedMachineEnrolled = React.useCallback((machineId: string, signal: AbortSignal, options?: Readonly<{ waitForAgent?: boolean }>) => {
+    const onManagedMachineEnrolled = React.useCallback((machineId: string, signal: AbortSignal, options?: Readonly<{ waitForAgent?: boolean; asleep?: boolean }>) => {
         if (signal.aborted) return Promise.reject(new Error('managed_creation_retired'));
         adoptManagedMachineTarget(machineId);
         if (options?.waitForAgent === false) return Promise.resolve();
@@ -4836,15 +4837,15 @@ export function useNewSessionScreenModel(input?: Readonly<{
             };
             signal.addEventListener('abort', onAbort, { once: true });
             managedEnrollmentWaiterRef.current = {
-                machineId, resolve, reject,
+                machineId, asleep: options?.asleep, resolve, reject,
                 dispose: () => signal.removeEventListener('abort', onAbort),
             };
         });
     }, [adoptManagedMachineTarget]);
     React.useEffect(() => {
         const waiter = managedEnrollmentWaiterRef.current;
-        if (!waiter || selectedMachine?.id !== waiter.machineId || !projectionCurrent
-            || effectiveAgentPluginSettingsReadiness?.ready === false) return;
+        if (!waiter || selectedMachine?.id !== waiter.machineId || !waiter.asleep && (!projectionCurrent
+            || effectiveAgentPluginSettingsReadiness?.ready === false)) return;
         managedEnrollmentWaiterRef.current = null;
         waiter.dispose();
         waiter.resolve();

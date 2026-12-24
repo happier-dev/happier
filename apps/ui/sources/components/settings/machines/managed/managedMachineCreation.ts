@@ -7,10 +7,9 @@ import {
     type ManagedMachineActionIdV1,
     type ManagedMachineActionInputV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { MANAGED_AGENT_START_PHASE_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { MachineReferenceCensusV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
@@ -25,6 +24,8 @@ import {
     type ManagedMachineCreationIntent,
 } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storage';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { openManagedMachineReadSnapshots, readManagedMachinePresetProjectFiles } from '@/sync/ops/machines/machinePresetCollectionClient';
@@ -68,12 +69,6 @@ export type ManagedMachineCreationProgress =
 
 /** A throw keeps its owner's typed code; only a codeless one settles as the generic code, its first cause in the private diagnostic. */
 export type ManagedMachineCreationRetryAction = 'setup' | 'installation' | 'creation';
-
-/** The computer joined; only the Session Start its creation carries failed. */
-export function isManagedAgentStartFailure(progress: ManagedMachineCreationProgress): boolean {
-    return progress.kind === 'failed' && progress.operation?.state === 'failed'
-        && progress.operation.progress?.kind === 'phase' && progress.operation.progress.phase === MANAGED_AGENT_START_PHASE_V1;
-}
 
 /** Selects the single recovery continuation for a failed creation progress snapshot. */
 export function selectManagedMachineCreationRetryAction(
@@ -179,7 +174,8 @@ export async function readManagedMachineCreation(
 /**
  * What an earlier try of one creation left, asked before every repeated Send or Retry.
  * 'none' and 'ended': no computer, so this is a new start. 'installation': the made computer is not joined and nothing
- * works on it, so it is installed again. 'continues': the same start goes on.
+ * works on it, so it is installed again. 'start': the computer joined and its creation is over, so only the Session is
+ * left to start; `refused` says that the earlier start certainly made none. 'continues': the same start goes on.
  * A row whose request never reached a provider is no computer either; it is cancelled here, and a failed Cancel throws,
  * so a second request never goes out beside it.
  */
@@ -187,7 +183,8 @@ export async function settleEarlierManagedCreation(
     execute: FrontDoorActionExecute,
     acquisition: ManagedMachineAcquisitionDraft,
     context: ManagedMachineReadContext,
-): Promise<Readonly<{ kind: 'none' }> | Readonly<{ kind: 'ended' | 'installation' | 'continues'; managedId: string }>> {
+): Promise<Readonly<{ kind: 'none' }> | Readonly<{ kind: 'ended' | 'installation' | 'continues'; managedId: string }>
+    | Readonly<{ kind: 'start'; managedId: string; refused: boolean }>> {
     const { homeId } = acquisition.selection;
     let machine: ManagedMachineReadSnapshotV1 | null;
     try {
@@ -204,16 +201,24 @@ export async function settleEarlierManagedCreation(
     // The Home is making this one now.
     if (machine.homeCreation?.pending) return { kind: 'continues', managedId };
     const unsubmitted = machine.allocation === 'unsubmitted';
-    if (!unsubmitted && !canRetryManagedInstallation(machine)) return { kind: 'continues', managedId };
+    const installs = !unsubmitted && canRetryManagedInstallation(machine);
+    if (!unsubmitted && !installs && !machine.enrolledMachineId) return { kind: 'continues', managedId };
+    let refused = false;
     if (machine.controller && acquisition.operation) {
         const outcome = classifyHomeActionOutcome(await execute('action.operations.get', { serverId: context.serverId,
-            machineId: machine.controller.machineId, ...acquisition.operation }, context));
+            machineId: machine.controller.machineId, ...acquisition.operation,
+            ...(isManagedMachineEnrollmentRequester(machine, context.expectedAccountId) ? { managed: { homeId, managedId } } : {}) }, context));
         const read = outcome.kind === 'completed' ? ActionOperationGetV1ResponseSchema.parse(outcome.result) : null;
         // Only an answer says that nothing works on it. One that just succeeded is ahead of the row read before it.
         const over = read?.kind === 'not_found' || read?.kind === 'found' && ['failed', 'cancelled'].includes(read.operation.state);
         if (!over) return { kind: 'continues', managedId };
+        const ended = read.kind === 'found' ? read.operation : null;
+        const details = ended?.error?.details;
+        refused = ended?.state === 'cancelled' || Boolean(details && 'kind' in details && details.kind === 'managedAgentStart'
+            && !isActionOutcomeUnknownErrorCodeV1(ended?.error?.errorCode));
     }
-    if (!unsubmitted) return { kind: 'installation', managedId };
+    if (installs) return { kind: 'installation', managedId };
+    if (!unsubmitted) return { kind: 'start', managedId, refused };
     let refusal: unknown;
     try {
         const cancelled = await execute.confirmed('machines.managed.cancel', { homeId, managedId, expectedIntentRevision: machine.intentRevision }, context);
@@ -227,7 +232,6 @@ export async function settleEarlierManagedCreation(
 type ManagedMachineCreationRun = Readonly<{
     draft: ManagedMachineCreationDraft;
     acquisition: ManagedMachineAcquisitionDraft;
-    /** With a retained acquisition, the exact Start its failed operation was given. */
     agentStart?: ManagedAcquireAgentStartV1;
     /** Kept with that Start: its sealed request, for asking again. */
     sentRequest?: UiActionSentRequest;
@@ -403,9 +407,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     };
     if (deletes && alreadyAdmitted && isManagedMachineCreationEnded(alreadyAdmitted)) return alreadyDeleted(alreadyAdmitted.id);
     if (alreadyAdmitted?.creationState !== undefined && alreadyAdmitted.creationState !== 'active') return fail('enrollment_retired');
-    // A joined computer whose Start failed is asked for that same Start again; Home keeps the computer.
-    const startsAgain = Boolean(input.agentStart && acquisition.operation && alreadyAdmitted?.enrolledMachineId && !input.setupRecovery);
-    if (!acquisition.managedId || input.retryInstallation || startsAgain) {
+    if (!acquisition.managedId || input.retryInstallation) {
         if (input.retryInstallation && (!alreadyAdmitted?.resource || alreadyAdmitted.allocation !== 'bound')) return fail('installation_retry_unavailable');
         const actionId = input.retryInstallation ? 'machines.managed.bootstrap.retry' as const : 'machines.managed.acquire' as const;
         const actionInput = input.retryInstallation && alreadyAdmitted
@@ -575,7 +577,11 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         }
         if (isManagedMachineCreationEnded(machine)) return fail(machine.homeCreation?.errorCode ?? 'enrollment_retired');
     }
-    if (machine.homeCreation?.errorCode && !machine.enrolledMachineId && !deletes) return fail(machine.homeCreation.errorCode);
+    // One that never came online can't take the Start. One that did handed it back, and this app sends it, also after it went to sleep.
+    if (machine.homeCreation?.errorCode && !deletes) {
+        const joined = machine.enrolledMachineId ? resolveServerScopedMachine(storage.getState(), input.scope.serverId, machine.enrolledMachineId) : null;
+        if (!machine.enrolledMachineId || joined && !joined.active && !joined.daemonStateVersion) return fail(machine.homeCreation.errorCode);
+    }
     setupMachine = machine;
     const bootstrapFailure = isManagedMachineBootstrapIncomplete(machine) ? machine.observation : undefined;
     const bootstrapFailureCode = bootstrapFailure ? bootstrapFailure.reason?.slice('bootstrap.'.length) || 'installation_failed' : undefined;

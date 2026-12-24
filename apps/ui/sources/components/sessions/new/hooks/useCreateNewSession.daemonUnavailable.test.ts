@@ -914,7 +914,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
   });
 
   it.each(['fresh', 'reopened-preset', 'prewarmed-without-child', 'delayed-retry', 'failed-start', 'failed-start-edited'] as const)('reuses the managed child Session receipt without duplicate persisted Sessions (%s)', async mode => {
-    // Both end the first attempt on the failure card and press its Retry.
+    // Both end the first attempt on the failure card and press its Retry, without a reload.
     const failedStart = mode === 'failed-start' || mode === 'failed-start-edited';
     const edited = mode === 'failed-start-edited';
     const draftId = 'managed-start-draft';
@@ -956,9 +956,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           acquisitionKeys.push(start.creationKey);
         }
         requestedStarts.push(start);
-        const refused = failedStart && requestedStarts.length === 1;
-        if (!refused) await publishSession(childSessionId);
-        return { managedId: 'sandbox', operation: { operationId: failedStart && !refused ? 'sandbox-create-again' : 'sandbox-create' } };
+        if (!failedStart) await publishSession(childSessionId);
+        return { managedId: 'sandbox', operation: { operationId: 'sandbox-create' } };
       },
     });
     const controller = { machineId: boundary.machine.id, installationId: boundary.machine.installationId! };
@@ -974,13 +973,13 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       execute: () => readAcquisition(),
     });
     const readAcquisition = () => ({
-        kind: 'found', operation: { version: 1, operationId: failedStart && requestedStarts.length > 1 ? 'sandbox-create-again' : 'sandbox-create', revision: 2,
+        kind: 'found', operation: { version: 1, operationId: 'sandbox-create', revision: 2,
         actionId: 'machines.managed.acquire',
-        ...(failedStart && requestedStarts.length === 1 ? { state: 'failed', error: { errorCode: 'outcome_unknown', error: 'outcome_unknown' },
+        ...(failedStart ? { state: 'failed', error: { errorCode: 'outcome_unknown', error: 'outcome_unknown' },
           progress: { kind: 'phase', phase: 'machines.managed.agentStart', label: 'Starting Session' } } : { state: 'succeeded' }), scope: { accountId: scope.accountId, machineId: controller.machineId },
         title: 'Create sandbox', createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported',
         domainRef: { kind: 'managedMachine', id: 'sandbox', controller, resource,
-          ...(mode !== 'prewarmed-without-child' && !(failedStart && requestedStarts.length === 1) ? { childSessionId } : {}) } },
+          ...(mode !== 'prewarmed-without-child' && !failedStart ? { childSessionId } : {}) } },
     });
     context.additionalBoundary.http = async (url, init) => {
       if (url.pathname === '/v1/sessions' && init?.method === 'POST') {
@@ -991,6 +990,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         context.storageState.applySessions([...persistedSessions.values()]);
         return Response.json({ session: row });
       }
+      if (url.pathname === '/v2/sessions/lookup-by-tags') return Response.json({ sessions: [] });
       if (url.pathname === '/v1/machines/managed/actions/get') {
         return interruptManagedRead ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json(machine);
       }
@@ -1007,7 +1007,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       return await operationBoundary.handle(url, init) ?? boundary.handle(url, init);
     };
     context.sessionSpawnNewActionBoundarySpy.mockImplementation(async () => {
-      const id = mode === 'prewarmed-without-child' ? childSessionId : 'duplicate-session';
+      const id = mode === 'prewarmed-without-child' || failedStart ? childSessionId : 'duplicate-session';
       await publishSession(id);
       return spawnSuccess(id);
     });
@@ -1086,19 +1086,13 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [ActionOperationSnapshotV1Schema.parse(readAcquisition().operation)] });
           await act(async () => { type('Edited after the failure'); });
           await hook.rerender();
-          // Retry sends the Start as it was, so the card says the edit stays behind.
-          expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', keepsEdits: true });
-          // A reopened page shows the same failure, but its Start is gone: no Retry that could only repeat the failure.
-          const { acquisition: reopenedAcquisition } = hook.getCurrent();
-          const reopened = await renderHook(() => context.useCreateNewSession({ ...params, managedMachineAcquisition: reopenedAcquisition }));
-          expect(reopened.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'outcome_unknown' });
-          expect(reopened.getCurrent().retryManagedMachineCreation).toBeUndefined();
-          await reopened.unmount();
+          expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed' });
         }
-        act(() => { const retry = hook.getCurrent().retryManagedMachineCreation; if (typeof retry === 'function') retry(); else void hook.getCurrent().handleCreateSession({ initialMessage: 'skip', afterCreated }); });
+        act(() => { void hook.getCurrent().handleCreateSession({ initialMessage: 'skip', afterCreated }); });
         // The new try is on screen at once, without the last one's failure.
         expect(describeManagedCreationProgress('Sandbox', hook.getCurrent().managedMachineCreationProgress)).toMatchObject({ failed: false, failureMessage: null });
-        expect('keepsEdits' in hook.getCurrent().managedMachineCreationProgress).toBe(edited);
+        // The computer gets the draft as it is now, so no edit stays behind.
+        expect(hook.getCurrent().managedMachineCreationProgress).not.toHaveProperty('keepsEdits');
         await act(async () => { await enrollmentRequested.promise; });
       } else {
         await act(async () => {
@@ -1110,9 +1104,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       if (delayedRetry) {
         if (!edited) expect(attempt).toBe(acquisition?.requestId);
         if (!attempt) throw new Error('Expected the parent launch attempt to survive enrollment');
-        expect(acquisitionKeys).toEqual(Array.from({ length: failedStart ? 2 : 1 }, () => buildManualSessionCreationKey(attempt)));
-        // The controller refuses a request id that arrives with a different Start.
-        if (failedStart) expect(requestedStarts[1]).toEqual(requestedStarts[0]);
+        // The request that made the computer goes out once.
+        expect(acquisitionKeys).toEqual([buildManualSessionCreationKey(attempt)]);
       }
       // Enrollment refreshes the screen before its callback resolves. Commit
       // that render outside the creation act; a nested act leaves the old
@@ -1130,7 +1123,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           ...(edited ? {} : { launchAttempt: expect.objectContaining({ attemptId: attempt }) }) }));
       }
       if (failedStart) expect(readDraftComposerText(getSessionDraftSnapshot(scope, { kind: 'newSession', draftId })) || null)
-        .toBe(edited ? 'Edited after the failure' : null);
+        .toBeNull();
       const diagnostics = JSON.stringify({ progress: hook.getCurrent().managedMachineCreationProgress,
         startAdmissions, sessionPosts, persistedSessionIds: [...persistedSessions.keys()], alerts: context.modalAlertSpy.mock.calls });
       expect(hook.getCurrent().managedMachineCreationProgress, diagnostics).toMatchObject({ kind: 'ready' });
@@ -1149,7 +1142,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect({ startAdmissions, sessionPosts, persistedSessionIds: [...persistedSessions.keys()] }, diagnostics).toEqual({
         startAdmissions: [childSessionId], sessionPosts: [childSessionId], persistedSessionIds: [childSessionId],
       });
-      expect(context.sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(mode === 'prewarmed-without-child' ? 1 : 0);
+      expect(context.sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(mode === 'prewarmed-without-child' || failedStart ? 1 : 0);
       expect(router.replace, diagnostics).toHaveBeenCalledWith(`/session/${childSessionId}?serverId=${scope.serverId}`, expect.anything());
     } finally { await hook.unmount(); }
     if (delayedRetry) {
@@ -1168,7 +1161,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       try {
         await act(async () => { await next.getCurrent().handleCreateSession({ initialMessage: 'skip', afterCreated }); });
         expect(afterCreated).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'next-session' }));
-        const [start] = context.sessionSpawnNewActionBoundarySpy.mock.calls;
+        const start = context.sessionSpawnNewActionBoundarySpy.mock.calls.at(-1);
         expect(start?.[0].creationKey).toBeDefined();
         expect(start?.[0].creationKey).not.toBe(acquisitionKeys[0]);
         expect({ sessionPosts, persistedSessionIds: [...persistedSessions.keys()] }).toEqual({

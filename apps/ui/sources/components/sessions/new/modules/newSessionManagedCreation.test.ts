@@ -404,8 +404,6 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
     unreadableMachine?: boolean;
     actionFailure?: Readonly<{ actionId: string; error: Error; once?: boolean }>;
     agentStartFailure?: { code: string; machineId: string; agentId: string };
-    /** The first Start fails on the joined computer; asking its controller again runs a new operation. */
-    startsWhenAskedAgain?: boolean;
     agentUpdate?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionAgentUpdateNoticeV1;
     createConfirmation?: boolean; pairingReview?: 'admitted' | 'absent' | 'forged' | 'unrelated';
     machineSetup?: ManagedMachineFullV1['machineSetup'];
@@ -548,7 +546,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
                     machine = { ...machine, enrolledMachineId: 'guest' };
                     return { managedId: machine.id };
                 }
-                return { managedId: machine.id, operation: { operationId: input.startsWhenAskedAgain && machine.enrolledMachineId ? 'install-again' : 'install' } };
+                return { managedId: machine.id, operation: { operationId: 'install' } };
             }
             if (request.actionId === 'machines.managed.cancel') {
                 if (input.cancelRace && (machine.intentRevision === 1 || input.cancelRace === 'conflict')) {
@@ -660,9 +658,8 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
                 machineSetup: { ...machine.machineSetup, state: 'failed', errorCode: 'setup_failed' } };
             if (input.setupSucceeds && machine.machineSetup) machine = { ...machine,
                 machineSetup: { ...machine.machineSetup, state: 'succeeded', errorCode: undefined } };
-            const operationId = input.startsWhenAskedAgain && 'operationId' in request.input ? String(request.input.operationId) : 'install';
-            const agentStartFailure = operationId === 'install-again' ? undefined : input.agentStartFailure;
-            return { kind: 'found', operation: { version: 1, operationId, revision: 2,
+            const { agentStartFailure } = input;
+            return { kind: 'found', operation: { version: 1, operationId: 'install', revision: 2,
                 actionId: 'machines.managed.acquire', state: input.failed || input.setupFails || agentStartFailure ? 'failed' : 'succeeded',
                 scope: { accountId: 'account', machineId: 'controller' }, title: 'Install',
                 createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported',
@@ -809,19 +806,6 @@ describe('ordinary managed creation continuation', () => {
         const result = await boundary.run({ acquisition: { ...initial, managedId: baseMachine.id, operation: { operationId: 'install' } } });
         expect(result, JSON.stringify({ actions: boundary.actions.map(action => action.actionId), confirmations: boundary.additionalConfirmations })).toMatchObject({ kind: 'failed', code: 'agent_cli_missing',
             agentStartFailure: { kind: 'managedAgentStart', machineId: 'guest', agentId: 'claude' } });
-    });
-    it('asks for the same Start again on the same computer after its first Start failed', async () => {
-        const boundary = transport({ startsWhenAskedAgain: true, agentStartFailure: { code: 'outcome_unknown', machineId: 'guest', agentId: 'claude' } });
-        const agentStart: ManagedAcquireAgentStartV1 = { creationKey: buildManualSessionCreationKey('send-1'), directory: { kind: 'path', path: '/work' },
-            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
-        expect(await boundary.run({ agentStart })).toMatchObject({ kind: 'failed', code: 'outcome_unknown' });
-        const retained = boundary.getAcquisition();
-        expect(await boundary.run({ agentStart }), JSON.stringify(boundary.progress)).toMatchObject({ kind: 'enrolled', machine: { id: 'paid', enrolledMachineId: 'guest' } });
-        const acquires = boundary.actions.filter(action => action.actionId === 'machines.managed.acquire') as Array<{ input: unknown; context?: { actionRequestId?: string } }>;
-        expect(acquires).toHaveLength(2);
-        expect(acquires[1]!.input).toEqual(acquires[0]!.input);
-        expect(acquires.map(action => action.context?.actionRequestId)).toEqual(['send-1', 'send-1']);
-        expect(boundary.getAcquisition()).toEqual({ ...retained, operation: { operationId: 'install-again' } });
     });
     it.each(['pending', 'failed'] as const)('retains the optional Agent update notice from successful managed creation (%s)', async status => {
         const agentUpdate = { agentId: 'claude', status, requestId: `manual:managed-update-${status}` };
