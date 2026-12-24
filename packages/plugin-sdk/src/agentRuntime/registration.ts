@@ -522,6 +522,8 @@ export type AgentConnectedAccountFileEnvironmentUseV1 = Readonly<{
 export type AgentConnectedAccountEnvironmentUseV1 = Readonly<{
   purpose: string;
   environmentKey: string;
+  /** This variable alone signs the Agent in, so a person who brings it to a start needs no account. */
+  signsIn?: true;
 }>;
 
 export type AgentConnectedAccountSwitchTransitionV1 =

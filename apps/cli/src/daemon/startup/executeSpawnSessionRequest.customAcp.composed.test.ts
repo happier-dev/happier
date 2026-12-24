@@ -5136,6 +5136,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
       : undefined;
     const homeWrites = vi.mocked(axios.post);
     const writeHome = homeWrites.getMockImplementation()!;
+    const antigravity = selection.agentTarget?.identity.localId === 'antigravity'
+      ? await writeExecutableShim({ dir: storage.home, fileName: 'agy',
+        contents: process.platform === 'win32' ? '@echo off\r\necho 1.5.25\r\n' : '#!/bin/sh\necho 1.5.25\n' })
+      : undefined;
     let births = 0, sharedHostUses = 0;
     // The daemon's warm Session host holds the installed Account's sign-in.
     const sharedHost = async (): Promise<never> => { sharedHostUses += 1; throw new Error('This Session must not join the shared host'); };
@@ -5170,7 +5174,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           readIdleHost: sharedHost, stopIdleHost: sharedHost, adoptReattachedSessions: sharedHost },
         processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'owner-native',
           OPENAI_API_KEY: 'owner-openai-sign-in', OPENCODE_API_KEY: 'owner-opencode-sign-in',
-          ...(openCode ? { HAPPIER_OPENCODE_PATH: openCode } : {}) },
+          ...(openCode ? { HAPPIER_OPENCODE_PATH: openCode } : {}), ...(antigravity ? { HAPPIER_ANTIGRAVITY_PATH: antigravity } : {}) },
         options: { ...input.options, agentTarget: claude, terminal: { mode: 'plain' }, ...selection,
           ...(selection.existingSessionId ? {} : { spawnActionContext: { externalActionExecutionAuthorization: authorization } }) },
       });
@@ -5232,8 +5236,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }
   });
 
-  it("starts another person's Session from its own key without reading the Machine owner's Settings", async () => {
-    const { result, ...reached } = await launchForAnotherPerson({ environmentVariables: { ANTHROPIC_API_KEY: 'selected-key' } });
+  it.each([
+    { agent: 'claude', key: 'ANTHROPIC_API_KEY' },
+    { agent: 'antigravity', key: 'GEMINI_API_KEY' },
+  ])("starts another person's $agent Session from its own key without reading the Machine owner's Settings", async ({ agent, key }) => {
+    const { result, ...reached } = await launchForAnotherPerson({ environmentVariables: { [key]: 'selected-key' },
+      agentTarget: AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: `happier.agent.${agent}`, localId: agent } }) });
     // The owner disabled this Agent for themselves; the launch still reaches its one birth, which the fixture Home refuses.
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
     expect(reached).toEqual({ births: 1, ownerReads: [], sharedHostUses: 0 });

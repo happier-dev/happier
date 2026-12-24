@@ -7,6 +7,8 @@ import type { ApiClient } from '@/api/api';
 import { prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConnectedServices';
 import { resolveScopedSessionCredentialRefusal } from '@/daemon/spawn/scopedSessionLaunch';
 import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { resolveAntigravityLaunch } from '../../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
@@ -20,6 +22,9 @@ it("never lets another person's Antigravity Session fall back to the keyring of 
   onTestFinished(() => runtime.dispose());
   const processEnv = { HOME: join(root, 'owner'), GEMINI_HOME: join(root, 'owner', '.gemini'), GEMINI_API_KEY: 'owner-key' };
 
+  const admit = (environmentVariables: Record<string, string>, grantedSecrets?: SpawnSessionOptions['secretReferenceOverlay']) =>
+    resolveScopedSessionCredentialRefusal({ agentId, registry: runtime.registry, connectedServices: undefined, environmentVariables,
+      grantedSecrets, sessionCredentialGrants: false, teamCredentialBindings: undefined });
   const launch = async (sessionId: string, environmentVariables: Record<string, string>) => {
     const options = { directory: root, existingSessionId: sessionId,
       backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: agentId } as const };
@@ -46,15 +51,18 @@ it("never lets another person's Antigravity Session fall back to the keyring of 
     expect(launchEnvironment.unset).not.toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE');
   };
 
+  // Their own key admits the start: as a saved secret it names, or as a value once it is opened.
+  await expect(admit({}, { v: 1, bindings: { GEMINI_API_KEY: { ref: formatSharedSavedSecretRefV1('their-saved-key'), revision: 1 } } })).resolves.toBeNull();
+  await expect(admit({ GEMINI_API_KEY: 'their-key' })).resolves.toBeNull();
+  // A project or a region signs nobody in.
+  await expect(admit({ GOOGLE_CLOUD_PROJECT: 'their-project', GOOGLE_CLOUD_LOCATION: 'global' })).resolves.toMatchObject({ errorCode: 'agent_signed_out' });
   const started = await launch('their-session', { GEMINI_API_KEY: 'their-key' });
   expectOwnStorage(started);
   expect(started.launchEnvironment.values.GEMINI_API_KEY).toBe('their-key');
 
   // Reopened after the key is gone. A scoped Session is refused before this; a person admitted
   // on this computer with their own sign-in passes no such refusal, so the launch itself must hold.
-  await expect(resolveScopedSessionCredentialRefusal({ agentId, registry: runtime.registry,
-    connectedServices: undefined, environmentVariables: {}, grantedSecrets: undefined,
-    sessionCredentialGrants: false, teamCredentialBindings: undefined })).resolves.toMatchObject({ errorCode: 'agent_signed_out' });
+  await expect(admit({})).resolves.toMatchObject({ errorCode: 'agent_signed_out' });
   const reopened = await launch('their-session', {});
   expectOwnStorage(reopened);
   expect(reopened.geminiDir).toBe(started.geminiDir);

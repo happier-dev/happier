@@ -12,7 +12,7 @@ const googleCloudEnvironmentKeys = [
 export const antigravityConnectedAccountLaunch: AgentConnectedAccountLaunchContributionV1 = {
   environmentUses: [
     { purpose: 'model_upstream', environmentKey: ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV },
-    { purpose: 'gemini-api-key', environmentKey: GEMINI_API_KEY_ENV },
+    { purpose: 'gemini-api-key', environmentKey: GEMINI_API_KEY_ENV, signsIn: true },
     ...googleCloudEnvironmentKeys.map(environmentKey => ({ purpose: 'gemini-api-key', environmentKey })),
   ],
   fileEnvironmentUses: [{

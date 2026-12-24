@@ -124,9 +124,12 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   if (picked.length > 0) return null;
   if (!input.agentId) return projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable');
   const agent = input.registry.contributes.agentDefinitionsById.get(input.agentId);
-  const selected = [...readAgentCredentialEnvironmentNames(agent)].some(name => Boolean(input.environmentVariables[name]?.trim())
-    || Object.hasOwn(input.grantedSecrets?.bindings ?? {}, name));
   const entry = await input.registry.acquireAgentCatalogEntry?.(input.agentId);
+  // A key also reaches the Agent under a name it declares only for its connected accounts.
+  const signInNames = [...readAgentCredentialEnvironmentNames(agent),
+    ...entry?.connectedAccountEnvironmentUses?.filter(use => use.signsIn).map(use => use.environmentKey) ?? []];
+  const selected = signInNames.some(name => Boolean(input.environmentVariables[name]?.trim())
+    || Object.hasOwn(input.grantedSecrets?.bindings ?? {}, name));
   const observesLocalCredentials = !selected && (await entry?.getCliAuthSpec?.())?.observesLocalCredentials;
   if (!selected && !(agent?.identity && isCustomAcpAgentContributionIdentityV1(agent.identity)) && !observesLocalCredentials) {
     const errorCode = SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;
