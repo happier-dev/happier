@@ -25,7 +25,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useDeviceType } from '@/utils/platform/responsive';
 export type { ManagedMachineConfigurationContinuation } from './managedMachineSelection';
 import { t } from '@/text';
-import { buildManagedMachineSelectionOffers, type ManagedMachineConfigurationContinuation, type ManagedMachineDestinationProjection, type ManagedMachineSelectionOffer, type ManagedMachineUse } from './managedMachineSelection';
+import { buildManagedMachineSelectionOffers, type ManagedMachineConfigurationContinuation, type ManagedMachineDestinationProjection, type ManagedMachineSelectionOffer, type ManagedMachineUse, type ManagedPresetChoice } from './managedMachineSelection';
 
 /** What the "New machine" review needs: the same body whether it stands alone or a host presents it in place. */
 export type ManagedMachineConfigurationRequest = Readonly<{
@@ -57,7 +57,8 @@ type OffersProps = Readonly<{
     onOffers: (serverId: string, offers: readonly ManagedMachineSelectionOffer[], projection: ManagedMachineDestinationProjection) => void;
     /** The presets read failed (with its Retry) or holds again: the picker says so in one row inside Presets. */
     onFailure?: (failure: Readonly<{ onRetry: () => void }> | null) => void;
-    onUse: ManagedMachineUse;
+    onUse?: ManagedMachineUse;
+    onChoosePreset?: ManagedPresetChoice;
     presentConfiguration?: PresentManagedMachineConfiguration;
     /**
      * Called as the configurator opens. A popover host closes itself here: the configurator is its
@@ -80,7 +81,8 @@ export function useManagedMachineConfigurator(input: Readonly<{
     serverId: string;
     binding: ServerCredentialAccountScopeBinding | null;
     initialConfiguration?: ManagedMachineConfigurationContinuation;
-    onUse: ManagedMachineUse;
+    onUse?: ManagedMachineUse;
+    onChoosePreset?: ManagedPresetChoice;
     onConfigure?: () => void;
     startsSession?: () => boolean;
     allowPrewarm?: boolean;
@@ -90,7 +92,9 @@ export function useManagedMachineConfigurator(input: Readonly<{
     const { binding, serverId, initialConfiguration } = input;
     const hostScope = React.useContext(ManagedMachineCreationScopeContext);
     // Host handlers are per render; only the Account binding and target identify the configurator.
-    const onUse = useEventCallback(input.onUse);
+    const onUse = useEventCallback<ManagedMachineUse>((draft, options) => input.onUse?.(draft, options));
+    const choosesPreset = input.onChoosePreset !== undefined;
+    const choosePreset = useEventCallback<ManagedPresetChoice>(preset => input.onChoosePreset?.(preset));
     const onConfigure = useEventCallback(() => input.onConfigure?.());
     const startsSession = useEventCallback(() => input.startsSession?.());
     const hostPresents = input.presentConfiguration !== undefined;
@@ -99,6 +103,10 @@ export function useManagedMachineConfigurator(input: Readonly<{
         options?: ManagedMachineConfigureOptions) => {
         if (!binding?.isCurrent() || preset && !hasOpenedManagedMachinePresetCreationV1(preset)) return;
         onConfigure();
+        if (choosesPreset) {
+            if (preset) choosePreset(preset);
+            return;
+        }
         // The opener's binding belongs to the picker and dies with it; the review keeps its own (below),
         // for the same Account.
         // Whether a prompt is drafted is read once, as it opens: the review never subscribes to the composer's text.
@@ -112,7 +120,7 @@ export function useManagedMachineConfigurator(input: Readonly<{
         };
         if (hostPresents) presentInHost(request);
         else presentManagedOneOffMachineFlow(request);
-    }, [binding, serverId, initialConfiguration, onUse, onConfigure, startsSession, input.allowPrewarm, hostPresents, presentInHost, hostScope]);
+    }, [binding, serverId, initialConfiguration, onUse, choosesPreset, choosePreset, onConfigure, startsSession, input.allowPrewarm, hostPresents, presentInHost, hostScope]);
 }
 
 /** Mounted only by an open creation-capable picker; Account opt-out precedes every preset read. */
@@ -199,10 +207,12 @@ function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ bi
         key: 'approval.open', title: t('approvals.details'), invoke: openApproval,
     }] : [], { foregroundOverlay: props.currentUiContextForegroundOverlay, contextKey: scopeKey });
     const configure = useManagedMachineConfigurator({ serverId: props.serverId, binding,
-        initialConfiguration: props.initialConfiguration, onUse: props.onUse, onConfigure: props.onConfigure, startsSession: props.startsSession, allowPrewarm: props.allowPrewarm,
+        initialConfiguration: props.initialConfiguration, onUse: props.onUse, onChoosePreset: props.onChoosePreset, onConfigure: props.onConfigure, startsSession: props.startsSession, allowPrewarm: props.allowPrewarm,
         presentConfiguration: props.presentConfiguration });
-    const offers = useManagedMachineSelectionOffers({ homeId, binding, serverId: props.serverId,
+    const allOffers = useManagedMachineSelectionOffers({ homeId, binding, serverId: props.serverId,
         presets: presets.presetsByServerId[props.serverId], configure });
+    const choosesPreset = props.onChoosePreset !== undefined;
+    const offers = React.useMemo(() => choosesPreset ? allOffers.filter(offer => offer.kind === 'preset') : allOffers, [allOffers, choosesPreset]);
     React.useEffect(() => { props.onOffers(props.serverId, offers, {
         state: !binding?.isCurrent() || state?.loading !== false || !!state?.error ? 'pending' : 'available', rowCount: offers.length,
     }); }, [offers, binding, state?.loading, state?.error, props.serverId, props.onOffers]);

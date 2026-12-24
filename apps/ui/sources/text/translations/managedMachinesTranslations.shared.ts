@@ -1108,7 +1108,6 @@ export const managedMachinesEn = {
         connectProvider: ({ provider }: { provider: string }) => `Connect ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} bills ${account} directly`,
         accountBillingNote: ({ provider }: { provider: string }) => `${provider} bills you directly.`,
-        cloudPending: ({ home }: { home: string }) => `${home} can’t start one-off machines yet`,
         whereTitleMachine: "Where should the new machine run?",
         whereSubtitleMachine: "It joins your machines, ready for any Session.",
         startSubtitleMachine: "Start adds it to your machines.",

@@ -594,93 +594,15 @@ describe('mounted managed configurator', () => {
       expect(onUse.mock.calls[1]![0]).toMatchObject({ archiveEffect: 'keep' });
     } finally { await screen.unmount(); }
   });
-  it.each(['plain', 'e2ee'] as const)('explains hosted launch availability for a %s Account (lab o-2cloud)', async accountEncryptionMode => {
-    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-    const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
-    const credentials = accountEncryptionMode === 'e2ee' ? {
-      token: createAccountTokenForTests('owner', { currentAccount: true }),
-      secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url'),
-    } : undefined;
-    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://one-off-home-${accountEncryptionMode}.example`,
-      serverIdentityId: `srv_one_off_home_${accountEncryptionMode}`, accountId: 'owner', currentAccount: true,
-      accountEncryptionMode, credentials });
-    if (credentials) harness.answer(serverId, '/v1/account/encryption/currentness', {
-      body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
-    });
-    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
-    // The Home is offered only for a kind a hosted controller can start (REREVIEW-E-1208 #3).
-    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox', hostedController: true } };
-    for (const [actionId, result] of [
-      ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
-      ['machines.provisioners.check', { available: false, status: 'The provider refused this size' }],
-      ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])],
-    ] as const) await answerExternalActionAccountForHome(harness, serverId, {
-      ...defaultController, actionId, tokenEpoch: 0, execute: () => result,
-    });
-    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
-    const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
-    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
-      provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} initialController={defaultController}
-      onUse={vi.fn()} startsSession sheetFooter={vi.fn()} flowHeading={() => undefined} onCancel={vi.fn()} />);
-    try {
-      if (accountEncryptionMode === 'e2ee') {
-        // REREVIEW-H P2-2: the Home is choosable at rest and the refusal is named only once it is chosen.
-        await waitForHomeGovernance(() => expect(screen.tree.findByType(LookedAfterByField)).toBeDefined());
-        await flushHookEffects();
-        expect(screen.findByTestId('managed-config.flow.hosted_launch_requires_plain_preset')).toBeNull();
-        expect(screen.tree.findByType(LookedAfterByField).props.value).toEqual({ kind: 'machine', machineId: defaultController.machineId });
-        await act(async () => { screen.tree.findByType(LookedAfterByField).props.onChange({ kind: 'home' }); });
-        await flushHookEffects();
-        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.hosted_launch_requires_plain_preset')).not.toBeNull());
-        return;
-      }
-      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.unavailable')).not.toBeNull());
-      await act(async () => { screen.tree.findByType(LookedAfterByField).props.onChange({ kind: 'home' }); });
-      await flushHookEffects();
-      // The footer note says the Home can't start it yet; the step doesn't repeat a cause above the fields.
-      expect(screen.findByTestId('managed-config.unavailable')).toBeNull();
-      expect(screen.findByTestId('managed-config.retained-choice')).toBeNull();
-    } finally { await screen.unmount(); }
-  });
-  // A Team preset keeps its author's plain mode, so an encrypted Account can start it from the Home too.
-  it.each([
-    { account: 'e2ee', focused: null },
-    { account: 'plain', focused: null },
-    { account: 'e2ee', focused: 'plain' },
-    { account: 'plain', focused: 'e2ee' },
-  ] as const)('says the sessions stay end-to-end encrypted only for the $account Account the form belongs to (focused elsewhere: $focused)', async ({ account, focused }) => {
-    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-    const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+  it('never offers the Home as the place a one-off computer starts from, whatever the Home sells', async () => {
     const { alwaysOnAccountPlanFixture } = await import('@/dev/testkit/fixtures/alwaysOnAccountPlan');
-    const { teamSummaryFixture, teamCapabilitiesFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
     const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
-    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-    const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
     onTestFinished(resetAccountPlanResourceForTests);
-    const name = `${account}-${focused ?? 'same'}`;
-    const addAccount = async (label: string, accountId: string, mode: 'plain' | 'e2ee') => {
-      const credentials = mode === 'e2ee' ? {
-        token: createAccountTokenForTests(accountId, { currentAccount: true }),
-        secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url'),
-      } : undefined;
-      const serverId = await addPresetHome({ name: label, serverUrl: `https://one-off-token-${label}-${name}.example`,
-        serverIdentityId: `srv_one_off_token_${label}_${account}_${focused ?? 'same'}`, accountId, currentAccount: true,
-        accountEncryptionMode: mode, credentials, teamsEnabled: true });
-      if (credentials) harness.answer(serverId, '/v1/account/encryption/currentness', {
-        body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
-      harness.answer(serverId, '/v1/account/plan', { body: alwaysOnAccountPlanFixture('proAtLimit') });
-      return serverId;
-    };
-    const serverId = await addAccount('form', 'owner', account);
-    if (focused) await addAccount('focused', 'someone-else', focused);
-    harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ id: 'team-1', viewerRole: 'member', capabilities: teamCapabilitiesFixture({}) }) });
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-home.example',
+      serverIdentityId: 'srv_one_off_home', accountId: 'owner', currentAccount: true });
+    harness.answer(serverId, '/v1/account/plan', { body: alwaysOnAccountPlanFixture('free') });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
     const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox', hostedController: true } };
-    const preset = createPlainManagedMachinePresetFixture({ id: 'team-sandbox', homeId: `srv_one_off_token_form_${account}_${focused ?? 'same'}`,
-      revision: 0, name: 'Team sandbox', owner: { kind: 'team', teamId: 'team-1' }, controller: defaultController,
-      launch: { provider: sandbox.contribution, schemaVersion: 1, name: 'Team sandbox', choices: { cpu: 2 } } });
-    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
-    harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [preset] } });
     for (const [actionId, result] of [
       ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
       ['machines.provisioners.check', { available: true }],
@@ -690,135 +612,19 @@ describe('mounted managed configurator', () => {
     });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
-    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
-      provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} presetId={preset.id}
-      onUse={vi.fn()} startsSession sheetFooter={vi.fn()} flowHeading={() => undefined} onCancel={vi.fn()} />);
-    const sessionsLine = 'stay end-to-end encrypted';
+    const { useAccountPlan } = await import('@/sync/domains/plans/accountPlanResource');
+    const plan: { current: unknown } = { current: null };
+    function ReadPlan() { plan.current = useAccountPlan(entry => entry.data, { serverId }); return null; }
+    const screen = await renderScreen(<><ReadPlan /><ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} initialController={defaultController}
+      onUse={vi.fn()} startsSession sheetFooter={vi.fn()} flowHeading={() => undefined} onConnectMachine={vi.fn()} onCancel={vi.fn()} /></>);
     try {
+      await waitForHomeGovernance(() => expect(plan.current).not.toBeNull());
       await waitForHomeGovernance(() => expect(screen.tree.findByType(LookedAfterByField)).toBeDefined());
-      await act(async () => { screen.tree.findByType(LookedAfterByField).props.onChange({ kind: 'home' }); });
-      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('can read it to act for you'));
-      if (account === 'plain') {
-        // The Account's answer is in before its absence is checked.
-        const context = await captureLazyActionAccountContext(serverId);
-        try { expect(await context.resolveAccountMode()).toBe('plain'); } finally { context.dispose(); }
-        await flushHookEffects();
-        expect(screen.getTextContent()).not.toContain(sessionsLine);
-        return;
-      }
-      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(sessionsLine));
-      // Withdrawn until the Account answers again: while its mode is not known, nothing is claimed.
-      act(() => { invalidateAccountEncryptionModeCache({ serverId }); });
-      expect(screen.getTextContent()).not.toContain(sessionsLine);
-      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(sessionsLine));
+      await flushHookEffects();
+      expect(screen.tree.findByType(LookedAfterByField).props).toMatchObject({
+        offer: { kind: 'unavailable' }, value: { kind: 'machine', machineId: defaultController.machineId } });
     } finally { await screen.unmount(); }
-  });
-  // Two Homes answer different plans. The offer, price and provider-token information describe the Home that owns the form,
-  // never to the Home in focus (SECURITY-REVIEW-B 10:07: the token block named one Home while the token went to another).
-  const homePlanFixture = async (home: string, monthlyPriceCents: number) => {
-    const { alwaysOnAccountPlanFixture } = await import('@/dev/testkit/fixtures/alwaysOnAccountPlan');
-    const plan = alwaysOnAccountPlanFixture('free');
-    const offers = plan.offers;
-    if (!offers?.alwaysOn) throw new Error('the Always-On plan fixture publishes a Home offer');
-    return { ...plan, offers: { ...offers,
-      alwaysOn: { ...offers.alwaysOn, homeName: home, alwaysOn: { ...offers.alwaysOn.alwaysOn, monthlyPriceCents } },
-      plans: offers.plans.map(entry => ({ ...entry, prices: entry.prices.map(price => ({ ...price, amountMinor: monthlyPriceCents })) })) } };
-  };
-  const openHostedFormOfTwoHomes = async (focused: 'form' | 'other', formPlan: HomeDomainAnswer) => {
-    const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
-    const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
-    onTestFinished(resetAccountPlanResourceForTests);
-    const addHome = async (name: string, accountId: string) => addPresetHome({ name, serverUrl: `https://home-plan-${accountId}-${focused}.example`,
-      serverIdentityId: `srv_home_plan_${accountId}_${focused}`, accountId, currentAccount: true });
-    const formHome = await addHome('Fathom Cloud', 'owner');
-    const otherHome = await addHome('Harbor Cloud', 'someone-else');
-    harness.answer(formHome, '/v1/account/plan', formPlan);
-    harness.answer(otherHome, '/v1/account/plan', { body: await homePlanFixture('Harbor Cloud', 2400) });
-    await setActiveServer({ serverId: focused === 'form' ? formHome : otherHome, scope: 'device' });
-    await publishMachineInventoryForTest({ serverId: formHome, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
-    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox', hostedController: true } };
-    for (const [actionId, result] of [
-      ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
-      ['machines.provisioners.check', { available: true }],
-      ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])],
-    ] as const) await answerExternalActionAccountForHome(harness, formHome, {
-      ...defaultController, actionId, tokenEpoch: 0, execute: () => result,
-    });
-    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
-    const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
-    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
-    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={formHome}
-      provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} initialController={defaultController}
-      onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
-    await waitForHomeGovernance(() => expect(screen.tree.findByType(LookedAfterByField)).toBeDefined());
-    const chooseHome = async () => {
-      await act(async () => { screen.tree.findByType(LookedAfterByField).props.onChange({ kind: 'home' }); });
-      await flushHookEffects();
-    };
-    return { screen, sheetFooter, formHome, otherHome, offer: () => screen.tree.findByType(LookedAfterByField).props.offer, chooseHome };
-  };
-  it.each(['other', 'form'] as const)('names, prices and asks the plan of the Home the form belongs to, with the %s Home in focus', async focused => {
-    const opened = await openHostedFormOfTwoHomes(focused, { body: await homePlanFixture('Fathom Cloud', 1900) });
-    try {
-      await waitForHomeGovernance(() => expect(opened.offer()).toMatchObject({ kind: 'hosted', homeName: 'Fathom Cloud' }));
-      await opened.chooseHome();
-      await waitForHomeGovernance(() => expect(opened.screen.findByTestId('managed-config.flow.token')).not.toBeNull());
-      const text = opened.screen.getTextContent();
-      // The token block names the Home the creation is bound to, and the price is that Home's.
-      expect(text).toContain('Fathom Cloud');
-      expect(text).toContain('$19');
-      expect(text).not.toContain('Harbor Cloud');
-      expect(text).not.toContain('$24');
-      expect(harness.requestsFor('/v1/account/plan').some(request => request.serverId === opened.formHome)).toBe(true);
-    } finally { await opened.screen.unmount(); }
-  });
-  it.each([
-    { name: 'is loading', plan: () => ({ body: {}, respondAfter: new Promise<void>(() => {}) }) },
-    { name: 'cannot be read', plan: () => ({ status: 500, body: { error: 'unavailable' } }) },
-  ] as const)('shows no Home name, price or token block while the form\'s own Home plan $name, with another Home in focus', async ({ plan }) => {
-    const opened = await openHostedFormOfTwoHomes('other', plan());
-    try {
-      await flushHookEffects();
-      expect(opened.offer().kind).toBe('unavailable');
-      await opened.chooseHome();
-      const text = opened.screen.getTextContent();
-      expect(text).not.toContain('Harbor Cloud');
-      expect(text).not.toContain('$24');
-      expect(opened.screen.findHostByTestId('managed-config.flow.token')).toBeNull();
-      expect(opened.screen.findHostByTestId('managed-config.flow.billing')).toBeNull();
-    } finally { await opened.screen.unmount(); }
-  });
-  it.each(['other', 'form'] as const)('sends no provider token to any Home once the Home is chosen: Start waits for the hosted acquire, with the %s Home in focus', async focused => {
-    const opened = await openHostedFormOfTwoHomes(focused, { body: await homePlanFixture('Fathom Cloud', 1900) });
-    try {
-      await waitForHomeGovernance(() => expect(opened.offer()).toMatchObject({ kind: 'hosted', homeName: 'Fathom Cloud' }));
-      await opened.chooseHome();
-      await waitForHomeGovernance(() => expect(opened.screen.findByTestId('managed-config.flow.token')).not.toBeNull());
-      const footer = await renderScreen(<>{opened.sheetFooter.mock.calls.at(-1)?.[0]}</>);
-      try {
-        // Happier Cloud's hosted acquire is not callable yet, so Start is off and nothing is sent to any Home.
-        expect(footer.findByTestId('managed-config.use')?.props.disabled).toBe(true);
-      } finally { await footer.unmount(); }
-      await flushHookEffects();
-      expect(harness.requests.filter(request => request.path.includes('machines.managed.acquire'))).toEqual([]);
-    } finally { await opened.screen.unmount(); }
-  });
-  it('keeps naming and pricing its own Home after focus leaves it and the sync reset drops that Home\'s plan', async () => {
-    const opened = await openHostedFormOfTwoHomes('form', { body: await homePlanFixture('Fathom Cloud', 1900) });
-    try {
-      await waitForHomeGovernance(() => expect(opened.offer()).toMatchObject({ kind: 'hosted', homeName: 'Fathom Cloud' }));
-      const { retireAccountPlan } = await import('@/sync/domains/plans/accountPlanResource');
-      const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
-      // Leaving a Home, the sync reset (resetServerScopedRuntimeState) retires the plan of the Home it leaves.
-      await act(async () => { await setActiveServer({ serverId: opened.otherHome, scope: 'device' }); retireAccountPlan(opened.formHome); });
-      await waitForHomeGovernance(() => expect(opened.offer()).toMatchObject({ kind: 'hosted', homeName: 'Fathom Cloud' }));
-      await opened.chooseHome();
-      await waitForHomeGovernance(() => expect(opened.screen.findByTestId('managed-config.flow.token')).not.toBeNull());
-      const text = opened.screen.getTextContent();
-      expect(text).toContain('Fathom Cloud');
-      expect(text).toContain('$19');
-      expect(text).not.toContain('Harbor Cloud');
-    } finally { await opened.screen.unmount(); }
   });
   it('as the one-off flow\'s second step, edits a form-echoing provider\'s fields in their choices\' place and repeats none under More settings (lab o-2more)', async () => {
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1280, height: 844, scale: 1, fontScale: 1 });
@@ -2409,7 +2215,12 @@ describe('mounted managed configurator', () => {
     const selected = projectAccountManagedProvisioners(declarations.declarations).find(row => row.contribution.pluginId === manifest.id);
     if (!selected) throw new Error(`Expected bundled ${plugin}`);
     // A daemon-target provider always needs a machine to ask through; an Account one a browser can't reach takes the same gate.
-    const blocked = { ...selected, credentialPurposes: [] };
+    // A Home that sells Always-On still starts none.
+    const blocked = { ...selected, credentialPurposes: [], descriptor: { ...selected.descriptor, hostedController: true } };
+    const { alwaysOnAccountPlanFixture } = await import('@/dev/testkit/fixtures/alwaysOnAccountPlan');
+    const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
+    onTestFinished(resetAccountPlanResourceForTests);
+    harness.answer(serverId, '/v1/account/plan', { body: alwaysOnAccountPlanFixture('free') });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
     await answerExternalActionAccountForHome(harness, serverId, { ...defaultController,
       actionId: 'machines.provisioners.list', tokenEpoch: 0, execute: () => ({ provisioners: [blocked] }) });

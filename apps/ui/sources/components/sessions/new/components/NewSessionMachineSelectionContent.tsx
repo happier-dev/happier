@@ -21,7 +21,7 @@ import {
     type MachineSelectionDestination,
 } from './machineSelection/useMachineSelectionListModel';
 import type { MachinePoolSelectionStatus } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
-import type { ManagedMachineDestinationProjection, ManagedMachineSelectionDraft, ManagedMachineSelectionOffer, ManagedMachineUse } from './machineSelection/managedMachineSelection';
+import type { ManagedMachineDestinationProjection, ManagedMachineSelectionDraft, ManagedMachineSelectionOffer, ManagedMachineUse, ManagedPresetChoice } from './machineSelection/managedMachineSelection';
 import type { PresentManagedMachineConfiguration } from './machineSelection/ManagedMachineSelectionOffers';
 import {
     MACHINE_PICKER_KINDS,
@@ -69,6 +69,8 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
     managedPlacementPreset?: Extract<ManagedSessionPlacementV1, { kind: 'preset' }> | null;
     managedPlacementSourceLabel?: string | null;
     onSelectManagedMachine?: ManagedMachineUse;
+    /** Instead of `onSelectManagedMachine`, for a host that keeps only which saved preset to start. */
+    onSelectManagedPreset?: ManagedPresetChoice;
     /** The composer holds a drafted prompt, read as the configurator opens: its receipt then creates and starts the session. */
     managedMachineStartsSession?: () => boolean;
     allowManagedMachinePrewarm?: boolean;
@@ -224,10 +226,10 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
     const maxHeight = inline ? undefined : props.maxHeight;
     return (
         <>
-        {props.managedMachines === undefined && props.selectedServerId && props.onSelectManagedMachine ?
+        {props.managedMachines === undefined && props.selectedServerId && (props.onSelectManagedMachine || props.onSelectManagedPreset) ?
             <React.Suspense fallback={null}><ManagedMachineSelectionOffers key={props.selectedServerId} serverId={props.selectedServerId}
                 currentUiContextForegroundOverlay={props.currentUiContextForegroundOverlay}
-                onOffers={receiveOffers} onFailure={setPresetsFailure} onUse={props.onSelectManagedMachine} startsSession={props.managedMachineStartsSession}
+                onOffers={receiveOffers} onFailure={setPresetsFailure} onUse={props.onSelectManagedMachine} onChoosePreset={props.onSelectManagedPreset} startsSession={props.managedMachineStartsSession}
                 allowPrewarm={props.allowManagedMachinePrewarm ?? props.managedMachineStartsSession !== undefined}
                 onConfigure={props.onConfigureManagedMachine} presentConfiguration={props.presentManagedMachineConfiguration} /></React.Suspense> : null}
         <SelectionList

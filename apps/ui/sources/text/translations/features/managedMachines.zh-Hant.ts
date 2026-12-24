@@ -1093,7 +1093,6 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectProvider: ({ provider }: { provider: string }) => `連接 ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} 直接向 ${account} 收費`,
         accountBillingNote: ({ provider }: { provider: string }) => `${provider} 直接向你收費。`,
-        cloudPending: ({ home }: { home: string }) => `${home} 暫時還不能啟動一次性機器`,
         whereTitleMachine: "新機器要在哪裡執行？",
         whereSubtitleMachine: "它會加入你的機器，可用於任何 Session。",
         startSubtitleMachine: "啟動後會加入你的機器。",

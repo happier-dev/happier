@@ -1093,7 +1093,6 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectProvider: ({ provider }: { provider: string }) => `Connecter ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} facture directement ${account}`,
         accountBillingNote: ({ provider }: { provider: string }) => `${provider} vous facture directement.`,
-        cloudPending: ({ home }: { home: string }) => `${home} ne peut pas encore démarrer de machines ponctuelles`,
         whereTitleMachine: "Où la nouvelle machine doit-elle s’exécuter ?",
         whereSubtitleMachine: "Elle rejoint tes machines, prête pour n’importe quelle Session.",
         startSubtitleMachine: "Démarrer l’ajoute à tes machines.",

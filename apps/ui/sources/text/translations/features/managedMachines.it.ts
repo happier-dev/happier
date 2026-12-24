@@ -1093,7 +1093,6 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectProvider: ({ provider }: { provider: string }) => `Collega ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} addebita direttamente ${account}`,
         accountBillingNote: ({ provider }: { provider: string }) => `${provider} ti addebita direttamente.`,
-        cloudPending: ({ home }: { home: string }) => `${home} non può ancora avviare macchine una tantum`,
         whereTitleMachine: "Dove deve essere eseguita la nuova macchina?",
         whereSubtitleMachine: "Si aggiunge alle tue macchine, pronta per qualsiasi Session.",
         startSubtitleMachine: "Avvia la aggiunge alle tue macchine.",

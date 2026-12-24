@@ -16,6 +16,7 @@ import { getPathBrowserRowTestId } from '@/components/ui/pathBrowser/pathBrowser
 import { NewSessionMachineSelectionContent } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
 import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
@@ -97,6 +98,14 @@ const HOME_ID = 'srv_workflow_where';
 const RECENT_MACHINE_PATHS = [{ machineId: 'machine-2', path: '/home/me/service' }];
 const browserReadRequests: Array<Readonly<{ actionId: string; requestId?: string; surface: string; authority: string }>> = [];
 const cloneSourceRequests: unknown[] = [];
+const presetRows: unknown[] = [];
+
+/** A saved cloud preset, managed by the Home unless a computer is named. */
+function cloudPreset(controller?: Parameters<typeof createPlainManagedMachinePresetFixture>[0]['controller']) {
+    return createPlainManagedMachinePresetFixture({ id: 'cloud', homeId: HOME_ID, revision: 1, name: 'Cloud box',
+        owner: { kind: 'account', accountId: 'account-a' }, ...(controller ? { controller } : {}),
+        launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud box', choices: { templateId: 'base' } } });
+}
 
 function repoSnapshot() {
     return ScmWorkingSnapshotSchema.parse({
@@ -129,6 +138,7 @@ beforeEach(async () => {
     restorePopoverGlobals = withPopoverWebGlobals();
     browserReadRequests.length = 0;
     cloneSourceRequests.length = 0;
+    presetRows.length = 0;
     const { clearCachedMachineFileBrowserRoots, clearCachedMachineFileBrowserEntries } = await import('@/sync/domains/input/machineFileBrowser');
     for (const machine of MACHINES) {
         clearCachedMachineFileBrowserRoots({ machineId: machine.id });
@@ -188,6 +198,7 @@ beforeEach(async () => {
             { key: 'recentMachinePaths', revision: 0, content: { t: 'plain', v: RECENT_MACHINE_PATHS } },
         ] }));
         if (path === '/v1/machines') return Response.json(machineRows);
+        if (path === '/v1/machines/presets/list') return Response.json({ kind: 'listed', presets: presetRows });
         if (path === '/v1/identity/github-apps/clone-sources/list' && init?.method === 'POST') {
             const body = JSON.parse(String(init.body)) as Readonly<{ kind: string; installationId?: string }>;
             cloneSourceRequests.push(body);
@@ -593,26 +604,18 @@ describe('workflow project target control', () => {
         const onChange = vi.fn();
         const screen = await renderControl({ target: { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' }, onChange });
         const chips = screen.findAllByType(SessionPlacementChips)[0];
-        if (!chips?.props.onSelectManagedMachine) throw new Error('Expected shared preset picker');
-        await act(async () => { chips.props.onSelectManagedMachine({ deferredAuthorPreset: true,
-            selection: { kind: 'preset', homeId: HOME_ID, id: 'cloud', revision: 1 },
-            presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Cloud' } } },
-            presetOrigin: { id: 'cloud', homeId: HOME_ID, revision: 1,
-                controller: { machineId: 'machine-2', installationId: 'installation-2' } }, archiveEffect: 'keep',
-        }); });
+        if (!chips?.props.onSelectManagedPreset) throw new Error('Expected shared preset picker');
+        await act(async () => { chips.props.onSelectManagedPreset(cloudPreset({ machineId: 'machine-2', installationId: 'installation-2' }).opened); });
         expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-2', directory: '/home/me/service',
             sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud' } });
     });
     it('finds the preset\'s Machine when the host only allows the choice, and never replaces a missing Machine silently', async () => {
         const { SessionPlacementChips } = await import('@/components/sessions/new/placement/SessionPlacementChips');
         storage.getState().applyMachines(MACHINES, true, { sourceServerId: account!.home.id });
-        const choose = async (props: Record<string, unknown>, controller?: object) => {
+        const choose = async (props: Record<string, unknown>, controller?: Parameters<typeof cloudPreset>[0]) => {
             const onChange = vi.fn();
             const screen = await renderControl({ machines: undefined, machineEditable: true, target: null, machineName: null, onChange, ...props });
-            await act(async () => { screen.findAllByType(SessionPlacementChips)[0]!.props.onSelectManagedMachine({ deferredAuthorPreset: true,
-                selection: { kind: 'preset', homeId: HOME_ID, id: 'cloud', revision: 1 },
-                presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Cloud' } } },
-                presetOrigin: { id: 'cloud', homeId: HOME_ID, revision: 1, ...(controller ? { controller } : {}) }, archiveEffect: 'keep' }); });
+            await act(async () => { screen.findAllByType(SessionPlacementChips)[0]!.props.onSelectManagedPreset(cloudPreset(controller).opened); });
             await screen.unmount();
             return onChange;
         };
@@ -657,14 +660,28 @@ describe('workflow project target control', () => {
             projectFilesSource: { target: { serverId: HOME_ID, machineId: 'machine-1' }, directory: '/repo/payments' } };
         const screen = await renderControl({ target: { machineId: 'machine-1', directory: '/repo/payments',
             sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'boat-node-22', ...files } }, onChange });
-        await act(async () => { screen.findAllByType(SessionPlacementChips)[0]!.props.onSelectManagedMachine({ deferredAuthorPreset: true,
-            selection: { kind: 'preset', homeId: HOME_ID, id: 'cloud', revision: 1 },
-            presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Cloud' } } },
-            presetOrigin: { id: 'cloud', homeId: HOME_ID, revision: 1 }, archiveEffect: 'keep' }); });
+        await act(async () => { screen.findAllByType(SessionPlacementChips)[0]!.props.onSelectManagedPreset(cloudPreset().opened); });
         expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/repo/payments',
             sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud', ...files } });
     });
 
+    it('keeps a saved cloud preset the moment it is chosen, without a computer and without a second dialog', async () => {
+        presetRows.push(cloudPreset());
+        await act(async () => { storage.getState().applyMachines([], true, { sourceServerId: account!.home.id }); });
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show');
+        const onChange = vi.fn();
+        const screen = await renderControl({ purpose: 'trigger', machines: undefined, machineEditable: true, target: null, machineName: null, onChange });
+        const option = `workflow-editor-machine-managed-machine:${HOME_ID}:preset:cloud:1`;
+        await screen.pressByTestIdAsync('agent-input-machine-chip');
+        await vi.waitFor(() => expect(screen.findByTestId(option), screen.getTextContent()).not.toBeNull());
+        // A machine made for one Session only is nothing this place can keep.
+        expect(screen.findByTestId(`workflow-editor-machine-managed-machine:${HOME_ID}:one-off`)).toBeNull();
+        await screen.pressByTestIdAsync(option);
+        expect(onChange).toHaveBeenLastCalledWith({ directory: '~', sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud' } });
+        expect(show).not.toHaveBeenCalled();
+        show.mockRestore();
+    });
     it('starts a newly selected Machine in its default folder without the previous binding', async () => {
         const onChange = vi.fn();
         const screen = await renderControl({

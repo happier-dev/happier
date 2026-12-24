@@ -50,7 +50,7 @@ import { t } from '@/text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { hasUnresolvedRequesterDirectories, resolveDefaultDirectoryForMachine, resolveMachineHomeDirectory } from '@/utils/sessions/machineDefaultDirectory';
 import { useMachineOwnIsolationStatus } from '@/hooks/machine/useMachineOwnIsolationStatus';
-import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import type { ManagedPresetChoice } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import { useStableRecentPathsResolver } from '@/utils/sessions/useStableRecentPathsForMachine';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -504,19 +504,16 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
         } : undefined, serverId, machineHomeDir));
     }, [machineHomeDir, onChange, sandboxPlacement, serverId, target]);
     const purpose = props.purpose;
-    const selectManagedMachine = React.useCallback(async (draft: ManagedMachineSelectionDraft) => {
-        // Only a saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
-        if (!onChange || draft.selection.kind !== 'preset') return;
+    const selectManagedPreset = React.useCallback(async (chosen: Parameters<ManagedPresetChoice>[0]) => {
+        if (!onChange) return;
         // A folder or repository already chosen for a cloud preset stays chosen for the next one.
-        const preset = { ...presetPlacement, kind: 'preset' as const, homeId: draft.selection.homeId, presetId: draft.selection.id };
-        const controllerId = 'deferredAuthorPreset' in draft && draft.deferredAuthorPreset
-            ? draft.presetOrigin.controller?.machineId
-            : draft.receipt.controller?.machineId ?? draft.presetOrigin?.controller?.machineId;
+        const preset = { ...presetPlacement, kind: 'preset' as const, homeId: chosen.homeId, presetId: chosen.id };
+        const controllerId = chosen.controller?.machineId;
         let projectTarget = target;
         if (controllerId) {
             const controller = machines?.find(candidate => candidate.id === controllerId)
                 ?? resolveServerScopedMachine(storage.getState(), serverId, controllerId);
-            if (!controller || !serverId || serverId !== draft.selection.homeId) {
+            if (!controller || !serverId || serverId !== chosen.homeId) {
                 Modal.alert(t('common.error'), t('newSession.noMachineSelected'));
                 return;
             }
@@ -550,8 +547,8 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
         recentPaths: target?.machineId === undefined ? EMPTY_RECENT_PATHS : resolveRecentPathsForMachine(target.machineId),
         path: target !== null && isWorkflowProjectTarget(target) ? target.directory : '',
         ...(canChooseMachine ? { ...(machines ? { machines } : {}), onSelectMachine: (selected: Machine) => { void selectMachine(selected); },
-            // New Session's preset offers and use callback (J6): a workflow saves the chosen preset as its placement.
-            managedPlacementPreset: presetPlacement, onSelectManagedMachine: selectManagedMachine,
+            // A saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
+            managedPlacementPreset: presetPlacement, onSelectManagedPreset: selectManagedPreset,
             ...(serverId && target && isWorkflowProjectTarget(target) ? { configuredSandboxChoice: {
                 workKind: WORKFLOW_ISOLATION_WORK_KIND, selected: sandboxPlacement?.configuredSandbox, onSelect: selectConfiguredSandbox,
             } } : {}) } : {}),
@@ -701,7 +698,7 @@ export function WorkflowStartPlacementPicker(props: WorkflowWhereInput & Readonl
         ...(ownedMachines === undefined ? {} : {
             machine: null,
             machines: ownedMachines,
-            onSelectManagedMachine: undefined,
+            onSelectManagedPreset: undefined,
             configuredSandboxChoice: undefined,
         }),
     });

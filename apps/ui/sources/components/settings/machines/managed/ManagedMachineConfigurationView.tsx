@@ -1,5 +1,4 @@
 import { isLimaPreparedDefaultV1, readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
-import { readHostedPresetLaunchRefusalV1 } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { buildManagedMachineAcquireInput, runManagedMachineCreation } from './managedMachineCreation';
 import * as React from 'react';
@@ -8,7 +7,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
-import { describeManagedActionFailureDiagnostic, describeManagedNativeFailureDiagnostic, describeManagedPresetAvailabilityFailure, describeManagedPresetKeyPending } from './managedNativeFailurePresentation';
+import { describeManagedActionFailureDiagnostic, describeManagedNativeFailureDiagnostic, describeManagedPresetKeyPending } from './managedNativeFailurePresentation';
 import { randomUUID } from '@/platform/randomUUID';
 import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import type { OpenedMachinePresetActionOutputV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
@@ -123,8 +122,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_FIELD_ROW_METRICS, HappierChoiceField, HappierField, HappierFieldRow, HappierInlineStateRow, HappierPageRowFieldLayoutContext, HappierPressable, HappierTextField, type HappierPageRowFieldLayout } from '@happier-dev/plugin-ui/presentation';
-import { Checkbox, HomeTokenInformation, LookedAfterByField, ManagedServerBillingBlock, type AlwaysOnOffer, type LookedAfterByChoice } from '@happier-dev/plugin-ui/components';
-import { useAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { ALWAYS_ON_OFFER_UNAVAILABLE, Checkbox, LookedAfterByField } from '@happier-dev/plugin-ui/components';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Text } from '@/components/ui/text/Text';
@@ -288,8 +286,6 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // A flow step's More settings and its "Also save as a preset" (lab machine-pick-1204 o-2).
     const [flowMoreOpen, setFlowMoreOpen] = React.useState(false);
     const [flowSavesPreset, setFlowSavesPreset] = React.useState(false);
-    // "Managed from" Happier Cloud (Always-On's hosted controller) instead of one of the person's machines.
-    const [flowHostedRequested, setFlowHosted] = React.useState(false);
     const [repairFailure, setRepairFailure] = React.useState<Readonly<{
         target: ProvisionerRepairTarget; outcome: ManagedProvisionerRepairFailure;
     }> | null>(null);
@@ -539,16 +535,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         if (flowHeading && title) flowHeading(flowFailureTitle ?? flowTitle, flowFailureSubtitle);
     }, [flowHeading, flowTitle, flowFailureTitle, flowFailureSubtitle, title]);
     const homeName = resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId);
-    // "Managed from" offers the Home only for a kind a hosted controller can start (its declaration says so) and only
-    // when the Home offers Always-On; otherwise that choice could never start it (REREVIEW-E-1208 #3).
-    const hasHostedLaunchOption = !!flowHeading && !props.presetOnly && !accountAcquire && !pooledDraft
-        && provisioner?.descriptor.hostedController === true;
     const hostedAccountMode = usePluginSurfaceAccountEncryptionMode({
-        accountLifetime: hasHostedLaunchOption || props.presetOnly ? catalog.binding : null,
+        accountLifetime: props.presetOnly ? catalog.binding : null,
     });
     const hostedMode = preset?.contentEncryptionMode ?? (hostedAccountMode.status === 'ready' ? hostedAccountMode.mode : null);
-    const hostedLaunchRefusal = hasHostedLaunchOption ? readHostedPresetLaunchRefusalV1(hostedMode) : null;
-    const flowHomeOffer = useAlwaysOnOffer(props.serverId, { enabled: hasHostedLaunchOption });
     // A personal preset can name the Home itself, by the provider alone while its account isn't chosen yet. A sandbox
     // preset made for one machine belongs to that machine.
     const homeRunsPreset = props.presetOnly === true && props.presetFor !== 'isolation' && provisioner !== undefined
@@ -557,13 +547,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         && provisioner !== undefined && canHomeManageProvider(provisioner.contribution, 'plain');
     const offersHome = homeRunsPreset && !pooledDraft && !teamId && preset?.owner.kind !== 'team';
     const homeManages = offersHome && !!draft && !draft.controller;
-    // The Home is chosen once the person picks it. An encrypted preset is refused there: Start waits and the note says why.
-    const flowHostedChosen = flowHostedRequested && hasHostedLaunchOption;
-    const flowHosted = flowHostedChosen && hostedLaunchRefusal === null && hostedMode === 'plain';
-    // None of your machines can run it and the Home can't start it: the step says so once and leads to Connect a machine.
+    // One of the person's machines starts a one-off; the Home doesn't, whatever it offers. With none, the step says so
+    // once and leads to Connect a machine.
     const needsMachine = !!flowHeading && !!props.onConnectMachine && !props.presetOnly && !accountAcquire && !pooledDraft
-        && !delegatedPreset && scope.machineList === 'settled' && !scope.hasCandidates
-        && (flowHomeOffer.kind === 'unavailable' || hostedLaunchRefusal !== null);
+        && !delegatedPreset && scope.machineList === 'settled' && !scope.hasCandidates;
     const teams = useTeamsDirectory({ serverIds: [props.serverId], enabled: !!draft });
     const team = useTeamBinding(props.serverId, teamId || (preset?.owner.kind === 'team' ? preset.owner.teamId : ''));
     const teamWritable = !teamId && preset?.owner.kind !== 'team' && (!preset || preset.owner.kind === 'account' && preset.owner.accountId === catalog.binding?.accountId)
@@ -1138,9 +1125,6 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : null;
     // A hand-off into the editor goes back the way it came; leaving writes nothing.
     const cancelContinuation = continuation?.onReturn ?? props.onCancel;
-    // Happier Cloud's one-off acquire (Always-On M6, `machines.managed.acquire` hosted) is not callable yet: the step
-    // shows its plan and billing, and Start waits for that seam.
-    const flowHostedPending = !!props.flowHeading && flowHostedChosen && !accountAcquire;
     const continuationCancel: ManagedReceiptModel['secondary'] = cancelContinuation ? [{ label: t(props.flowHeading ? 'common.back' : 'common.cancel'), onPress: cancelContinuation,
         disabled: busy, testID: 'managed-config.continuation-cancel', tone: 'text' }] : undefined;
     // A Preset with setup changes the new Machine: the receipt's Create opens one review of what it does, and that review's confirm is the Create.
@@ -1213,7 +1197,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         primary: flowFailure ? { label: errorRecovery?.label ?? t('managedMachines.actions.tryAgain'),
             onPress: errorRecovery?.onPress ?? (() => { if (props.onUse && flowSavesPreset) void save().then(saved => { if (saved) void commitUse(); });
                 else if (props.onUse) void commitUse(); else void create(); }),
-            disabled: !errorRecovery && (!mayCreate || flowHostedPending || flowSavesPreset && !maySave), loading: busy,
+            disabled: !errorRecovery && (!mayCreate || flowSavesPreset && !maySave), loading: busy,
             testID: 'managed-config.flow.try-again',
             // A refused read sent nothing; only a refused Start leaves a message unsent.
             ...(props.startsSession && flowFailure.during !== 'read' ? { footnote: t('managedOneOff.messageNotSent') } : {}) }
@@ -1233,10 +1217,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 else if (props.onUse && flowSavesPreset) void save().then(saved => { if (saved) void commitUse(); });
                 else if (props.onUse) void commitUse(); else void create(); },
             // Ticked, "Also save as a preset" is part of what Start does: Start waits until the preset can be saved too.
-            disabled: props.presetOnly ? !maySave : !mayCreate || flowHostedPending || flowSavesPreset && !maySave, loading: busy, testID: props.onUse && !props.createOnUse && !props.presetOnly ? 'managed-config.use' : 'managed-config.create',
+            disabled: props.presetOnly ? !maySave : !mayCreate || flowSavesPreset && !maySave, loading: busy, testID: props.onUse && !props.createOnUse && !props.presetOnly ? 'managed-config.use' : 'managed-config.create',
             // Why the action is off, or who bills, under the action that starts the billing.
             ...(props.presetOnly ? saveUnavailableReason ? { footnote: saveUnavailableReason } : {}
-                : flowHostedPending ? hostedLaunchRefusal ? {} : { footnote: t('managedOneOff.cloudPending', { home: homeName }) }
                 // The step itself says it needs one of your machines; the footer doesn't say it again.
                 : needsMachine ? {}
                 : !creationUnavailableReason && flowSavesPreset && saveUnavailableReason ? { footnote: saveUnavailableReason }
@@ -1655,7 +1638,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 ? presentation.localized(service.pluginId, descriptor.description)
                 : '';
             if (description) return { testID: 'managed-config.flow.account-key', icon: 'lock' as const, text: description };
-            if (!flowHosted && !accountAcquire && !pooledDraft) return {
+            if (!accountAcquire && !pooledDraft) return {
                 testID: 'managed-config.flow.account-key',
                 icon: 'credit-card' as const,
                 text: t('managedOneOff.accountBillingNote', { provider: title }),
@@ -1715,8 +1698,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const locationCells = showLaunchFields ? locationEcho.map(field => flowLaunchField(field)) : [];
         // A provider that needs a machine to create and wake it names that machine; one this app creates needs none.
         const after = scope.selection && !accountAcquire && !pooledDraft ? [<ManagedFlowManagedFrom key="managed-from" serverId={props.serverId}
-            selection={scope.selection} controllerMachineId={controller?.machineId} hosted={flowHostedChosen} offer={flowHomeOffer}
-            disabled={busy} onHosted={setFlowHosted} />] : [];
+            selection={scope.selection} controllerMachineId={controller?.machineId}
+            disabled={busy} />] : [];
         // Closed, it names what it holds in a few words (lab o-2 "name, network, start before Send"); the provider's
         // own advanced fields are read when it opens.
         // How Happier runs there and who agents sign in as: plain facts, label over value (lab o-2more).
@@ -1730,14 +1713,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const moreHint = moreParts.length > 1 ? moreParts.join(', ') : undefined;
         // A failed read left nothing to choose: More settings and a preset would configure nothing (lab o-fail).
         const nothingToConfigure = flowFailure?.during === 'read' && !showLaunchFields;
-        // With the Home looking after it, the footer note says why it can't start yet (`cloudPending`); the choices the
-        // Home can't read are not said again above the fields (one cause, once).
-        const homeCaretaker = flowHosted && !accountAcquire;
         return <>
             {connectCells}
-            {retainedChoice && !homeCaretaker ? <Item testID="managed-config.retained-choice" mode="info" title={localized(provisioner.contribution.pluginId, retainedChoice.title)}
+            {retainedChoice ? <Item testID="managed-config.retained-choice" mode="info" title={localized(provisioner.contribution.pluginId, retainedChoice.title)}
                 subtitle={t('managedMachines.options.unavailable')} selected showChevron={false} /> : null}
-            {homeCaretaker ? null : choiceState}
+            {choiceState}
             {repairFailure && isRepairTargetCurrent(repairFailure.target) ? <ManagedProvisionerRepairFailureNotice failure={repairFailure.outcome} testID="managed-config.repairFailure" /> : null}
             {repairs}
             {!choicesBlocked && !launchPresentationPending ? <ManagedConfiguratorNativeChoices serverId={props.serverId} draft={draft} localized={localized} compact={compact} computer={controllerSentence}
@@ -1746,10 +1726,6 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 formSize={formSized ? {} : undefined} fields={{ before, size: sizeCells, image: imageCells, location: locationCells, after }}
                 onChange={(dimension, id) => setDraft(current => current ? selectManagedConfiguratorDimension(current, dimension, id, optionsInput.kind === 'ready' ? optionsInput.schema : undefined) : current)} />
                 : <ManagedFlowFields cells={[...before, ...imageCells, ...locationCells, ...after]} />}
-            {flowHostedChosen && hostedLaunchRefusal ? <ManagedFlowFactLine glyph="lock" testID={`managed-config.flow.${hostedLaunchRefusal}`}
-                text={describeManagedPresetAvailabilityFailure(hostedLaunchRefusal)} /> : null}
-            {homeCaretaker ? <ManagedFlowHostedToken serverId={props.serverId} providerName={title} machineName={draft.name}
-                sessionsEndToEndEncrypted={hostedAccountMode.status === 'ready' && hostedAccountMode.mode === 'e2ee'} /> : null}
             {accountAcquire && !signInNeedsMachine ? <ManagedFlowFactLine testID="managed-config.flow.no-controller" text={billedAccount
                 ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })
                 : t('managedOneOff.noMachineNeededYours', { provider: title })} /> : null}
@@ -1780,7 +1756,6 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 hint={flowSavesPreset && draft.name.trim() ? t('managedOneOff.savePresetHintChecked', { name: draft.name.trim() }) : t('managedOneOff.savePresetHint')}
                 checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={busy} />}
             </>}
-            {flowHosted && !accountAcquire ? <ManagedFlowHostedBilling serverId={props.serverId} /> : null}
             {/* A failure stands under the fields, above the footer, on the step's own edge (lab o-fail); the footer keeps its actions. */}
             {errorContent}
         </>;
@@ -2199,8 +2174,7 @@ function ManagedFlowCheckbox(props: Readonly<{ label: string; hint: string; chec
 }
 
 /**
- * "Managed from" (lab o-2mf / o-2home): Deploy's "Looked after by" field. One of the person's machines creates and wakes
- * it, or the Home (Happier Cloud, or a self-hosted Home's own name) does, priced from its plan.
+ * "Managed from" (lab o-2mf): Deploy's "Looked after by" field, naming which of the person's machines creates and wakes it.
  */
 /** The machine-kind glyph in the plugin UI's icon tokens: a server is the token's `server`. */
 const LOOKED_AFTER_BY_MACHINE_GLYPH = { laptop: 'laptop', 'hard-drives': 'server', desktop: 'desktop' } as const;
@@ -2211,13 +2185,8 @@ function ManagedFlowManagedFrom(props: Readonly<{
     serverId: string;
     selection: NonNullable<ReturnType<typeof useManagedControllerScope>['selection']>;
     controllerMachineId: string | undefined;
-    hosted: boolean;
-    /** The Home's Always-On offer, unavailable for a kind no hosted controller can start: the field then lists only machines. */
-    offer: AlwaysOnOffer;
     disabled: boolean;
-    onHosted: (hosted: boolean) => void;
 }>) {
-    const { offer } = props;
     // Each machine wears its kind (this computer, a server, another computer) from the one machine-kind glyph owner.
     const platforms = useMachineListForServerSelection(props.serverId, readMachinePlatforms);
     const thisComputer = useThisComputerMachineId();
@@ -2228,39 +2197,15 @@ function ManagedFlowManagedFrom(props: Readonly<{
             glyph: LOOKED_AFTER_BY_MACHINE_GLYPH[resolveMachineKindGlyph({ isThisComputer: candidate.target.machineId === thisComputer,
                 platform: platformById[candidate.target.machineId] ?? null })] }));
     }, [platforms, props.selection.candidates, thisComputer]);
-    const value: LookedAfterByChoice = props.hosted || !props.controllerMachineId ? { kind: 'home' }
-        : { kind: 'machine', machineId: props.controllerMachineId };
     return <CorePluginUiPresentationScope>
         <LookedAfterByField label={t('managedMachines.config.managedFrom')} testID="managed-config.flow.managed-from"
-            offer={offer} machines={machines} canControlPower purpose="oneOffMachine" disabled={props.disabled}
-            value={props.hosted || props.controllerMachineId ? value : { kind: 'machine', machineId: '' }}
+            offer={ALWAYS_ON_OFFER_UNAVAILABLE} machines={machines} canControlPower purpose="oneOffMachine" disabled={props.disabled}
+            value={{ kind: 'machine', machineId: props.controllerMachineId ?? '' }}
             onChange={choice => {
-                if (choice.kind === 'home') { props.onHosted(true); return; }
+                if (choice.kind !== 'machine') return;
                 const candidate = props.selection.candidates.find(entry => entry.target.machineId === choice.machineId);
                 if (candidate) props.selection.selectTarget(candidate.target);
-                props.onHosted(false);
             }} />
-    </CorePluginUiPresentationScope>;
-}
-
-/** The Home chosen: how it keeps the provider's token, for what a one-off machine needs (lab o-2cloud). */
-function ManagedFlowHostedToken(props: Readonly<{ serverId: string; providerName: string; machineName: string; sessionsEndToEndEncrypted: boolean }>) {
-    const offer = useAlwaysOnOffer(props.serverId);
-    return <CorePluginUiPresentationScope>
-        <HomeTokenInformation offer={offer} providerName={props.providerName} purpose="oneOffMachine" machineName={props.machineName}
-            sessionsEndToEndEncrypted={props.sessionsEndToEndEncrypted} testID="managed-config.flow.token" />
-    </CorePluginUiPresentationScope>;
-}
-
-/**
- * Happier Cloud without Pro: Deploy's Pro · Always-On block, unchanged (lab o-2cloud-pro). With Pro there is no count
- * and no block (15:42 ruling); at its limit the hosted acquire's typed refusal says so where Start is refused.
- */
-function ManagedFlowHostedBilling(props: Readonly<{ serverId: string }>) {
-    const offer = useAlwaysOnOffer(props.serverId);
-    if (offer.kind !== 'hosted' || offer.status !== 'available') return null;
-    return <CorePluginUiPresentationScope>
-        <ManagedServerBillingBlock offer={offer} locale={getPreferredLanguage()} testID="managed-config.flow.billing" />
     </CorePluginUiPresentationScope>;
 }
 

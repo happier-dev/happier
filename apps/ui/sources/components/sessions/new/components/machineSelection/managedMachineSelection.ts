@@ -50,6 +50,8 @@ export function managedOneOffEditContinuation(draft: ManagedMachineSelectionDraf
 
 /** A reviewed receipt may continue through the composer's ordinary creation owner. */
 export type ManagedMachineUseOptions = Readonly<{ send?: boolean; create?: boolean; prewarmAccountId?: string }>;
+/** A place that only remembers which saved preset to start: choosing it is the whole choice, and a machine for one Session is none. */
+export type ManagedPresetChoice = (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => void;
 export type ManagedMachineUse = (draft: ManagedMachineSelectionDraft, options?: ManagedMachineUseOptions) => void;
 
 /** Preset offers are presentation, never enrolled Machines or published Runner artifacts. */

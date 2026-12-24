@@ -205,11 +205,11 @@ describe('Add check while every computer is off', () => {
       await view.call('monitoring.empty.addCheck', 'onPress');
       await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
       const chips = () => view.screen.findAllByType(SessionPlacementChips)[0];
-      await vi.waitFor(() => expect(chips()?.props.onSelectManagedMachine).toBeDefined());
-      await act(async () => { chips()!.props.onSelectManagedMachine!({ deferredAuthorPreset: true,
-        selection: { kind: 'preset', homeId: HOME_ID, id: 'cloud-small', revision: 1 },
-        presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Cloud' } } },
-        presetOrigin: { id: 'cloud-small', homeId: HOME_ID, revision: 1 }, archiveEffect: 'keep' } as never); });
+      await vi.waitFor(() => expect(chips()?.props.onSelectManagedPreset).toBeDefined());
+      const cloud = createPlainManagedMachinePresetFixture({ id: 'cloud-small', homeId: HOME_ID, revision: 1, name: 'Cloud',
+        owner: { kind: 'account', accountId: 'owner' },
+        launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud', choices: {} } });
+      await act(async () => { chips()!.props.onSelectManagedPreset!(cloud.opened); });
       await view.chooseAgent();
       await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));
       await view.call('home-check.add', 'onPress');

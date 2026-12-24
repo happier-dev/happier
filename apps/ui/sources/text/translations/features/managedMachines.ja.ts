@@ -1093,7 +1093,6 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectProvider: ({ provider }: { provider: string }) => `${provider} を接続`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} が ${account} に直接請求します`,
         accountBillingNote: ({ provider }: { provider: string }) => `${provider} から直接請求されます。`,
-        cloudPending: ({ home }: { home: string }) => `${home} はまだ単発マシンを開始できません`,
         whereTitleMachine: "新しいマシンをどこで実行しますか？",
         whereSubtitleMachine: "あなたのマシンに加わり、どの Session でも使えます。",
         startSubtitleMachine: "開始するとあなたのマシンに追加されます。",

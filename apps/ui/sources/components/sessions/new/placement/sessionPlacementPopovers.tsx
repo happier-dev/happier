@@ -27,6 +27,7 @@ import {
   type ManagedMachineSelectionDraft,
   type ManagedMachineSelectionOffer,
   type ManagedMachineUse,
+  type ManagedPresetChoice,
 } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import { createNewSessionPlacementCandidatesSection, createSavedProjectPlacementSection } from '@/components/sessions/new/newSessionPlacementSelectionStep';
 import type { SessionPlacementCandidateRow } from '@/components/sessions/new/serverStartDraftCandidateSelection';
@@ -175,6 +176,8 @@ export type SessionMachineChoiceParams = Readonly<{
   /** Which default placed that preset ("Team default"); shown on its picker row, never on the chip. */
   managedPlacementSourceLabel?: string | null;
   onSelectManagedMachine?: ManagedMachineUse;
+  /** Instead of `onSelectManagedMachine`, for a host that keeps only which saved preset to start. */
+  onSelectManagedPreset?: ManagedPresetChoice;
   /** Whether the composer holds a drafted prompt; a getter, so typing never re-renders the picker. */
   managedMachineStartsSession?: () => boolean;
   /** Absent where a Temporary computer is not a destination (only New Session offers one). */
@@ -238,6 +241,7 @@ type MachinePopoverRenderParams = Readonly<{
   managedPlacementPreset: SessionMachineChoiceParams['managedPlacementPreset'];
   managedPlacementSourceLabel: SessionMachineChoiceParams['managedPlacementSourceLabel'];
   onSelectManagedMachine: SessionMachineChoiceParams['onSelectManagedMachine'];
+  onSelectManagedPreset: SessionMachineChoiceParams['onSelectManagedPreset'];
   managedMachineStartsSession: SessionMachineChoiceParams['managedMachineStartsSession'];
   testIdPrefix: string;
   currentUiContextCommandScope: SessionMachineChoiceParams['currentUiContextCommandScope'];
@@ -339,6 +343,7 @@ function SubscribedMachineSelectionContent(props: Readonly<{
         renderParams.onSelectManagedMachine?.(draft, options);
         requestClose();
       } : undefined}
+      onSelectManagedPreset={renderParams.onSelectManagedPreset}
       onOpenManagedPresets={
         renderParams.onOpenMachinePresets
           ? () => {
@@ -349,7 +354,7 @@ function SubscribedMachineSelectionContent(props: Readonly<{
           : undefined
       }
       // The configurator is its own modal: the picker closes as it opens (lab m-pick).
-      onConfigureManagedMachine={renderParams.onSelectManagedMachine ? () => {
+      onConfigureManagedMachine={renderParams.onSelectManagedMachine || renderParams.onSelectManagedPreset ? () => {
         renderParams.machinePoolSelection.cancelPendingSelection();
         requestClose();
       } : undefined}
@@ -518,6 +523,7 @@ export function useSessionMachineChoicePopover(
     managedPlacementPreset: params.managedPlacementPreset,
     managedPlacementSourceLabel: params.managedPlacementSourceLabel,
     onSelectManagedMachine: params.onSelectManagedMachine,
+    onSelectManagedPreset: params.onSelectManagedPreset,
     managedMachineStartsSession: params.managedMachineStartsSession,
     testIdPrefix: params.testIdPrefix ?? 'new-session-machine',
     currentUiContextCommandScope: params.currentUiContextCommandScope,

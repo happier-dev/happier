@@ -102,11 +102,11 @@ export type SessionPlacementChoiceProps = Readonly<{
     /** Supplied for cloud targets; the same Code picker is shared with New Session. */
     cloudCode?: SessionPathChoiceParams['cloudCode'];
     /**
-     * The host can place on a cloud preset too: the Machine picker then lists this Home's presets (New Session's
-     * own offers and use callback). `managedPlacementPreset` marks the one the host holds.
+     * The host can place on a cloud preset too: the Machine picker then lists this Home's saved presets, and choosing
+     * one is the whole choice. `managedPlacementPreset` marks the one the host holds.
      */
     managedPlacementPreset?: SessionMachineChoiceParams['managedPlacementPreset'];
-    onSelectManagedMachine?: SessionMachineChoiceParams['onSelectManagedMachine'];
+    onSelectManagedPreset?: SessionMachineChoiceParams['onSelectManagedPreset'];
     configuredSandboxChoice?: SessionMachineChoiceParams['configuredSandboxChoice'];
 }>;
 
@@ -174,7 +174,7 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
     selectMachineTarget: selectMachine,
     ...(machineGroups === undefined ? { machineInventory } : { machineGroups }),
     useMachinePickerSearch: true,
-    ...(props.onSelectManagedMachine ? { onSelectManagedMachine: props.onSelectManagedMachine,
+    ...(props.onSelectManagedPreset ? { onSelectManagedPreset: props.onSelectManagedPreset,
       managedPlacementPreset: props.managedPlacementPreset ?? null } : {}),
     configuredSandboxChoice: props.configuredSandboxChoice,
     ...(props.testIDPrefix === undefined ? {} : { testIdPrefix: `${props.testIDPrefix}-machine` }),
