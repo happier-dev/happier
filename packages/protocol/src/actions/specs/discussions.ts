@@ -35,7 +35,7 @@ function presentDiscussionReply(input: unknown, context?: ApprovalPresentationCo
 function presentSecondOpinion(input: unknown) {
   const { question, title, source, reviewers, participants, confirmedPreview } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].parse(input);
   const sessions = reviewers.flatMap(({ selection }) => selection.kind === 'session' ? [selection.session.sessionId] : []);
-  const started = reviewers.flatMap(({ selection }) => selection.kind === 'agent' ? [selection.choice] : selection.kind === 'model' ? [selection.launch] : []);
+  const started = reviewers.flatMap<unknown>(({ selection }) => selection.kind === 'agent' ? [selection.choice] : selection.kind === 'model' ? [selection.launch] : []);
   const newReaders = confirmedPreview ? [...new Set([...confirmedPreview.missingDiscussionSourceAccountIds,
     ...confirmedPreview.reviewers.flatMap(reviewer => reviewer.missingSourceAccountIds)])] : [];
   return { question, title,
