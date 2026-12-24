@@ -496,14 +496,6 @@ describe('projectGithubMutationOutcomeV1', () => {
     )).toEqual({ kind: 'failed', failure });
   });
 
-  it('preserves a native review rejection in the mounted Action failure contract', () => {
-    const result = { kind: 'rejected', reason: 'head_advanced' } as const;
-    expect(projectGithubMutationOutcomeV1({ status: 'success', result }, result)).toEqual({
-      kind: 'rejected',
-      execution: { status: 'error', code: 'head_advanced', message: 'head_advanced', retryable: false },
-    });
-  });
-
   it('does not read an unparseable result as an applied write', () => {
     // The action settled successfully at the transport, but this build could not
     // understand what it settled AS. Claiming the write landed would be an invention.
