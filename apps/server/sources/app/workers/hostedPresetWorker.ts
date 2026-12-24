@@ -635,7 +635,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 // Nothing to stop yet: the Run that claimed this stopped computer is starting it. It can report in before that
                 // start is recorded, and how long it was idle before says nothing about this Run.
                 if (startingRunIds.has(row.admittedActionRequestId)
-                    || (!isFunded && row.desired === 'start' && admission.homeCreation?.pending && isNeverReportedMachine(machine) && isManagedMachineObservedAsleep(row))) continue;
+                    || (row.desired === 'start' && admission.homeCreation?.pending && isNeverReportedMachine(machine) && isManagedMachineObservedAsleep(row))) continue;
                 const activity = machine.managedActivityKind === 'idle' && machine.managedActivityIdleSince
                     ? { kind: 'idle' as const, since: machine.managedActivityIdleSince.getTime() }
                     : machine.managedActivityKind === 'busy' || machine.managedActivityKind === 'unknown'
