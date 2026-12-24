@@ -3,7 +3,7 @@ import type { AccountSettings } from '@happier-dev/protocol';
 import type { NotificationChannelCatalogSnapshotV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { readStoredCredentials } from '@/persistence';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
-  isActiveAccountSettingsSnapshotLifetimeCurrent } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+  isActiveAccountSettingsSnapshotLifetimeCurrent, notificationChannelCatalogNeedsRead } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { hydrateNotificationChannelCatalogForActiveAccount, hydrateNotificationChannelCatalogForOperation } from '@/settings/notifications/hydrateNotificationChannelCatalog';
 import { createSavedSecretMaterializerFromSnapshotV1, type SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
@@ -46,7 +46,7 @@ export function prepareRuntimeNotificationCatalogRead(params: RuntimeNotificatio
       if (!await observeCurrent(signal => operation.isCurrent(signal), params.signal)) throw new NotificationChannelCatalogUnavailableError('scope-retired');
       params.signal?.throwIfAborted();
       const existing = operation.readSnapshot()?.notificationChannelCatalog;
-      const hydrated = !existing || existing.status === 'loading'
+      const hydrated = notificationChannelCatalogNeedsRead(existing)
         ? await hydrateNotificationChannelCatalogForOperation({ operationContext: operation, signal: params.signal, cleanupActiveSource: false })
         : undefined;
       params.signal?.throwIfAborted();
@@ -55,7 +55,7 @@ export function prepareRuntimeNotificationCatalogRead(params: RuntimeNotificatio
       let snapshot = initialSnapshot;
       params.signal?.throwIfAborted();
       const current = snapshot.notificationChannelCatalog;
-      const catalog = current?.status === 'loading' ? hydrated ?? current : current ?? hydrated;
+      const catalog = notificationChannelCatalogNeedsRead(current) ? hydrated ?? current : current;
       if (catalog?.status !== 'ready') throw new NotificationChannelCatalogUnavailableError(
         catalog?.status === 'unavailable' ? catalog.reason : catalog?.status === 'partial' ? 'catalog-incomplete' : 'loading');
       return { settings: snapshot.settings, channels: catalog.channels,
@@ -79,7 +79,7 @@ export function prepareRuntimeNotificationCatalogRead(params: RuntimeNotificatio
     }
     const incumbent = !params.notificationChannelCatalog && captured?.scopeKey ? { scopeKey: captured.scopeKey, lifetimeToken } : null;
     let hydrated: NotificationChannelCatalogSnapshotV1 | undefined;
-    if (incumbent && (!captured?.notificationChannelCatalog || captured.notificationChannelCatalog.status === 'loading')) {
+    if (incumbent && notificationChannelCatalogNeedsRead(captured?.notificationChannelCatalog)) {
       // Retain the Account lifetime across credential read and catalog publication.
       const assertIncumbent = async () => {
         params.signal?.throwIfAborted();
@@ -101,7 +101,7 @@ export function prepareRuntimeNotificationCatalogRead(params: RuntimeNotificatio
     }
     const current = captured?.notificationChannelCatalog;
     const catalog = params.notificationChannelCatalog
-      ?? (current?.status === 'loading' ? hydrated ?? current : current ?? hydrated) ?? { status: 'loading' as const };
+      ?? (notificationChannelCatalogNeedsRead(current) ? hydrated ?? current : current) ?? { status: 'loading' as const };
     if (catalog.status !== 'ready') throw new NotificationChannelCatalogUnavailableError(
       catalog.status === 'unavailable' ? catalog.reason : catalog.status === 'partial' ? 'catalog-incomplete' : 'loading');
     return { settings: captured?.settings ?? params.settings, channels: catalog.channels,

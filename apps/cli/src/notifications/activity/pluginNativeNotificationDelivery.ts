@@ -5,7 +5,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
-  isActiveAccountSettingsSnapshotLifetimeCurrent } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+  isActiveAccountSettingsSnapshotLifetimeCurrent, notificationChannelCatalogNeedsRead } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { hydrateNotificationChannelCatalogForActiveAccount } from '@/settings/notifications/hydrateNotificationChannelCatalog';
 import type { StablePluginNotificationsHost } from '@/plugins/runtime/invocation/services/notifications';
@@ -85,7 +85,7 @@ export function createPluginNativeNotificationDelivery(params: Readonly<{
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot || snapshot.scopeKey !== scopeKey) return none;
     const existing = snapshot.notificationChannelCatalog;
-    const hydrated = !existing || existing.status === 'loading'
+    const hydrated = notificationChannelCatalogNeedsRead(existing)
       ? await hydrateNotificationChannelCatalogForActiveAccount({ credentials: params.credentials, signal, cleanupActiveSource: false })
       : undefined;
     if (!await isCurrent()) return none;
@@ -94,7 +94,7 @@ export function createPluginNativeNotificationDelivery(params: Readonly<{
     const catalog = current.notificationChannelCatalog;
     try {
       return await dispatchActivityNotificationAsync({ settings: current.settings, isCurrent,
-        notificationChannelCatalog: (catalog?.status === 'loading' ? hydrated ?? catalog : catalog ?? hydrated) ?? { status: 'loading' },
+        notificationChannelCatalog: (notificationChannelCatalogNeedsRead(catalog) ? hydrated ?? catalog : catalog) ?? { status: 'loading' },
         event, pluginNotifications: null, expoPushSender: pushSender ??= createPushSender(),
       });
     } catch (error) { return unavailable(error); }

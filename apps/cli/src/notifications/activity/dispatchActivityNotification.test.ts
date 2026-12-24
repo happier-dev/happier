@@ -1,6 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import * as persistence from '@/persistence';
 import { createHmac, randomBytes } from 'node:crypto';
 
 import {
@@ -689,6 +690,42 @@ describe('dispatchActivityNotificationAsync', () => {
         expect(operationContext.readSnapshot()?.notificationChannelCatalog?.status).toBe('ready');
       }
     } finally { get.mockRestore(); }
+  });
+  it.each(['daemon Account', 'captured runner Account'] as const)('delivers again after the Home was unreachable while the %s read its channels', async owner => {
+    const home = 'https://catalog-recovery-notification.example';
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'catalog-recovery-account' })).toString('base64url')}.signature`, encryption: null };
+    const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+      settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      scopeKey: runWithServerHttpBaseUrl(home, () => resolveAccountSettingsScopeKey(credentials)),
+      // What a reconnect read leaves behind when the Home does not answer yet.
+      notificationChannelCatalog: { status: 'unavailable' as const, reason: 'unreachable' as const } };
+    const channel = NotificationChannelRecordV1Schema.parse({ v: 1, id: 'recovered-push', kind: 'expo_push', topics: { machines: true } });
+    const stored = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    const get = vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (pathname === '/v1/account/entity-rows/notification-channels') return { status: 200, data: { status: 'present', revision: 1,
+        content: { t: 'plain', v: { v: 1, channels: [channel] } } } };
+      if (pathname === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+      if (pathname === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+      if (pathname === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [] } };
+      const empty = emptyAccountSettingsHistoryCaptureResponse(pathname);
+      if (empty) return empty;
+      throw new Error(`Unexpected notification HTTP boundary: ${pathname}`);
+    });
+    const delivered: unknown[][] = [];
+    try {
+      const operationContext = owner === 'daemon Account' ? undefined : createInvocationSavedSecretOperationContextV1({
+        credentials, snapshot, serverHttpBaseUrl: home, isCurrent: async () => true });
+      if (!operationContext) setActiveAccountSettingsSnapshot(snapshot);
+      await expect(runWithServerHttpBaseUrl(home, () => dispatchActivityNotification({ settings: snapshot.settings,
+        ...(operationContext ? { operationContext } : {}), pluginNotifications: null,
+        event: { topic: 'guard_stop_warning', machineId: 'recovery-machine', sessionId: `recovery-${owner}`, stopAt: 360_000, rule: 'idle_sessions' },
+        expoPushSender: { sendToAllDevicesAsync: async (...args: unknown[]) => { delivered.push(args); return true; } },
+      }))).resolves.toMatchObject({ deliveredChannels: 1 });
+      expect(delivered).toHaveLength(1);
+    } finally { get.mockRestore(); stored.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
   });
   it('delivers terminal guard warnings without a Session and keeps exact-target action inputs', async () => {
     const delivered: unknown[][] = [];

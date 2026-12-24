@@ -844,6 +844,11 @@ export function beginActiveNotificationChannelCatalogRefresh(input: AccountCatal
   return beginActiveAccountCatalogRefresh(input, 'notificationChannelCatalog');
 }
 
+/** A read that failed, for example while the Home restarted, is not a result: the next send or list reads again. */
+export function notificationChannelCatalogNeedsRead(catalog: NotificationChannelCatalogSnapshotV1 | undefined): boolean {
+  return !catalog || catalog.status === 'loading' || catalog.status === 'unavailable';
+}
+
 export function readActiveNotificationChannelCatalog(): NotificationChannelCatalogSnapshotV1 {
   return currentSlot().active?.notificationChannelCatalog ?? { status: 'loading' };
 }
