@@ -10207,6 +10207,7 @@ const es: typeof en = {
         methodUnavailable: 'No disponible — tu despliegue no puede ofrecerlo',
         needsGithubApp: "Primero necesita su propia aplicación OAuth de GitHub; las GitHub Apps solo acceden a repositorios.",
         needsWorkos: 'Primero hay que configurar WorkOS.',
+        needsCertificateSetup: 'Primero hay que configurar tu pasarela de certificados.',
         setUp: 'Configurar',
         signInService: 'Servicio de inicio de sesión del Home',
         signInServiceDescription: 'Iniciar sesión con el servicio propio de este Home.',

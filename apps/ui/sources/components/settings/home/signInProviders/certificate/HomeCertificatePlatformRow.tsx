@@ -29,7 +29,7 @@ import type { HomeAdministrationContext } from '../../governance/homeAdministrat
 import { homeAdministrationCertificateSectionPath, homeAdministrationPoliciesPath } from '../../governance/homeAdministrationRoutes';
 import { HOME_AUTHENTICATION_SETTINGS } from '../../governance/homeAuthenticationSettings';
 import { useHomeSettingsDraft } from '../../governance/HomeSettingsDraftBoundary';
-import { HOME_CERTIFICATE_SECTION_ANCHORS } from '../homeSignInPlatforms';
+import { HOME_CERTIFICATE_SECTION_ANCHORS, homeSignInPlatformMark } from '../homeSignInPlatforms';
 import { homeCertificateDraftActions, useHomeCertificateDraft } from './homeCertificateDraft';
 import {
     homeCertificateSectionDescription,
@@ -179,7 +179,7 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
                 <Item
                     testID={`${TESTID}.header`}
                     {...headerState.headerProps}
-                    icon={<Icon name="seal-check" />}
+                    icon={homeSignInPlatformMark('certificate')}
                     title={t('homeGovernance.certificate.title')}
                     subtitle={lastTestFailure
                         ? `${homeCertificateStateLine(state)}\n${t('homeGovernance.certificate.stateLastTestFailed', { reason: lastTestFailure })}`

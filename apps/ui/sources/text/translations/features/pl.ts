@@ -10340,6 +10340,7 @@ const pl: typeof en = {
         methodUnavailable: 'Niedostępne — twoje wdrożenie nie może tego oferować',
         needsGithubApp: "Najpierw potrzebna jest własna aplikacja OAuth GitHub; GitHub Apps dają dostęp tylko do repozytoriów.",
         needsWorkos: 'Najpierw trzeba skonfigurować WorkOS.',
+        needsCertificateSetup: 'Najpierw trzeba skonfigurować bramkę certyfikatów.',
         setUp: 'Skonfiguruj',
         signInService: 'Usługa logowania Home',
         signInServiceDescription: 'Logowanie przez własną usługę logowania tego Home.',

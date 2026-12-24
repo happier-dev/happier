@@ -10321,6 +10321,7 @@ const de: typeof en = {
         methodUnavailable: 'Nicht verfügbar — deine Bereitstellung kann sie nicht anbieten',
         needsGithubApp: "Benötigt zuerst eine eigene GitHub-OAuth-App; GitHub Apps greifen nur auf Repositorys zu.",
         needsWorkos: 'Benötigt zuerst eingerichtetes WorkOS.',
+        needsCertificateSetup: 'Benötigt zuerst dein eingerichtetes Zertifikats-Gateway.',
         setUp: 'Einrichten',
         signInService: 'Anmeldedienst des Homes',
         signInServiceDescription: 'Über den eigenen Anmeldedienst dieses Homes anmelden.',

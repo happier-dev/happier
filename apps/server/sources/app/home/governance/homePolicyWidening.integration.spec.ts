@@ -115,6 +115,14 @@ describe("Home policy in both directions", () => {
         expect(await actionEnabled(env, "mtls", "login")).toBe(false);
     });
 
+    it("names the certificate setup while no gateway is set up, so the console can lead there", async () => {
+        const owner = await createOwner();
+        const env = { ...MTLS_CAPABLE_ENV, HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: undefined };
+        const options = await authenticationOptions(owner, env);
+        expect(options.methods.find((method) => method.id === "mtls")?.unavailable)
+            .toEqual({ requires: ["HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS"] });
+    });
+
     it("never lets the Home override a key the deployment set explicitly", async () => {
         const owner = await createOwner();
         const lockedEnv = { ...MTLS_CAPABLE_ENV, [MTLS_ENABLED_KEY]: "0", AUTH_ANONYMOUS_SIGNUP_ENABLED: "0" };

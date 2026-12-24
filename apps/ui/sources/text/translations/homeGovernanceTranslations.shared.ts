@@ -1543,6 +1543,7 @@ export const en = {
         methodUnavailable: 'Unavailable — your deployment can’t offer it',
         needsGithubApp: "Needs its own GitHub OAuth app first; GitHub Apps only reach repositories.",
         needsWorkos: 'Needs WorkOS set up first.',
+        needsCertificateSetup: 'Needs your certificate gateway set up first.',
         setUp: 'Set up',
         signInService: 'Home sign-in service',
         signInServiceDescription: 'Sign in through this Home’s own sign-in service.',

@@ -1,5 +1,5 @@
 import { readServerConfigRaw, type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
-import { HOME_AUTH_METHOD_ENABLE_KEYS, HOME_ANONYMOUS_SIGNUP_KEY, HOME_STORAGE_POLICY_KEY, HOME_KEYLESS_ACCOUNTS_KEY } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+import { HOME_AUTH_METHOD_ENABLE_KEYS, HOME_CERTIFICATE_SETTING_KEYS, HOME_ANONYMOUS_SIGNUP_KEY, HOME_STORAGE_POLICY_KEY, HOME_KEYLESS_ACCOUNTS_KEY } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { type HomeAuthenticationPolicyReadV1 } from '@happier-dev/protocol/home/governance';
 import { type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 
@@ -25,11 +25,14 @@ import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
 export { HOME_AUTH_METHOD_ENABLE_KEYS, HOME_ANONYMOUS_SIGNUP_KEY, HOME_STORAGE_POLICY_KEY, HOME_KEYLESS_ACCOUNTS_KEY };
 
 /**
- * Deployment keys a method needs before any Home decision can offer it, where this Home knows
- * them. The console names them on the unavailable row ("your deployment has no GitHub sign-in app").
+ * Keys a method needs before any Home decision can offer it, where this Home knows them. The
+ * console leads the unavailable row to where they are set ("needs its own GitHub OAuth app first"),
+ * or names them when only the deployment can. Certificates start with trusting a gateway; the same
+ * setup asks for the gateway's address.
  */
 export const HOME_AUTH_METHOD_PREREQUISITE_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
     github: Object.freeze(["GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"]),
+    mtls: Object.freeze([HOME_CERTIFICATE_SETTING_KEYS.trustForwardedHeaders]),
 });
 
 const hasOwn = (record: object, key: string): boolean => Object.prototype.hasOwnProperty.call(record, key);

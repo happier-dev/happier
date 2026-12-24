@@ -10229,6 +10229,7 @@ const zhHant: typeof en = {
         methodUnavailable: '無法使用 — 你的部署無法提供',
         needsGithubApp: "需要先設定專用的 GitHub OAuth 應用程式；GitHub App 僅用於存取儲存庫。",
         needsWorkos: '需要先設定 WorkOS。',
+        needsCertificateSetup: '需要先設定憑證閘道。',
         setUp: '設定',
         signInService: 'Home 登入服務',
         signInServiceDescription: '透過此 Home 自己的登入服務登入。',

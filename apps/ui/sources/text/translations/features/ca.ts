@@ -10312,6 +10312,7 @@ const ca: typeof en = {
         methodUnavailable: 'No disponible — el teu desplegament no el pot oferir',
         needsGithubApp: "Primer cal una aplicació OAuth de GitHub pròpia; les GitHub Apps només accedeixen als repositoris.",
         needsWorkos: 'Primer cal configurar WorkOS.',
+        needsCertificateSetup: 'Primer cal configurar la teva passarel·la de certificats.',
         setUp: 'Configura',
         signInService: 'Servei d’inici de sessió del Home',
         signInServiceDescription: 'Inicia la sessió amb el servei propi d’aquest Home.',

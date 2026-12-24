@@ -10349,6 +10349,7 @@ const ru: typeof en = {
         methodUnavailable: 'Недоступно — ваше развёртывание не может это предложить',
         needsGithubApp: "Сначала нужно собственное OAuth-приложение GitHub; GitHub Apps дают доступ только к репозиториям.",
         needsWorkos: 'Сначала нужно настроить WorkOS.',
+        needsCertificateSetup: 'Сначала нужно настроить шлюз сертификатов.',
         setUp: 'Настроить',
         signInService: 'Служба входа Home',
         signInServiceDescription: 'Вход через собственную службу входа этого Home.',

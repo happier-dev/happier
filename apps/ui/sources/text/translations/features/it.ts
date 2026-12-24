@@ -10320,6 +10320,7 @@ const it: typeof en = {
         methodUnavailable: 'Non disponibile — il tuo deployment non può offrirlo',
         needsGithubApp: "Serve prima un’app OAuth di GitHub dedicata; le GitHub App accedono solo ai repository.",
         needsWorkos: 'Serve prima configurare WorkOS.',
+        needsCertificateSetup: 'Serve prima configurare il tuo gateway per i certificati.',
         setUp: 'Configura',
         signInService: 'Servizio di accesso della Home',
         signInServiceDescription: 'Accedi tramite il servizio di accesso di questa Home.',

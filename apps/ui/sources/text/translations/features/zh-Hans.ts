@@ -10209,6 +10209,7 @@ const zhHans: typeof en = {
         methodUnavailable: '不可用 — 你的部署无法提供',
         needsGithubApp: "需要先设置专用的 GitHub OAuth 应用；GitHub App 仅用于访问仓库。",
         needsWorkos: '需要先设置 WorkOS。',
+        needsCertificateSetup: '需要先设置证书网关。',
         setUp: '设置',
         signInService: 'Home 登录服务',
         signInServiceDescription: '通过此 Home 自己的登录服务登录。',

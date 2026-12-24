@@ -10306,6 +10306,7 @@ const pt: typeof en = {
         methodUnavailable: 'Indisponível — sua implantação não pode oferecê-lo',
         needsGithubApp: "Primeiro precisa de uma app OAuth do GitHub própria; as GitHub Apps só acedem a repositórios.",
         needsWorkos: 'Primeiro é preciso configurar o WorkOS.',
+        needsCertificateSetup: 'Primeiro é preciso configurar o seu gateway de certificados.',
         setUp: 'Configurar',
         signInService: 'Serviço de login do Home',
         signInServiceDescription: 'Entrar pelo serviço de login próprio deste Home.',

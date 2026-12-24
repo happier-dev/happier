@@ -108,6 +108,15 @@ function documentFromDraft(draft: SignInPolicyDraft): HomeAuthenticationPolicyV1
     };
 }
 
+/** What an unavailable method needs first, on the row that leads to its setup. */
+function setUpFirstLabel(platform: NonNullable<ReturnType<typeof homeSignInPlatformForKeys>>): string {
+    switch (platform) {
+        case 'github': return t('homeGovernance.signInPolicy.needsGithubApp');
+        case 'workos': return t('homeGovernance.signInPolicy.needsWorkos');
+        case 'certificate': return t('homeGovernance.signInPolicy.needsCertificateSetup');
+    }
+}
+
 /** Whether the Home currently offers a method, read from its own action decisions. */
 function methodEffectivelyOn(method: AuthenticationMethod): boolean {
     return method.actions.some((action) => (action.id === 'login' || action.id === 'provision')
@@ -516,9 +525,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                                 testID={`home-policy-auth-method:${method.id}`}
                                 title={method.displayName ?? method.id}
                                 icon={homeSignInPlatformMark(setUp)}
-                                subtitle={setUp === 'github'
-                                    ? t('homeGovernance.signInPolicy.needsGithubApp')
-                                    : t('homeGovernance.signInPolicy.needsWorkos')}
+                                subtitle={setUpFirstLabel(setUp)}
                                 subtitleLines={0}
                                 detail={t('homeGovernance.signInPolicy.setUp')}
                                 onPress={() => router.push(homeSignInPlatformHref(context.scope.serverId, setUp) as never)}
@@ -549,7 +556,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                         <Item
                             testID={`home-policy-auth-method:${method.id}`}
                             title={method.displayName ?? method.id}
-                            icon={method.id === 'github' ? homeSignInPlatformMark('github') : undefined}
+                            icon={method.id === 'github' ? homeSignInPlatformMark('github') : method.id === 'mtls' ? homeSignInPlatformMark('certificate') : undefined}
                             subtitle={subtitle}
                             subtitleAccessory={method.fixedBy
                                 ? <HomeDeploymentFixedNote keys={[method.fixedBy]} testID={`home-policy-auth-method:${method.id}`} />

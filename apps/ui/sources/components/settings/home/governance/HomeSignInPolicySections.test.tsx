@@ -265,6 +265,26 @@ describe('SignInPolicyEditor', () => {
         ));
     });
 
+    it('says certificates need setting up first and leads to their setup', async () => {
+        const { screen } = await renderEditor({
+            options: {
+                methods: [
+                    { id: 'key_challenge', displayName: 'Recovery key', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] },
+                    { id: 'mtls', displayName: 'Device certificates (mTLS)', actions: [], unavailable: { requires: ['HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS'] } },
+                ],
+            },
+        });
+
+        expect(screen.getTextContent()).toContain('homeGovernance.signInPolicy.needsCertificateSetup');
+        expect(screen.getTextContent()).not.toContain('homeGovernance.signInPolicy.methodUnavailable');
+        expect(screen.getTextContent()).not.toContain('HAPPIER_FEATURE_AUTH_MTLS__');
+        expect(screen.findByTestId('home-policy-auth-method:mtls-switch')).toBeNull();
+        screen.findByTestId('home-policy-auth-method:mtls')?.props.onPress();
+        expect(routerPush).toHaveBeenCalledWith(expect.stringMatching(
+            /\/sign-in-providers\?setting=homeAdministration\.signInProviders\.certificate$/,
+        ));
+    });
+
     it('lets a method that is on but no longer works be turned off', async () => {
         const { screen, serverId, projection } = await renderEditor({
             options: {

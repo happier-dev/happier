@@ -1,4 +1,4 @@
-import { isHomeSignInPlatformSetting } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+import { isHomeCertificateSetupSetting, isHomeSignInPlatformSetting } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import type {
   HomeSettingEntryV1,
   HomeSettingsProjectionV1,
@@ -217,7 +217,8 @@ export function homeSignInPlatformFieldTitle(
 /**
  * A platform's shared identity mark, wherever it is named.
  */
-export function homeSignInPlatformMark(id: HomeSignInPlatformId): React.ReactElement {
+export function homeSignInPlatformMark(id: HomeSignInPlatform['id']): React.ReactElement {
+  if (id === 'certificate') return React.createElement(Icon, { name: 'seal-check' });
   return id === 'github' ? React.createElement(Icon, { name: 'github-logo' }) : React.createElement(WorkosMark);
 }
 
@@ -292,7 +293,8 @@ function pendingSummary(id: HomeSignInPlatformId): string {
  * place a "needs …" sentence links to instead of naming env keys (DR-03). `null` when any key is
  * not a Home-editable platform key, so only the deployment can provide it.
  */
-export function homeSignInPlatformForKeys(keys: readonly string[]): HomeSignInPlatformId | null {
+export function homeSignInPlatformForKeys(keys: readonly string[]): HomeSignInPlatform['id'] | null {
+  if (keys.length > 0 && keys.every(isHomeCertificateSetupSetting)) return 'certificate';
   let found: HomeSignInPlatformId | null = null;
   for (const key of keys) {
     const entry = SERVER_CONFIG_REGISTRY_BASE[key];

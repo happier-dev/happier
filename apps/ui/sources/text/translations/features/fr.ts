@@ -10345,6 +10345,7 @@ const fr: typeof en = {
         methodUnavailable: 'Indisponible — ton déploiement ne peut pas la proposer',
         needsGithubApp: "Il faut d’abord sa propre application OAuth GitHub ; les GitHub Apps n’accèdent qu’aux dépôts.",
         needsWorkos: 'Il faut d’abord configurer WorkOS.',
+        needsCertificateSetup: 'Il faut d’abord configurer ta passerelle de certificats.',
         setUp: 'Configurer',
         signInService: 'Service de connexion du Home',
         signInServiceDescription: 'Se connecter via le service de connexion propre à ce Home.',

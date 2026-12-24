@@ -10269,6 +10269,7 @@ const ja: typeof en = {
         methodUnavailable: '利用不可 — このデプロイでは提供できません',
         needsGithubApp: "先に専用の GitHub OAuth アプリが必要です。GitHub App はリポジトリへのアクセス専用です。",
         needsWorkos: '先に WorkOS の設定が必要です。',
+        needsCertificateSetup: '先に証明書ゲートウェイの設定が必要です。',
         setUp: '設定する',
         signInService: 'Home のサインインサービス',
         signInServiceDescription: 'この Home 独自のサインインサービスでサインインします。',
