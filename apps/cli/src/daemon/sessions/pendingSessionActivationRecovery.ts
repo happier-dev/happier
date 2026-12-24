@@ -87,7 +87,7 @@ export async function settleRequesterPendingSessionPreparationRefusal(params: Re
     try {
       ({ didFail } = await reportPendingSessionActivationFailure({ token: refusal.credentials.token,
         sessionId: refusal.sessionId, requestId: authorization.requestId, requestedAt: authorization.requestedAt,
-        failureCode: 'runtime_start_failed' }));
+        failureCode: 'runtime_start_failed', failureDetails: { reason: 'identity-unavailable' } }));
       if (didFail) await params.onActivationRejected?.({ sessionId: refusal.sessionId,
         reason: 'identity-unavailable', requester: refusal.attribution });
     } finally {

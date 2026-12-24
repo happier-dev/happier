@@ -36,7 +36,7 @@ import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { setEligibleMachineAccessGrantInTx } from '../../../../server/sources/testkit/machineAccessGrant.testkit';
-import { resolveMachineAccess } from '../../../../server/sources/app/machines/machineAccess';
+import { removeMachineAccessGrantInTx, resolveMachineAccess } from '../../../../server/sources/app/machines/machineAccess';
 import { createSessionMachineAccessKeyInTx } from '../../../../server/sources/app/accessKeys/sessionMachineAccessKeyMutations';
 import { enqueuePendingMessage, updatePendingRequestedAction } from '../../../../server/sources/app/session/pending/pendingMessageService';
 import { createPresentUserSessionAccessAuthentication } from '../../../../server/sources/app/session/access/sessionAccessAuthentication.testkit';
@@ -375,8 +375,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     } });
     expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: owner.id,
       sessionId: session.id, machineId: guest.id, data: MACHINE_PLAIN_DATA_KEY_MARKER }))).toMatchObject({ ok: true });
-    const credentials = { token: await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
-    const daemonToken = await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user' });
+    const credentials = { token: await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' }), encryption: null };
+    const daemonToken = await auth.createToken(custodian.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
     const serverHttpBaseUrl = resolveServerHttpBaseUrl();
     const serverId = 'cold-requester-home';
     const attribution = { serverId, accountId: owner.id, machineId: guest.id, installationId };
@@ -446,9 +446,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       expect(await db.session.findUniqueOrThrow({ where: { id: session.id } }))
         .toMatchObject({ pendingActivationStatus: 'waiting' });
       malformedSessionRead = false;
-      await db.accessKey.delete({ where: { accountId_machineId_sessionId: {
-        accountId: owner.id, machineId: guest.id, sessionId: session.id,
-      } } });
+      expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: guest.id,
+        principal: { kind: 'account', accountId: owner.id } }))).toMatchObject({ kind: 'removed' });
       await activate();
       expect(await db.sessionPendingMessage.findMany({ where: { sessionId: session.id } }))
         .toMatchObject([{ localId, status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' }]);
