@@ -51,7 +51,7 @@ export function useWorkbenchReadRecovery(target: DatabaseTargetV1, refusal: Read
     if (code === DATABASE_ONE_TIME_ADDRESS_FORGOTTEN) {
       return <SurfaceState kind="unavailable" icon="database" size={size}
         title={t('plugins.database.oneTimeForgotten.title', 'Connect this database again')}
-        description={t('plugins.database.oneTimeForgotten.body', 'It was opened once, so Happier didn’t keep its address. Connect it again from Dev servers.')}
+        description={t('plugins.database.oneTimeForgotten.body', 'It was opened once, so Happier didn’t keep its address. Connect it again from Databases.')}
         note={railNamesIt ? undefined : display?.label} />;
     }
     if (code === 'database_target_unavailable' || code === 'saved_secret_unavailable') {

@@ -485,7 +485,7 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
     {privateSecret ? <Checkbox checked={deleteSecret} onChange={setDeleteSecret}
       label={t('plugins.database.connect.alsoDeleteSecret', 'Also delete saved secret {name}', { name: privateSecret.name })} /> : null}
     {secret && 'sharedSecretRef' in secret ? <Stack gap="small" align="flex-start">
-      <Text variant="meta" tone="secondary" value={t('plugins.database.connect.retainSharedSecret', 'The shared Saved Secret stays in Saved Secrets.')} />
+      <Text variant="meta" tone="secondary" value={t('plugins.database.connect.retainSharedSecret', 'Its Saved Secret stays in Saved Secrets.')} />
       <Button variant="plain" size="small" title={t('plugins.database.connect.openSavedSecret', 'Open Saved Secret')}
         onPress={async () => {
           try { await host.openResource({ kind: 'saved_secret', ref: secret.sharedSecretRef }); }

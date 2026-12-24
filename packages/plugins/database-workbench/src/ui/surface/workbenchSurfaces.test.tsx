@@ -2979,13 +2979,41 @@ describe('Database workbench surfaces', () => {
     try {
       await settle(20);
       await fixture.press(await fixture.getByRole('button', { name: 'Remove connection' }));
-      expect(await fixture.getByText('The shared Saved Secret stays in Saved Secrets.')).toBeTruthy();
+      expect(await fixture.getByText('Its Saved Secret stays in Saved Secrets.')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Open Saved Secret' }));
       expect(openResource).toHaveBeenCalledExactlyOnceWith({ resource: { kind: 'saved_secret', ref }, signal: expect.any(AbortSignal) });
       await act(async () => control.press('Remove connection'));
       await settle();
       expect(write.mock.calls.map(([request]) => request.action)).toEqual([databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1)]);
       expect(await fixture.getByText('billing_dev is no longer connected')).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
+  it('lets the owner stop sharing or remove a connection whose login is refused', async () => {
+    const target = { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'refused-url' };
+    const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({ ok: true, result: { ok: true } }));
+    const control = createPluginUiActionControlTestHost(write);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'page-refused-login', mountNonce: 'page-refused-login' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      subPath: encodeWorkbenchRootSubPath(target, { engine: 'postgresql', label: 'billing_dev', origin: 'connection' }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), watchResource: async () => {
+        throw new PluginError({ code: 'database_engine_error', message: 'password authentication failed' });
+      }, executeAction: async request => request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1
+        ? { sharedSecretRef: 'happier:shared-secret:v1:refused' } : daemonAnswers([descriptor])(request),
+      actionControl: control.handler, replacePageLocation: async ({ subPath }) => subPath },
+    });
+    try {
+      await fixture.findByRole('button', { name: 'Try again' });
+      expect(await fixture.queryByRole('button', { name: 'Share with Team' })).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Remove connection' }));
+      await act(async () => control.press('Remove connection'));
+      await settle();
+      expect(write.mock.calls.map(([request]) => request.action)).toEqual([databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1)]);
+      expect(await fixture.getByText('billing_dev is no longer connected')).toBeTruthy();
+      expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
     } finally { await fixture.dispose(); }
   });
 

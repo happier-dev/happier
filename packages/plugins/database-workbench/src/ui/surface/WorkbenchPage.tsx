@@ -72,10 +72,37 @@ import { openWorkbenchDescriptorPage, openWorkbenchPage } from './openWorkbenchP
 import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import { databaseEngineName, databaseFacts } from './engines.js';
 
+/** Where its owner shares or removes a database connected by hand, last and quiet; the Action's review confirms it. */
+function ConnectionSection({ target, onForgot }: Readonly<{ target: DatabaseTargetV1; onForgot: () => void }>) {
+  const t = usePluginTranslation();
+  const viewer = useSurfaceContext().accountScope?.accountId;
+  // A one-time connection has nothing saved to share or remove; closing the page forgets it.
+  // A teammate it was shared with can do neither.
+  if (target.kind !== 'connection' || isOneTimeConnectionTarget(target)
+    || (viewer !== undefined && viewer !== target.ownerAccountId)) return null;
+  return (
+    <ItemGroup surface="none" title={t('plugins.database.connect.section', 'Connection')}
+      description={t('plugins.database.connect.sectionDescription', 'Share it with a Team, or remove it from Happier.')}>
+      <Row align="flex-start"><SaveDatabaseForTeam target={target} /><DatabaseForget target={target} onForgot={onForgot} /></Row>
+    </ItemGroup>
+  );
+}
+
+function ForgottenConnection({ name }: Readonly<{ name: string }>) {
+  const t = usePluginTranslation();
+  return (
+    <EmptyState
+      layout="page"
+      icon="database"
+      title={t('plugins.database.forgotten.title', '{name} is no longer connected', { name })}
+      description={t('plugins.database.forgotten.body', 'You can connect it again from Databases.')}
+    />
+  );
+}
+
 function OverviewPane(props: Readonly<{ targetKey: string; onForgot?: () => void }>) {
   const translate = usePluginTranslation();
   const descriptor = useWorkbenchInstance().target(props.targetKey);
-  const viewer = useSurfaceContext().accountScope?.accountId;
   const machineLabel = useDatabaseMachineDisplayName(props.targetKey);
   const meta = [
     ...(descriptor.endpointLabel ? [{ key: 'endpoint', text: descriptor.endpointLabel }] : []),
@@ -96,16 +123,7 @@ function OverviewPane(props: Readonly<{ targetKey: string; onForgot?: () => void
         <AutomationsSection subject={descriptor.automationSubject.subject} subjectName={descriptor.label}
           testID="database-automations" />
       ) : null}
-      {/* A database connected by hand is forgotten here, last and quiet, at its own width; the Action's review confirms it. */}
-      {/* A one-time connection has nothing saved to share or remove; closing the page forgets it. */}
-      {/* A teammate it was shared with can do neither. */}
-      {props.onForgot && descriptor.target.kind === 'connection' && !isOneTimeConnectionTarget(descriptor.target)
-        && (viewer === undefined || viewer === descriptor.target.ownerAccountId) ? (
-        <ItemGroup surface="none" title={translate('plugins.database.connect.section', 'Connection')}
-          description={translate('plugins.database.connect.sectionDescription', 'Share it with a Team, or remove it from Happier.')}>
-          <Row align="flex-start"><SaveDatabaseForTeam target={descriptor.target} /><DatabaseForget target={descriptor.target} onForgot={props.onForgot} /></Row>
-        </ItemGroup>
-      ) : null}
+      {props.onForgot ? <ConnectionSection target={descriptor.target} onForgot={props.onForgot} /> : null}
     </Stack>
   );
 }
@@ -317,6 +335,8 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
   filePreview?: boolean;
 }>) {
   const linked = useLinkedWorkbench(context, target, display, !filePreview);
+  const t = usePluginTranslation();
+  const [forgotten, setForgotten] = React.useState<string>();
   const machine = target.kind === 'worktree' ? worktreeMachine(target) : undefined;
   const machineOffline = useDatabaseMachineOffline(machine?.serverId, machine?.machineId);
   const error = linked.status === 'loading' ? undefined : linked.error;
@@ -324,6 +344,8 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
   const recovery = useWorkbenchReadRecovery(target, refusal ?? workbenchReadRefusal(error), () => {
     if (linked.status !== 'loading') linked.retry();
   });
+  const name = workbenchTargetName(target, display) ?? t('plugins.database.rail.unnamed', 'This database');
+  if (forgotten === workbenchTargetKey(target)) return <ForgottenConnection name={name} />;
   if (linked.status === 'loading') return <LoadingState layout="line" rows={1} />;
   let readState: React.ReactNode;
   if (linked.status === 'ready' && linked.reopening) {
@@ -342,8 +364,15 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
       const beside = (state: UnreachedState) => filePreview ? state(false)
         : <UnreachedWorkbenchLayout context={context} target={target} display={display} place={root ? undefined : place} state={state} />;
       readState = recovery.fullPage ? recovery.render({ display })
-        : beside(railNamesIt => recovery.render({ display, railNamesIt })
-          ?? <CatalogueReadFailure error={refusal ?? error} refresh={linked.retry} />);
+        : beside(railNamesIt => {
+          const state = recovery.render({ display, railNamesIt })
+            ?? <CatalogueReadFailure error={refusal ?? error} refresh={linked.retry} />;
+          // The owner can still stop sharing or remove a connection the database refuses.
+          return target.kind === 'connection' && !filePreview && (root || place.mode === 'overview')
+            ? <ScrollArea><Stack gap="xlarge">{state}
+                <ConnectionSection target={target} onForgot={() => setForgotten(workbenchTargetKey(target))} /></Stack></ScrollArea>
+            : state;
+        });
     }
   }
   if (linked.status === 'unavailable') return readState;
@@ -521,16 +550,7 @@ function WorkbenchLayout(props: Readonly<{ targetKey: string; root: boolean; fil
   const forget = React.useCallback(() => setForgotten(true), []);
   // Above the split, so a phone's pushed place keeps its tab's name. A file preview keeps the file's.
   useHappierPageName(props.filePreview || forgotten ? undefined : label);
-  if (forgotten) {
-    return (
-      <EmptyState
-        layout="page"
-        icon="database"
-        title={translate('plugins.database.forgotten.title', '{name} is no longer connected', { name: label })}
-        description={translate('plugins.database.forgotten.body', 'Its Saved Secret stays. Connect it again from Dev servers.')}
-      />
-    );
-  }
+  if (forgotten) return <ForgottenConnection name={label} />;
   return (
     <ListDetailLayout
       {...WORKBENCH_SPLIT}
