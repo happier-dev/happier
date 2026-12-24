@@ -236,7 +236,7 @@ describe('daemon Session Account authority', () => {
     const read = { ...operation, surface: 'agent' as const, actionId: 'daemon.filesystem.readFile' as const };
     expect(await execute({ ...read, input: { path: 'example.txt' } }, authority)).toMatchObject({ errorCode: 'not_authenticated' });
     expect(prepared).toEqual([{ path: 'example.txt', rootPath: workspace.rootPath, workspace }]);
-    expect(await execute({ ...read, input: { path: 'example.txt', rootPath: '/tmp/project' } }, authority))
+    expect(await execute({ ...read, input: { path: 'example.txt', rootPath: '/tmp/other' } }, authority))
       .toMatchObject({ ok: false, errorCode: 'workspace_target_unavailable' });
     expect(await execute({ ...read, actionId: 'daemon.filesystem.writeFile',
       input: { path: 'example.txt', content: 'aGk=' } }, authority))
@@ -247,6 +247,11 @@ describe('daemon Session Account authority', () => {
       .toMatchObject({ errorCode: 'not_authenticated' });
     expect(prepared[1]).toEqual({ path: 'example.txt', content: 'aGk=', expectedHash: null,
       rootPath: workspace.rootPath, workspace });
+    // The tool layer fills an omitted root with the Session's own directory, which here is where the Agent runs.
+    expect(await execute({ ...read, actionId: 'workspace.files.exec',
+      input: { command: 'pwd', machineId, rootPath: '/tmp/project' } }, authority))
+      .toMatchObject({ errorCode: 'not_authenticated' });
+    expect(prepared[2]).toEqual({ command: 'pwd', machineId, rootPath: workspace.rootPath, workspace });
   });
 
   it('has Home sign the Run id it gives a Workflow start of an Agent that named none', async () => {

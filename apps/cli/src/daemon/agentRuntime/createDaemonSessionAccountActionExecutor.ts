@@ -323,7 +323,9 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         const machineId = workspace.controller.machineId;
         if (machineId !== params.machineId
           || (input.machineId !== undefined && input.machineId !== machineId)
-          || (input.rootPath !== undefined && input.rootPath !== workspace.rootPath)
+          || (input.rootPath !== undefined && input.rootPath !== workspace.rootPath
+            // The tool layer fills an omitted root with the Session's own directory, where a controller Agent runs.
+            && input.rootPath !== admitted.sessionOwnerMetadata?.path)
           || (input.workspace !== undefined && !sameStrictJsonValue(input.workspace, workspace))) {
           return { ok: false, errorCode: 'workspace_target_unavailable', error: 'workspace_target_unavailable' };
         }
