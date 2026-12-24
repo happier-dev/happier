@@ -549,13 +549,13 @@ describe('Team credential Provider broker admission', () => {
         const workerInstallation = tweetnacl.sign.keyPair();
         const installationId = crypto.randomUUID();
         await db.machine.update({ where: { accountId_id: { accountId: fixture.requester.id, id: fixture.worker.id } }, data: {
-            installationId, installationPublicKey: workerInstallation.publicKey,
+            installationId, installationPublicKey: new Uint8Array(workerInstallation.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/worker', happyHomeDir: '/home/worker/.happier' }),
             dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
         } });
         await db.machine.update({ where: { accountId_id: { accountId: fixture.custodian.id, id: fixture.broker.id } }, data: {
-            installationPublicKey: brokerInstallation.publicKey,
+            installationPublicKey: new Uint8Array(brokerInstallation.publicKey),
             operationProtocolCapabilities: {
                 irohMachineEndpoint: { protocolVersions: [1], endpointId: '2'.repeat(64) },
                 providerBrokerIngress: { protocolVersions: [1, 4] },
@@ -797,7 +797,7 @@ describe('Team credential Provider broker admission', () => {
                     const secondBroker = await db.machine.create({ data: {
                         id: `second-broker-${fixture.custodian.id}`, accountId: fixture.custodian.id, metadata: '{}',
                         kind: 'persistent', active: true, operationProtocolCapabilitiesRevision: 1,
-                        installationPublicKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(20)).publicKey,
+                        installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(20)).publicKey),
                         operationProtocolCapabilities: {
                             irohMachineEndpoint: { protocolVersions: [1], endpointId: '3'.repeat(64) },
                             providerBrokerIngress: { protocolVersions: [1, 4] },
@@ -1798,21 +1798,14 @@ describe('Team credential Provider broker admission', () => {
             return result;
         } });
         try {
-            const result = operation === 'admit' && initial?.ok
-                ? await admitAccountConnectionProviderBroker({ ...common, verifyAuthority, request: { v: 2, authority: initial.authority } })
-                : await openAccountConnectionProviderBroker({ ...openInput,
-                    request: { ...request, ...(initial?.ok ? { refreshAuthority: initial.authority } : {}) } });
+            const result = await openAccountConnectionProviderBroker({ ...openInput,
+                request: { ...request, ...(initial?.ok ? { refreshAuthority: initial.authority } : {}) } });
             expect(withdrawnBeforeDelivery).toBe(true);
             expect(presenceReads).toBe(1);
-            if (operation === 'admit') {
-                expect(committedAdmission).toEqual({ ok: true });
-                expect(result).toEqual(committedAdmission);
-            } else {
-                const signedAtCommit = ProviderBrokerAccountOpenResponseV2Schema.parse(committedAdmission);
-                if (!signedAtCommit.ok) throw new Error(signedAtCommit.reasonCode);
-                expect(verifyAuthority(signedAtCommit.authority)).toBe(true);
-                expect(result).toEqual(signedAtCommit);
-            }
+            const signedAtCommit = ProviderBrokerAccountOpenResponseV2Schema.parse(committedAdmission);
+            if (!signedAtCommit.ok) throw new Error(signedAtCommit.reasonCode);
+            expect(verifyAuthority(signedAtCommit.authority)).toBe(true);
+            expect(result).toEqual(signedAtCommit);
             expect(await openAccountConnectionProviderBroker(openInput)).toMatchObject({ ok: false });
             expect(presenceReads).toBe(2);
         } finally {

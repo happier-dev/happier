@@ -112,7 +112,8 @@ export interface WorkflowRunAccess {
     visibleTeamId: string | null;
     sourceTeamRelationship?: ArtifactTeamAudience["relationship"];
 }
-const runAccessFactsSelect = {
+/** Every Run read that admits a caller selects at least these; its own fields come beside them. */
+export const workflowRunAccessFactsSelect = {
     accountId: true, sourceArtifactId: true, visibleTeamId: true,
     workflowCustodyState: true, detachedOwnerCurrentness: true,
 } as const;
@@ -127,9 +128,9 @@ export function readWorkflowRunConsentFor(row: Readonly<{
 }>): WorkflowRunConsentForV1 | null {
     return readAutomationDefinitionConsentFor(row.automation?.triggers ?? []);
 }
-const runCensusFactsSelect = { ...runAccessFactsSelect, workflowAcceptedSnapshotEnvelope: true } as const;
+const runCensusFactsSelect = { ...workflowRunAccessFactsSelect, workflowAcceptedSnapshotEnvelope: true } as const;
 async function readRunFactsInTx(tx: Tx, runId: string) {
-    return tx.automationRun.findUnique({ where: { id: runId }, select: runAccessFactsSelect });
+    return tx.automationRun.findUnique({ where: { id: runId }, select: workflowRunAccessFactsSelect });
 }
 type RunFacts = NonNullable<Awaited<ReturnType<typeof readRunFactsInTx>>>;
 type RunAudienceFacts = Pick<RunFacts, 'accountId' | 'workflowCustodyState' | 'sourceArtifactId' | 'visibleTeamId'>;
@@ -694,7 +695,7 @@ export async function readWorkflowRunKeyProjectionsInTx(tx: Tx, input: Readonly<
     if (runIds.length === 0) return new Map();
     const rows: Array<RunKeyFacts & { id: string }> = [];
     for (const chunk of portableQueryChunks({ values: runIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        rows.push(...await tx.automationRun.findMany({ where: { id: { in: [...chunk] } }, select: { id: true, ...runAccessFactsSelect } }));
+        rows.push(...await tx.automationRun.findMany({ where: { id: { in: [...chunk] } }, select: { id: true, ...workflowRunAccessFactsSelect } }));
     }
     if (rows.length !== runIds.length) throw new WorkflowRunAccessError("run_not_found");
     return createWorkflowRunKeyProjectionReader(input.actorAccountId, "audience", input.authentication)(tx, rows);
@@ -842,54 +843,52 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string, rec
     };
 }
 
-const runControlAccessAccountSelect = { ...RECIPIENT_READINESS_SELECT, seq: true } as const;
+/** The access facts and the owner's readiness, for a read that also projects the Run's keys. */
+export const workflowRunKeyFactsSelect = {
+    ...workflowRunAccessFactsSelect, account: { select: { ...RECIPIENT_READINESS_SELECT, seq: true } },
+} as const;
 
-async function readAdmittedWorkflowRunInTx<S extends Prisma.AutomationRunSelect>(
+/** Reads the one Run `where` names, with the caller's own fields beside the access facts. */
+type WorkflowRunRowReader<R extends RunFacts> = (where: Prisma.AutomationRunWhereUniqueInput) => Promise<R | null>;
+
+async function readAdmittedWorkflowRunInTx<R extends RunFacts>(
     tx: Tx,
     input: Readonly<{
         actorAccountId: string; runId: string; requireAcceptedSnapshot?: true; authentication?: SessionAccessAuthentication;
     }>,
-    select: S,
+    readRow: WorkflowRunRowReader<R>,
 ) {
-    const run = await tx.automationRun.findUnique({
-        where: { id: input.runId, workflowCustodyState: { not: null },
-            ...(input.requireAcceptedSnapshot ? { workflowAcceptedSnapshotEnvelope: { not: null } } : {}) },
-        select: { ...runAccessFactsSelect, ...select },
-    });
+    const run = await readRow({ id: input.runId, workflowCustodyState: { not: null },
+        ...(input.requireAcceptedSnapshot ? { workflowAcceptedSnapshotEnvelope: { not: null } } : {}) });
     if (!run || run.workflowCustodyState === null) throw new WorkflowRunAccessError("run_not_found");
     const access = await accessFromFactsInTx(tx, run, input.actorAccountId, input.authentication);
     if (!access) throw new WorkflowRunAccessError("run_not_found");
-    // Selected above; the compiler can't resolve a JSON column through the caller's generic select.
-    const { detachedOwnerCurrentness } = run as unknown as Pick<RunFacts, 'detachedOwnerCurrentness'>;
-    return { run, access, detachedOwnerCurrentness };
+    return { run, access };
 }
 
 /** The exact read admits the same retained parent row that its caller projects. */
-export async function readWorkflowRunWithKeyProjectionInTx<S extends Prisma.AutomationRunSelect>(
+export async function readWorkflowRunWithKeyProjectionInTx<R extends RunFacts & Readonly<{ account: RecipientReadinessRow & Readonly<{ seq: number }> }>>(
     tx: Tx,
     input: Readonly<{
         actorAccountId: string; runId: string; requireAcceptedSnapshot?: true; authentication?: SessionAccessAuthentication;
     }>,
-    select: S,
+    readRow: WorkflowRunRowReader<R>,
 ) {
-    const { run, access, detachedOwnerCurrentness } = await readAdmittedWorkflowRunInTx(tx, input, {
-        ...select,
-        account: { select: runControlAccessAccountSelect },
-    });
-    return { run, keyCensus: await projectKeysInTx(tx, input, { ...run, detachedOwnerCurrentness }, access, run.account) };
+    const { run, access } = await readAdmittedWorkflowRunInTx(tx, input, readRow);
+    return { run, keyCensus: await projectKeysInTx(tx, input, run, access, run.account) };
 }
 
 /** Control/revision reads verify the same live Run access and fail-closed owner currentness without a recipient key census. */
-export async function readWorkflowRunControlAccessInTx<S extends Prisma.AutomationRunSelect>(
+export async function readWorkflowRunControlAccessInTx<R extends RunFacts>(
     tx: Tx,
     input: Readonly<{
         actorAccountId: string; runId: string; requireAcceptedSnapshot?: true; authentication?: SessionAccessAuthentication;
     }>,
-    select: S,
+    readRow: WorkflowRunRowReader<R>,
 ) {
-    const { run, access, detachedOwnerCurrentness } = await readAdmittedWorkflowRunInTx(tx, input, select);
+    const { run, access } = await readAdmittedWorkflowRunInTx(tx, input, readRow);
     const [ownerAccount] = await readRecipientReadinessAccountsInTx(tx, [access.ownerAccountId]);
-    const ownerAccountCurrentness = projectOwnerAccountCurrentness(ownerAccount, detachedOwnerCurrentness);
+    const ownerAccountCurrentness = projectOwnerAccountCurrentness(ownerAccount, run.detachedOwnerCurrentness);
     return {
         run,
         access,
@@ -902,7 +901,8 @@ export async function readWorkflowRunControlAccessInTx<S extends Prisma.Automati
 export async function readWorkflowRunKeyProjectionInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; runId: string; authentication?: SessionAccessAuthentication;
 }>): Promise<WorkflowRunRecipientCensusResponseV1> {
-    return (await readWorkflowRunWithKeyProjectionInTx(tx, input, {})).keyCensus;
+    return (await readWorkflowRunWithKeyProjectionInTx(tx, input,
+        where => tx.automationRun.findUnique({ where, select: workflowRunKeyFactsSelect }))).keyCensus;
 }
 
 type WorkflowRunExecutionAdmission = NonNullable<WorkflowRunRecipientCensusInputV1["executionAdmission"]>;
@@ -954,7 +954,7 @@ async function readWorkflowExecutionSourceInTx(tx: Tx, input: Readonly<{
     const source = await readAdmittedWorkflowRunInTx(tx, {
         runId: input.seededFromRunId, actorAccountId: input.actorAccountId, requireAcceptedSnapshot: true,
         authentication: input.artifactAuthentication,
-    }, {});
+    }, where => tx.automationRun.findUnique({ where, select: workflowRunAccessFactsSelect }));
     if (source.run.sourceArtifactId !== input.sourceArtifactId) throw new WorkflowRunAccessError("invalid_input");
     return source;
 }

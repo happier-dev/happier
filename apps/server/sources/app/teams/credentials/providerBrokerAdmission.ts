@@ -1158,12 +1158,14 @@ async function readActiveBrokerJobInTx(
     const { grant } = input;
     let sessionId: string | null;
     const run = input.executionRun;
-    if (grant.consumer.kind === 'execution_run' && run === null) {
+    if (grant.consumer.kind === 'session') {
+        sessionId = grant.consumer.sessionId;
+    } else if (run === null) {
         // Metadata reads consume the signed occurrence; only model requests
         // carry the Run owner's live turn witness.
         if (input.generation) return failure('execution_run_authority_unavailable');
         sessionId = null;
-    } else if (grant.consumer.kind === 'execution_run' && run !== null) {
+    } else {
         // The Run owner's own currentness, resolved before this transaction.
         if (!grant.executionRunOccurrenceId || run.occurrenceId !== grant.executionRunOccurrenceId) {
             return closedFailure('operation_not_current', 'execution_run_occurrence_mismatch');
@@ -1176,8 +1178,6 @@ async function readActiveBrokerJobInTx(
         const consumer = brokerOperationConsumer(grant.consumer, run, grant.poolRequest?.resourceId ?? grant.resourceId);
         if ('ok' in consumer) return consumer;
         sessionId = run.parentSessionId;
-    } else {
-        sessionId = grant.consumer.sessionId;
     }
     const row = await readActiveBrokerJobRowsInTx(tx, {
         accountId: grant.initiator.accountId, resourceId: grant.resourceId, sessionId,

@@ -96,7 +96,7 @@ import { workflowRunAttentionWhere, workflowRunSqlIdentifier, workflowRunFailure
 import { admitWorkflowRunLifecycleAutomationRunsTx, type WorkflowLifecyclePoolSelections } from "@/app/automations/automationRunLifecycleAdmission";
 import {
     WorkflowRunAccessError, resolveWorkflowRunAccessInTx, readWorkflowRunKeyProjectionInTx, readWorkflowRunWithKeyProjectionInTx,
-    readWorkflowRunControlAccessInTx,
+    readWorkflowRunControlAccessInTx, workflowRunAccessFactsSelect, workflowRunKeyFactsSelect,
     createWorkflowRunKeyProjectionReader,
     resolveWorkflowRunVisibilityScopesInTx, type WorkflowRunAccess, type WorkflowRunAudiencePair,
 } from "./workflowRunAccess";
@@ -1190,7 +1190,8 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
         // The worker's first read after resolution needs only this committed key
         // projection: the checkpoint, result and root are still absent.
         const { run: row, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
-            { actorAccountId: params.accountId, runId: params.runId }, workflowRunSelect));
+            { actorAccountId: params.accountId, runId: params.runId },
+            where => tx.automationRun.findUnique({ where, select: { ...workflowRunSelect, ...workflowRunKeyFactsSelect } })));
         await markWorkflowRunChangedTx(tx, params.accountId, params.runId, undefined, false, undefined, {
             prefetchedRun: row as WorkflowRunMutationRow,
             lifecyclePoolSelections: params.lifecyclePoolSelections,
@@ -1652,7 +1653,8 @@ export async function resolveAssignedWorkflowRunCredentialContext(input: Readonl
 export async function getWorkflowRunControl(params: Readonly<{ accountId: string; runId: string; projection: 'control' | 'revision'; authentication?: SessionAccessAuthentication }>) {
     return inReadSnapshot(async tx => {
         const { run: parent, ownerAccountId, encryptionMode } = await withWorkflowRunAccess(() => readWorkflowRunControlAccessInTx(tx,
-            { actorAccountId: params.accountId, runId: params.runId, requireAcceptedSnapshot: true, authentication: params.authentication }, { state: true, revision: true }));
+            { actorAccountId: params.accountId, runId: params.runId, requireAcceptedSnapshot: true, authentication: params.authentication },
+            where => tx.automationRun.findUnique({ where, select: { state: true, revision: true, ...workflowRunAccessFactsSelect } })));
         const run = { state: parent.state, revision: parent.revision };
         if (params.projection === 'revision') return { run };
         const root = await tx.workflowRunInvocation.findFirst({ where: { runId: params.runId,
@@ -1746,7 +1748,8 @@ async function readPlainWorkflowRunUsageSummaryInTx(
 export async function getWorkflowRun(params: Readonly<{ accountId: string; runId: string; includeUsage?: boolean; authentication?: SessionAccessAuthentication }>) {
     return await inReadSnapshot(async (tx) => {
         const { run: row, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
-            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication }, { ...workflowRunSelect, errorMessage: true }));
+            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication },
+            where => tx.automationRun.findUnique({ where, select: { ...workflowRunSelect, errorMessage: true, ...workflowRunKeyFactsSelect } })));
         const mode = keyCensus.encryptionMode;
         if (row.workflowAcceptedSnapshotEnvelope === null) {
             refuseExactPreExecutionFailure(row, keyCensus, params.accountId);
@@ -3245,7 +3248,8 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
     if (params.cursor && (!afterSequence || !afterId || !/^(0|[1-9][0-9]*)$/.test(afterSequence) || BigInt(afterSequence) > MAX_DATABASE_BIGINT)) throw new WorkflowRunServiceError("invalid_input");
     return await inReadSnapshot(async (tx) => {
         const { run, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
-            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication }, { revision: true, ...preExecutionFailureSelect }));
+            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication },
+            where => tx.automationRun.findUnique({ where, select: { revision: true, ...preExecutionFailureSelect, ...workflowRunKeyFactsSelect } })));
         if (params.progressEnvelopes || exactSelection) refuseExactPreExecutionFailure(run, keyCensus, params.accountId);
         const mode = keyCensus.encryptionMode;
         // Both history and newest-member windows disclose the same admitted
@@ -3483,7 +3487,8 @@ async function readCurrentWorkflowRunInvocationRowInTx(tx: Tx, params: Readonly<
 export async function getWorkflowRunInvocation(params: Readonly<{ accountId: string; runId: string; invocationId: string; authentication?: SessionAccessAuthentication }>) {
     return await inReadSnapshot(async (tx) => {
         const { run, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
-            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication }, { revision: true, ...preExecutionFailureSelect }));
+            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication },
+            where => tx.automationRun.findUnique({ where, select: { revision: true, ...preExecutionFailureSelect, ...workflowRunKeyFactsSelect } })));
         refuseExactPreExecutionFailure(run, keyCensus, params.accountId);
         const mode = keyCensus.encryptionMode;
         const row = await tx.workflowRunInvocation.findFirst({ where: { id: params.invocationId, runId: params.runId }, select: invocationSelect }) as InvocationRow | null;
@@ -3510,7 +3515,8 @@ export async function getCurrentWorkflowRunInvocation(params: Readonly<{
     }
     return await inReadSnapshot(async (tx) => {
         const { run, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
-            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication }, { revision: true }));
+            { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication },
+            where => tx.automationRun.findUnique({ where, select: { revision: true, ...workflowRunKeyFactsSelect } })));
         const mode = keyCensus.encryptionMode;
         const row = await readCurrentWorkflowRunInvocationRowInTx(tx, params);
         if (!row) return { invocation: null, parentRevision: run.revision, keyCensus };
@@ -4624,7 +4630,8 @@ const workflowRunWaitSelect = {
 async function readWorkflowRunWaitObservation(accountId: string, runId: string, authentication?: SessionAccessAuthentication) {
     return await inReadSnapshot(async (tx) => {
         const { run: row, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
-            { actorAccountId: accountId, runId, authentication }, workflowRunWaitSelect));
+            { actorAccountId: accountId, runId, authentication },
+            where => tx.automationRun.findUnique({ where, select: { ...workflowRunWaitSelect, ...workflowRunKeyFactsSelect } })));
         const resultEnvelope = decodeStoredText(row.resultEnvelope, row.resultEnvelopeBytes);
         if (resultEnvelope !== null) {
             const mode = keyCensus.encryptionMode;

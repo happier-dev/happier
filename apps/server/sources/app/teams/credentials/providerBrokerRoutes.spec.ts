@@ -360,7 +360,7 @@ describe('Team credential Provider broker HTTP routes', () => {
         } });
 
         const presenceFetch = vi.fn(async () => []);
-        const forwardRpcForUser = vi.fn(async () => ({ ok: false as const, reason: 'unavailable' }));
+        const forwardRpcForUser = vi.fn(async () => ({ ok: false as const, error: 'unavailable' }));
         const routeApp = createAuthenticatedTestApp();
         routeApp.addHook('onRequest', async (request: FastifyRequest) => {
             request.authTokenEpoch = requester.tokenEpoch;
@@ -469,7 +469,7 @@ describe('Team credential Provider broker HTTP routes', () => {
         } });
 
         const presenceFetch = vi.fn(async () => []);
-        const forwardRpcForUser = vi.fn(async () => ({ ok: false as const, reason: 'unavailable' }));
+        const forwardRpcForUser = vi.fn(async () => ({ ok: false as const, error: 'unavailable' }));
         const routeApp = createAuthenticatedTestApp();
         routeApp.decorate('machineDaemonPresence', {
             in: () => ({ fetchSockets: presenceFetch }),
@@ -696,7 +696,7 @@ describe('Team credential Provider broker HTTP routes', () => {
             creatorTokenEpoch: runnerAccount.tokenEpoch,
         };
         const presenceFetch = vi.fn(async () => []);
-        const forwardRpcForUser = vi.fn(async () => ({ ok: false as const, reason: 'unavailable' }));
+        const forwardRpcForUser = vi.fn(async () => ({ ok: false as const, error: 'unavailable' }));
         const routeApp = createAuthenticatedTestApp();
         routeApp.addHook('onRequest', async (request: FastifyRequest) => {
             request.sessionRuntimePrincipal = principal;

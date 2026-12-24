@@ -13,6 +13,7 @@ import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import {
     readWorkflowRunKeyProjectionsInTx,
     readWorkflowRunWithKeyProjectionInTx,
+    workflowRunKeyFactsSelect,
 } from "./workflowRunAccess";
 import { publishWorkflowRunMachineWakeInTx } from "./workflowRunMachineRouting";
 import { assertWorkflowStoredEnvelopeOuterForMode } from "./runs/storedContent";
@@ -150,7 +151,8 @@ describe("W27-C server workflow execution SQL & validation cost contracts (sqlit
 
         const captured = await captureSqlTelemetry(() =>
             inReadSnapshot((tx) =>
-                readWorkflowRunWithKeyProjectionInTx(tx, { actorAccountId: teamMemberId, runId }, { id: true }),
+                readWorkflowRunWithKeyProjectionInTx(tx, { actorAccountId: teamMemberId, runId },
+                    where => tx.automationRun.findUnique({ where, select: { id: true, ...workflowRunKeyFactsSelect } })),
             ),
         );
 
