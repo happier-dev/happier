@@ -251,7 +251,8 @@ describe('shared Home Discord Gateway', () => {
         const bindings = [await bindDirectMessages('144000000000000011')];
         const incumbent = gatewayTransport();
         const replacement = gatewayTransport();
-        const openWebSocket = vi.fn<HttpService['openWebSocket']>(replacement.http.openWebSocket)
+        // A wrapper, because vi.fn on the replacement's own mock would count the first opening there too.
+        const openWebSocket = vi.fn<HttpService['openWebSocket']>((...args) => replacement.http.openWebSocket(...args))
             .mockImplementationOnce(incumbent.http.openWebSocket);
         const worker = startHomeDiscordGateway({ env, role: 'worker', http: {
             request: incumbent.http.request,

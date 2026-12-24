@@ -401,7 +401,8 @@ describe("automationCrudService (integration)", () => {
                     },
                 },
             });
-            const caller = { surface: "ui", authority: "present_user", actionCaller: { kind: "host" } } as const;
+            const caller = { surface: "ui", authority: "present_user", actionCaller: { kind: "host" },
+                runtimeAccountId: account.id } as const;
             const first = owner().saveWorkflowSchedule({ ...request, triggers: [...request.triggers] }, caller);
             if (offline) await expect(first).rejects.toMatchObject({ code: "workflow_outcome_unresolved" });
             else await expect(first).resolves.toBeUndefined();

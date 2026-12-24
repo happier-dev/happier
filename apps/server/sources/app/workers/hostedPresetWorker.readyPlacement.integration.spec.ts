@@ -1315,7 +1315,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             });
             const openWake = () => openHostedProvider({
                 managedId: allocated.id, requesterAccountId: account.accountId, requestId: queued.run.id,
-                ...scopedPresetContent.launch.provider, resourceId: pin.resourceId, resourceRevision: pin.resourceRevision,
+                ...scopedPresetContent.launch.provider,
+                credentialRef: { kind: 'saved_secret', resourceId: pin.resourceId, resourceRevision: pin.resourceRevision },
             });
             expect(await readWake()).toMatchObject({ ok: true, value: {
                 resourceId: pin.resourceId, revision: pin.resourceRevision, secretValue: 'test-only-held-wake-token',

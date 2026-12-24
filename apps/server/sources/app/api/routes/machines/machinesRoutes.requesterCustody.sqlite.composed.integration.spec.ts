@@ -64,7 +64,9 @@ describe('SQLite Machine access projection → UI requester Account delivery', (
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId: randomUUID(),
             installationPublicKey: installation.publicKey } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
-            principal: { kind: 'account', accountId: requester.id }, level: 'view', accessClass }));
+            principal: { kind: 'account', accountId: requester.id }, level: 'view' }));
+        // No Home offers Restricted as a choice yet; a stored Restricted share must hold all the same.
+        await db.machineGrant.updateMany({ where: { machineId: machine.id, accountId: requester.id }, data: { accessClass } });
         stored.token = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
 
         const app = createAuthenticatedTestApp({ authentication: 'real' });
