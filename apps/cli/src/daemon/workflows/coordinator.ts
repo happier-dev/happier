@@ -1093,6 +1093,8 @@ type WorkflowCoordinatorDependencies = Readonly<{
   resolveWorkspace: WorkflowWorkspaceResolver;
   /** Parks fresh effects without preventing observation of accepted native work. */
   waitForNewWorkAdmission?: (signal?: AbortSignal) => Promise<void>;
+  /** Takes this Run's place on the Machine again after it waited for a person; returns at once while it holds one. */
+  takeStartCapacity?: (signal?: AbortSignal) => Promise<void>;
   allocateInvocationRecordId?: () => string;
   rootInvocationRecordId?: string;
   onReviewEntered?: (params: Readonly<{ runId: string; invocation: WorkflowCoordinatorInvocation }>) => Promise<void>;
@@ -1197,6 +1199,10 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
               } } : {}),
               ...(deps.sessionContext.resolveDiscussionContext ? { resolveDiscussionContext: (scope: 'addressing_message' | 'so_far') =>
                 holds.track(() => deps.sessionContext!.resolveDiscussionContext!(scope)) } : {}),
+            } } : {}),
+            ...(deps.takeStartCapacity ? { waitForNewWorkAdmission: async (stepSignal?: AbortSignal) => {
+              await deps.waitForNewWorkAdmission?.(stepSignal);
+              await holds.track(() => deps.takeStartCapacity!(stepSignal));
             } } : {}),
             executeStep: (input) => holds.track(() => deps.executeStep(input)),
             ...(deps.prepareStep ? { prepareStep: (input: Parameters<WorkflowStepPreparer>[0]) => holds.track(() => deps.prepareStep!(input)) } : {}),

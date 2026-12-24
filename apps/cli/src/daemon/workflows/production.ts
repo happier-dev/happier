@@ -123,7 +123,7 @@ import { resolveDeploymentTriggerOccurrence, admitDeploymentTriggerOccurrence } 
 import { shouldPublishWorkflowSharedConversation, type WorkflowConversationBinding } from './workflowConversation';
 import type { WorkflowProducerBinding, WorkflowInvocationBindingRow } from './workflowScopeBinding';
 import { materializeWorkflowContainerResult } from './workflowContainerResult';
-import type { WorkflowClaimForCoordination } from './worker';
+import type { WorkflowClaimForCoordination, WorkflowStepActivity } from './worker';
 import { createWorkflowPaidWorkSettlement, readAutomaticPaidWorkOrigin, readWorkflowPaidWorkAction,
   workflowMayHaveRetainedPaidWork } from './paidWorkAction';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
@@ -287,6 +287,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   private stepProgressRefresh?: { promise: Promise<void>; dirty: boolean };
   private readonly loopProgressRefreshes = new Map<string, { promise: Promise<void>; dirty: boolean }>();
   private hasLocalFailure = false;
+  private readonly workingSteps = new Set<string>();
+  private readonly stepsWaitingForPerson = new Set<string>();
+  private stepActivity: WorkflowStepActivity = 'idle';
+  private onStepActivity: WorkflowClaimForCoordination['onStepActivity'];
   cancelCleanup?: true;
   private runningFrontierRevision: number | undefined;
 
@@ -435,6 +439,25 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     this.loadedParentSlots.add(slotKey);
   }
 
+  /** An open review isn't counted: with nothing else to do the Run parks and leaves this Machine. */
+  private reportStepActivity(record: WorkflowCoordinatorInvocation): void {
+    const { recordId, blockKind, lifecycle } = record;
+    if (blockKind !== 'step' && blockKind !== 'action' && blockKind !== 'code' && blockKind !== 'wait') return;
+    const keep = (steps: Set<string>, holds: boolean) => { if (holds) steps.add(recordId); else steps.delete(recordId); };
+    keep(this.workingSteps, lifecycle === 'admitting' || lifecycle === 'running' || lifecycle === 'cancel_requested');
+    keep(this.stepsWaitingForPerson, lifecycle === 'waiting_for_approval');
+    const activity = this.workingSteps.size > 0 ? 'working' : this.stepsWaitingForPerson.size > 0 ? 'waits_for_person' : 'idle';
+    if (activity === this.stepActivity) return;
+    this.stepActivity = activity;
+    this.onStepActivity?.(activity);
+  }
+
+  /** Reports what the loaded steps do now and each later change. */
+  observeStepActivity(listener: NonNullable<WorkflowClaimForCoordination['onStepActivity']>): void {
+    this.onStepActivity = listener;
+    listener(this.stepActivity);
+  }
+
   private remember(
     index: WorkflowRunInvocationIndexV1,
     progress: WorkflowProgressEnvelopeV1,
@@ -480,6 +503,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     };
     this.records.set(key, record);
     this.recordsById.set(index.id, record);
+    this.reportStepActivity(record);
     const slot = `${index.parentRecordId}:${index.memberOrdinal}`;
     const current = this.currentSlots.get(slot);
     if (!current || current.recordId === record.recordId || record.attempt > current.attempt) this.currentSlots.set(slot, record);
@@ -3573,7 +3597,21 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(settlementSignal ? { signal: settlementSignal } : {}),
     });
     const hasRunConsent = readWorkflowRunConsent(currentRun, accepted) !== undefined;
+    const takeStartCapacity = claim.acquireMachineStartCapacity
+      && workflowRequiresMachineStartCapacityV1(accepted.materializedLeaves, accepted, claim.automationCause)
+      ? async (signal?: AbortSignal) => {
+        const waitsForCapacity = () => !runCancelCleanup
+          && durableStore.read(rootInvocation.key)?.reason === WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1;
+        await claim.acquireMachineStartCapacity!(signal, async () => {
+          if (runCancelCleanup || waitsForCapacity()) return;
+          await durableStore.commitFact({ key: rootInvocation.key, lifecycle: 'running',
+            reason: WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 });
+        });
+        signal?.throwIfAborted();
+        if (waitsForCapacity()) await durableStore.commitFact({ key: rootInvocation.key, lifecycle: 'running' });
+      } : undefined;
     const coordinator = createWorkflowCoordinator({
+      ...(takeStartCapacity ? { takeStartCapacity } : {}),
       ...(settleActionObservation ? {
         reconcileRetainedUsage: createdAcceptedSnapshot === undefined && workflowMayHaveRetainedPaidWork(accepted),
         settleActionObservation: async (execution, output) => {
@@ -3933,26 +3971,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
       finally { releaseActivity?.(); }
     };
-    if (workflowRequiresMachineStartCapacityV1(accepted.materializedLeaves, accepted, claim.automationCause)) {
-      try {
-        await claim.acquireMachineStartCapacity?.(claim.signal, async () => {
-          if (runCancelCleanup || rootInvocation.reason === WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1) return;
-          await durableStore.commitFact({ key: rootInvocation.key, lifecycle: 'running',
-            reason: WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 });
-        });
-      } catch (error) {
-        if (initial.run.hasCleanup !== true || classifyWorkflowAbort(claim.signal) !== 'cancelled') throw error;
-        return await settleCoordinatorResult({ state: 'cancelled' });
-      }
+    try {
+      await takeStartCapacity?.(claim.signal);
+    } catch (error) {
+      if (initial.run.hasCleanup !== true || classifyWorkflowAbort(claim.signal) !== 'cancelled') throw error;
+      return await settleCoordinatorResult({ state: 'cancelled' });
     }
+    // After the first place, so that a Run taken over while it waits gives that place back.
+    if (claim.onStepActivity) durableStore.observeStepActivity(claim.onStepActivity);
     if (initial.run.hasCleanup === true && classifyWorkflowAbort(claim.signal) === 'cancelled') {
       return await settleCoordinatorResult({ state: 'cancelled' });
     }
     claim.signal?.throwIfAborted();
-    if (!runCancelCleanup && durableStore.read(rootInvocation.key)?.reason === WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1) {
-      await durableStore.commitFact({ key: rootInvocation.key, lifecycle: 'running' });
-      claim.signal?.throwIfAborted();
-    }
     const runWithPaidWorkSettlement = async () => {
       paidWorkSettlementFailure = undefined;
       const result = await runCoordinator();

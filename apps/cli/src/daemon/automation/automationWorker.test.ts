@@ -24,6 +24,13 @@ import { AutomationV3WorkerClaimResponseSchema } from '@happier-dev/protocol/aut
 import { AUTOMATION_TEMPLATE_V02_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
 import { createAdmittedWorkflowSessionHost } from '@/daemon/workflows/workflowSessionStartup.testkit';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createWorkflowRunStorageTestkit, createPlainWorkflowRunKeyCensusFixture } from '@/daemon/workflows/workflowRunStorage.testkit';
 import type { Update } from '@/api/types';
 import { reloadConfiguration as reloadCapacityConfiguration } from '@/configuration';
@@ -3142,6 +3149,201 @@ describe('automationWorker', () => {
       await replacementObservation?.dispose();
       holdSettledAssignmentRefresh = false;
       for (const release of releaseSettledAssignmentRefreshes) release();
+      for (const release of starts) release();
+    }
+  });
+
+  it('gives the place of a Run that waits for a person to the next Run and takes one again when the person answers', async () => {
+    const phaseLog = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    const now = Date.now();
+    const directory = realpathSync(process.cwd());
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-waiting-capacity-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const machineId = 'machine-1';
+    const accountId = 'account-1';
+    const credentials = { token: 'token', encryption: null };
+    // Four Runs ask before their Agent step, one writes into an open Session, the others start an Agent at once.
+    const kinds = [...Array.from({ length: 4 }, () => 'asks' as const), ...Array.from({ length: 4 }, () => 'starts' as const), 'writes' as const,
+      'starts' as const, 'starts' as const];
+    const scheduled = 7;
+    const writer = 8;
+    const ids = kinds.map((_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`);
+    const accepted = await Promise.all(kinds.map(async (kind, index) => {
+      const result = await materializeWorkflowAcceptedSnapshotV1({
+        definition: { version: 1, defaults: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+          conversation: kind === 'writes' ? { kind: 'existing_session', sessionId: 'destination', machineId } : { kind: 'fresh' },
+        }, blocks: [
+          ...(kind === 'asks' ? [{ kind: 'action' as const, id: 'ask', actionId: 'machines.list', input: {} }] : []),
+          { kind: 'step', id: 'write', document: { text: 'Write', references: [], attachments: [] } },
+        ] },
+        context: { source: { kind: 'automation', automationId: `automation-${index}` }, inputs: {}, machineId,
+          executionTarget: { kind: 'session' },
+          workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
+          origin: { kind: 'direct', authenticatedStarterV1: { requestRef: ids[index]!, requester: { serverId: 'srv_home', accountId } } },
+          authorization: { principal: { kind: 'host' } } },
+        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+          readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+      });
+      if (!result.ok) throw new Error(JSON.stringify(result.error));
+      return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: ids[index]! }, acceptedSnapshot: result.snapshot,
+      }));
+    }));
+    const stores = ids.map((id, index) => createWorkflowRunStorageTestkit({ runId: id, machineId,
+      origin: { kind: 'automation', automationId: `automation-${index}` }, acceptedEnvelope: accepted[index], state: 'claimed',
+      keyCensus: { ...createPlainWorkflowRunKeyCensusFixture({ runId: id, accountId }), ownerAccountCurrentness: V3_CLAIM_CURRENTNESS } }));
+    const waitsForPerson = (index: number) => stores[index]!.rows().some(row => row.index.lifecycle === 'waiting_for_approval');
+    const destination = createSessionRecordFixture({ id: 'destination', active: true, encryptionMode: 'plain', machineId,
+      metadata: JSON.stringify({ machineId, path: directory, claudeSessionId: 'native-session',
+        runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }) });
+    // Home hands out its queued Runs in order.
+    const queued: number[] = [];
+    let scheduleDueAt = now + 60_000;
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return {
+        status: 200, data: createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now) };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (url.endsWith(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`)) return {
+        status: 200, data: ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
+          content: { t: 'plain', v: emptyConnectedAccountCatalogRecordV1('purposes') } }) };
+      if (url.endsWith('/v2/sessions/destination')) return { status: 200, data: { session: destination } };
+      if (url.endsWith(`/v1/machines/${machineId}`)) return { status: 200,
+        data: { machine: { ...createAvailableSessionSpawnMachineSnapshot(machineId), storageMode: 'plain' } } };
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: now } };
+      return { data: { assignments: [{ machineId, automationId: `automation-${scheduled}`, nextClaimAt: scheduleDueAt,
+        executionRecipeVersion: 2 }], settings: { maxActiveRunsPerMachine: 4 } } };
+    });
+    mockPost.mockImplementation(async (url: string, body: { tags?: string[] }) => {
+      if (url.endsWith('/v2/sessions/lookup-by-tags')) {
+        return { status: 200, data: { sessions: body.tags?.includes('destination') ? [destination] : [] } };
+      }
+      if (!url.endsWith('/v3/automations/runs/claim')) return { data: { ok: true } };
+      const index = queued.shift();
+      if (index === scheduled) scheduleDueAt = now + 60_000;
+      return { data: index === undefined ? { run: null, automation: null, accountCurrentness: null } : {
+        run: { id: ids[index], automationId: `automation-${index}`, leaseExpiresAt: Date.now() + 30_000, attempt: 1, revision: stores[index]!.run().revision, recipeKind: 'workflow-v2',
+          triggerId: null, triggerRetired: false, cause: { kind: 'manual', invokedAt: now },
+          executionInputEnvelope: '{}', automationEvidenceEnvelope: null, workflowAcceptedSnapshotEnvelope: accepted[index] },
+        automation: { id: `automation-${index}`, name: 'Capacity', enabled: true }, accountCurrentness: V3_CLAIM_CURRENTNESS,
+      } };
+    });
+    const starts: Array<() => void> = [];
+    freshSpawnBoundary.mockImplementation(async () => {
+      await new Promise<void>(resolve => { starts.push(resolve); });
+      throw new Error('start_boundary_stopped');
+    });
+    const writes: string[] = [];
+    const answers = ids.map(() => createDeferred<void>());
+    const asked: number[] = [];
+    const coordinators = stores.map((storage, index) => {
+      const host = createAdmittedWorkflowSessionHost({ credentials, serverId: 'server-1', machineId, workDepth: 0, originRunId: ids[index]!,
+        machineAdmissionTransport: async () => { throw new Error('unexpected_message_admission'); } });
+      const asks = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        readApprovalProfile: id => bindApprovalProfileV1([{ id: 'ask-list', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
+          profile: ApprovalProfileV1Schema.parse({ id: 'ask-list', name: 'Ask before listing',
+            actions: { 'machines.list': { approvalRequiredSurfaces: ['agent'] } } }) }], id),
+        approvalsCreate: async () => ({ artifactId: `approval-${index}` }),
+        approvalsGet: async () => null });
+      return createProductionWorkflowRunCoordinator({
+      token: 'token', accountId, machineId, storage,
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: V3_CLAIM_CURRENTNESS }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { realizeWorktree: async () => { throw new Error('unexpected_worktree'); },
+        inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      execution: { credentials, serverId: 'server-1',
+        sessionStartup: host.sessionStartup,
+        machineAdmissionTransport: async () => { throw new Error('unexpected_message_admission'); },
+        resolveExistingSessionConversation: async () => ({ sessionId: 'destination', machineId, directory }),
+        sessionInput: { enqueue: async request => ({ status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }),
+          observe: async ({ sessionId, localId }) => { writes.push(ids[index]!);
+            return { ok: true, sessionId, localId, result: { kind: 'final_text', text: 'Written' } }; } },
+        detachedRun: { actionExecutor: { execute: async () => { throw new Error('unexpected_detached'); } },
+          buildActionContext: () => ({ surface: 'cli', authority: 'account_automation' }) },
+        action: {
+          ...host.action,
+          executor: { ...host.action.executor, prepare: (actionId, input, context, options) => actionId === 'machines.list'
+            ? asks.prepare(actionId, input, { ...context, approvalProfileId: 'ask-list', serverId: 'server-1', serverIdentityId: 'srv_home', runtimeAccountId: accountId }, options)
+            : host.action.executor.prepare(actionId, input, context, options) },
+          // The person's answer is the system boundary; the approved listing then settles the step.
+          observeApproval: async ({ signal }) => {
+            asked.push(index);
+            await Promise.race([answers[index]!.promise, new Promise((_, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            })]);
+            return { ok: true, result: { items: [] } };
+          },
+        },
+      },
+      });
+    });
+    const results: Array<Readonly<{ index: number; result?: unknown; error?: string }>> = [];
+    const startWorker = () => startCapacityAutomationWorker({ token: 'token', credentials, machineId,
+      coordinateWorkflowRun: async claim => {
+        const index = ids.indexOf(claim.runId);
+        try {
+          const result = await coordinators[index]!(claim);
+          results.push({ index, result });
+          return result;
+        } catch (error) { results.push({ index, error: String(error) }); throw error; }
+      },
+    });
+    let worker = startWorker();
+    const push = (...indexes: number[]) => {
+      queued.push(...indexes);
+      for (const index of indexes) worker.handleServerUpdate({ id: `wake-${index}`, seq: index + 1, createdAt: now, body: { t: 'automation-run-updated',
+        runId: ids[index]!, automationId: `automation-${index}`, state: 'queued', scheduledAt: now, startedAt: null,
+        finishedAt: null, updatedAt: now, machineId: null, targetMachineId: machineId } } satisfies Update);
+    };
+    const state = () => JSON.stringify({ queued, starts: starts.length, writes, results,
+      rows: stores.map(store => store.rows().map(row => row.index.lifecycle)) });
+    const settles = (check: () => boolean) => waitForCondition(check, 8_000).catch(() => { throw new Error(state()); });
+    try {
+      await worker.refreshAssignments();
+      push(0, 1, 2, 3);
+      await settles(() => [0, 1, 2, 3].every(waitsForPerson));
+      push(4);
+      await settles(() => starts.length === 1);
+      queued.push(scheduled);
+      scheduleDueAt = Date.now() + 20;
+      await worker.refreshAssignments();
+      await settles(() => starts.length === 2);
+      // The four places are the working Runs' now, and a write into an open Session still goes beside them.
+      push(5, 6);
+      await settles(() => starts.length === 4);
+      push(writer);
+      await settles(() => writes.length === 1);
+
+      // The answered Run waits for a free place before its Agent starts, as a new Run does.
+      answers[0]!.resolve();
+      const capacityPhases = () => phaseLog.mock.calls.flatMap(([, event]) =>
+        event && typeof event === 'object' && 'runId' in event && event.runId === ids[0]
+          && 'phase' in event && event.phase === 'machine_start_capacity' && 'status' in event ? [event.status] : []);
+      await settles(() => capacityPhases().length === 3);
+      expect(capacityPhases()).toEqual(['started', 'completed', 'started']);
+      expect(starts).toHaveLength(4);
+      starts[0]!();
+      await settles(() => starts.length === 5);
+      expect(capacityPhases()).toEqual(['started', 'completed', 'started', 'completed']);
+      expect([1, 2, 3].every(waitsForPerson)).toBe(true);
+
+      // A restarted daemon takes the waiting Runs over; they hold no place there either.
+      worker.stop();
+      await settles(() => [1, 2, 3].every(index => results.some(entry => entry.index === index)));
+      worker = startWorker();
+      await worker.refreshAssignments();
+      asked.length = 0;
+      push(1, 2, 3);
+      await settles(() => [1, 2, 3].every(index => asked.includes(index)));
+      const startedBefore = starts.length;
+      push(9, 10);
+      await settles(() => starts.length === startedBefore + 2);
+    } finally {
+      worker.stop();
+      for (const answer of answers) answer.resolve();
       for (const release of starts) release();
     }
   });

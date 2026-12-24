@@ -6845,6 +6845,10 @@ At a full start budget, the coordinator records a typed wait on the same sealed
 Run root and clears it when it acquires a slot. Authorized Run detail and list
 reads project the reason from the root they already open.
 
+A Run whose steps only wait for a person's answer holds no slot and doesn't
+count toward the claim limit. After the answer it takes a slot again before its
+next step; a Session that goes on by itself has its slot back at once.
+
 In 0.3 development source, initial direct Workflow Run admission freezes its
 per-Run Machine assignment and publishes the queued hint to that exact Machine
 after commit through the existing Automation Run publisher. It needs neither an

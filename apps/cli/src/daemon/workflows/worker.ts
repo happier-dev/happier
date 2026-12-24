@@ -7,6 +7,9 @@ import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 import type { RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 
+/** A step works, no step works and one waits for a person's answer, or neither. */
+export type WorkflowStepActivity = 'working' | 'waits_for_person' | 'idle';
+
 /**
  * Origin-neutral claim seam shared by Automation and direct Workflow Runs.
  * The single production composition owner is
@@ -15,6 +18,8 @@ import type { RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automat
  * contract rather than a parallel composition wrapper.
  */
 export type WorkflowClaimForCoordination = Readonly<{
+  /** Reports each change of what this Run's steps do, read from their saved rows. */
+  onStepActivity?: (activity: WorkflowStepActivity) => void;
   runId: string;
   automationId?: string;
   /** Automation origin only: the Automation's own name, the Run's name when its source carries none. */

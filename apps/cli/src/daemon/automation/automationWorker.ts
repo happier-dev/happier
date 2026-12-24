@@ -36,6 +36,7 @@ import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettings
 import { invalidateActiveAutomationRun } from './automationRunInvalidation';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
+import type { WorkflowStepActivity } from '@/daemon/workflows/worker';
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import type { LiveWorkItemV1, LiveWorkListenerV1, LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
@@ -202,6 +203,8 @@ export function startAutomationWorker(params: {
     controller: AbortController;
     refreshReviewHolds?: () => void;
     materialWorkReleased?: boolean;
+    /** Present while the Run waits for a person: it counts nowhere until it goes on. */
+    waitsForPerson?: Readonly<{ heldStartCapacity: boolean }>;
     coordinatorWork?: LiveWorkProducerV1;
     unsubscribeCoordinatorWork?: () => void;
   }>();
@@ -419,7 +422,7 @@ export function startAutomationWorker(params: {
   function countUnreleasedExecutions(): number {
     let unreleased = 0;
     for (const active of activeExecutions.values()) {
-      if (!active.materialWorkReleased) unreleased += 1;
+      if (!active.materialWorkReleased && !active.waitsForPerson) unreleased += 1;
     }
     return unreleased;
   }
@@ -427,7 +430,7 @@ export function startAutomationWorker(params: {
   function countNonStartCapacityExecutions(): number {
     let count = 0;
     for (const active of activeExecutions.values()) {
-      if (!active.materialWorkReleased && !active.consumesStartCapacity) count += 1;
+      if (!active.materialWorkReleased && !active.waitsForPerson && !active.consumesStartCapacity) count += 1;
     }
     return count;
   }
@@ -457,15 +460,21 @@ export function startAutomationWorker(params: {
       activeRuns: countActiveStartRuns(), maxActiveRunsPerMachine, paused,
       draining: params.admissionDrain?.isQuiescing() ?? false, timestamp: new Date().toISOString(),
     });
-    logPhase('started');
-    while (true) {
+    const readActive = () => {
       signal?.throwIfAborted();
       const active = activeExecutions.get(runId);
       if (!active || active.controller !== controller) throw new Error('automation_claim_not_current');
+      return active;
+    };
+    if (readActive().consumesStartCapacity) return;
+    logPhase('started');
+    while (true) {
+      const active = readActive();
       if (active.consumesStartCapacity) { logPhase('completed'); return; }
       if (!paused && !params.admissionDrain?.isQuiescing()) {
         if (hasExecutionCapacity()) {
           active.consumesStartCapacity = true;
+          active.waitsForPerson = undefined;
           logPhase('completed');
           if (!stopped && !claimInFlight && hasPendingQueuedWork() && hasClaimCapacity()) {
             scheduleCapacityRefill('capacity-slot-acquired');
@@ -487,6 +496,34 @@ export function startAutomationWorker(params: {
         signal?.addEventListener('abort', abort, { once: true });
         if (signal?.aborted) abort();
       });
+    }
+  }
+
+  /** Work that goes on by itself, as after an answered Session question, has its place again at once. */
+  function observeStepActivity(runId: string, controller: AbortController, activity: WorkflowStepActivity) {
+    const active = activeExecutions.get(runId);
+    if (active?.controller !== controller || active.materialWorkReleased) return;
+    if (activity === 'waits_for_person') {
+      const wasAtCapacity = !hasClaimCapacity();
+      active.waitsForPerson = { heldStartCapacity: active.consumesStartCapacity };
+      active.consumesStartCapacity = false;
+      wakeCapacityWaiters();
+      continueClaiming(wasAtCapacity, 'run-waits-for-person');
+      return;
+    }
+    if (activity === 'working' && active.waitsForPerson?.heldStartCapacity) active.consumesStartCapacity = true;
+    active.waitsForPerson = undefined;
+  }
+
+  function continueClaiming(wasAtCapacity: boolean, reason: string) {
+    if (stopped || paused || !hasClaimCapacity()) return;
+    if (wasAtCapacity || pendingQueuedWake || pendingKnownQueuedRunIds.size > 0 || hasUnknownQueueDepth) {
+      // This is the same bounded map's capacity continuation. The
+      // server still chooses the next durable Run. A null claim backs
+      // off only while an assignment remains due.
+      scheduleCapacityRefill(`${reason}-capacity-available`);
+    } else {
+      rescheduleClaim(reason);
     }
   }
 
@@ -991,6 +1028,7 @@ export function startAutomationWorker(params: {
               ? { coordinateWorkflowRun: (claim: Parameters<NonNullable<typeof params.coordinateWorkflowRun>>[0]) => params.coordinateWorkflowRun!({ ...claim,
                 machineAdmission: claimed.run.machineAdmission,
                 storageSignal: workerCancellation.signal,
+                onStepActivity: activity => observeStepActivity(claimed.run.id, executionController, activity),
                 registerLiveWorkProducer: producer => {
                   const active = activeExecutions.get(claimed.run.id);
                   if (active?.controller !== executionController) return () => {};
@@ -1092,17 +1130,7 @@ export function startAutomationWorker(params: {
             }
           }
           if (!releasedRequester) await releaseRequester(releaseClaimedScope, claimed.run.id);
-          if (!stopped && !paused) {
-            if ((wasAtCapacity || pendingQueuedWake || pendingKnownQueuedRunIds.size > 0 || hasUnknownQueueDepth)
-              && hasClaimCapacity()) {
-              // This is the same bounded map's capacity continuation. The
-              // server still chooses the next durable Run. A null claim backs
-              // off only while an assignment remains due.
-              scheduleCapacityRefill('run-settled-capacity-available');
-            } else if (hasClaimCapacity()) {
-              rescheduleClaim('run-settled');
-            }
-          }
+          continueClaiming(wasAtCapacity, 'run-settled');
         }
       })();
       executionUnwinds.add(execution);
