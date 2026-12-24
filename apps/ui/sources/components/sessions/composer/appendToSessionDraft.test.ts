@@ -345,6 +345,47 @@ describe('appendToSessionDraft', () => {
             .toMatchObject({ status: 'applied', imageNumbers: [2] });
     });
 
+    it('puts a device screenshot, read from the Machine that took it, into the Session message the person is writing', async () => {
+        const transfers = await import('@/sync/domains/transfers/runtime/transferRuntime');
+        // Replace the network hop only: the stored picture arrives from the capturing Machine.
+        const download = vi.spyOn(transfers, 'downloadDaemonWorkspaceFileToDestination').mockImplementation(async ({ destination }) => {
+            await destination.writeBytes(new Uint8Array([137, 80, 78, 71]));
+            await destination.close();
+            return { ok: true } as never;
+        });
+        onTestFinished(() => download.mockRestore());
+        const { renderSessionSurfaceTab } = await import('../panes/registry/sessionSurfaces');
+        const { createSimulatorPreviewDetailsTab } = await import('../simulator/simulatorPreviewDetailsTab');
+        const { SessionSimulatorPreviewPane } = await import('../simulator/SessionSimulatorPreviewPane');
+        const media = { mediaId: 'shot', mediaKind: 'image' as const, width: 720, height: 1280, sizeBytes: 4,
+            file: { sessionId: sessionTarget.sessionId, storage: 'daemon' as const, path: '.happier/uploads/shot.png',
+                sha256: 'a'.repeat(64), mimeType: 'image/png' as const } };
+        const base = createMachineFixture({ id: 'phone-machine' });
+        const machine = { ...base, metadata: { ...base.metadata!, happyHomeDir: '/machine-home' } };
+        storage.setState(state => ({ ...state, machines: { ...state.machines, [machine.id]: machine },
+            machineListByServerId: { ...state.machineListByServerId, [scope.serverId]: [machine] } }));
+        const screen = await renderScreen(createElement('surface', {}, renderSessionSurfaceTab({
+            sessionId: sessionTarget.sessionId, serverId: scope.serverId, machineId: machine.id,
+            // The Machine's answer to the screenshot Action is the boundary.
+            simulatorPreview: { actions: { runDeviceOperation: async () => ({ ok: true, media }) } },
+            tab: { ...createSimulatorPreviewDetailsTab({ title: 'Simulator' }), isPinned: true, isPreview: false },
+        })));
+        const takeScreenshot = () => screen.tree.findByType(SessionSimulatorPreviewPane).props.actions
+            .runDeviceOperation('Pixel 9', { operation: 'screenshot', sessionId: sessionTarget.sessionId });
+
+        await expect(takeScreenshot()).resolves.toMatchObject({ ok: true });
+
+        expect(download).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'phone-machine', rootPath: '/machine-home',
+            request: { path: '.happier/uploads/shot.png', asZip: false } }));
+        const [draft] = readSessionAttachmentDrafts(attachmentScope);
+        expect(draft!.source).toMatchObject({ kind: 'memory', name: 'Pixel 9.png', mimeType: 'image/png', bytes: new Uint8Array([137, 80, 78, 71]) });
+        expect(readComposerPresentationSnapshot(ref)?.text).toContain('Existing words');
+
+        download.mockResolvedValue({ ok: false, error: 'Machine is away' } as never);
+        await expect(takeScreenshot()).resolves.toMatchObject({ ok: false });
+        expect(readSessionAttachmentDrafts(attachmentScope)).toHaveLength(1);
+    });
+
     it('writes to a Session the chooser lists but nothing has hydrated yet', async () => {
         const row = storage.getState().sessions[sessionTarget.sessionId]!;
         storage.setState(state => {

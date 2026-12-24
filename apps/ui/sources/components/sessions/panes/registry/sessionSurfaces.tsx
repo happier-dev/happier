@@ -12,10 +12,13 @@ import {
 import type { DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import { readComputerScreenSessionSurfaceResource } from '@/components/computer/computerScreenDetailsTab';
 import { SessionComputerScreenPane } from '@/components/computer/SessionComputerScreenPane';
+import { addSimulatorScreenshotToDraft } from '@/components/sessions/simulator/addSimulatorScreenshotToDraft';
 import { SessionSimulatorPreviewPane } from '@/components/sessions/simulator/SessionSimulatorPreviewPane';
 import { selectSimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/selectors';
 import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
 import type { SimulatorPreviewActions } from '@/sync/domains/devices/simulator/useSimulatorPreview';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 import type { SimulatorPreviewSurfaceRuntime } from '@/sync/domains/devices/simulator/useSimulatorPreviewRuntime';
 type SimulatorPreviewSessionSurfaceResource = Readonly<{
     kind: 'simulatorPreview';
@@ -87,6 +90,8 @@ function resolveSimulatorPreviewViewModel(params: Readonly<{
     });
 }
 
+const selectHappyHomeDir = (machine: Machine | null) => machine?.metadata?.happyHomeDir ?? null;
+
 function SessionSimulatorSurface(props: Readonly<{
     sessionId: string;
     scopeId?: string;
@@ -119,8 +124,18 @@ function SessionSimulatorSurface(props: Readonly<{
         relay: { socket },
     });
     const runtime = props.simulatorPreview !== undefined ? props.simulatorPreview : livePreview;
+    const happyHomeDir = useServerScopedMachine(props.serverId, props.machineId, selectHappyHomeDir);
+    const runDeviceOperation = runtime?.actions?.runDeviceOperation;
     const actions = React.useMemo(() => ({
         ...(runtime?.actions ?? EMPTY_SIMULATOR_PREVIEW_ACTIONS),
+        ...(runDeviceOperation ? { runDeviceOperation: async (simulatorId, request) => {
+            const result = await runDeviceOperation(simulatorId, request);
+            if (request.operation !== 'screenshot' || !result?.ok || !result.media) return result;
+            const added = await addSimulatorScreenshotToDraft({ sessionId: props.sessionId, media: result.media,
+                daemon: { serverId: props.serverId ?? null, machineId: props.machineId ?? null, happyHomeDir },
+                deviceName: runtime?.viewModel?.devices.find(device => device.simulatorId === simulatorId)?.label ?? simulatorId });
+            return added.ok ? result : added;
+        } } satisfies Partial<SimulatorPreviewActions> : {}),
         selectDevice: (selectedSimulatorId: string) => {
             // The scope retains the choice even when the tab X destroys the presented runtime.
             if (props.scopeId && pane?.dispatch) pane.dispatch({
@@ -128,7 +143,8 @@ function SessionSimulatorSurface(props: Readonly<{
             });
             runtime?.actions?.selectDevice?.(selectedSimulatorId);
         },
-    }), [runtime?.actions, pane?.dispatch, props.scopeId]);
+    }), [runtime?.actions, runtime?.viewModel?.devices, runDeviceOperation, pane?.dispatch, happyHomeDir,
+        props.machineId, props.scopeId, props.serverId, props.sessionId]);
     return <SessionSimulatorPreviewPane
         sessionId={props.sessionId}
         viewModel={resolveSimulatorPreviewViewModel({ resource: props.resource, runtime, nowMs: props.nowMs })}
