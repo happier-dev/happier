@@ -8,6 +8,9 @@ import { createWorkflowAccountRunActionOwner } from './executor/workflowRunActio
 import { resolveWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionResolverV1.js';
 import { getBuiltinWorkflowCatalogV1 } from '../workflows/builtins/catalog.js';
 import { getActionSpec } from './actionSpecs.js';
+import { resolveActionCatalogSurfaceProjection } from './actionCatalog.js';
+import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { ApprovalRequestV2Schema, type StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { ActionExecuteFailureSchema } from './actionExecutionResult.js';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpError, projectExternalActionHttpFailureV1 } from './externalActionHttpError.js';
 import { createPqAccountForeignMachineFailure } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
@@ -315,6 +318,56 @@ describe('createActionExecutor (Workflow family)', () => {
       details: { issues: [expect.objectContaining({ code: 'unrecognized_keys', path: [] })] },
     });
     expect(workflowAction).not.toHaveBeenCalled();
+  });
+
+  it.each(['mcp', 'voice'] as const)('gives a start from %s its Run id, and keeps one that was given', async surface => {
+    const started: string[] = [];
+    const executor = createActionExecutor({ workflowAction: async (args: Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0]) => {
+      started.push(WorkflowRunStartRequestV1Schema.parse(args.input).runId);
+      return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
+    } } as unknown as ActionExecutorDeps);
+    const source = { kind: 'catalog', workflow: 'builtin:plan-with-a-panel' };
+    const runId = '11111111-1111-4111-8111-111111111111';
+
+    await executor.execute('workflow.run.start', { source }, { surface });
+    await executor.execute('workflow.run.start', { source }, { surface });
+    await executor.execute('workflow.run.start', { runId, source }, { surface });
+    expect(started).toEqual([expect.any(String), expect.any(String), runId]);
+    expect(new Set(started).size).toBe(3);
+
+    // An id that is none stays refused, and a person's own client names its Run itself.
+    await expect(executor.execute('workflow.run.start', { runId: 'mine', source }, { surface })).resolves.toMatchObject({ errorCode: 'invalid_parameters' });
+    await expect(executor.execute('workflow.run.start', { source }, { surface: 'ui' })).resolves.toMatchObject({ errorCode: 'invalid_parameters' });
+    expect(started).toHaveLength(3);
+    expect(resolveActionCatalogSurfaceProjection(getActionSpec('workflow.run.start'), surface).inputHints?.fields.find(field => field.path === 'runId')?.required).not.toBe(true);
+  });
+
+  it('starts the approved Run under the id its approval was made with', async () => {
+    let stored: StoredApprovalRequestV2 | null = null;
+    const started: string[] = [];
+    // Artifact persistence, its currentness and the Workflow owner are the boundaries.
+    const executor = createActionExecutor({
+      approvalsCreate: async ({ request }: { request: unknown }) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); return { artifactId: 'start-approval' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }: { request: unknown }) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      actionAutomations: createEmptyActionAutomationPortV1(),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { 'workflow.run.start': { approvalRequiredSurfaces: ['mcp'] } } }),
+      workflowAction: async (args: Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0]) => {
+        started.push(WorkflowRunStartRequestV1Schema.parse(args.input).runId);
+        return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
+      },
+    } as unknown as ActionExecutorDeps);
+
+    await expect(executor.execute('workflow.run.start', { source: { kind: 'catalog', workflow: 'builtin:plan-with-a-panel' } }, {
+      surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' }, serverId: 'home-1', runtimeAccountId: 'account-1', actionRequestId: 'tool-start',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: '/repo' } },
+    })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const { runId } = WorkflowRunStartRequestV1Schema.parse(stored!.actionArgs);
+    await executor.execute('approval.request.decide', { artifactId: 'start-approval', decision: 'approve' }, {
+      surface: 'ui', authority: 'present_user', serverId: 'home-1', runtimeAccountId: 'account-1',
+    });
+    expect(started).toEqual([runId]);
   });
 
   it('host-stamps the effective controller permission for a direct start', async () => {

@@ -122,6 +122,13 @@ function getWorkflowAdministrativeFields(actionId: WorkflowActionIdV1): readonly
 }
 
 /** Authored Workflow semantics supplement the catalog's schema-derived operands. */
+/** A tool's start may leave the new Run's id out. */
+export function getWorkflowRunStartToolInputHints(title: string): WorkflowInputHints {
+  const hints = getWorkflowInputHints('workflow.run.start', title);
+  return { ...hints, fields: hints.fields.map(field => field.path === 'runId' ? { ...field, required: false,
+    description: 'Leave it out for a new start; the result names the Run. To repeat a start whose response was lost, give the UUID it was sent with.' } : field) };
+}
+
 export function getWorkflowInputHints(actionId: WorkflowActionIdV1, title: string): WorkflowInputHints {
   return { title, fields: actionId === 'workflow.definition.list'
       ? [

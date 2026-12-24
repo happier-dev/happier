@@ -106,7 +106,7 @@ export type ActionSurfaceBindingCaller = ActionCaller;
 
 export type ActionSurfaceBindingContext = Readonly<{
   actionId: ActionId;
-  surface: 'api' | 'rpc' | 'plugin';
+  surface: 'api' | 'rpc' | 'plugin' | 'agent' | 'mcp' | 'voice';
   caller: ActionSurfaceBindingCaller;
   defaultSessionId?: string | null;
   serverId?: string | null;
@@ -127,10 +127,16 @@ export const ActionSurfaceBindingTransformSchema = lazyZodSchema(() => z.custom<
   { message: 'Expected an Action surface binding transform' },
 ));
 
+const ActionToolSurfaceBindingSchema = lazyZodSchema(() => z.strictObject({
+  inputSchema: ZodSchemaLike,
+  bindInput: z.optional(ActionSurfaceBindingTransformSchema),
+  inputHints: z.optional(ActionInputHintsSchema),
+}));
+
 export const ActionSpecSurfaceBindingsSchema = lazyZodSchema(() => z.strictObject({
-  voice: z.optional(z.strictObject({ inputSchema: ZodSchemaLike, inputHints: z.optional(ActionInputHintsSchema) })),
-  agent: z.optional(z.strictObject({ inputSchema: ZodSchemaLike, inputHints: z.optional(ActionInputHintsSchema) })),
-  mcp: z.optional(z.strictObject({ inputSchema: ZodSchemaLike, inputHints: z.optional(ActionInputHintsSchema) })),
+  voice: z.optional(ActionToolSurfaceBindingSchema),
+  agent: z.optional(ActionToolSurfaceBindingSchema),
+  mcp: z.optional(ActionToolSurfaceBindingSchema),
   api: z.optional(z.strictObject({
     inputSchema: ZodSchemaLike,
     bindInput: z.optional(ActionSurfaceBindingTransformSchema),

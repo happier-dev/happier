@@ -70,7 +70,9 @@ export async function bindCallerInput(
   const pluginBinding = ctx.surface === 'plugin' && caller.kind === 'plugin'
     ? spec.surfaceBindings?.plugin
     : undefined;
-  const binding = apiBinding ?? pluginBinding;
+  const toolSurface = ctx.surface === 'agent' || ctx.surface === 'mcp' || ctx.surface === 'voice' ? ctx.surface : undefined;
+  const toolBinding = toolSurface && schema !== spec.inputSchema ? spec.surfaceBindings?.[toolSurface] : undefined;
+  const binding = apiBinding ?? pluginBinding ?? toolBinding;
   if (!binding?.bindInput) return { ok: true, input: parsed.data, inputSchema: schema };
   if (apiBinding && caller.kind !== 'host') {
     return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
@@ -81,7 +83,7 @@ export async function bindCallerInput(
   try {
     const bound = await binding.bindInput(parsed.data, {
       actionId: spec.id,
-      surface: apiBinding ? 'api' : 'plugin',
+      surface: apiBinding ? 'api' : pluginBinding ? 'plugin' : toolSurface!,
       caller,
       ...(ctx.defaultSessionId !== undefined ? { defaultSessionId: ctx.defaultSessionId } : {}),
       ...(ctx.serverId !== undefined ? { serverId: ctx.serverId } : {}),
@@ -95,8 +97,8 @@ export async function bindCallerInput(
   } catch {
     return {
       ok: false,
-      errorCode: apiBinding ? 'invalid_parameters' : 'plugin_action_input_binding_failed',
-      error: apiBinding ? 'invalid_parameters' : 'plugin_action_input_binding_failed',
+      errorCode: pluginBinding ? 'plugin_action_input_binding_failed' : 'invalid_parameters',
+      error: pluginBinding ? 'plugin_action_input_binding_failed' : 'invalid_parameters',
     };
   }
 }

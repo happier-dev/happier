@@ -16,6 +16,7 @@ import {
     encodePlainArtifactStoredContent,
 } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { ACTION_INVOKE_ACTION_ID_V1, isCustomerReferralActionId, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { bindCallerInput } from "@happier-dev/protocol/actions/executor/callerInput";
 import { ACTION_EXECUTE_TOOL_NAME, actionExecuteToolInputSchema } from "@happier-dev/protocol/actions/actionInvokeInput";
 import {
     findActionSpec,
@@ -426,7 +427,9 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     } else if (projectTarget && actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) {
         return formatMcpToolError("invalid_parameters", { message: "projectTarget is available on workflow.run.start" });
     }
-    const parsedInput = spec.inputSchema.safeParse(actionInput);
+    const bound = await bindCallerInput(spec, actionInput, { surface: "mcp" });
+    if (!bound.ok) return formatMcpActionFailure(bound);
+    const parsedInput = spec.inputSchema.safeParse(bound.input);
     if (!parsedInput.success) {
         return formatMcpActionFailure(actionInputValidationFailure(parsedInput.error));
     }

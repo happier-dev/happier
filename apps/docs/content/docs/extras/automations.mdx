@@ -1564,6 +1564,8 @@ both selectors. These options route the Action and are separate from its input.
 For `workflow run list` and `workflow events list`, use `--action-machine-id`
 to filter the returned rows independently of the execution machine.
 
+An Agent or an MCP client that starts a Workflow leaves `runId` out; the answer
+names the new Run. The CLI and the HTTP API need one.
 Keep the caller-generated `runId` when admission is uncertain. Repeating it with
 the same normalized request rejoins the Run; changing the definition, inputs,
 saved revision, or target conflicts. A new ID intentionally starts a new Run.

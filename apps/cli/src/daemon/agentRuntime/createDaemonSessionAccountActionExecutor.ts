@@ -345,6 +345,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     } else {
       const callerInput = await bindCallerInput(getActionSpec(operation.actionId), operation.input, { surface: operationSurface });
       if (!callerInput.ok) return callerInput;
+      // Home signs what a binding completed (a new Run's id), never the shorter form the Agent wrote.
+      if (!callerInput.inputSchema) operation = { ...operation, input: StrictJsonValueSchema.parse(callerInput.input) };
     }
     // A Session Agent's acquire from a preset is placed on that preset's
     // controller, read once under the requester's own Account; a named

@@ -22,7 +22,7 @@ it('projects every workflow start through Voice with the ordinary start approval
   expect(spec.bindings?.voiceClientToolName).toBe('workflow_run_start');
   expect(spec.safety).toBe('safe');
   expect(spec.approval).toEqual({ result: 'optional', flow: 'deferred' });
-  expect(spec.inputSchema.safeParse(JSON.parse(spec.examples!.voice!.argsExample!)).success).toBe(true);
+  expect(spec.surfaceBindings?.voice?.inputSchema.safeParse(JSON.parse(spec.examples!.voice!.argsExample!)).success).toBe(true);
 });
 
 it('admits a safe failure acknowledgement only with the observed failure identity', () => {

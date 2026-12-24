@@ -249,6 +249,27 @@ describe('daemon Session Account authority', () => {
       rootPath: workspace.rootPath, workspace });
   });
 
+  it('has Home sign the Run id it gives a Workflow start of an Agent that named none', async () => {
+    const token = 'start-agent-token';
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: ownedSessionRecord({}, token, 'agent-machine') } });
+    const signed: unknown[] = [];
+    const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission(token), token,
+      serverId: 'start-agent-home', serverHttpBaseUrl: 'https://start-agent.test', machineId: 'agent-machine',
+      // Home signing is the transport boundary. No Run is admitted here.
+      prepareExternalActionAuthorization: async ({ operation }) => {
+        signed.push(operation.input);
+        return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      },
+      createExecutor: () => { throw new Error('Unadmitted Workflow start'); },
+    });
+    const source = { kind: 'repo', workflow: 'repo:.happier/workflows/agent.yaml' };
+    const start = (input: Operation['input']) => execute({ ...operation, actionId: 'workflow.run.start', input }, { sessionId: 'bob-session', isCurrent: async () => true });
+    const runId = '11111111-1111-4111-8111-111111111111';
+    expect(await start({ source })).toMatchObject({ ok: false, errorCode: 'not_authenticated' });
+    expect(await start({ runId, source })).toMatchObject({ ok: false, errorCode: 'not_authenticated' });
+    expect(signed).toEqual([{ runId: expect.stringMatching(/^[0-9a-f-]{36}$/), source }, { runId, source }]);
+  });
+
   it('carries the Agent Session’s admitted checkout into repository Workflow authoring', async () => {
     const token = 'repo-agent-token';
     const serverHttpBaseUrl = 'https://repo-agent.test';

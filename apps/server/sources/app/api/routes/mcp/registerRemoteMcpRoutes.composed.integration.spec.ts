@@ -1430,12 +1430,12 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             expect(httpStart.json().execution, httpStart.body).toEqual({ ok: true, result: started });
 
             const inputFromNamed = startInput();
-            const inputFromGeneric = startInput();
+            const { runId: _unnamed, ...inputFromGeneric } = startInput();
             expect.soft(await call(startPat.token, startTool, { ...inputFromNamed, projectTarget }))
                 .toEqual({ isError: undefined, payload: started });
             expect.soft(await call(startPat.token, "action_execute", { actionId: startAction, input: inputFromGeneric, projectTarget }))
                 .toEqual({ isError: undefined, payload: started });
-            expect.soft(received.slice(6)).toMatchObject([inputFromHttp, inputFromNamed, inputFromGeneric].map(input => ({
+            expect.soft(received.slice(6)).toMatchObject([inputFromHttp, inputFromNamed, { runId: expect.any(String), ...inputFromGeneric }].map(input => ({
                 actionId: startAction,
                 envelope: { input, target: { kind: "machine", machineId: machine.id, project: projectTarget } },
                 executionAuthorization: { binding: { accountId: plain.id, machineId: machine.id } },
