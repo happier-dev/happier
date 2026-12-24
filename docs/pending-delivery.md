@@ -252,6 +252,12 @@ Session, Home settles that runner's unproven claims in the same way, so the
 person can choose at once and not only after another runner registers. A Session
 that moved to another computer keeps its claims there.
 
+Messages that no runner took yet go with their Session. When a runner on another
+computer registers, after the usual check that this computer may run the Session,
+Home names that computer in the admission of each of them. Sender, limits and
+order stay the same. **Send as new** also names the Session's present computer.
+Input for a background Run stays with the computer of that Run.
+
 ## Explicit actions during live settlement (0.3 development)
 
 On an ordinary Machine-hosted Session claim, the current publisher can include

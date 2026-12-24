@@ -1,5 +1,5 @@
 import type { RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
-import { blockUnprovenPendingClaimsInTx, readInheritedUndispatchedPendingInTx, settleEndedRunnerPendingClaims } from '@/app/session/pending/retainedPendingContext';
+import { blockUnprovenPendingClaimsInTx, moveWaitingInputsToMachineInTx, readInheritedUndispatchedPendingInTx, settleEndedRunnerPendingClaims } from '@/app/session/pending/retainedPendingContext';
 import type { Prisma } from '@prisma/client';
 import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, type HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
@@ -998,6 +998,10 @@ export function createSessionPublisherPresence(options: Readonly<{
             publisherGenerationLastActiveAt: committedFence,
         });
         if (!updated) throw new RegistrationContentionError();
+        if (retainedPlacement && runtimeMachineTarget && !("kind" in runtimeMachineTarget)
+            && retainedPlacement.machineId !== runtimeMachineTarget.machineId) {
+            await moveWaitingInputsToMachineInTx(tx, runtimeMachineTarget);
+        }
         afterTx(tx, () => {
             if (homePlacement) {
                 homePublisherLifetimes.set(binding.sessionId, publisherGeneration);

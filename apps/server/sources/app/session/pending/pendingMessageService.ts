@@ -15,13 +15,13 @@ import { admitPendingResetWitness, pendingResetStartActionWhere, queuedPrimaryPe
 import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
-import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
+import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readRetainedSessionMachineBinding, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
 import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
 import { storeHomeCloudPendingRequester } from './homeCloudPendingRequester';
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
-import { isRetainedPendingContextForPublisherInTx } from './retainedPendingContext';
+import { isRetainedPendingContextForPublisherInTx, placeInputAdmissionReceipt } from './retainedPendingContext';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { isUnavailablePendingProviderPredecessor } from './selectPendingProviderInvocation';
@@ -5239,6 +5239,8 @@ export async function sendPendingDeliveryAsNew(params: {
                 },
             });
             await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
+            const session = await tx.session.findUniqueOrThrow({ where: { id: sessionId },
+                select: { id: true, accountId: true, runtimeMachineTarget: true, active: true } });
             await tx.sessionPendingMessage.create({
                 data: {
                     sessionId,
@@ -5254,12 +5256,13 @@ export async function sendPendingDeliveryAsNew(params: {
                     authorAccountId: existing.authorAccountId,
                     ...(existing.inputAdmissionReceipt == null
                         ? {}
-                        : { inputAdmissionReceipt: existing.inputAdmissionReceipt }),
+                        : { inputAdmissionReceipt: (targetExecutionRunId === null
+                            ? placeInputAdmissionReceipt(existing.inputAdmissionReceipt, readRetainedSessionMachineBinding(session)) : undefined)
+                            ?? existing.inputAdmissionReceipt }),
                 },
             });
 
             // Sending it again is the person's own request: a stopped Session starts for it, as for Deliver and resume.
-            const session = await tx.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true } });
             const activationTarget = targetExecutionRunId === null && !session.active ? await armPendingActivationAuthorizationInTx({
                 tx, sessionId, requestId: newLocalId, currentAccess: accessDecision.access, resumeWhenAvailable: true,
                 askedByOwner: accessDecision.access.level === "owner" && !params.authentication.sentByEmbedVisitor,

@@ -1,7 +1,7 @@
 import type { CurrentSessionPublisherAuthority } from '@/app/presence/sessionPublisherPresence';
 import type { HomeSessionPublisherAuthority } from './hasExactCurrentPublisherAuthorityInTx';
 import { isSessionInputTargetCurrentForPublisherInTx, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
-import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionInputAdmissionReceiptV1, SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import type { SessionPublisherBinding } from '@/app/presence/sessionPublisherPresence';
@@ -91,6 +91,28 @@ export async function settleEndedRunnerPendingClaims(binding: SessionPublisherBi
         return await applyPendingSessionStateChange({ tx, sessionId, pendingBlockedCountDelta: blocked });
     });
     if (settled) await emitPendingChanged({ sessionId, changedByAccountId: binding.accountId, ...settled });
+}
+
+/**
+ * Messages nobody took yet belong to their Session and go with it when it moves to another computer. Without this
+ * the new computer may not take them, and they hold up everything behind them. A message a runner took stays with
+ * that computer, because it may have reached the Agent there.
+ */
+export async function moveWaitingInputsToMachineInTx(tx: Tx, target: SessionInputMachineTargetV1): Promise<void> {
+    const waiting = await tx.sessionPendingMessage.findMany({
+        where: { sessionId: target.sessionId, targetExecutionRunId: null, status: 'queued', deliveryState: null },
+        select: { id: true, inputAdmissionReceipt: true },
+    });
+    for (const row of waiting) {
+        const receipt = placeInputAdmissionReceipt(row.inputAdmissionReceipt, target);
+        if (receipt) await tx.sessionPendingMessage.update({ where: { id: row.id }, data: { inputAdmissionReceipt: receipt }, select: { id: true } });
+    }
+}
+
+/** The same admission on the Session's present computer. A message that names no computer stays as it is. */
+export function placeInputAdmissionReceipt(stored: unknown, target: SessionInputMachineTargetV1 | undefined): SessionInputAdmissionReceiptV1 | undefined {
+    const receipt = readStoredSessionInputAdmissionReceipt(stored);
+    return receipt?.admittedTarget && target ? { ...receipt, admittedTarget: target } : undefined;
 }
 
 /** Claimed information may stay queued while a natural input omits it from context. */
