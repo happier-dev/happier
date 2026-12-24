@@ -1,7 +1,7 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
@@ -21,10 +21,8 @@ test('commit missing names follows oxlint after the installed generation rotates
 
   // Load the real gate under a fixture checkout in a single process. Its
   // dependencies use the normal repository layout and real implementations.
-  await mkdir(fixture.path('scripts/workspaces'), { recursive: true });
-  for (const file of ['commitMissingNames.mjs', 'commitSourceSyntax.mjs', 'commitGateScratch.mjs', 'commitGateDiskFloor.mjs']) {
-    await copyFile(new URL(`./${file}`, import.meta.url), fixture.path('scripts/workspaces', file));
-  }
+  // Copy the whole folder, so a new import of the gate cannot break this test.
+  await cp(fileURLToPath(new URL('.', import.meta.url)), fixture.path('scripts/workspaces'), { recursive: true });
   for (const directory of ['apps', 'packages']) {
     await symlink(fileURLToPath(new URL(`../../${directory}/`, import.meta.url)), fixture.path(directory), 'junction');
   }

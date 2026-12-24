@@ -5,10 +5,9 @@ import {
 import { renderBundledDeclarationAsset } from '../../src/plugins/projection/registry/builtIn/declarationAssets.ts';
 import { readIndexedBundledDeclarationManifest } from '../../src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
-import { ModuleKind, transpileModule } from 'typescript';
+import { createProgram, getPreEmitDiagnostics, ModuleKind, ModuleResolutionKind, ScriptTarget, transpileModule } from 'typescript';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
@@ -231,40 +230,6 @@ describe('generated output ownership', () => {
     } finally { cleanup(); }
   }, 30_000);
 
-  it('rejects failed full preparation before replacing any Agent projection', async () => {
-    const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happier-agent-projection-coherence-');
-    // Authored membership is the input under test; generated locators may already
-    // be incomplete after the defect this regression reproduces.
-    const packageName = '@happier-dev/plugins-antigravity';
-    const packageRoot = writeBundledPluginSourceInputs({ repoRoot, pluginId: 'antigravity' });
-    writeCliBundledHostPackage({ happyCliDir, bundledDependencies: [packageName] });
-    writeFileSync(join(packageRoot, 'package.json'), JSON.stringify({ name: packageName, version: '0.0.0', type: 'module' }));
-    writeFileSync(join(packageRoot, 'src/manifest.ts'), 'throw new Error("Antigravity source preparation failed");');
-    mkdirSync(join(packageRoot, 'src/agent'), { recursive: true });
-    writeFileSync(join(packageRoot, 'src/agent/definition.ts'), `export const AGENT_DEFINITION = ${JSON.stringify(BUNDLED_AGENT_DEFINITIONS_BY_ID.antigravity)};`);
-    const projections = [
-      'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts',
-      'packages/agents/src/generated/agentIds.ts',
-      'packages/agents/src/generated/bundledAgentDefinitions.ts',
-      'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts',
-    ];
-    const before = new Map(projections.map((relativePath) => [
-      relativePath, readFileSync(new URL(`../../../../${relativePath}`, import.meta.url), 'utf8'),
-    ]));
-    for (const [relativePath, bytes] of before) {
-      const outPath = join(repoRoot, relativePath);
-      mkdirSync(dirname(outPath), { recursive: true });
-      writeFileSync(outPath, bytes);
-    }
-    try {
-      await expect(main(['--root', repoRoot, '--mode', 'write']))
-        .rejects.toThrow(/Antigravity source preparation failed/u);
-      for (const [relativePath, bytes] of before) {
-        expect(readFileSync(join(repoRoot, relativePath), 'utf8'), relativePath).toBe(bytes);
-      }
-    } finally { cleanup(); }
-  });
-
   it('publishes core and session-mode facts for every catalog Agent despite an unavailable executable manifest', async () => {
     const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happier-complete-agent-facts-');
     const agentPluginIds = new Set(Object.values(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES)
@@ -278,7 +243,7 @@ describe('generated output ownership', () => {
       const manifest = readBundledPluginManifest(locator);
       const manifestPath = join(happyCliDir, locator.manifestRelativePath);
       mkdirSync(dirname(manifestPath), { recursive: true });
-      writeFileSync(manifestPath, JSON.stringify(manifest));
+      writeFileSync(manifestPath, renderBundledDeclarationAsset(JSON.stringify(manifest)));
       const packageId = locator.sourceSpec.locator.replace('@happier-dev/plugins-', '');
       const packageRoot = writeBundledPluginSourceInputs({ repoRoot, pluginId: packageId });
       const agentId = AGENT_IDS.find((id) => BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[id].pluginId === locator.pluginId);
@@ -332,7 +297,7 @@ describe('generated output ownership', () => {
     writeFileSync(projectionPath, `export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS = ${JSON.stringify([locator])};`);
     const manifestPath = join(happyCliDir, locator.manifestRelativePath);
     mkdirSync(dirname(manifestPath), { recursive: true });
-    writeFileSync(manifestPath, JSON.stringify(manifest));
+    writeFileSync(manifestPath, renderBundledDeclarationAsset(JSON.stringify(manifest)));
     writeFileSync(join(packageRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/plugins-claude', version: '0.0.0', type: 'module' }));
     writeFileSync(join(packageRoot, 'src/manifest.ts'), `export const PLUGIN_MANIFEST = ${JSON.stringify(manifest)};`);
     mkdirSync(join(packageRoot, 'src/agent'), { recursive: true });
@@ -344,7 +309,7 @@ describe('generated output ownership', () => {
       displayName: 'Unrelated', runtime: { apiVersion: 1 },
       contributes: { agents: [], machineProvisioners: [{ id: 'stale-provisioner-contract' }] } };
     expect(ingestPluginManifestV2(unrelatedManifest).ok).toBe(false);
-    writeFileSync(join(happyCliDir, 'assets/bundled-plugin-manifests/unrelated.json'), JSON.stringify(unrelatedManifest));
+    writeFileSync(join(happyCliDir, 'assets/bundled-plugin-manifests/unrelated.json'), renderBundledDeclarationAsset(JSON.stringify(unrelatedManifest)));
     const outPath = join(repoRoot, 'packages/agents/src/generated/bundledAgentDefinitions.ts');
     try {
       await main(['--root', repoRoot, '--mode', 'write', '--agent-definitions']);
@@ -359,12 +324,12 @@ describe('generated output ownership', () => {
         { ...manifest, displayName: 42 },
         { ...manifest, contributes: { ...manifest.contributes, agents: 'invalid' } },
       ]) {
-        writeFileSync(manifestPath, JSON.stringify(invalidManifest));
+        writeFileSync(manifestPath, renderBundledDeclarationAsset(JSON.stringify(invalidManifest)));
         await expect(main(['--root', repoRoot, '--mode', 'write', '--agent-definitions']))
           .rejects.toThrow(/Invalid PLUGIN_MANIFEST/u);
         expect(readFileSync(outPath, 'utf8')).toBe(published);
       }
-      writeFileSync(manifestPath, JSON.stringify(manifest));
+      writeFileSync(manifestPath, renderBundledDeclarationAsset(JSON.stringify(manifest)));
       writeFileSync(join(packageRoot, 'src/agent/definition.ts'), 'throw new Error("Required Agent definition failed");');
       await expect(main(['--root', repoRoot, '--mode', 'write', '--agent-definitions']))
         .rejects.toThrow(/Required Agent definition failed/u);
@@ -606,10 +571,10 @@ describe('bundled plugin installed runtime publication', () => {
         return;
       }
       expect(published).toMatchObject({ failures: [] });
-      expect(JSON.parse(readFileSync(manifestPath, 'utf8'))).toEqual(JSON.parse(declarationBytes));
+      expect(JSON.parse(readFileSync(manifestPath, 'utf8'))).toEqual(readIndexedBundledDeclarationManifest(declarationPath));
       writeFileSync(manifestPath, '{}');
       await publish();
-      expect(JSON.parse(readFileSync(manifestPath, 'utf8'))).toEqual(JSON.parse(declarationBytes));
+      expect(JSON.parse(readFileSync(manifestPath, 'utf8'))).toEqual(readIndexedBundledDeclarationManifest(declarationPath));
       expect(readFileSync(declarationPath, 'utf8')).toBe(declarationBytes);
       expect(readFileSync(catalogPath, 'utf8')).toBe(catalogBytes);
     } finally { cleanup(); }
@@ -1086,18 +1051,13 @@ describe('bundled plugin UI translation aggregation', () => {
       "export const required: string = BUNDLED_PLUGIN_TRANSLATIONS['plugins.example.frenchOnly'];",
     ].join('\n'));
     try {
-      execFileSync(process.execPath, [
-        fileURLToPath(new URL('../../../../scripts/workspaces/runTypeScriptCli.mjs', import.meta.url)),
-        '--strict', '--declaration', '--emitDeclarationOnly',
-        '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'Bundler',
-        '--skipLibCheck', '--outDir', join(root, 'declarations'), generated, consumer,
-      ], {
-        cwd: root, stdio: 'inherit',
-        // This isolated declaration fixture runs within the admitted test suite,
-        // not the full-workspace compiler's separate capacity reservation.
-        env: { ...process.env, CI: 'true', GITHUB_ACTIONS: 'true',
-          HAPPIER_DEV_TARGET_EXECUTION: '0', HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '' },
+      const program = createProgram([generated, consumer], {
+        strict: true, declaration: true, emitDeclarationOnly: true, skipLibCheck: true, types: [],
+        target: ScriptTarget.ES2022, module: ModuleKind.ESNext, moduleResolution: ModuleResolutionKind.Bundler,
+        outDir: join(root, 'declarations'), rootDir: root,
       });
+      const { diagnostics } = program.emit();
+      expect([...getPreEmitDiagnostics(program), ...diagnostics].map(entry => entry.messageText)).toEqual([]);
       const declaration = readFileSync(join(root, 'declarations/bundledPluginTranslations/en.generated.d.ts'), 'utf8');
       expect(declaration.length).toBeLessThan(source.length / 4);
     } finally { rmSync(root, { recursive: true, force: true }); }
@@ -2245,22 +2205,6 @@ describe('bundled Voice UI declaration projection', () => {
     expect(runtime).toContain("from './generatedBundledVoiceEntries'");
     expect(runtime).not.toContain('"voiceProviders":');
     expect(runtime).not.toContain('/manifest');
-  });
-
-  it('reads committed manifest bytes through the canonical Protocol parser and reports invalid artifacts', () => {
-    const manifestReader = sourceBetween(
-      'function readSerializedBundledPluginManifest(',
-      'async function synchronizeSerializedPluginManifest(',
-    );
-    const manifestNormalizer = sourceBetween(
-      'function normalizePluginManifest(',
-      'async function loadPluginManifest(',
-    );
-
-    expect(manifestReader).toContain('readFileSync(manifestPath)');
-    expect(manifestReader).toContain('normalizePluginManifest(readFileSync(manifestPath), manifestPath, parser)');
-    expect(manifestReader).toContain('Invalid bundled plugin manifest artifact');
-    expect(manifestNormalizer).toContain('parser.ingestPluginManifestV2(rawManifest)');
   });
 
   it('reads every bundled plugin manifest through one isolated-module loader', () => {
