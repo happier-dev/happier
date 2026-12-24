@@ -71,9 +71,9 @@ export type StoreCommunityTranslation = Readonly<{
     removedTitle: string;
     removedHint: string;
     removedNothing: string;
-    consent: string;
+    publicNotice: string;
     /** The confirmation names the byline it is bound to. */
-    consentAs: (params: Name) => string;
+    publicNoticeAs: (params: Name) => string;
     primary: string;
     liveTitle: (params: Name) => string;
     liveSubtitle: string;
@@ -247,8 +247,8 @@ const en: StoreCommunityTranslation = {
     removedTitle: 'Removed first',
     removedHint: 'Never leaves your Home',
     removedNothing: 'Nothing to remove. All of it is meant to be public.',
-    consent: 'I understand this copy is public and not encrypted',
-    consentAs: ({ name }) => `I understand this copy is public and not encrypted, listed as “${name}”`,
+    publicNotice: 'This copy is public and not encrypted',
+    publicNoticeAs: ({ name }) => `This copy is public and not encrypted, listed as “${name}”`,
     primary: 'Publish',
     liveTitle: ({ name }) => `“${name}” is live`,
     liveSubtitle:
@@ -426,8 +426,8 @@ const ca: StoreCommunityTranslation = {
     removedTitle: 'S’ha tret primer',
     removedHint: 'Mai surt del teu Home',
     removedNothing: 'No hi ha res per treure. Tot està pensat per ser públic.',
-    consent: 'Entenc que aquesta còpia és pública i no està xifrada',
-    consentAs: ({ name }) => `Entenc que aquesta còpia és pública i no xifrada, publicada com a “${name}”`,
+    publicNotice: 'Aquesta còpia és pública i no està xifrada',
+    publicNoticeAs: ({ name }) => `Aquesta còpia és pública i no està xifrada, publicada com a “${name}”`,
     primary: 'Publica',
     liveTitle: ({ name }) => `«${name}» ja és en línia`,
     liveSubtitle:
@@ -604,8 +604,8 @@ const de: StoreCommunityTranslation = {
     removedTitle: 'Zuerst entfernt',
     removedHint: 'Verlässt dein Home nie',
     removedNothing: 'Nichts zu entfernen. Alles davon ist für die Öffentlichkeit gedacht.',
-    consent: 'Ich verstehe, dass diese Kopie öffentlich und nicht verschlüsselt ist',
-    consentAs: ({ name }) => `Mir ist klar, dass diese Kopie öffentlich und unverschlüsselt ist, veröffentlicht als “${name}”`,
+    publicNotice: 'Diese Kopie ist öffentlich und nicht verschlüsselt',
+    publicNoticeAs: ({ name }) => `Diese Kopie ist öffentlich und nicht verschlüsselt, veröffentlicht als „${name}“`,
     primary: 'Veröffentlichen',
     liveTitle: ({ name }) => `„${name}“ ist online`,
     liveSubtitle:
@@ -782,8 +782,8 @@ const es: StoreCommunityTranslation = {
     removedTitle: 'Se quita primero',
     removedHint: 'Nunca sale de tu Home',
     removedNothing: 'No hay nada que quitar. Todo está pensado para ser público.',
-    consent: 'Entiendo que esta copia es pública y no está cifrada',
-    consentAs: ({ name }) => `Entiendo que esta copia es pública y no está cifrada, publicada como “${name}”`,
+    publicNotice: 'Esta copia es pública y no está cifrada',
+    publicNoticeAs: ({ name }) => `Esta copia es pública y no está cifrada, publicada como “${name}”`,
     primary: 'Publicar',
     liveTitle: ({ name }) => `«${name}» ya está publicado`,
     liveSubtitle:
@@ -960,8 +960,8 @@ const fr: StoreCommunityTranslation = {
     removedTitle: 'Retiré d’abord',
     removedHint: 'Ne quitte jamais votre Home',
     removedNothing: 'Rien à retirer. Tout est fait pour être public.',
-    consent: 'Je comprends que cette copie est publique et non chiffrée',
-    consentAs: ({ name }) => `Je comprends que cette copie est publique et non chiffrée, publiée sous “${name}”`,
+    publicNotice: 'Cette copie est publique et non chiffrée',
+    publicNoticeAs: ({ name }) => `Cette copie est publique et non chiffrée, publiée sous “${name}”`,
     primary: 'Publier',
     liveTitle: ({ name }) => `« ${name} » est en ligne`,
     liveSubtitle:
@@ -1138,8 +1138,8 @@ const it: StoreCommunityTranslation = {
     removedTitle: 'Rimosso prima',
     removedHint: 'Non lascia mai il tuo Home',
     removedNothing: 'Niente da rimuovere. Tutto è pensato per essere pubblico.',
-    consent: 'Capisco che questa copia è pubblica e non cifrata',
-    consentAs: ({ name }) => `Capisco che questa copia è pubblica e non cifrata, pubblicata come “${name}”`,
+    publicNotice: 'Questa copia è pubblica e non cifrata',
+    publicNoticeAs: ({ name }) => `Questa copia è pubblica e non cifrata, pubblicata come “${name}”`,
     primary: 'Pubblica',
     liveTitle: ({ name }) => `«${name}» è online`,
     liveSubtitle:
@@ -1316,8 +1316,8 @@ const ja: StoreCommunityTranslation = {
     removedTitle: '先に削除されるもの',
     removedHint: 'Home の外には出ません',
     removedNothing: '削除するものはありません。すべて公開される前提です。',
-    consent: 'このコピーが公開され、暗号化されないことを理解しました',
-    consentAs: ({ name }) => `このコピーが公開され、暗号化されないことを理解しました（公開名「${name}」）`,
+    publicNotice: 'このコピーは公開され、暗号化されません',
+    publicNoticeAs: ({ name }) => `このコピーは公開され、暗号化されません（公開名「${name}」）`,
     primary: '公開',
     liveTitle: ({ name }) => `「${name}」を公開しました`,
     liveSubtitle:
@@ -1494,8 +1494,8 @@ const pl: StoreCommunityTranslation = {
     removedTitle: 'Najpierw usunięte',
     removedHint: 'Nigdy nie opuszcza Twojego Home',
     removedNothing: 'Nie ma nic do usunięcia. Wszystko ma być publiczne.',
-    consent: 'Rozumiem, że ta kopia jest publiczna i nieszyfrowana',
-    consentAs: ({ name }) => `Rozumiem, że ta kopia jest publiczna i niezaszyfrowana, publikowana jako “${name}”`,
+    publicNotice: 'Ta kopia jest publiczna i nieszyfrowana',
+    publicNoticeAs: ({ name }) => `Ta kopia jest publiczna i nieszyfrowana, publikowana jako „${name}”`,
     primary: 'Opublikuj',
     liveTitle: ({ name }) => `„${name}” jest już opublikowane`,
     liveSubtitle:
@@ -1700,8 +1700,8 @@ const pt: StoreCommunityTranslation = {
     removedTitle: 'Removido antes',
     removedHint: 'Nunca sai do seu Home',
     removedNothing: 'Nada para remover. Tudo foi feito para ser público.',
-    consent: 'Entendo que esta cópia é pública e não é criptografada',
-    consentAs: ({ name }) => `Entendo que esta cópia é pública e não está criptografada, publicada como “${name}”`,
+    publicNotice: 'Esta cópia é pública e não é criptografada',
+    publicNoticeAs: ({ name }) => `Esta cópia é pública e não é criptografada, publicada como “${name}”`,
     primary: 'Publicar',
     liveTitle: ({ name }) => `“${name}” está no ar`,
     liveSubtitle:
@@ -1878,8 +1878,8 @@ const ru: StoreCommunityTranslation = {
     removedTitle: 'Сначала удалено',
     removedHint: 'Никогда не покидает ваш Home',
     removedNothing: 'Удалять нечего. Всё это предназначено для публичного доступа.',
-    consent: 'Я понимаю, что эта копия публична и не зашифрована',
-    consentAs: ({ name }) => `Я понимаю, что эта копия публичная и не зашифрована, под именем “${name}”`,
+    publicNotice: 'Эта копия публичная и не зашифрована',
+    publicNoticeAs: ({ name }) => `Эта копия публичная и не зашифрована, под именем «${name}»`,
     primary: 'Опубликовать',
     liveTitle: ({ name }) => `«${name}» опубликовано`,
     liveSubtitle:
@@ -2076,8 +2076,8 @@ const zhHans: StoreCommunityTranslation = {
     removedTitle: '会先移除',
     removedHint: '绝不会离开你的 Home',
     removedNothing: '没有需要移除的内容。这些内容本来就是要公开的。',
-    consent: '我明白此副本是公开的，且未加密',
-    consentAs: ({ name }) => `我了解此副本是公开且未加密的，署名为“${name}”`,
+    publicNotice: '此副本是公开的，且未加密',
+    publicNoticeAs: ({ name }) => `此副本是公开的，且未加密，署名为“${name}”`,
     primary: '发布',
     liveTitle: ({ name }) => `「${name}」已上线`,
     liveSubtitle:
@@ -2244,8 +2244,8 @@ const zhHant: StoreCommunityTranslation = {
     removedTitle: '會先移除',
     removedHint: '絕不會離開你的 Home',
     removedNothing: '沒有需要移除的內容。這些內容本來就是要公開的。',
-    consent: '我明白此副本是公開的，且未加密',
-    consentAs: ({ name }) => `我了解此副本是公開且未加密的，署名為「${name}」`,
+    publicNotice: '此副本是公開的，且未加密',
+    publicNoticeAs: ({ name }) => `此副本是公開的，且未加密，署名為「${name}」`,
     primary: '發佈',
     liveTitle: ({ name }) => `「${name}」已上線`,
     liveSubtitle:

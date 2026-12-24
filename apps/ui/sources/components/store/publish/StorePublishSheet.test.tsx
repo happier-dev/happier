@@ -79,14 +79,14 @@ async function open(answer: (request: ServedHomeRequest) => Response, onPublishe
   return { screen, posts };
 }
 
-async function fillAndConsent(
+async function fillListing(
   screen: Awaited<ReturnType<typeof renderScreen>>,
 ) {
   screen.changeTextByTestId('store.publish.summary', 'Twelve calm line icons.');
   screen.changeTextByTestId('store.publish.tags', 'icons, line,  icons ');
   await vi.waitFor(() => expect(screen.findByTestId('store.publish.byline')?.props.editable).toBe(true));
   screen.changeTextByTestId('store.publish.byline', 'Mika Tanaka');
-  await screen.pressByTestIdAsync('store.publish.consent');
+  await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
 }
 
 describe('Publish to Store', () => {
@@ -99,7 +99,7 @@ describe('Publish to Store', () => {
       const { screen } = await open(() => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
         undefined, null, undefined, home);
       try {
-        await fillAndConsent(screen);
+        await fillListing(screen);
         await screen.pressByTestIdAsync('store.publish.primary');
         await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
         expect(screen.findByTestId('store.publish.openListing')).not.toBeNull();
@@ -113,7 +113,7 @@ describe('Publish to Store', () => {
     }
   });
 
-  it('refreshes a conflicting Workflow version and requires consent before publishing to the new head', async () => {
+  it('refreshes a conflicting Workflow version before publishing to the new head', async () => {
     const listingId = 'release-notes';
     const indexUrl = 'https://home.example.test';
     const payload = freezeRegistryWorkflowV1({ version: '2', definition: {
@@ -149,15 +149,12 @@ describe('Publish to Store', () => {
     const screen = await renderScreen(<ModalProvider />);
     try {
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
-      await screen.pressByTestIdAsync('store.publish.consent');
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(posts).toHaveLength(1));
       expect(posts[0]?.body).toEqual({ version: '2', payload, expectedWorkflowVersion: '4' });
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.preview.retry')).not.toBeNull());
       await screen.pressByTestIdAsync('store.publish.preview.retry');
-      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
-      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
-      await screen.pressByTestIdAsync('store.publish.consent');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
       expect(posts[1]?.body).toEqual({ version: '2', payload, expectedWorkflowVersion: '5' });
@@ -198,7 +195,6 @@ describe('Publish to Store', () => {
       expect(screen.findByTestId('store.publish.preview.cover')?.props.source).toEqual({
         uri: `data:image/png;base64,${png.toString('base64')}`,
       });
-      await screen.pressByTestIdAsync('store.publish.consent');
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(posts).toHaveLength(1));
       expect(posts[0]?.body).toMatchObject({ galleryKeys: [key(sand), key(png)], cover: key(png),
@@ -266,7 +262,6 @@ describe('Publish to Store', () => {
         expect(screen.findByTestId('store.payload.preview')).toBeNull();
         await screen.pressByTestIdAsync('store.payload.exact');
         await vi.waitFor(() => expect(screen.findByTestId('store.payload.preview')).not.toBeNull());
-        await screen.pressByTestIdAsync('store.publish.consent');
         await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('store.publish.primary');
         await vi.waitFor(() => expect(posts).toHaveLength(1));
@@ -293,7 +288,6 @@ describe('Publish to Store', () => {
       expect(screen.getTextContent()).not.toContain('Private Home Name');
       expect(screen.findByTestId('store.publish.byline')?.props.value).toBe('Public Creator');
       expect(screen.findByTestId('store.publish.byline')?.props.editable).toBe(false);
-      await screen.pressByTestIdAsync('store.publish.consent');
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(posts[0]?.body).toMatchObject({ publisherByline: 'Public Creator' }));
     } finally {
@@ -308,7 +302,7 @@ describe('Publish to Store', () => {
       async () => ++attempts > 1,
     );
     try {
-      await fillAndConsent(screen);
+      await fillListing(screen);
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
       expect(screen.findByTestId('store.publish.sourceLink.failed')).not.toBeNull();
@@ -321,7 +315,7 @@ describe('Publish to Store', () => {
     }
   });
 
-  it('publishes only after the plaintext consent, sending the confirmed listing and the owner payload unchanged', async () => {
+  it('says the copy is public under this name, and Publish sends the confirmed listing and the owner payload unchanged', async () => {
     const { screen, posts } = await open(() =>
       Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
     );
@@ -329,7 +323,9 @@ describe('Publish to Store', () => {
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(
         true,
       );
-      await fillAndConsent(screen);
+      await fillListing(screen);
+      expect(screen.findByTestId('store.publish.notice')?.props.children)
+        .toBe(t('capabilities.store.community.publish.publicNoticeAs', { name: 'Mika Tanaka' }));
       await screen.pressByTestIdAsync('store.publish.primary');
 
       await vi.waitFor(() => expect(posts).toHaveLength(1));
@@ -366,7 +362,7 @@ describe('Publish to Store', () => {
     );
     try {
       screen.changeTextByTestId('store.publish.category', '  Shapes & icons ');
-      await fillAndConsent(screen);
+      await fillListing(screen);
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(posts).toHaveLength(1));
       expect((posts[0]!.body as { category: unknown }).category).toBe('Shapes & icons');
@@ -395,7 +391,7 @@ describe('Publish to Store', () => {
     }
   });
 
-  it('shows the exact frozen Wave 2 text before the author consents', async () => {
+  it('shows the exact frozen Wave 2 text before the author publishes', async () => {
     const payload = {
       kind: 'prompt' as const, version: '4', artifactKind: 'prompt_doc.v2',
       header: { v: 1, kind: 'prompt_doc.v2', title: 'Review' },
@@ -415,15 +411,15 @@ describe('Publish to Store', () => {
     }
   });
 
-  it('binds the public confirmation to the byline it names', async () => {
+  it('names the current byline in the public notice', async () => {
     const { screen } = await open(() => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }));
     try {
-      await fillAndConsent(screen);
+      await fillListing(screen);
       expect(screen.getTextContent()).toContain('“Mika Tanaka”');
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false);
       screen.changeTextByTestId('store.publish.byline', 'Mika T.');
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('“Mika T.”'));
-      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false);
     } finally {
       await screen.unmount();
     }
@@ -437,7 +433,7 @@ describe('Publish to Store', () => {
     const { screen, posts } = await open(() => Response.json({ error: 'not_found' }, { status: 404 }), undefined, null, undefined,
       undefined, []);
     try {
-      expect(screen.findByTestId('store.publish.consent')).toBeNull();
+      expect(screen.findByTestId('store.publish.notice')).toBeNull();
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
       screen.changeTextByTestId('store.publish.summary', 'Twelve calm line icons.');
       screen.changeTextByTestId('store.publish.byline', 'Mika Tanaka');
@@ -466,7 +462,7 @@ describe('Publish to Store', () => {
       Response.json({ error: 'slug_taken' }, { status: 409 }),
     );
     try {
-      await fillAndConsent(screen);
+      await fillListing(screen);
       await screen.pressByTestIdAsync('store.publish.primary');
 
       await vi.waitFor(() =>
@@ -580,15 +576,11 @@ describe('Publish to Store', () => {
         expect(screen.getTextContent()).toContain('The original Store listing');
         expect(screen.findByTestId('store.publish.byline')).toBeNull();
         expect(screen.findByTestId('store.publish.title')).toBeNull();
-        await screen.pressByTestIdAsync('store.publish.consent');
       } else {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Home Creator'));
-        await screen.pressByTestIdAsync('store.publish.consent');
         await screen.pressByTestIdAsync(`store.publish.destination:account-service:${cloudIdentityId}`);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Community Creator'));
         expect(screen.getTextContent()).not.toContain('Home Creator');
-        expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
-        await screen.pressByTestIdAsync('store.publish.consent');
       }
       await screen.pressByTestIdAsync('store.publish.primary');
 

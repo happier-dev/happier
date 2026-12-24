@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { Checkbox } from '@happier-dev/plugin-ui/components';
 import {
   HappierField,
   HappierMetadata,
@@ -159,7 +158,6 @@ export function StorePublishSheet(
   // A Crew's author can still write what it works best with, which freezes its copy again.
   const [publication, setPublication] = React.useState(props.publication);
   const [settled, setSettled] = React.useState(true);
-  const [consent, setConsent] = React.useState(false);
   const [phase, setPhase] = React.useState<Phase>({
     kind: 'draft',
     failure: null,
@@ -182,15 +180,12 @@ export function StorePublishSheet(
   const existingListing = publisherFacts && 'listing' in publisherFacts ? publisherFacts.listing : undefined;
   const expectedWorkflowVersion = existingListing?.expectedWorkflowVersion;
   const refreshPreview = () => {
-    setConsent(false);
     setPhase({ kind: 'draft', failure: null });
     setPreviewState(null);
     retryPreview();
   };
   const update = React.useCallback(
     <K extends keyof StorePublishDraft>(key: K, value: StorePublishDraft[K]) => {
-      // The confirmation names one byline: a new public name asks again.
-      if (key === 'byline') setConsent(false);
       setDraft((current) =>
         current[key] === value ? current : { ...current, [key]: value },
       );
@@ -242,7 +237,7 @@ export function StorePublishSheet(
       else setPhase({ kind: 'draft', failure: saved.status === 'failed' ? { ok: false, code: 'action', failure: saved } : null });
       return;
     }
-    if (!consent || !selectedDestination || !(publishedAs ? existingListing : input)) return;
+    if (!selectedDestination || !(publishedAs ? existingListing : input)) return;
     setPhase({ kind: 'publishing' });
     const result = publishedAs
       ? await publishCommunityListingVersionToDestination(selectedDestination, publishedAs.listingId, {
@@ -253,13 +248,13 @@ export function StorePublishSheet(
       : await publishCommunityListingToDestination(selectedDestination, input!);
     if (result.ok) await saveSourceLink({ ...result.value, destination: selectedDestination });
     else setPhase({ kind: 'draft', failure: result });
-  }, [consent, existingListing, expectedWorkflowVersion, input, publication.payload, publishedAs, saveSourceLink, selectedDestination, toFile, scope, onClose]);
+  }, [existingListing, expectedWorkflowVersion, input, publication.payload, publishedAs, saveSourceLink, selectedDestination, toFile, scope, onClose]);
 
   const published = phase.kind === 'published';
   const publishedSlug = published ? phase.slug : null;
   const publishedDestinationId = published ? phase.destination.id : null;
   const listingTarget = usePublishedListingTarget(published ? { ...phase, listingKind: publication.registryKind } : null);
-  const canPublish = phase.kind === 'draft' && settled && (consent || toFile) && (existingListing !== undefined || input !== null);
+  const canPublish = phase.kind === 'draft' && settled && (existingListing !== undefined || input !== null);
   const title = existingListing?.title ?? (draft.title.trim() || props.name);
   const summary = existingListing?.summary ?? draft.summary.trim();
   const license = existingListing?.license ?? (publishedAs ? '' : storePublishLicenceName(draft));
@@ -305,17 +300,10 @@ export function StorePublishSheet(
       ) : (
         <ModalCardFooterActions
           cancel={{ onPress: onClose, testID: 'store.publish.cancel' }}
-          lead={toFile ? null :
-            <Checkbox
-              testID="store.publish.consent"
-              checked={consent}
-              label={byline
-                ? t('capabilities.store.community.publish.consentAs', { name: byline })
-                : t('capabilities.store.community.publish.consent')}
-              disabled={phase.kind === 'publishing' || !publisherFacts}
-              onChange={setConsent}
-            />
-          }
+          status={toFile ? null : byline
+            ? t('capabilities.store.community.publish.publicNoticeAs', { name: byline })
+            : t('capabilities.store.community.publish.publicNotice')}
+          statusTestID="store.publish.notice"
         >
           <RoundButton
             title={t(toFile ? 'capabilities.store.community.publish.saveFile' : 'capabilities.store.community.publish.primary')}
@@ -334,7 +322,6 @@ export function StorePublishSheet(
   }, [
     byline,
     canPublish,
-    consent,
     onClose,
     phase.kind,
     props.name,
@@ -468,7 +455,6 @@ export function StorePublishSheet(
                 disabled={disabled}
                 onChange={(id) => {
                   if (id === (toFile ? CATALOG_FILE_DESTINATION_ID : selectedDestination?.id)) return;
-                  setConsent(false);
                   setPhase({ kind: 'draft', failure: null });
                   setPreviewState(null);
                   setSelectedDestinationId(id);
