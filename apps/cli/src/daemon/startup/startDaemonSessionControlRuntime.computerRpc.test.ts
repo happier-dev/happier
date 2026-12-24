@@ -1,4 +1,6 @@
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -13,11 +15,17 @@ import { createMachineLiveStreamCaptureRegistry } from '../peer/mediation/stream
 import { createMachineRolesRuntime } from '../roles/machineRolesRuntime';
 import type { ComputerRoutes } from '../computer/routes';
 import type { DaemonBrowserStoragePurgeOwner } from '../browser/control/routePublication';
+import { writeSessionMarker } from '../sessionRegistry';
+import { mintSessionTrackingKey, type TrackedSessionMap } from '../sessions/sessionTrackingKey';
+import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 
 // The private control listener is an OS boundary; startup, route attachment,
 // Machine registration, RPC dispatch and Computer admission remain real.
 vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async () => ({ port: 44322, stop: async () => {} }) }));
+
+/** Above every platform's PID range, so no real process is looked at. */
+const ENDED_AGENT_PID = 2_000_000_011;
 
 it.each([true, false])('serves Computer RPC when the machine arrives after startup (capture registry=%s)', async withRegistry => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-computer-rpc-startup-'));
@@ -62,6 +70,10 @@ it.each([true, false])('serves Computer RPC when the machine arrives after start
 
 it('loads nothing for Computer, Browser or simulator while the devices role is off, serves them once on, and cleans what it owned when turned off', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-devices-role-'));
+  // The Home is a real boundary: it answers the exit owner's Session reads, and knows neither Session.
+  const home = createServer((_request, response) => { response.writeHead(404, { 'content-type': 'application/json' }).end('{"error":"Session not found"}'); });
+  await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+  const homeUrl = `http://127.0.0.1:${(home.address() as AddressInfo).port}`;
   let active: ApiMachineClient | null = null;
   const attachments = createDaemonMachineRpcRouteAttachmentCache({ getApiMachineForSessions: () => active });
   // Server boundary: the Machine's opened metadata, edited to turn the role on.
@@ -74,12 +86,13 @@ it('loads nothing for Computer, Browser or simulator while the devices role is o
   const onComputerRoutesReady = vi.fn((resolveComputer: () => ComputerRoutes | null) =>
     attachments.attachDevicesRoleRoutes({ resolveComputer }));
   let browserProfiles: DaemonBrowserStoragePurgeOwner['store'] | null = null;
+  const trackedSessions: TrackedSessionMap = new Map();
   const fixture = await createRequesterSessionControlRuntimeFixture({
     happyHomeDir: join(directory, 'home'), activeServerDir: join(directory, 'home', 'servers', 'devices-home'),
-    serverId: 'devices-home', serverHttpBaseUrl: 'https://devices-home.invalid',
+    serverId: 'devices-home', serverHttpBaseUrl: homeUrl,
     machineId: 'machine-devices', custodianAccountId: 'owner', credentials: { token: 'devices-fixture', encryption: null },
     connectedServicesMaterializationBaseDir: join(directory, 'connected-services'),
-    registry: new ConnectedServiceRuntimeRegistry(), trackedSessions: new Map(), getRequester: () => null,
+    registry: new ConnectedServiceRuntimeRegistry(), trackedSessions, getRequester: () => null,
     resolveQualifiedConnectedAccountV4Support: () => 'advertised', getApiMachineForSessions: () => active,
     startup: {
       liveStreamCaptureRegistry: createMachineLiveStreamCaptureRegistry(),
@@ -112,6 +125,26 @@ it('loads nothing for Computer, Browser or simulator while the devices role is o
     const profileDirectory = store.resolveProfileDirectory('session-profile');
     await mkdir(profileDirectory, { recursive: true });
     await writeFile(join(profileDirectory, 'Cookies'), 'session bytes');
+    // An idle Agent stopped to free memory (or a crash) ends its process, not the Session: the next
+    // message wakes it, and its Browser must still be signed in.
+    store.register({ profileId: 'guest-profile', storageMode: 'session', owner: { kind: 'session', id: 'session-guest' } });
+    const endAgentProcess = async (happySessionId: string, pid: number, guest?: RequesterSessionRuntimeContext) => {
+      const trackingKey = mintSessionTrackingKey();
+      const runner = { trackingKey, pid, processStartTimeMs: 1, happySessionId, startedBy: 'daemon' };
+      trackedSessions.set(trackingKey, { ...runner, ...(guest ? { requesterSessionRuntimeContext: guest } : {}) });
+      await writeSessionMarker(runner);
+      await fixture.runtime.onChildExited(pid, { reason: 'process-exited', code: 0, signal: null });
+    };
+    await endAgentProcess('session-devices', ENDED_AGENT_PID);
+    // This daemon may never hear that another person deleted their Session, so nothing of it stays.
+    await endAgentProcess('session-guest', ENDED_AGENT_PID + 1, {
+      bootstrap: { serverHttpBaseUrl: homeUrl, credentials: { token: 'guest-fixture', encryption: null }, attribution: { accountId: 'guest' } },
+      dispose: () => {},
+    } as unknown as RequesterSessionRuntimeContext);
+    await vi.waitFor(() => expect(store.getProfile('guest-profile')).toBeNull());
+    expect(trackedSessions.size).toBe(0);
+    expect(store.getProfile('session-profile')).toMatchObject({ lifecycleState: 'active' });
+    await expect(readFile(join(profileDirectory, 'Cookies'), 'utf8')).resolves.toBe('session bytes');
 
     // Turning the role off withdraws its RPC set and cleans the data it owned: no Session can reach
     // the profile while the role is off, and nothing would purge it when that Session ends.
@@ -125,6 +158,7 @@ it('loads nothing for Computer, Browser or simulator while the devices role is o
     active?.shutdown();
     roles.stop();
     await fixture.dispose();
+    await new Promise(resolve => home.close(resolve));
     await rm(directory, { recursive: true, force: true });
   }
 });

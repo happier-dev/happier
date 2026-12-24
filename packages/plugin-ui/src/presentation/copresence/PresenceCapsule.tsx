@@ -279,21 +279,23 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
   const lastShownRef = useRef<Shown>({ presence: props.presence, copy: props.copy, ended: props.ended });
   if (visible) lastShownRef.current = { presence: props.presence, copy: props.copy, ended: props.ended };
 
+  const onTakeControl = props.onTakeControl;
+  // A person drives the surface from another screen: this one may ask for control, never hand it back.
+  const heldElsewhere = props.presence.kind === 'human' && onTakeControl !== undefined && props.onHandBack === undefined;
   useEffect(() => {
     // The takeover landed (or the agent stopped on its own): the pending press is answered.
     const current = props.presence;
     if (request !== null && (current.controlEpoch !== request.controlEpoch
-      || (current.kind !== 'agent' && current.kind !== 'stopping'))) {
+      || (current.kind !== 'agent' && current.kind !== 'stopping' && !heldElsewhere))) {
       requestRef.current = null;
       setRequest(null);
     }
-  }, [props.presence, request]);
+  }, [heldElsewhere, props.presence, request]);
   useEffect(() => () => { requestRef.current = null; }, []);
 
-  const onTakeControl = props.onTakeControl;
   const presenceForPress = props.presence;
   const takeControl = useCallback(() => {
-    if (presenceForPress.kind !== 'agent' || !onTakeControl) return;
+    if ((presenceForPress.kind !== 'agent' && !heldElsewhere) || !onTakeControl) return;
     const pending: TakeControlRequest = { controlEpoch: presenceForPress.controlEpoch, status: 'pending' };
     requestRef.current = pending;
     setRequest(pending);
@@ -310,7 +312,7 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
     } catch {
       settle({ status: 'unknown' });
     }
-  }, [onTakeControl, presenceForPress]);
+  }, [heldElsewhere, onTakeControl, presenceForPress]);
 
   const renderCapsule = (leaving: boolean): ReactNode => {
     const { copy, ended } = lastShownRef.current;
@@ -321,10 +323,10 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
     const stopping = presence.kind === 'stopping' || (presence.kind === 'agent'
       && request?.status === 'pending'
       && request.controlEpoch === presence.controlEpoch);
-    const recovery = presence.kind === 'agent' && request !== null
+    const recovery = (presence.kind === 'agent' || (presence.kind === 'human' && heldElsewhere)) && request !== null
       && request.controlEpoch === presence.controlEpoch && request.status !== 'pending';
     const failure = recovery ? request.failure : undefined;
-    const human = presence.kind === 'human';
+    const human = presence.kind === 'human' && !recovery;
     const unconfirmed = presence.kind === 'unconfirmed';
     const strip = props.placement === 'strip';
     const compact = props.compact === true;
@@ -399,7 +401,7 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
           <View style={styles.spinner}>
             <host.Spinner color={colors.secondaryText} />
           </View>
-        ) : human || !props.onTakeControl ? null : (
+        ) : !props.onTakeControl || (human && !heldElsewhere) ? null : (
           <host.Button
             emphasis="secondary"
             title={copy.takeControl}

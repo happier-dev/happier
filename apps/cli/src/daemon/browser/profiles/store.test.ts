@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createBrowserStoragePartitionOwner } from '../storage/partitions';
-import { createBrowserProfileStore } from './store';
+import { createBrowserProfileStore, deriveSessionBrowserProfileId } from './store';
 
 async function pathExists(target: string): Promise<boolean> {
   try {
@@ -367,6 +367,27 @@ describe('browser profile store disk purge', () => {
       expect(store.getProfile('profile_ephemeral')).toBeNull();
       // User profiles survive logout.
       expect(store.getProfile('profile_user')?.lifecycleState).not.toBe('unusable');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('removes the Session Browsers kept from before a restart on logout, and leaves saved profiles', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-browser-profiles-'));
+    try {
+      const create = () => createBrowserProfileStore({ storageRootDirectory: root,
+        partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
+      const before = create();
+      const kept = before.resolveProfileDirectory(deriveSessionBrowserProfileId('ended-session'));
+      await mkdir(join(kept, 'Default'), { recursive: true });
+      await writeFile(join(kept, 'Default', 'Cookies'), 'signed-in');
+      const saved = await before.registerPersistentProfile({ profileId: deriveSessionBrowserProfileId('saved-session'),
+        storageMode: 'user', owner: { kind: 'user', id: 'user_1' } });
+
+      expect((await create().purgeForLogout()).failedProfileIds).toEqual([]);
+
+      expect(await pathExists(kept)).toBe(false);
+      expect(await pathExists(before.resolveProfileDirectory(saved.profileId))).toBe(true);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

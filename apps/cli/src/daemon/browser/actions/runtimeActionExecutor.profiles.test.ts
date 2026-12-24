@@ -48,7 +48,12 @@ function createProfileRuntime(profiles: ReturnType<typeof createBrowserProfileSt
       },
       connectTransport: async () => {
         const subscriptions = new Set<() => void>();
-        return { transport: { ...transport, ...(transport.subscribeCdpEvents ? { subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => {
+        return { transport: { ...transport,
+          // This engine only ends by signal.
+          dispatchBrowserCommand: async command => {
+            if (command.method === 'Browser.close') throw new Error('fixture_refused');
+            return await transport.dispatchBrowserCommand!(command);
+          }, ...(transport.subscribeCdpEvents ? { subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => {
           const unsubscribe = transport.subscribeCdpEvents!(listener);
           subscriptions.add(unsubscribe);
           return () => { subscriptions.delete(unsubscribe); unsubscribe(); };
@@ -335,6 +340,6 @@ it('selects a saved profile through the process replacement owner and preserves 
       { ...context, actionRequestId: 'profile-sandbox-request' })).toMatchObject({ ok: false,
       errorCode: 'adapter_unavailable', requestId: 'profile-sandbox-request',
       failureCause: { phase: 'browser.profile.select', errorCode: 'adapter_unavailable' } });
-    expect(views()).toEqual([]);
+    expect(views().filter(view => !view.events.some(event => event.kind === 'viewClosed'))).toEqual([]);
   } finally { await dispose?.(); await rm(root, { recursive: true, force: true }); }
 });

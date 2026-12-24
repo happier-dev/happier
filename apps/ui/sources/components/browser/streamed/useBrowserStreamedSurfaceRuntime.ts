@@ -197,9 +197,10 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         }
         : null), [socket]);
     const viewerSocketId = socket?.socketId ?? '';
-    // Viewer-specific: two tabs watching one view get two logical streams over one capture source.
+    // Viewer-specific: two tabs watching one view get two logical streams over one capture source. What this
+    // person may do is admitted with the stream, so changed Session access opens a new one.
     const streamId = useMachineLiveStreamId(sourceId && socket && viewerSocketId
-        ? `browser-live:${socket.machineId}:${sourceId}:${sourceOccurrenceId ?? ''}:${viewerSocketId}`
+        ? `browser-live:${socket.machineId}:${sourceId}:${sourceOccurrenceId ?? ''}:${viewerSocketId}:${input.interactionEnabled === false ? 'watch' : 'drive'}`
         : '');
     const ingestion = useSimulatorRelayIngestion({
         enabled: input.enabled !== false && Boolean(streamId && transport),

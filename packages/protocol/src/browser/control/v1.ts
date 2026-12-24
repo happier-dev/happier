@@ -90,7 +90,11 @@ export const BrowserSetTargetCommandV1Schema = lazyZodSchema(() => z.extend(Brow
   currentUrl: z.optional(BrowserHttpUrlV1Schema),
 }));
 
-export const BrowserTakeControlCommandV1Schema = lazyZodSchema(() => z.extend(BrowserViewCommandBaseV1Schema, { kind: z.literal('takeControl') }));
+export const BrowserTakeControlCommandV1Schema = lazyZodSchema(() => z.extend(BrowserViewCommandBaseV1Schema, {
+  kind: z.literal('takeControl'),
+  /** The live stream of the screen that asks, so control goes to that screen and not to another person's. */
+  viewerId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
 export const BrowserHandBackCommandV1Schema = lazyZodSchema(() => z.extend(BrowserViewCommandBaseV1Schema, { kind: z.literal('handBack') }));
 export const BrowserSetViewportCommandV1Schema = lazyZodSchema(() => z.extend(BrowserViewCommandBaseV1Schema, {
   kind: z.literal('setViewport'), emulation: BrowserViewportEmulationV1Schema,

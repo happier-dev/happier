@@ -74,10 +74,20 @@ export function findTrackedSessionByHappySessionId(
  * Who a tracked Session runs for. The process marker keeps it across a daemon restart and a withdrawn share. A scoped Session
  * has it from the start its person's Home signed, under the Home's own id, so it is given this daemon's name for that Home.
  */
-export function readTrackedRequester(tracked: TrackedSession | null | undefined, serverId: string): RetainedAttribution | undefined {
+export function readTrackedRequester(tracked: Pick<TrackedSession, 'requesterWorkAttributionV1' | 'scopedSessionRequester'
+  | 'spawnOptions'> | null | undefined, serverId: string): RetainedAttribution | undefined {
   const scoped = tracked?.scopedSessionRequester;
   return tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1
     ?? (scoped && { ...scoped.attribution, serverId });
+}
+
+/** Whether a Session on this computer belongs to somebody other than the Account this daemon runs for. */
+export function isAnotherAccountsSession(session: Parameters<typeof readTrackedRequester>[0]
+  & Pick<TrackedSession, 'requesterSessionRuntimeContext'>, custodianAccountId: string | null): boolean {
+  const requester = session.requesterSessionRuntimeContext?.bootstrap.attribution 
+    // Only the Account is compared, so the Home needs no name here.
+    ?? readTrackedRequester(session, '');
+  return requester !== undefined && requester.accountId !== custodianAccountId;
 }
 
 /**

@@ -85,8 +85,8 @@ function openViewCommand(): Extract<BrowserCommandV1, { kind: 'openView' }> {
 }
 
 describe('browser sidecar launch owner', () => {
-    it.each(['reply-then-exit', 'reply-then-close', 'reject'] as const)(
-        'settles retained disposal from engine events: %s', async (mode) => {
+    it.each(['reply-then-exit', 'reply-then-close', 'reject', 'session-profile'] as const)(
+        'settles disposal from engine events: %s', async (mode) => {
             const fake = createFakeProcess();
             const writable = fake.process.stdio[3]!;
             const readable = fake.process.stdio[4]!;
@@ -104,9 +104,12 @@ describe('browser sidecar launch owner', () => {
             fake.kill.mockImplementation(() => { queueMicrotask(() => fake.emitExit(0, 'SIGTERM')); return true; });
             const factory = launchOwner.createBrowserSidecarLaunchOwnerControlAdapterFactory({
                 browserSessionId: 'browser_session_end', sidecarId: 'sidecar_end',
-                profile: { profileId: 'profile_end', storageMode: 'user',
-                    owner: { kind: 'user', id: 'end_fixture' }, cleanupOnSessionClose: false },
+                // A Session profile keeps its sign-ins too, so its engine also writes them before it ends.
+                profile: mode === 'session-profile'
+                    ? { profileId: 'profile_end', storageMode: 'ephemeral', owner: { kind: 'session', id: 'end_fixture' }, cleanupOnSessionClose: true }
+                    : { profileId: 'profile_end', storageMode: 'user', owner: { kind: 'user', id: 'end_fixture' }, cleanupOnSessionClose: false },
                 profileDirectory: '/unused-retained-fixture',
+                cleanupProfileDirectory: async () => {},
                 binaryResolution: { ok: true, source: 'managedBrowserPackage', executablePath: '/fixture/engine',
                     discoveryKind: 'managedRuntime', diagnostics: [] },
                 spawnProcess: () => fake.process,
@@ -120,11 +123,11 @@ describe('browser sidecar launch owner', () => {
             if (mode !== 'reject') {
                 expect(disposed).toBe(false);
                 expect(fake.kill).not.toHaveBeenCalled();
-                if (mode === 'reply-then-exit') fake.emitExit(0);
+                if (mode !== 'reply-then-close') fake.emitExit(0);
                 else readable.destroy();
             }
             await disposal;
-            expect(fake.kill).toHaveBeenCalledTimes(mode === 'reply-then-exit' ? 0 : 1);
+            expect(fake.kill).toHaveBeenCalledTimes(mode === 'reply-then-exit' || mode === 'session-profile' ? 0 : 1);
         },
     );
 
@@ -229,6 +232,7 @@ input.on('data', chunk => {
         if (end < 0) return;
         const command = JSON.parse(pending.slice(0, end));
         pending = pending.slice(end + 1);
+        if (command.method === 'Browser.close') process.exit(0);
         const result = command.method === 'Browser.getVersion' ? { product: 'InheritedPipeFixture' }
             : command.method === 'Target.createTarget' ? { targetId: 'child-target' }
             : command.method === 'Target.attachToTarget' ? { sessionId: 'child-session' } : {};
@@ -409,7 +413,11 @@ input.on('end', () => output.end());
                 sessionId: 'session_private',
             })),
             dispatchPageCommand: vi.fn(async () => ({})),
-            dispatchBrowserCommand: vi.fn(async () => ({})),
+            dispatchBrowserCommand: vi.fn(async (command: Readonly<{ method: string }>) => {
+                // This engine only ends by signal.
+                if (command.method === 'Browser.close') throw new Error('fixture_refused');
+                return {};
+            }),
         };
         const connectTransport = vi.fn(async () => ({ transport, dispose: disposeTransport }));
         const factory = mod.createBrowserSidecarLaunchOwnerControlAdapterFactory({
@@ -499,7 +507,11 @@ input.on('end', () => output.end());
                 sessionId: 'session_private',
             })),
             dispatchPageCommand: vi.fn(async () => ({})),
-            dispatchBrowserCommand: vi.fn(async () => ({})),
+            dispatchBrowserCommand: vi.fn(async (command: Readonly<{ method: string }>) => {
+                // This engine only ends by signal.
+                if (command.method === 'Browser.close') throw new Error('fixture_refused');
+                return {};
+            }),
         };
         const factory = mod.createBrowserSidecarLaunchOwnerControlAdapterFactory({
             browserSessionId: 'browser_session_default',

@@ -114,7 +114,7 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
         });
         try {
           const authority = { browserSessionId: view.browserSessionId, viewId: view.viewId, authority: context.authority };
-          if (command.data.kind === 'takeControl') await automation.recordHumanInput(authority);
+          if (command.data.kind === 'takeControl') await automation.recordHumanInput({ ...authority, viewerId: command.data.viewerId });
           else if (!(await automation.handBack(authority)).ok) return fail('adapter_unavailable', 'Browser input is still settling. Retry hand back.');
           return BrowserCommandDispatchResultV1Schema.parse({ v: 1, commandId: command.data.commandId,
             status: 'dispatched', adapterKind: view.adapterKind, events });

@@ -1063,12 +1063,13 @@ export function BrowserShell(props: Readonly<{
                             : null}
                         onCommand={isDaemonAuthoritativeBrowserView(activeView)
                             && !(props.daemonControlAvailable ?? Boolean(props.browserContext?.daemonControl?.sendCommand))
-                            ? undefined : props.onCommand}
-                        onCheckAgain={props.onCheckAgain}
+                            || props.interactionEnabled === false ? undefined : props.onCommand}
+                        onCheckAgain={props.interactionEnabled === false ? undefined : props.onCheckAgain}
                         agent={props.agent ?? null}
                         ended={chromeTabEnd ?? undefined}
                         pageRect={streamedPageRect}
-                        viewerControlling={streamedChrome?.viewerControlling ?? null}
+                        viewerControlling={props.interactionEnabled === false ? false : streamedChrome?.viewerControlling ?? null}
+                        viewerId={streamedChrome?.viewerId}
                         compact={chromeDensity.collapsed}
                         nowMs={props.browserAutomation?.nowMs ?? props.nowMs}
                     />

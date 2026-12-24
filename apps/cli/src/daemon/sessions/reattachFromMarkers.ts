@@ -1,6 +1,8 @@
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import { processGenerationMatches } from '@happier-dev/cli-common/processInstance';
 import { logger } from '@/ui/logger';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { isAnotherAccountsSession } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { createConfiguredBrowserProfileStore } from '../browser/profiles/configuredStore';
 import { daemonProcessMatchesCurrentScope } from '../ownership/daemonProcessScopeIdentity';
 import type { StoredCredentials } from '@/persistence';
@@ -898,10 +900,9 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
         .filter((sessionId): sessionId is string => typeof sessionId === 'string' && sessionId.trim().length > 0)
         .map((sessionId) => sessionId.trim()),
     );
-    // Reuse the dead-runner decision after markerless recovery: a live sibling
-    // keeps its Browser workspace, while a crashed Session has no final exit
-    // callback left to reclaim it. The store also recovers prior-daemon profiles
-    // and preserves saved user/plugin profiles under the same identity.
+    // Reuse the dead-runner decision after markerless recovery: a live sibling keeps its Browser
+    // workspace. An ended Session keeps its sign-ins for its next message; what Chromium downloads
+    // again goes. Saved user/plugin profiles under the same identity stay whole.
     const endedSessionIds = new Set(orphanedDeadDaemonSessions.map(session => session.sessionId)
       .filter(sessionId => !recoveredLiveSessionIds.has(sessionId)));
     if (endedSessionIds.size > 0) {
@@ -909,8 +910,13 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
         logger.infoFile('[DAEMON RUN] Browser profile startup purge', record);
       } });
       // One unreadable profile must not cost the rest of startup reattachment (as at Session exit).
+      const custodianAccountId = credentials ? readAccountIdFromToken(credentials.token) : null;
+      const otherPeoplesSessionIds = new Set(markers.filter(marker => isAnotherAccountsSession(marker, custodianAccountId))
+        .map(marker => normalizeSessionId(marker.happySessionId)));
       for (const sessionId of endedSessionIds) {
-        await profiles.purgeForSessionDeleted({ sessionId }).catch((error: unknown) => {
+        // This daemon may never hear that another person deleted their Session, so theirs goes now.
+        await (otherPeoplesSessionIds.has(sessionId) ? profiles.purgeForSessionDeleted({ sessionId })
+          : profiles.releaseRebuildableSessionData(sessionId)).catch((error: unknown) => {
           logger.infoFile('[DAEMON RUN] Browser profile startup purge', { sessionId, outcome: 'failed',
             error: error instanceof Error ? error.message : String(error) });
         });

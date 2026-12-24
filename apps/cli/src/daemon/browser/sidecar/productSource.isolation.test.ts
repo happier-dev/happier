@@ -80,7 +80,11 @@ describe('product browser session isolation', () => {
                                 if (command.method === 'Page.navigate') navigationScopes.push({ deadlineMs: command.deadlineMs, signal: command.signal });
                                 return command.method === 'Page.captureScreenshot' ? { data: pngBase64 } : { ownerSession: input.browserSessionId };
                             },
-                            dispatchBrowserCommand: async () => ({ success: true }),
+                            dispatchBrowserCommand: async (command: Readonly<{ method: string }>) => {
+                                // This engine only ends by signal.
+                                if (command.method === 'Browser.close') throw new Error('fixture_refused');
+                                return { success: true };
+                            },
                             subscribeCdpEvents: (listener) => {
                                 listeners.add(listener);
                                 return () => { listeners.delete(listener); };
@@ -130,9 +134,9 @@ describe('product browser session isolation', () => {
                     createdAt: 0, updatedAt: 0 });
                 const profileDirectory = store.resolveProfileDirectory(profile.profileId);
                 const partitionDirectory = partitionOwner.resolvePartitionDirectory(partition.partitionId);
-                await mkdir(profileDirectory, { recursive: true });
+                await mkdir(join(profileDirectory, 'Default'), { recursive: true });
                 await mkdir(partitionDirectory, { recursive: true });
-                const paths = { profile: join(profileDirectory, 'cookie-marker'), partition: join(partitionDirectory, 'storage-marker') };
+                const paths = { profile: join(profileDirectory, 'Default', 'cookie-marker'), partition: join(partitionDirectory, 'storage-marker') };
                 await writeFile(paths.profile, profile.owner.id);
                 await writeFile(paths.partition, profile.owner.id);
                 markers.set(profile.owner.id, paths);

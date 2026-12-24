@@ -61,8 +61,9 @@ async function host(initialOverride: number | null = null,
             connectTransport: async () => ({ dispose: () => {
                 if (failTransportDisposal) { failTransportDisposal = false; throw new Error('CDP connection cleanup failed'); }
             }, transport: { openPage,
-                dispatchPageCommand, dispatchBrowserCommand: async () => {
-                    if (rejectBrowserClose) throw new Error('fixture_close_rejected');
+                dispatchPageCommand, dispatchBrowserCommand: async (command: Readonly<{ method: string }>) => {
+                    // These engines only end by signal.
+                    if (rejectBrowserClose || command.method === 'Browser.close') throw new Error('fixture_close_rejected');
                     return { success: true };
                 } } }),
         }),

@@ -61,7 +61,7 @@ import { createBrowserExtensionService } from "@/daemon/browser/extensions/servi
 import { createBrowserProfilePasskeyImporter } from "@/daemon/browser/profiles/importPasskeys";
 import { createBrowserProfileCookieImporter } from "@/daemon/browser/profiles/importCookies";
 import { createBrowserProfilePasskeyAuthenticator } from "@/daemon/browser/profiles/passkeys";
-import type { BrowserSidecarContextCaptureSurface, BrowserSidecarControlAdapterFactory, BrowserSidecarControlAdapterFactoryResult } from "@/daemon/browser/sidecar/controlAdapter";
+import type { BrowserSidecarContextCaptureSurface, BrowserSidecarControlAdapterFactory, BrowserSidecarControlAdapterFactoryResult, BrowserSidecarResourceTarget } from "@/daemon/browser/sidecar/controlAdapter";
 import { createProductBrowserSidecarControlAdapterFactory } from "@/daemon/browser/sidecar/productSource";
 import { createBrowserDaemonViewDiscovery, type BrowserDaemonViewDiscovery } from './viewDiscovery';
 import { createBrowserDaemonFeatureGate, type BrowserDaemonFeatureGate } from "@/daemon/browser/featureGate";
@@ -165,6 +165,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     retire: () => void;
     dispose: () => Promise<void>;
     stopRecording: () => Promise<void>;
+    releaseBrowserForEndedRunner: (sessionId: string) => Promise<void>;
     purgeBrowserStorageForSessionDeleted: (sessionId: string) => Promise<void>;
     purgeBrowserStorageForLogout: () => Promise<void>;
     purgeBrowserStorageForRoleDeactivation: () => Promise<void>;
@@ -654,6 +655,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   let disposeBrowserSidecarControlAdapter: (() => void | Promise<void>) | null =
     null;
   let stopBrowserSidecarSession: ((browserSessionId: string) => Promise<void>) | undefined;
+  let readBrowserResourceTargets: () => readonly BrowserSidecarResourceTarget[] = () => [];
   let renderFiniteBatch: Extract<BrowserSidecarControlAdapterFactoryResult, { ok: true }>['renderFiniteBatch'];
   let browserProfilePasskeys: ReturnType<typeof createBrowserProfilePasskeyAuthenticator> | null = null;
   let browserSidecarDiagnosticsRuntime: ReturnType<typeof createSidecarCdpDiagnosticsRuntime> | null = null;
@@ -812,6 +814,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           disposeBrowserSidecarControlAdapter =
             browserSidecarControlAdapterResult.dispose ?? null;
           stopBrowserSidecarSession = browserSidecarControlAdapterResult.stopSession;
+          readBrowserResourceTargets = browserSidecarControlAdapterResult.readResourceTargets ?? readBrowserResourceTargets;
           renderFiniteBatch = browserSidecarControlAdapterResult.renderFiniteBatch;
           browserSidecarContextCapture =
             browserSidecarControlAdapterResult.contextCapture ?? null;
@@ -1188,11 +1191,19 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       );
     }
   };
+  /**
+   * The Agent's process ended, not the Session: its next message starts it again. The Browser keeps its
+   * page address and sign-ins until the Session is deleted; an engine nobody looks at stops.
+   */
+  const releaseBrowserForEndedRunner = async (sessionId: string): Promise<void> => {
+    if (browserAutomationServiceForCapture?.hasSessionViewer(sessionId)) return;
+    await Promise.all(readBrowserResourceTargets().filter(target => target.ownerRef === sessionId)
+      .map(target => target.root.stop?.()));
+  };
   // The devices role was turned off: no Session can reach its Session/ephemeral profiles until it
-  // is on again, and this in-memory registry goes with the role, so purge them now.
+  // is on again, and nothing removes them when a Session is deleted meanwhile, so purge them now.
   const purgeBrowserStorageForRoleDeactivation = async (): Promise<void> => {
-    const outcome = await browserProfileStore.purgeForExplicitRequest({ profileIds: browserProfileStore.listProfiles()
-      .filter(profile => profile.storageMode === 'session' || profile.storageMode === 'ephemeral')
+    const outcome = await browserProfileStore.purgeForExplicitRequest({ profileIds: (await browserProfileStore.listSessionProfiles())
       .map(profile => profile.profileId) });
     if (outcome.failedProfileIds.length > 0) {
       logger.debug('[DAEMON RUN] Browser storage role-deactivation purge failed for profiles',
@@ -1332,6 +1343,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     params.onBrowserRecordingRuntimeReady?.(null);
   };
   return { refreshBrowserRouteOwners, publishBrowserRouteOwners, publishBrowserAutomationRuntimeProvisioner,
-    retire, dispose, stopRecording, purgeBrowserStorageForSessionDeleted, purgeBrowserStorageForLogout,
+    retire, dispose, stopRecording, releaseBrowserForEndedRunner, purgeBrowserStorageForSessionDeleted, purgeBrowserStorageForLogout,
     purgeBrowserStorageForRoleDeactivation };
 }

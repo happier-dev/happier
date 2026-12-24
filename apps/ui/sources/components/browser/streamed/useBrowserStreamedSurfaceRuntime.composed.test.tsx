@@ -2360,6 +2360,31 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('asks for a new stream when Session access changes, so a raised right reaches the open page', async () => {
+        boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
+            supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } })];
+        const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
+        const admitted = () => boundary.requests.flatMap(request => {
+            const candidate = request as { method: string; payload: { startRequest?: { streamId: string } } };
+            return candidate.method === RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START && candidate.payload.startRequest
+                ? [candidate.payload.startRequest.streamId] : [];
+        });
+        const hook = await renderHook((interactionEnabled: boolean) => useBrowserStreamedSurfaceRuntime({
+            view, machineId: 'machine_1', serverId, interactionEnabled,
+        }), { initialProps: false });
+        await flushHookEffects({ cycles: 6, turns: 6 });
+        await waitForStreamAdmission();
+        expect(hook.getCurrent()?.input ?? null).toBeNull();
+        const watching = admitted().at(-1);
+
+        await hook.rerender(true);
+        await flushHookEffects({ cycles: 6, turns: 6 });
+        await waitForStreamAdmission();
+        expect(admitted().at(-1)).not.toBe(watching);
+        expect(hook.getCurrent()?.input?.streamId).toBe(admitted().at(-1));
+        await hook.unmount();
+    });
+
     it('pauses hidden stream subscriptions while retaining the discovered source and socket across show/hide/show', async () => {
         boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
             supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } })];

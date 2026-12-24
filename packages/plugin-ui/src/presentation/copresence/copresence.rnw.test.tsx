@@ -284,6 +284,31 @@ describe('HappierPresenceCapsule', () => {
     }
   });
 
+  it('lets a person ask for control another person holds, and says when that failed', async () => {
+    const { host } = createHost();
+    const onTakeControl = vi.fn(async () => ({ status: 'failed' as const }));
+    const render = (onHandBack?: () => void) => (
+      <HappierPresenceCapsule presence={{ kind: 'human', controlEpoch: 5, interruptedCompletion: null }} copy={COPY}
+        colors={COLORS} host={host} onTakeControl={onTakeControl} onHandBack={onHandBack} testID="p" />
+    );
+    const mounted = mountThroughReactNativeWeb(render());
+    try {
+      expect(mounted.container.textContent).toContain(COPY.humanTitle);
+      expect(byTestId(mounted.container, 'p-hand-back')).toBeNull();
+      await click(byTestId(mounted.container, 'p-take-control'));
+      expect(onTakeControl).toHaveBeenCalledTimes(1);
+      expect(mounted.container.textContent).toContain(COPY.stopUnconfirmed);
+      expect(byTestId(mounted.container, 'p-take-control')).toBeTruthy();
+      // Control arrived here after all: only the hand back is left to offer.
+      await mounted.render(render(() => undefined));
+      expect(mounted.container.textContent).toContain(COPY.humanTitle);
+      expect(byTestId(mounted.container, 'p-hand-back')).toBeTruthy();
+      expect(byTestId(mounted.container, 'p-take-control')).toBeNull();
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('recovers from a rejected takeover without a timer or an unhandled rejection', async () => {
     const { host } = createHost();
     const mounted = mountThroughReactNativeWeb(

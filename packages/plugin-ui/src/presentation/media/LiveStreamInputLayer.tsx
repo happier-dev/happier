@@ -393,7 +393,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
     }, [inputAccepted, props.onFileDrop]);
 
     React.useLayoutEffect(() => () => {
-        if (focusedRef.current && Platform.OS === 'web') holdTypingUntilNextFocus();
+        if (focusedRef.current && Platform.OS === 'web' && typeof document !== 'undefined') holdTypingUntilNextFocus();
     }, []);
 
     const keyboardProps: Record<string, unknown> = {

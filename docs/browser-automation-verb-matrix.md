@@ -393,6 +393,10 @@ Session browser presence uses that same daemon control route for `takeControl` a
 The owner-scoped machine RPC stamps present-user authority; commands cannot supply their own
 authority. Hand-back preserves input drain and requires a fresh successful snapshot before the
 agent resumes mutations. In-app presence delegates to its existing UI control service.
+When several people have the page open, one screen drives it. A person's `takeControl` names
+that screen's live stream (`viewerId`), so control moves to it, also from another person; the
+previous screen's held pointer is released and its later input is refused until it asks again.
+Only streams admitted to drive are registered, so somebody who may only watch cannot take control.
 Agent `browser.control.takeControl` and `browser.control.handBack` Actions use the same view-addressed
 reverse route for mounted UI panes, with the existing Session binding and configurable Action approval policy. The UI
 command owner delegates to that pane's control service, not a fallback controller. Handback during
@@ -667,8 +671,15 @@ Browser shows the existing state card with Reopen; pressing it invokes
 `browser.view.open` through the existing Action admission with that profile binding.
 Opening a live view in that Session clears the restart-recovery placeholder, including
 when the person chooses a different URL. Reopen reloads the address retained at the last
-successful control command, rather than restoring in-page state. Explicit final-tab close, Session stop and Session deletion
-remove that binding. Older profile directories without a binding remain unknown.
+successful control command, rather than restoring in-page state. Closing the final tab and deleting the Session
+remove that binding. The end of the Agent's process and archiving the Session do not: an idle
+Agent stopped to free memory, a stopped or archived Session or a crash can all be continued by
+the next message, so the page address, sign-ins and site data stay. The engine stops with the
+Agent unless a person who may use the page has it open; then it ends like any open Browser, with
+its last tab or when the Machine needs memory. A
+closed Session profile drops what Chromium downloads again. A Session of another Account on
+this Machine is the exception: this daemon may never learn that it was deleted, so its Browser
+is purged when its process ends. Older profile directories without a binding remain unknown.
 Load matching development Protocol, daemon and App sources for this optional field
 on the closed discovery record. No engine survives the daemon, and no page opens
 automatically.
@@ -677,7 +688,7 @@ Closing a managed page waits for the Machine's `viewClosed` receipt. A refusal f
 Machine keeps the tab. When nothing answers (the Machine is offline, its Home is unreachable, or
 the answer was lost), the close holds on that device: the tab goes and one notice says the page may
 still be open on its Machine. Nothing is queued or replayed. A page that survived is discovered again
-the next time that Session's Browser opens, and closing it there or stopping the Session ends it.
+the next time that Session's Browser opens, and closing it there ends it.
 
 An agent's Session-owned Chromium profile is its browser workspace. Ephemeral
 storage retention does not make it private browsing: its owning Session may

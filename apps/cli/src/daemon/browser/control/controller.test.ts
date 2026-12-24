@@ -215,6 +215,30 @@ describe('daemon browser controller commands', () => {
     } finally { harness.dispose(); }
   });
 
+  it('gives control to the screen that asks for it, from the Agent or from another person', async () => {
+    const harness = navigationHarness();
+    const owner = { ...harness.view, viewerId: 'owner-screen' };
+    const guest = { ...harness.view, viewerId: 'guest-screen' };
+    const take = (viewerId: string) => harness.routes.dispatchCommand({ ...harness.view, kind: 'takeControl',
+      commandId: `take:${viewerId}`, viewerId }, { authority: 'present_user' });
+    try {
+      await harness.open();
+      harness.automation.registerViewer(owner);
+      harness.automation.registerViewer(guest);
+      expect(await take('guest-screen')).toMatchObject({ status: 'dispatched' });
+      expect(harness.automation.isViewerControlling(guest)).toBe(true);
+      expect(harness.automation.claimViewerInput(owner)).toEqual({ ok: false, reasonCode: 'viewer_not_controlling' });
+
+      expect(await take('owner-screen')).toMatchObject({ status: 'dispatched' });
+      expect(harness.automation.isViewerControlling(owner)).toBe(true);
+      expect(harness.automation.isViewerControlling(guest)).toBe(false);
+      expect(harness.automation.claimViewerInput(guest)).toEqual({ ok: false, reasonCode: 'viewer_not_controlling' });
+      // A stream this page doesn't show can't hold it.
+      await take('unknown-screen');
+      expect(harness.automation.isViewerControlling(owner)).toBe(true);
+    } finally { harness.dispose(); }
+  });
+
   it('holds an idle view after present-user navigation until explicit hand back', async () => {
     const harness = navigationHarness();
     try {

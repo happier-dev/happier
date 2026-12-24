@@ -117,7 +117,7 @@ import { readTrackedSessionMaterializedStateObservationBinding } from '../sessio
 import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, readScopedRequesterSessionCustody, readTrackedRequester, runsWithoutRequesterSignIn, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
+import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, isAnotherAccountsSession, readScopedRequesterSessionCustody, readTrackedRequester, runsWithoutRequesterSignIn, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { readGuestRuntimeActionAdmission } from '../sessionRuntimeActionAdmission';
 
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
@@ -8595,6 +8595,8 @@ export async function startDaemonSessionControlRuntime(
       startupResolver: params.spawnResultResolverByKey.get(tracked.trackingKey),
       // Read before the exit owner settles it: its respawn clears this Session's intent.
       connectedServiceRestartWasRequested: params.connectedServicesRestartRequestedSessions.has(tracked.trackingKey),
+      // The exit owner releases the requester context this reads.
+      belongsToAnotherAccount: isAnotherAccountsSession(tracked, params.externalActionAccountId ?? null),
     }));
     await onChildExitedBase(pid, exit);
     notifySessionLiveWorkChanged();
@@ -8627,7 +8629,7 @@ export async function startDaemonSessionControlRuntime(
           error,
         );
       });
-    for (const { tracked: trackedBeforeExit, connectedServiceRestartWasRequested } of hostedBeforeExit) {
+    for (const { tracked: trackedBeforeExit, connectedServiceRestartWasRequested, belongsToAnotherAccount } of hostedBeforeExit) {
       // A wrapper→runner promotion moves the Session off this pid: like the
       // Session's own exit, it ends this process's custody.
       const trackedAfterExit = trackedSessionAfterExit(params.trackedSessionsByKey, pid, trackedBeforeExit,
@@ -8752,14 +8754,14 @@ export async function startDaemonSessionControlRuntime(
               error,
             );
           });
-          // BRW-6 privacy: when a session terminates for good (no live sibling, not restarting),
-          // purge its `session`-mode browser profiles + bound on-disk partitions. Fail-closed
-          // inside the owner (failed purge marks the profile unusable + audits).
-          void devicesRole()?.browser.purgeForSessionDeleted(
+          // Deleting the Session purges its Browser. This daemon may never hear that another person
+          // deleted theirs, so theirs is purged when its process ends.
+          const browser = devicesRole()?.browser;
+          void (belongsToAnotherAccount ? browser?.purgeForSessionDeleted : browser?.releaseForEndedRunner)?.(
             trackedBeforeExit.happySessionId,
           ).catch((error) => {
             logger.debug(
-              '[DAEMON RUN] Browser storage session-delete purge failed (non-fatal)',
+              '[DAEMON RUN] Browser release after an ended Session process failed (non-fatal)',
               error,
             );
           });

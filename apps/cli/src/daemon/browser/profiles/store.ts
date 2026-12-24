@@ -13,6 +13,10 @@ import { readProfileExtensions, removeProfileExtension, writeProfileExtension } 
 
 const PROFILE_STORAGE_DIRNAME = 'profiles';
 
+/** What a Session's Browser needs to open again signed in; Chromium fetches or rebuilds everything else. */
+const RETAINED_SESSION_PROFILE_ENTRIES = new Set(['Default', 'Local State', 'session-page.json', 'profile.json']);
+const REBUILDABLE_DEFAULT_ENTRIES = ['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache'];
+
 export function deriveSessionBrowserProfileId(sessionId: string): string {
   return `${SESSION_BROWSER_PROFILE_ID_PREFIX}${createHash('sha256').update(sessionId).digest('hex')}`;
 }
@@ -67,7 +71,11 @@ export type BrowserProfileStore = Readonly<{
   recordExtensionUpstream(profileId: string, extensionId: string, expectedVersion: string,
     upstream: NonNullable<BrowserExtensionRecordV1['upstream']>): Promise<BrowserProfileExtensionMutationResult>;
   removeExtension(profileId: string, extensionId: string): Promise<BrowserProfileExtensionMutationResult>;
+  /** Shrinks a closed Session Browser to its sign-ins, site data and page address. Call only after its engine has exited. */
+  releaseRebuildableSessionData(sessionId: string): Promise<void>;
   purgeForSessionDeleted(input: Readonly<{ sessionId: string }>): Promise<BrowserProfilePurgeOutcome>;
+  /** Every Session's own Browser on this computer, also one kept from before a restart. */
+  listSessionProfiles(): Promise<readonly BrowserProfileV1[]>;
   purgeForLogout(): Promise<BrowserProfilePurgeOutcome>;
   /** Explicitly purges the named profiles, settling their native engines first. */
   purgeForExplicitRequest(input: Readonly<{ profileIds: readonly string[] }>): Promise<BrowserProfilePurgeOutcome>;
@@ -261,6 +269,22 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
     return { purgedProfileIds, failedProfileIds };
   }
 
+  async function listSessionProfiles(): Promise<readonly BrowserProfileV1[]> {
+    const entries = await readdir(profilesRoot, { withFileTypes: true }).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    });
+    await Promise.all(entries.filter(entry => entry.isDirectory() && entry.name.startsWith(SESSION_BROWSER_PROFILE_ID_PREFIX)
+      && !profilesById.has(entry.name)).map(async ({ name }) => {
+      // A Session Browser kept from before a restart is only a directory; one with its own metadata is a
+      // saved profile. Unreadable metadata can still be one, so it stays.
+      if (await readPersistentProfile(name).catch(() => true) || profilesById.has(name)) return;
+      profilesById.set(name, buildRegisteredProfile({ profileId: name, storageMode: 'ephemeral',
+        owner: { kind: 'session', id: name }, cleanupOnSessionClose: true }));
+    }));
+    return [...profilesById.values()].filter(profile => profile.storageMode === 'session' || profile.storageMode === 'ephemeral');
+  }
+
   async function forgetSessionPage(sessionId: string): Promise<void> {
     await rm(join(resolveProfileDirectory(deriveSessionBrowserProfileId(sessionId)), 'session-page.json'), { force: true });
   }
@@ -369,7 +393,19 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
       return [...profilesById.values()];
     },
 
+    listSessionProfiles,
+
     resolveProfileDirectory,
+
+    async releaseRebuildableSessionData(sessionId) {
+      const profileId = deriveSessionBrowserProfileId(sessionId);
+      const { directory, exists } = await readProfileDirectory(profileId);
+      // A saved profile may use the same ID; its data is never reduced here.
+      if (!exists || await readPersistentProfile(profileId)) return;
+      const removable = (await readdir(directory)).filter(name => !RETAINED_SESSION_PROFILE_ENTRIES.has(name))
+        .concat(REBUILDABLE_DEFAULT_ENTRIES.map(name => join('Default', name)));
+      await Promise.all(removable.map(name => rm(join(directory, name), { recursive: true, force: true })));
+    },
 
     async purgeForSessionDeleted(input) {
       const defaultProfileId = deriveSessionBrowserProfileId(input.sessionId);
@@ -402,7 +438,7 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
     },
 
     async purgeForLogout() {
-      const targets = [...profilesById.values()].filter(
+      const targets = (await listSessionProfiles()).filter(
         (profile) => profile.storageMode === 'ephemeral' && profile.lifecycleState !== 'unusable',
       );
       return await purgeProfiles(targets, 'logout');

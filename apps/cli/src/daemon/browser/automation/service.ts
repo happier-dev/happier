@@ -75,9 +75,12 @@ export type BrowserAutomationDaemonService = Readonly<{
   cancelActive(
     input: BrowserAutomationViewRef & BrowserControllerAuthority,
   ): Promise<BrowserAutomationCancelResult>;
-  recordHumanInput(input: BrowserAutomationViewRef & BrowserControllerAuthority): Promise<BrowserAutomationCancelResult>;
+  /** `viewerId` names the live stream that asks; control then belongs to it, also when another person held it. */
+  recordHumanInput(input: BrowserAutomationViewRef & BrowserControllerAuthority & Readonly<{ viewerId?: string }>): Promise<BrowserAutomationCancelResult>;
   claimViewerInput(input: BrowserAutomationViewRef & Readonly<{ viewerId: string; controlEpoch?: number }>): Readonly<{ ok: true } | { ok: false; reasonCode: 'stale_control' | 'viewer_not_controlling' }>;
   registerViewer(input: BrowserAutomationViewRef & Readonly<{ viewerId: string }>): void;
+  /** Whether a person who may use the page has it open now. */
+  hasSessionViewer(browserSessionId: string): boolean;
   releaseViewerInput(input: BrowserAutomationViewRef & Readonly<{ viewerId: string }>): Promise<void>;
   isViewerControlling(input: BrowserAutomationViewRef & Readonly<{ viewerId: string }>): boolean;
   /** Control commands share the drain; only page-changing commands take input ownership. */
@@ -391,11 +394,18 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     }
   }
 
-  async function recordHumanInput(cancelInput: BrowserAutomationViewRef & BrowserControllerAuthority): Promise<BrowserAutomationCancelResult> {
+  async function recordHumanInput(cancelInput: BrowserAutomationViewRef & BrowserControllerAuthority & Readonly<{ viewerId?: string }>): Promise<BrowserAutomationCancelResult> {
     const runtime = runtimeFor(cancelInput);
     const activeRequesterRef = runtime.activeRequesterRef;
     const interruption = runtime.inputControl.takeOver();
-    adoptSoleHumanViewer(runtime);
+    // The screen that asks gets control, also from another person's screen. That screen's held
+    // pointer is let go, and its later input is refused until it asks in turn.
+    const replacesViewer = cancelInput.viewerId !== undefined && runtime.humanViewers.has(cancelInput.viewerId)
+      && runtime.humanViewerId !== cancelInput.viewerId;
+    const previousViewerId = runtime.humanViewerId;
+    if (replacesViewer) runtime.humanViewerId = cancelInput.viewerId ?? null;
+    else adoptSoleHumanViewer(runtime);
+    if (replacesViewer && previousViewerId !== null) await releasePhysicalInput(cancelInput, runtime, interruption);
     runtime.activeTarget = null;
     emitController(cancelInput);
     // Provenance is stored atomically with admission. Routes retain the authenticated
@@ -544,6 +554,8 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       runtime.humanViewers.add(view.viewerId);
       if (adoptSoleHumanViewer(runtime)) emitController(view);
     },
+    hasSessionViewer: browserSessionId => [...runtimes.values()]
+      .some(runtime => runtime.view.browserSessionId === browserSessionId && runtime.humanViewers.size > 0),
     async releaseViewerInput(view) {
       const runtime = runtimes.get(browserViewKey(view));
       if (!runtime) return;

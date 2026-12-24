@@ -99,7 +99,11 @@ describe('browser sidecar product source owner', () => {
                             if (command.method === 'Input.insertText') pasted.push(String(command.params?.text));
                             return {};
                         },
-                        dispatchBrowserCommand: async () => ({ success: true }),
+                        dispatchBrowserCommand: async (command: Readonly<{ method: string }>) => {
+                            // This engine only ends by signal.
+                            if (command.method === 'Browser.close') throw new Error('fixture_refused');
+                            return { success: true };
+                        },
                         subscribeCdpEvents: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
                     } };
                 },
@@ -227,7 +231,11 @@ describe('browser sidecar product source owner', () => {
                 connectTransport: async () => ({ transport: {
                     openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
                     dispatchPageCommand: async () => ({}),
-                    dispatchBrowserCommand: async () => ({ success: true }),
+                    dispatchBrowserCommand: async (command: Readonly<{ method: string }>) => {
+                        // This engine only ends by signal.
+                        if (command.method === 'Browser.close') throw new Error('fixture_refused');
+                        return { success: true };
+                    },
                 } }),
             }),
         });

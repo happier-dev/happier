@@ -287,7 +287,8 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
         connectTransport: async () => ({
           transport: {
             openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
-            dispatchBrowserCommand: async () => ({ success: true }),
+            dispatchBrowserCommand: async (command: Readonly<{ method: string }>) =>
+                command.method === 'Browser.close' ? Promise.reject(new Error('fixture_refused')) : { success: true },
             subscribeCdpEvents: (listener) => {
               listeners.add(listener);
               return () => {

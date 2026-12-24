@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 
 import { createConfiguredBrowserProfileStore } from '../browser/profiles/configuredStore';
@@ -20,7 +20,7 @@ vi.mock('../doctor', async importOriginal => ({
   findHappyProcessesByPid: vi.fn(async () => []),
 }));
 
-it.each(['SIGTERM', 'SIGKILL'] as const)('reclaims a %s-ended runner profile at startup while retaining live and saved profiles', async signal => {
+it.each(['SIGTERM', 'SIGKILL'] as const)('keeps the sign-ins of a %s-ended Session at startup without the bytes Chromium downloads again', async signal => {
   await withConfiguredDaemonTestHome({ prefix: 'browser-unclean-stop-' }, async () => {
     const child = spawn(process.execPath, ['-e', "process.send('ready'); setInterval(() => {}, 1000)"],
       { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
@@ -36,20 +36,25 @@ it.each(['SIGTERM', 'SIGKILL'] as const)('reclaims a %s-ended runner profile at 
       // Startup's recovered Session result, rather than the dead PID, owns retention.
       await writeSessionMarker({ trackingKey: mintSessionTrackingKey(), pid: child.pid,
         happySessionId: liveSessionId, startedBy: 'daemon' });
+      const guestSessionId = 'browser-ended-guest';
+      await writeSessionMarker({ trackingKey: mintSessionTrackingKey(), pid: child.pid, happySessionId: guestSessionId,
+        startedBy: 'daemon', requesterWorkAttributionV1: { accountId: 'guest', serverId: 'home', machineId: 'machine', installationId: 'installation' } });
       const previous = createConfiguredBrowserProfileStore();
+      const guestProfileId = deriveSessionBrowserProfileId(guestSessionId);
       const deadProfileId = deriveSessionBrowserProfileId(deadSessionId);
       const liveProfileId = deriveSessionBrowserProfileId(liveSessionId);
-      for (const [sessionId, profileId] of [[deadSessionId, deadProfileId], [liveSessionId, liveProfileId]]) {
+      for (const [sessionId, profileId] of [[deadSessionId, deadProfileId], [liveSessionId, liveProfileId], [guestSessionId, guestProfileId]]) {
         previous.register({ profileId, storageMode: 'ephemeral', owner: { kind: 'session', id: sessionId }, cleanupOnSessionClose: true });
-        await mkdir(previous.resolveProfileDirectory(profileId), { recursive: true });
-        await writeFile(join(previous.resolveProfileDirectory(profileId), 'Cookies'), 'fixture');
+        for (const name of ['Default/Cookies', 'Default/Cache/data', 'Safe Browsing/lists', 'component_crx_cache/item']) {
+          const file = join(previous.resolveProfileDirectory(profileId), name);
+          await mkdir(dirname(file), { recursive: true });
+          await writeFile(file, 'fixture');
+        }
       }
       for (const storageMode of ['user', 'plugin'] as const) {
         await previous.registerPersistentProfile({ profileId: `saved-${storageMode}`, storageMode,
           owner: { kind: storageMode, id: 'fixture-owner' } });
       }
-      // This child deliberately has no final Session-exit purge. Both OS signals
-      // leave its directory, independently of the predecessor daemon's lifetime.
       child.kill(signal);
       await exited;
       expect(await stat(previous.resolveProfileDirectory(deadProfileId))).toBeTruthy();
@@ -67,7 +72,10 @@ it.each(['SIGTERM', 'SIGKILL'] as const)('reclaims a %s-ended runner profile at 
       for (const mode of ['user', 'plugin']) {
         await expect(createConfiguredBrowserProfileStore().loadPersistentProfile(`saved-${mode}`)).resolves.toMatchObject({ storageMode: mode });
       }
-      await expect(stat(previous.resolveProfileDirectory(deadProfileId))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await readdir(previous.resolveProfileDirectory(deadProfileId), { recursive: true })).sort())
+        .toEqual(['Default', join('Default', 'Cookies')]);
+      // Another person's Session may be deleted without this daemon hearing of it, so nothing of it stays.
+      await expect(stat(previous.resolveProfileDirectory(guestProfileId))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       await exited;
@@ -75,7 +83,7 @@ it.each(['SIGTERM', 'SIGKILL'] as const)('reclaims a %s-ended runner profile at 
   });
 });
 
-it('keeps startup reattachment whole when one ended Session profile cannot be purged', async () => {
+it('keeps startup reattachment whole when one ended Session profile cannot be read', async () => {
   await withConfiguredDaemonTestHome({ prefix: 'browser-unclean-purge-failure-' }, async () => {
     const child = spawn(process.execPath, ['-e', "process.send('ready'); setInterval(() => {}, 1000)"],
       { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
@@ -89,13 +97,12 @@ it('keeps startup reattachment whole when one ended Session profile cannot be pu
         await writeSessionMarker({ trackingKey: mintSessionTrackingKey(), pid: child.pid, happySessionId, startedBy: 'daemon' });
       }
       const store = createConfiguredBrowserProfileStore();
-      // A file where the default Session profile directory belongs makes that one purge throw.
+      // A file where the default Session profile directory belongs makes that one Session throw.
       const brokenPath = store.resolveProfileDirectory(deriveSessionBrowserProfileId(brokenSessionId));
       await mkdir(join(brokenPath, '..'), { recursive: true });
       await writeFile(brokenPath, 'not a directory');
       const endedPath = store.resolveProfileDirectory(deriveSessionBrowserProfileId(endedSessionId));
-      await mkdir(endedPath, { recursive: true });
-      await writeFile(join(endedPath, 'Cookies'), 'fixture');
+      await mkdir(join(endedPath, 'Safe Browsing'), { recursive: true });
       child.kill('SIGKILL');
       await exited;
       const result = await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey: new Map() });
@@ -103,7 +110,7 @@ it('keeps startup reattachment whole when one ended Session profile cannot be pu
       expect(result.orphanedDeadDaemonSessions).toEqual(expect.arrayContaining([
         expect.objectContaining({ sessionId: brokenSessionId }), expect.objectContaining({ sessionId: endedSessionId }),
       ]));
-      await expect(stat(endedPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readdir(endedPath)).resolves.toEqual([]);
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       await exited;

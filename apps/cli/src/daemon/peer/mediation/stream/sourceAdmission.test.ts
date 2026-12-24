@@ -81,7 +81,9 @@ describe('personal live stream source admission RPC', () => {
                         kill: () => { child.emit('exit', 0, 'SIGTERM'); return true; } });
                 },
                 connectTransport: async () => ({ transport: { openPage: async () => ({ targetId: 'page', sessionId: 'cdp' }),
-                    dispatchPageCommand: async () => ({}), dispatchBrowserCommand: async () => ({ success: true }) } }),
+                    dispatchPageCommand: async () => ({}),
+                    dispatchBrowserCommand: async (command: Readonly<{ method: string }>) =>
+                        command.method === 'Browser.close' ? Promise.reject(new Error('fixture_refused')) : { success: true } } }),
             }),
         })({ machineId: 'machine' });
         if (!runtime.ok || !runtime.contextCapture) throw new Error('Browser runtime unavailable');
@@ -133,7 +135,8 @@ describe('personal live stream source admission RPC', () => {
                 expect(await browser.dispatchCommand({ kind: 'closeView', commandId: `shared-${level}`,
                     browserSessionId: 'owner-session', viewId: 'view' }, actionContext))
                     .toMatchObject({ status: level === 'view' ? 'failed' : 'dispatched' });
-                expect(browser.listViews('owner-session', actionContext)).toHaveLength(level === 'view' ? 1 : 0);
+                expect(browser.listViews('owner-session', actionContext)
+                    .filter(view => !view.events.some(event => event.kind === 'viewClosed'))).toHaveLength(level === 'view' ? 1 : 0);
                 expect(await browser.dispatchCommand({ kind: 'openView', commandId: `reopen-${level}`,
                     browserSessionId: 'owner-session', viewId: 'view', platform: 'web',
                     target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://fixture.test/' } }))

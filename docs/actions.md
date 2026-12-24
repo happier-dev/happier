@@ -1104,10 +1104,11 @@ source stores return typed unsupported results.
 Partition/container cookies are skipped explicitly. Source stores are never
 modified and only the chosen profile and sites are queried. The destination is
 managed Chromium through CDP; a system WebView is unsupported. Imported data
-shares the existing ephemeral profile's Session-close, logout and explicit-purge
-lifetime. Source logout does not revoke a copied login. Partial/unknown native
-outcomes are visible and never automatically replayed. Real OS/browser and
-cross-Machine login validation remains with RU2's composed QA wave.
+shares the existing Session profile's lifetime: it ends when the Session is
+deleted, on logout and on an explicit purge. Source logout does not revoke a
+copied login. Partial/unknown native outcomes are visible and never automatically
+replayed. Real OS/browser and cross-Machine login validation remains with RU2's
+composed QA wave.
 
 The same Action's `kind: 'passkeys'` accepts Saved Secret references. A private
 client read opens those resources through the existing Account-mode owner, then

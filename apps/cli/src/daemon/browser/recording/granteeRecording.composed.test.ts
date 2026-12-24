@@ -100,7 +100,8 @@ it.each([
             },
             connectTransport: async () => ({ transport: {
                 openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
-                dispatchBrowserCommand: async () => ({ success: true }),
+                dispatchBrowserCommand: async (command: Readonly<{ method: string }>) =>
+                command.method === 'Browser.close' ? Promise.reject(new Error('fixture_refused')) : { success: true },
                 subscribeCdpEvents: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
                 dispatchPageCommand: async command => {
                     if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } };

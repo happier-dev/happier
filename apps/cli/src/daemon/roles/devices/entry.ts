@@ -67,6 +67,8 @@ export type DevicesRoleActivation = Readonly<{
   simulatorPreviewRoutes: SimulatorPreviewRoutes;
   browser: Readonly<{
     refreshRouteOwners: () => Promise<void>;
+    /** The Agent's process ended; the Session can still be woken, so its sign-ins stay. */
+    releaseForEndedRunner: (sessionId: string) => Promise<void>;
     purgeForSessionDeleted: (sessionId: string) => Promise<void>;
     purgeForLogout: () => Promise<void>;
     /** The managed browser's resources for Guard and the process census (null until one runs). */
@@ -209,6 +211,7 @@ export async function activateDevicesRole(ctx: DevicesRoleContext): Promise<Devi
     simulatorPreviewRoutes,
     browser: {
       refreshRouteOwners: browserRoutePublication.refreshBrowserRouteOwners,
+      releaseForEndedRunner: browserRoutePublication.releaseBrowserForEndedRunner,
       purgeForSessionDeleted: browserRoutePublication.purgeBrowserStorageForSessionDeleted,
       purgeForLogout: browserRoutePublication.purgeBrowserStorageForLogout,
       resourceOwner: () => guardBrowserResourceOwner,

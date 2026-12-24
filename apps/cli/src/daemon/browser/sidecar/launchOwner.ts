@@ -192,7 +192,7 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
         const extensions = adapterResult.extensions;
         const dispose = () => {
             disposal ??= (async () => {
-                if (!privateLaunch.cleanupOnStop && processController.getPid?.() !== null) {
+                if (processController.getPid?.() !== null) {
                     const transport = adapterResult.contextCapture?.transport;
                     if (transport?.dispatchBrowserCommand) {
                         try {

@@ -117,6 +117,8 @@ export function BrowserShellPresence(props: Readonly<{
      * this stream; `false` while another viewer drives it. Null where no stream says.
      */
     viewerControlling?: boolean | null;
+    /** This viewer's live stream: Take control gives control to it. */
+    viewerId?: string;
     nowMs?: () => number;
     testID: string;
 }>): React.ReactElement | null {
@@ -164,7 +166,8 @@ export function BrowserShellPresence(props: Readonly<{
 
     const nowMs = props.nowMs;
     const takeControl = React.useCallback(async (): Promise<HappierPresenceTakeControlResult> => {
-        const result = await props.onCommand?.({ kind: 'takeControl', commandId: `take-control:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey });
+        const result = await props.onCommand?.({ kind: 'takeControl', commandId: `take-control:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey,
+            ...(props.viewerId ? { viewerId: props.viewerId } : {}) });
         if (!result) return { status: 'failed' };
         if (!result.ok) {
             const presentation = presentActionExecutionFailure(result, t('browserPresence.stopUnconfirmed'), { closedCodesOnly: true });
@@ -182,7 +185,7 @@ export function BrowserShellPresence(props: Readonly<{
         }
         const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
         return { status: dispatched.success && dispatched.data.status === 'dispatched' ? 'accepted' : 'failed' };
-    }, [nowMs, props.onCommand, view.viewId, viewKey]);
+    }, [nowMs, props.onCommand, props.viewerId, view.viewId, viewKey]);
     const handBack = React.useCallback(() => {
         void props.onCommand?.({ kind: 'handBack', commandId: `hand-back:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey });
     }, [nowMs, props.onCommand, view.viewId, viewKey]);
@@ -198,6 +201,16 @@ export function BrowserShellPresence(props: Readonly<{
     // only closing the page ends it (navigating or handing back does not).
     const confidentialityHeld = daemonController?.confidentialityHeld === true;
 
+    // A person drives the page, but from another screen: this viewer watches and may ask for control;
+    // the hand back is theirs to give.
+    const otherViewerControls = presence.kind === 'human' && props.viewerControlling === false;
+    const controls = React.useMemo(() => ({
+        ...(otherViewerControls ? { humanTitle: t('browserPresence.interaction.otherViewerTitle'),
+            humanDetail: t('browserPresence.interaction.otherViewerDetail') } : {}),
+        onTakeControl: canControl ? takeControl : undefined,
+        onHandBack: canControl && !otherViewerControls ? handBack : undefined,
+    }), [canControl, handBack, otherViewerControls, takeControl]);
+
     // The Session viewer draws who acts below the picture and moves by the picture while it is only
     // watched; this leaf stays the one owner of the takeover it hands over.
     // Fit checks in the dock predict the same floating footer. Its source fact must
@@ -205,18 +218,16 @@ export function BrowserShellPresence(props: Readonly<{
     const viewerPresence = React.useMemo<SessionViewerPresence | null>(() => (viewerSource ? {
         presence,
         agent,
-        onTakeControl: canControl ? takeControl : undefined,
-        onHandBack: canControl ? handBack : undefined,
+        ...controls,
         onCheckAgain: props.onCheckAgain ? checkAgain : undefined,
         checking,
-    } : null), [agent, canControl, handBack, viewerSource, presence, takeControl, props.onCheckAgain, checkAgain, checking]);
+    } : null), [agent, controls, viewerSource, presence, props.onCheckAgain, checkAgain, checking]);
     usePublishSessionViewerPresence('browser', viewerPresence);
     const pageSize = props.pageRect?.pageSize ?? null;
-    const otherViewerControls = presence.kind === 'human' && props.viewerControlling === false;
     usePublishSessionViewerSourceFacts('browser', inViewer ? {
         machineName: null,
-        personInControl: presence.kind === 'human',
-        watching: presence.kind === 'agent' || presence.kind === 'stopping' || presence.kind === 'unconfirmed',
+        personInControl: presence.kind === 'human' && !otherViewerControls,
+        watching: otherViewerControls || presence.kind === 'agent' || presence.kind === 'stopping' || presence.kind === 'unconfirmed',
         navigation: props.viewerNavigation ?? null,
         // The page's own shape (as the Computer body publishes its picture's), so the viewer's frame and
         // phone dock hold the page without bands; never the fitted rect, which follows the frame.
@@ -247,12 +258,7 @@ export function BrowserShellPresence(props: Readonly<{
                     ended={props.ended}
                     agent={agent}
                     compact={props.compact}
-                    // A person drives the page, but from another screen: this viewer watches, and the
-                    // hand back is theirs to give.
-                    {...(otherViewerControls ? { humanTitle: t('browserPresence.interaction.otherViewerTitle'),
-                        humanDetail: t('browserPresence.interaction.otherViewerDetail') } : {})}
-                    onTakeControl={canControl ? takeControl : undefined}
-                    onHandBack={canControl && !otherViewerControls ? handBack : undefined}
+                    {...controls}
                     onCheckAgain={props.onCheckAgain ? checkAgain : undefined}
                     checking={checking}
                 />

@@ -53,7 +53,8 @@ describe('Process Actions through retained lifecycle owners', () => {
                 spawnProcess: () => { const child = new NativeProcess();
                     return child; },
                 connectTransport: async () => ({ transport: { openPage: async () => ({ targetId: 'page', sessionId: 'cdp' }),
-                    dispatchPageCommand: async () => ({}), dispatchBrowserCommand: async () => ({ success: true }) } }),
+                    dispatchPageCommand: async () => ({}), dispatchBrowserCommand: async (command: Readonly<{ method: string }>) =>
+                command.method === 'Browser.close' ? Promise.reject(new Error('fixture_refused')) : { success: true } } }),
             }) });
         const browser = await factory({ machineId: 'machine' });
         if (!browser.ok) throw new Error(browser.disabledReason);
@@ -70,9 +71,9 @@ describe('Process Actions through retained lifecycle owners', () => {
                     targetKind: 'externalUrl', persistence: 'ephemeral', createdAt: 0, updatedAt: 0 });
                 const profileDirectory = profileStore.resolveProfileDirectory(profile.profileId);
                 const partitionDirectory = partitions.resolvePartitionDirectory(partition.partitionId);
-                await fs.mkdir(profileDirectory, { recursive: true });
+                await fs.mkdir(join(profileDirectory, 'Default'), { recursive: true });
                 await fs.mkdir(partitionDirectory, { recursive: true });
-                const paths = { profile: join(profileDirectory, 'cookie-marker'), partition: join(partitionDirectory, 'storage-marker') };
+                const paths = { profile: join(profileDirectory, 'Default', 'cookie-marker'), partition: join(partitionDirectory, 'storage-marker') };
                 await fs.writeFile(paths.profile, profile.owner.id);
                 await fs.writeFile(paths.partition, profile.owner.id);
                 markers.set(profile.owner.id, paths);

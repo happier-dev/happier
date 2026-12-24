@@ -39,7 +39,8 @@ function view(controller: 'agent' | 'human', controlEpoch: number): BrowserContr
     } };
 }
 
-function Surface({ currentView, enabled = true }: Readonly<{ currentView: BrowserControlViewState; enabled?: boolean }>) {
+function Surface({ currentView, enabled = true, viewer }: Readonly<{ currentView: BrowserControlViewState; enabled?: boolean;
+    viewer?: Readonly<{ viewerControlling: boolean; viewerId: string }> }>) {
     const sendDaemonCommand = useBrowserDaemonControlTransport({ machineId: 'machine_1', serverId: 'server_1' });
     const execute = createActionExecutor(createActionExecutorBoundaryFixture({
         isActionEnabled: () => enabled,
@@ -57,7 +58,7 @@ function Surface({ currentView, enabled = true }: Readonly<{ currentView: Browse
             externalActionTarget: { kind: 'machine', machineId: 'machine_1' } })}
         onCommand={command => execute.execute(browserControlActionId(command), command, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-        })} testID="p" />;
+        })} {...viewer} testID="p" />;
 }
 
 describe('BrowserShellPresence daemon takeover', () => {
@@ -168,6 +169,20 @@ describe('BrowserShellPresence daemon takeover', () => {
             await screen.unmount();
             alert.mockRestore();
         }
+    });
+
+    it('takes control for this screen while another person drives the page', async () => {
+        rpc.mockReset();
+        rpc.mockResolvedValue({ v: 1, commandId: 'take', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] });
+        const screen = await renderScreen(<Surface currentView={view('human', 5)}
+            viewer={{ viewerControlling: false, viewerId: 'this-screen' }} />);
+        expect(screen.getTextContent()).toContain('browserPresence.interaction.otherViewerTitle');
+        expect(screen.findHostByTestId('p-hand-back')).toBeNull();
+        await screen.pressByTestIdAsync('p-take-control');
+        expect(JSON.stringify(rpc.mock.calls)).toContain('"viewerId":"this-screen"');
+        await screen.update(<Surface currentView={view('human', 5)} viewer={{ viewerControlling: true, viewerId: 'this-screen' }} />);
+        expect(screen.getTextContent()).toContain('browserPresence.youHaveControl');
+        expect(screen.findHostByTestId('p-hand-back')).toBeTruthy();
     });
 
     it('does not take control or hand back when the existing Action policy refuses UI admission', async () => {

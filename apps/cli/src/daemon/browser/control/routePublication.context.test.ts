@@ -37,6 +37,7 @@ it.each(['actionPopup', 'optionsPage'] as const)('captures an admitted persisten
         permissions: [], hostPermissions: [], actionPopup: 'popup.html', optionsPage: 'options.html' };
     await profiles.setExtension(profile.profileId, extension);
     let managedPackageAvailable = false;
+    const engine = new EventEmitter();
     const factory = createProductBrowserSidecarControlAdapterFactory({ profileStore: profiles,
         resolveManagedCandidate: async () => managedPackageAvailable ? ({ source: 'managedBrowserPackage', executablePath: '/managed/chrome',
             discoveryKind: 'managedRuntime', available: true, provenance: { origin: 'managed_package',
@@ -44,13 +45,14 @@ it.each(['actionPopup', 'optionsPage'] as const)('captures an admitted persisten
         createLaunchOwnerFactory: input => createBrowserSidecarLaunchOwnerControlAdapterFactory({ ...input,
             // Only OS process and Chromium/CDP boundaries are substituted.
             spawnProcess: () => {
-                const child = new EventEmitter(); const stderr = new PassThrough();
+                const child = engine; const stderr = new PassThrough();
                 return Object.assign(child, { pid: 84, stderr, stdio: [null, null, stderr, new PassThrough(), new PassThrough()],
                     kill: () => { child.emit('exit', 0, 'SIGTERM'); return true; } });
             },
             connectTransport: async () => ({ transport: {
                 openPage: async () => ({ targetId: 'popup-target', sessionId: 'popup-cdp' }),
-                dispatchBrowserCommand: async () => ({}),
+                // A retained profile's Chromium flushes and exits when asked to close.
+                dispatchBrowserCommand: async command => { if (command.method === 'Browser.close') engine.emit('exit', 0, null); return {}; },
                 dispatchPageCommand: async command => {
                     if (command.method === 'DOMSnapshot.captureSnapshot') return createSnapshotMaskingFixture();
                     if (command.method === 'Runtime.evaluate') return { result: { type: 'string', value: 'Extension control' } };

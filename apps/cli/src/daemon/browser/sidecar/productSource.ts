@@ -293,9 +293,10 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     binaryResolution,
                     signal: cancellation.signal,
                     ...(scope?.deadlineMs !== undefined ? { deadlineMs: scope.deadlineMs } : {}),
-                    // Registered profile lifecycle owns deletion, after dispose has settled CDP
-                    // and the process. Never delete these same bytes through a second owner.
-                    cleanupProfileDirectory: () => {},
+                    // The profile store owns deletion. A closed Session Browser keeps its sign-ins
+                    // for the next open, without the tens of megabytes Chromium downloads again.
+                    cleanupProfileDirectory: () => profileStore.releaseRebuildableSessionData(sessionId)
+                        .catch(() => logger.warn('[browser] Closed Session Browser data could not be reduced.')),
                 })(factoryInput);
                 if (result.ok) {
                     session.result = result;
