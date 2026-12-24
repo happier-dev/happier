@@ -149,6 +149,10 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     });
   }
 
+  function presetRecordReads(requests: ReturnType<TeamSetupFFixture['takeRequestObservations']>) {
+    return presetReads(requests).filter(({ method }) => method === 'POST');
+  }
+
   async function shareMachineWithRequester() {
     const ownerId = readAccountIdFromToken(owner.credentials.token);
     const requesterId = readAccountIdFromToken(requester.credentials.token);
@@ -367,20 +371,20 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     expect((await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, leadId)).active).toBe(true);
   }, 480_000);
 
-  it.fails('selects the second Agent from the member Preset and keeps the launch read-only (Presets and Crews U1 and U3, F4)', async () => {
+  it('selects the second Agent from the member Preset and keeps the launch read-only (Presets and Crews U1 and U3, F4)', async () => {
     const presetId = randomUUID();
     const now = Date.now();
     const targetKey = buildBackendTargetKeyV2(codex);
     const profile = {
       v: 3, id: presetId, name: 'Codex release reviewer', createdAt: now, updatedAt: now,
-      startsAs: { kind: 'role', roleId: 'reviewer' }, preferredAgentTargetKey: targetKey,
+      startsAs: { kind: 'role', roleId: 'assistant' }, preferredAgentTargetKey: targetKey,
       defaultPermissionModeByTargetKey: { [targetKey]: 'read-only' },
     };
-    const saved = succeeded(await owner.executeReviewed('session_presets.create' as ActionId, {
+    const saved = succeeded(await owner.executeReviewed('launch_profiles.create', {
       expectedRevision: 'absent', profile,
-    }), 'session_presets.create');
+    }), 'launch_profiles.create');
     if (!isRecord(saved) || typeof saved.revision !== 'number') throw new Error('Preset creation omitted its revision');
-    const reviewer = { rowId: 'review', as: 'session', roleId: 'reviewer', label: 'Reviewer',
+    const reviewer = { rowId: 'review', as: 'session', roleId: 'assistant', label: 'Reviewer',
       job: 'Read the release diff', instructions: 'Verify the release check output.',
       setup: { kind: 'preset', presetId, presetName: 'Codex release reviewer' } };
     const crewId = await createCrew({ name: 'Release implementation and review', lead, members: [builder, reviewer] });
@@ -392,37 +396,42 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     }), 'session.spawn_new'));
     const admission = fixture.takeRequestObservations();
     expect(admission.filter(({ method, path }) => method === 'GET' && path.split('?')[0] === `/v1/artifacts/${crewId}`)).toEqual([]);
-    expect(presetReads(admission)).toHaveLength(1);
+    // The lead's runner admits this one Preset; the daemon also refreshes its catalog when it starts the member.
+    expect(presetRecordReads(admission)).toHaveLength(1);
     expect(await roster(reviewerId)).toContain(reviewer.instructions);
     const prompt = 'Review the release evidence in the current folder.';
     expect(await owner.executeAsPerson('session.message.send', { sessionId: reviewerId, message: prompt, reply: 'none' }))
       .toMatchObject({ ok: true, result: { status: 'accepted' } });
+    // The member's own first turn may already be complete, so wait for this prompt before its turn's end.
+    await waitFor(async () => (await readFakeCodexAppServerRequestLog(codexLog)).some(row => row.method === 'turn/start'
+      && JSON.stringify(row.params?.input ?? []).includes(prompt)), { context: 'the reviewer\'s native Codex receives the prompt', timeoutMs: turnWaitMs });
     await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, reviewerId))
       .latestTurnStatus === 'completed', { context: 'the reviewer finishes its native Codex turn', timeoutMs: turnWaitMs });
     expect(presetReads(fixture.takeRequestObservations())).toEqual([]);
     const requests = await readFakeCodexAppServerRequestLog(codexLog);
     expect(requests.filter(row => row.method === 'turn/start' && JSON.stringify(row.params?.input ?? []).includes(prompt)))
       .toHaveLength(1);
-    expect(requests).toContainEqual(expect.objectContaining({ method: 'thread/start', params: expect.objectContaining({ sandbox: 'read-only' }) }));
+    expect(requests).toContainEqual(expect.objectContaining({ method: 'thread/start', params: expect.objectContaining({ permissions: ':read-only' }) }));
 
-    const edited = succeeded(await owner.executeReviewed('session_presets.save' as ActionId, {
+    const edited = succeeded(await owner.executeReviewed('launch_profiles.save', {
       id: presetId, expectedRevision: saved.revision,
       profile: { ...profile, updatedAt: Date.now(), startsAs: { kind: 'role', roleId: 'builder' } },
-    }), 'session_presets.save');
+    }), 'launch_profiles.save');
     expect(edited).toMatchObject({ status: 'updated', id: presetId });
     fixture.takeRequestObservations();
     expect(await nativeAction(leadId, 'session.spawn_new', { crewRowId: reviewer.rowId }))
       .toMatchObject({ ok: false, effectAttempted: false });
+    // This member is a Session, so a Run or delegation is refused for its kind before the Preset is read.
     expect(await nativeAction(leadId, 'execution.run.start', { sessionId: leadId, crewRowId: reviewer.rowId,
       intent: 'delegate', instructions: 'Review the release evidence after the Preset edit.',
       retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
-    })).toMatchObject({ ok: false, effectAttempted: false });
+    })).toMatchObject({ ok: false, errorCode: 'crew_row_wrong_run_kind', effectAttempted: false });
     expect(await nativeAction(leadId, 'subagents.delegate.start', { sessionId: leadId, crewRowId: reviewer.rowId,
       instructions: 'Check the release evidence after the Preset edit.',
-    })).toMatchObject({ ok: false, effectAttempted: false });
+    })).toMatchObject({ ok: false, errorCode: 'crew_row_wrong_run_kind', effectAttempted: false });
     const refusedAdmissions = fixture.takeRequestObservations();
     expect(refusedAdmissions.filter(({ method, path }) => method === 'POST' && path === '/v1/sessions')).toEqual([]);
-    expect(presetReads(refusedAdmissions)).toHaveLength(3);
+    expect(presetRecordReads(refusedAdmissions)).toHaveLength(1);
     expect((await readFakeCodexAppServerRequestLog(codexLog)).slice(requests.length)
       .filter(({ method }) => method === 'thread/start' || method === 'turn/start')).toEqual([]);
   }, 480_000);
