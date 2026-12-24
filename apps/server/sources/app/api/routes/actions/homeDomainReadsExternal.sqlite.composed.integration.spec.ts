@@ -622,15 +622,20 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'starts Cursor via normal Home startup', branch: 'startup' },
         { name: 'publishes a typed Cursor refusal on the admitted Pending input', branch: 'refusal' },
         { name: 'dispatches the next Home input after Cursor loses a send receipt', branch: 'unknown' },
+        { name: 'goes on with a new message after Cursor loses the first receipt and its publisher closes', branch: 'lost_first' },
+        { name: 'goes on after a lost first receipt on an encrypted Account', branch: 'lost_first_encrypted' },
+        { name: 'goes on after Home ends while the first message is on its way to Cursor', branch: 'interrupted_first' },
+        { name: 'says on the message that a started Cursor conversation can no longer be found', branch: 'conversation_lost' },
         { name: 'keeps a quiet Home publisher active until the API exits', branch: 'quiet' },
         { name: 'recovers failed Home publisher retirement through presence', branch: 'retire' },
         { name: 'lets a scoped Plain Embed wake an idle chat and keeps a person’s Stop', branch: 'embed' },
         { name: 'starts Cursor with owner Default', branch: 'default' },
         { name: 'files a Cursor Home Start into the chosen Section', branch: 'filed' },
     ] as const)('$name', async ({ branch }) => {
+        const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
         const rotated = turnsEncryptionOn?.rotated
-            ?? (branch === 'encrypted' || branch === 'renewed' ? await createRotatedE2eeAccount() : null);
+            ?? (branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' ? await createRotatedE2eeAccount() : null);
         const owner = rotated ? { id: rotated.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const stamp = new Date();
         if (rotated) await db.account.update({ where: { id: owner.id }, data: {
@@ -676,6 +681,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 vendorSubmissions.push({ path: url.pathname, input: await new Response(init.body).json() });
                 submissionsWithRotatedKey.push(headers.get('authorization') === `Basic ${Buffer.from(`${rotatedVendorCanary}:`).toString('base64')}`);
                 if (branch === 'unknown' && vendorSubmissions.length === 2) throw new TypeError('Fixture lost the POST response');
+                if (losesFirst && vendorSubmissions.length === 1) {
+                    if (branch === 'interrupted_first') {
+                        await new Promise<void>(resolve => init.signal?.addEventListener('abort', () => resolve(), { once: true }));
+                    }
+                    throw new TypeError('Fixture lost the first POST response');
+                }
                 const run = { id: `run-${vendorSubmissions.length}`, agentId: vendorAgentId, status: 'CREATING' };
                 return Response.json({ agent: { id: vendorAgentId }, run });
             }
@@ -696,7 +707,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
             }
             if (stream) {
-                if (stream[1] === 'run-2' && !rotated && branch !== 'embed') return new Response('', { headers: { 'content-type': 'text/event-stream' } });
+                if (stream[1] === 'run-2' && !rotated && branch !== 'embed' && !losesFirst) return new Response('', { headers: { 'content-type': 'text/event-stream' } });
                 const canary = branch === 'renewed' && stream[1] === 'run-2' ? rotatedVendorCanary : syntheticVendorCanary;
                 const frame = JSON.stringify({ runId: stream[1], status: 'FINISHED', text: `reply from ${stream[1]} and ${canary}` });
                 return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
@@ -711,7 +722,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         try {
             let targetApp = app;
             let closePublisherHost: (() => Promise<void>) | undefined;
-            if (rotated || branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown' || branch === 'embed') {
+            if (rotated || branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown' || branch === 'embed'
+                || losesFirst || branch === 'conversation_lost') {
                 const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
                 server.setSerializerCompiler(serializerCompiler);
                 server.setValidatorCompiler(validatorCompiler);
@@ -726,7 +738,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 });
                 registerExternalActionRoutes(targetApp, { dispatch: targetApp.forwardExternalActionToMachine });
                 registerSavedSecretResourceRoutes(targetApp);
-                if (branch === 'refusal' || branch === 'unknown' || branch === 'renewed' || branch === 'embed' || turnsEncryptionOn) sessionPendingRoutes(targetApp);
+                if (branch === 'refusal' || branch === 'unknown' || branch === 'renewed' || branch === 'embed' || turnsEncryptionOn
+                    || losesFirst || branch === 'conversation_lost') sessionPendingRoutes(targetApp);
                 if (branch === 'embed') {
                     registerAccountApiTokenManagementRoutes(targetApp);
                     registerSessionListingRoutes(targetApp);
@@ -884,6 +897,38 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(committed.some(content => content.includes(syntheticVendorCanary))).toBe(false);
                 expect(committed.some(content => content.includes(rotatedVendorCanary))).toBe(false);
             }, { timeout: 30_000 });
+            const readPending = async () => (await targetApp.inject({
+                method: 'GET', url: `/v2/sessions/${sessionId}/pending`, headers: startHeaders,
+            })).json().pending;
+            const endRuntime = async () => {
+                const ended = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId, stopIntent: 'lifecycle_control' }, startHeaders, targetApp);
+                expect(ended.json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+            };
+            if (losesFirst) {
+                const uncertainFirst = [expect.objectContaining({ deliveryStatus: expect.objectContaining({
+                    status: 'blocked', reason: 'delivery_outcome_uncertain',
+                    runtimeIssueV1: expect.objectContaining({ code: 'cloud_initial_receipt_unknown' }),
+                }) })];
+                await vi.waitFor(() => expect(vendorSubmissions).toHaveLength(1), { timeout: 30_000 });
+                if (branch !== 'interrupted_first') {
+                    await vi.waitFor(async () => expect(await readPending()).toEqual(uncertainFirst), { timeout: 30_000 });
+                }
+                await endRuntime();
+                // Opening alone asks nothing of the vendor. Only a new message starts new work there.
+                const opened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders, targetApp);
+                expect(opened.json(), opened.body).toMatchObject({ execution: { ok: true } });
+                await vi.waitFor(async () => expect(await readPending()).toEqual(uncertainFirst), { timeout: 30_000 });
+                expect(vendorSubmissions).toHaveLength(1);
+                await endRuntime();
+                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'different prompt' }, startHeaders, targetApp);
+                expect(sent.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                await waitForReply('reply from run-2');
+                await vi.waitFor(async () => expect(await readPending()).toEqual(uncertainFirst), { timeout: 30_000 });
+                expect(vendorSubmissions).toEqual(['first prompt', 'different prompt'].map(text => ({
+                    path: '/v1/agents', input: expect.objectContaining({ prompt: expect.objectContaining({ text }) }),
+                })));
+                return;
+            }
             await waitForReply('reply from run-1');
             await vi.waitFor(async () => {
                 const turn = await db.sessionTurn.findFirst({ where: { sessionId, agentTurnId: 'run-1' },
@@ -894,6 +939,28 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(queued, 'The first accepted Turn must settle its Pending predecessor').toBe(0);
                 }
             }, { timeout: 30_000 });
+
+            if (branch === 'conversation_lost') {
+                await endRuntime();
+                // What a Home leaves behind when it ends after the Turn began and before the vendor's id was saved.
+                const { ownerMetadata } = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { ownerMetadata: true } });
+                const stored = typeof ownerMetadata === 'string' ? ownerMetadata : JSON.stringify(ownerMetadata);
+                expect(stored).toContain(vendorAgentId);
+                const parsed = JSON.parse(stored, (_key, value) => value === vendorAgentId ? undefined : value);
+                await db.session.update({ where: { id: sessionId }, data: {
+                    ownerMetadata: typeof ownerMetadata === 'string' ? JSON.stringify(parsed) : parsed,
+                } });
+                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'different prompt' }, startHeaders, targetApp);
+                expect(sent.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                const { localId } = sent.json().execution.result;
+                await vi.waitFor(async () => expect(await readPending()).toMatchObject([{ localId, deliveryStatus: {
+                    status: 'blocked', reason: 'session_input_target_unavailable',
+                } }]), { timeout: 10_000 });
+                const opened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders, targetApp);
+                expect(opened.json()).toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable' } });
+                expect(vendorSubmissions).toHaveLength(1);
+                return;
+            }
 
             if (turnsEncryptionOn && rotated) {
                 const ownerEnvelope = await turnsEncryptionOn.seal();

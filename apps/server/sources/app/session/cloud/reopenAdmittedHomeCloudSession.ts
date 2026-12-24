@@ -5,6 +5,8 @@ import { readSessionExplicitStopV1FromMetadata, resolveSessionAutoResumeAdmissio
 
 import { readSessionManagerInTx } from '@/app/session/follow/sessionManagerService';
 import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
+import { blockPendingDelivery } from '@/app/session/pending/pendingMessageService';
+import { publishBlockedPendingDelivery } from '@/app/session/pending/publishPendingSettlement';
 import { db } from '@/storage/db';
 
 import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
@@ -40,7 +42,7 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
     if (control === 'held_by_person' || control === 'session_archived') {
         return { ok: false, errorCode: control, error: control } as const;
     }
-    const selection = readRetainedHomeCloudSelection(metadata.ownerEnvelope.v);
+    const selection = readRetainedHomeCloudSelection(metadata.ownerEnvelope.v, metadata.hasTurn);
     if (!selection) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
     const prepared = await prepareAdmittedHomeCloudRuntime({
         ...selection, ownerAccountId, signal, reportCleanupFailure,
@@ -59,15 +61,24 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
 /**
  * A waiting message starts a cloud Session whose runtime ended without anybody stopping it, as when Home restarted.
  * Opening drains the waiting message. A Session somebody stopped keeps it until they resume.
+ * When the vendor's conversation can't be found any more, the message itself says so.
  */
 export async function wakeIdleHomeCloudSession(
-    params: Omit<Parameters<typeof reopenAdmittedHomeCloudSession>[0], 'manager'>,
+    params: Omit<Parameters<typeof reopenAdmittedHomeCloudSession>[0], 'manager'> & Readonly<{ localId: string }>,
 ): Promise<void> {
     const { sessionId, accountId: ownerAccountId } = params.placement;
     const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId });
     if (metadata.active || resolveSessionAutoResumeAdmissionV1({
         metadata: metadata.ownerEnvelope.v.runtime ?? {}, machineAvailable: true, authorityAvailable: true,
     }) !== 'eligible') return;
+    if (!readRetainedHomeCloudSelection(metadata.ownerEnvelope.v, metadata.hasTurn)) {
+        const result = await blockPendingDelivery({
+            actorUserId: ownerAccountId, sessionId, localId: params.localId, reason: 'session_input_target_unavailable',
+        });
+        await publishBlockedPendingDelivery({ actorUserId: ownerAccountId, sessionId, result });
+        if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
+        return;
+    }
     // Another Session's Agent starts it only when that Session leads this one.
     const manager = params.requester.sessionActionOrigin ? await readSessionManagerInTx(db, sessionId) : null;
     await reopenAdmittedHomeCloudSession({ ...params,

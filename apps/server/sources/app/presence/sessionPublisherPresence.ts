@@ -7,6 +7,7 @@ import { SessionRuntimeActivitySnapshotSchema, type SessionRuntimeActivitySnapsh
 import { SessionPublisherGenerationV1Schema } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { type SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import {
@@ -823,9 +824,13 @@ function sameBinding(a: SessionPublisherBinding, b: SessionPublisherBinding): bo
     return a.accountId === b.accountId && a.machineId === b.machineId && a.sessionId === b.sessionId;
 }
 
-type PublisherRegistrationTarget =
-    | SessionPublisherBinding
-    | (HomeSessionRuntimePlacement & Readonly<{ expectedPublisherGeneration: bigint }>);
+type HomePublisherRegistrationTarget = HomeSessionRuntimePlacement & Readonly<{
+    expectedPublisherGeneration: bigint;
+    /** Why a message the previous publisher left in flight is uncertain, when Home knows more than that. */
+    uncertainInputIssueV1?: SessionRuntimeIssueV1;
+}>;
+
+type PublisherRegistrationTarget = SessionPublisherBinding | HomePublisherRegistrationTarget;
 
 /** Owns registration, the monotonic reachability fence, touch, close, and Activity publication. */
 export function createSessionPublisherPresence(options: Readonly<{
@@ -917,6 +922,9 @@ export function createSessionPublisherPresence(options: Readonly<{
                 data: {
                     deliveryState: "blocked",
                     deliveryBlockedReason: "delivery_outcome_uncertain",
+                    ...("kind" in binding && binding.uncertainInputIssueV1
+                        ? { deliveryFailure: projectSessionRuntimeIssueMetadataV1(binding.uncertainInputIssueV1) }
+                        : {}),
                 },
             });
             inheritedCount = updated.count;
@@ -1090,7 +1098,7 @@ export function createSessionPublisherPresence(options: Readonly<{
 
     /** Bind an already admitted Open to the retained Home placement in the presence writer. */
     const registerHomePublisher = (
-        binding: HomeSessionRuntimePlacement & Readonly<{ expectedPublisherGeneration: bigint }>,
+        binding: HomePublisherRegistrationTarget,
         snapshot: SessionRuntimeActivitySnapshot,
     ): Promise<RegisterSessionPublisherResult> => registerWithContentionRetry(binding, snapshot);
 

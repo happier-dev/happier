@@ -101,6 +101,10 @@ Choose **Undo** on your reaction in Pending, or remove the reaction from the ori
 
 If Happier sends a message from a Home and cannot confirm the cloud Agent received it, Pending shows that delivery is unknown. Happier never resends that message automatically. Later messages can proceed when the cloud Agent can accept them.
 
+If it was the first message, your next message starts a new conversation with the cloud Agent, also after the Home restarts. The first conversation may still be running, so check the Agent's own website before you send another message.
+
+If a conversation had started and the Home can no longer find it, your message says **Not sent: the agent conversation isn't available**. Happier does not start a second conversation by itself.
+
 ### Messages for an Execution Run
 
 An interactive Execution Run inside a session uses the same Pending queue scoped to that exact Run. Its rows, count, and actions appear in the Run's conversation without inflating the main session's pending count or blocking another Run.

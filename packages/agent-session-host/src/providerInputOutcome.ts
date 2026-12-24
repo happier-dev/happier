@@ -162,6 +162,14 @@ export function resolveSessionProviderInputBlockReason(
         : isPreDispatchInputRejectionCodeV1(outcome.reason) ? 'provider_rejected_before_acceptance' : outcome.reason;
 }
 
+/** The first message may have started a vendor conversation nobody can name. */
+export function describeCloudInitialReceiptUnknown(occurredAt: number): SessionRuntimeIssueV1 {
+    return {
+        v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+        occurredAt, code: 'cloud_initial_receipt_unknown',
+    };
+}
+
 /** Preserve the refusing provider's typed, content-free cause on this exact Pending input. */
 export function projectSessionProviderInputRuntimeIssue(
     outcome: SessionProviderInputOutcome,
@@ -169,10 +177,7 @@ export function projectSessionProviderInputRuntimeIssue(
 ): SessionRuntimeIssueV1 | undefined {
     if (outcome.kind === 'effect_may_have_occurred' && isRecord(outcome.issue.details)
         && outcome.issue.details.firstConversationMayStillBeRunning === true) {
-        return {
-            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
-            occurredAt, code: 'cloud_initial_receipt_unknown',
-        };
+        return describeCloudInitialReceiptUnknown(occurredAt);
     }
     if (outcome.kind !== 'rejected_before_effect' || !outcome.diagnostic) return undefined;
     const { diagnostic } = outcome;

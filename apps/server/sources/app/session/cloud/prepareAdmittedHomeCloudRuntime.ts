@@ -29,18 +29,22 @@ export function readHomeCloudStartSelection(input: HomeCloudLaunchSelection) {
     } : null;
 }
 
-/** Resolve a reopened Agent only from the Session's admitted, persisted owner envelope. */
-export function readRetainedHomeCloudSelection(ownerMetadata: SessionOwnerMetadataV1) {
+/**
+ * Resolve a reopened Agent only from the Session's admitted, persisted owner envelope.
+ * Without a Turn, no message is known to have reached the vendor, so the next one may create the conversation.
+ * After a Turn, a missing vendor id means a conversation nobody can name any more: never replace it silently.
+ */
+export function readRetainedHomeCloudSelection(ownerMetadata: SessionOwnerMetadataV1, hasTurn: boolean) {
     const nativeSession = ownerMetadata.nativeSession;
     const descriptor = nativeSession?.runtimeDescriptorV1;
     if (!descriptor || descriptor.agent.source !== 'cloud') return null;
     const agentId = resolveAgentIdFromSessionMetadata(nativeSession);
     const target = agentId ? resolveAgentExecutionTargetFromSessionMetadata(nativeSession, agentId) : null;
     const providerSessionId = agentId ? resolveVendorResumeIdFromSessionMetadata(agentId, nativeSession) : null;
-    if (!target || !providerSessionId) return null;
+    if (!target || (!providerSessionId && hasTurn)) return null;
     return {
         identity: target.identity,
-        selection: { kind: 'retained' as const, descriptor, providerSessionId },
+        selection: { kind: 'retained' as const, descriptor, providerSessionId: providerSessionId ?? undefined },
         connectedServices: ownerMetadata.connectedServices?.connectedServices,
     };
 }
@@ -49,7 +53,7 @@ export function readRetainedHomeCloudSelection(ownerMetadata: SessionOwnerMetada
 export async function prepareAdmittedHomeCloudRuntime(params: Readonly<{
     identity: PluginContributionIdentityV1;
     selection: Readonly<{ kind: 'new'; launch: AgentSessionCloudLaunchV1 }>
-        | Readonly<{ kind: 'retained'; descriptor: RuntimeDescriptorV1; providerSessionId: string }>;
+        | Readonly<{ kind: 'retained'; descriptor: RuntimeDescriptorV1; providerSessionId: string | undefined }>;
     connectedServices: ConnectedServiceBindingsV2 | undefined;
     ownerAccountId: string;
     accountEncryptionMode?: 'plain' | 'e2ee';

@@ -1,3 +1,4 @@
+import { describeCloudInitialReceiptUnknown } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
 import { publishSessionPublisherReachability } from '@/app/presence/publishSessionPublisherReachability';
@@ -37,7 +38,11 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
     try {
         signal.throwIfAborted();
         openSignal.throwIfAborted();
-        const registered = await presence.registerHomePublisher({ ...placement, expectedPublisherGeneration }, {
+        const registered = await presence.registerHomePublisher({
+            ...placement, expectedPublisherGeneration,
+            ...(open.prepared.providerSessionId === undefined
+                ? { uncertainInputIssueV1: describeCloudInitialReceiptUnknown(Date.now()) } : {}),
+        }, {
             state: 'unknown', activeCount: 0,
         });
         if (registered.status === 'rejected') throw new PluginError({ code: registered.reason, effectAttempted: false });

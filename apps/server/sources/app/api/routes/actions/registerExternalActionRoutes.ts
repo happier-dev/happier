@@ -14,6 +14,7 @@ import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/
 import { SessionOpenInputSchema, SessionSpawnNewApiInputSchema } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { isHeadlessSessionOpenResumeInputV1 } from '@happier-dev/protocol/actions/sessionOpenDestination';
 import { SessionSendMessagePublicInputSchema } from '@happier-dev/protocol/actions/specs/session/messages';
+import { SessionInputEnqueueResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { executeAdmittedHomeCloudSend } from '@/app/session/cloud/executeAdmittedHomeCloudSend';
 import { readRetainedHomeCloudAction } from '@/app/session/cloud/readRetainedHomeCloudAction';
 import { reopenAdmittedHomeCloudSession, wakeIdleHomeCloudSession } from '@/app/session/cloud/reopenAdmittedHomeCloudSession';
@@ -1790,11 +1791,12 @@ export function registerExternalActionRoutes(
                             const sent = await executeAdmittedHomeCloudSend({
                                 ...retained, input: send.data, context, reportPublicationFailure: reportHomeCloudCleanupFailure,
                             });
-                            if (sent.ok) {
+                            const queued = SessionInputEnqueueResultV1Schema.safeParse(sent.ok ? sent.result : null);
+                            if (queued.success && queued.data.status !== 'rejected') {
                                 // The message is saved, so the answer doesn't wait for the vendor; the start outlives this request.
                                 const { signal } = new AbortController();
                                 void wakeIdleHomeCloudSession({
-                                    placement: retained.placement, requester: retained.requester, signal,
+                                    localId: queued.data.localId, placement: retained.placement, requester: retained.requester, signal,
                                     context: { ...context, signal }, openPublisher: app.openHomeCloudPublisher,
                                     reportCleanupFailure: reportHomeCloudCleanupFailure,
                                 }).catch(reportHomeCloudCleanupFailure);
