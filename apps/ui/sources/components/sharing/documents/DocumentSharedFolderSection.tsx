@@ -26,6 +26,7 @@ export type DocumentSharedFolderSectionProps = Readonly<{
   scope: ServerAccountScope;
   artifactId: string;
   editable: boolean;
+  /** Where a new folder starts; every folder the person can use stays a destination. */
   projectKey?: string;
 }>;
 
@@ -100,12 +101,12 @@ export function useDocumentSharedFolderSections(
     if (!editable) return;
     const requestScope: ServerAccountScope = { serverId, accountId };
     const controller = new AbortController();
-    void listArtifactSharedFolders(requestScope, projectKey ? { projectKey } : undefined, controller.signal).then((listed) => {
+    void listArtifactSharedFolders(requestScope, undefined, controller.signal).then((listed) => {
       if (controller.signal.aborted) return;
       setFolders(listed.ok ? listed.value : []);
     });
     return () => controller.abort();
-  }, [accountId, editable, projectKey, serverId]);
+  }, [accountId, editable, serverId]);
 
   const moveTo = React.useCallback(
     async function move(targetFolderId: string | null, undoing?: Readonly<{ restores: readonly string[] }>) {

@@ -45,6 +45,8 @@ export type DocumentShareSheetProps = Readonly<{
     reviewedSelection?: ReviewedDocumentShareSelection;
     /** The revision being shared: a Design Work publishes its frozen guest preview at exactly this one. */
     revision?: ArtifactRevisionV1;
+    /** The sharer's own Project the document is linked to: a new shared folder starts there. */
+    projectKey?: string;
     /** The item is end-to-end encrypted (its stored data key says so): the summary says it is sealed to each person. */
     sealed?: boolean;
     /** The presenting card's head takes Copy link and the level meanings (see `ShareSheetProps.publishHeaderActions`). */
@@ -147,7 +149,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => updateDesignPreviewLink(scope, existingPreviewId, isCurrent, photoDelivery,
             cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
     const folderSections = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId,
-        editable: controller.model.editable });
+        editable: controller.model.editable, ...(props.projectKey ? { projectKey: props.projectKey } : {}) });
     const publicLinkState = publicLink.error ? t('common.error')
         : !publicLink.loaded ? t('common.loading') : t(publicLink.publication ? 'common.on' : 'common.off');
     const baseAdapter = createDocumentShareAdapter({

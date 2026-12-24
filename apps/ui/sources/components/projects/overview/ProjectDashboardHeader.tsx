@@ -191,6 +191,7 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
           ...(canShare ? { share: (anchor?: ShareSheetAnchor) => {
             if (!captureDestination()) return;
             showDocumentShareSheet({ kind: 'widget-area-layout.v1', artifactId: shared.artifactId, name: shared.name,
+              ...(shared.access === 'owner' && projectKey ? { projectKey } : {}),
               subtitle: `${t('projects.dashboard.label')} · ${props.projectName}`, ...(anchor ? { anchor } : {}) });
           } } : {}),
           rename: () => renameShared(),
@@ -216,6 +217,7 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
             kind: 'widget-area-layout.v1',
             artifactId: outcome.dashboard.artifactId,
             name: outcome.dashboard.name,
+            ...(projectKey ? { projectKey } : {}),
             subtitle: `${t('projects.dashboard.label')} · ${props.projectName}`,
             ...(anchor ? { anchor } : {}),
           });

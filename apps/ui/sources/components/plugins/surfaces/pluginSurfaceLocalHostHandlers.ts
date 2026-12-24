@@ -143,13 +143,14 @@ export function createPluginSurfaceLocalHostHandlers(
                 const { showDocumentShareSheet } = await import('@/components/sharing/documents/showDocumentShareSheet');
                 const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
                 if (retired) return retired;
-                const { kind, title } = artifact.data.header;
+                const { kind, title, projectKey } = artifact.data.header;
                 showDocumentShareSheet({
                     artifactId, scope, kind: typeof kind === 'string' ? kind : null,
                     name: typeof title === 'string' && title ? title : t('artifacts.untitled'),
                     linkPath: artifactResourceRoute(resource, scope.serverId),
                     revision: artifact.data.revision,
                     ...(projectSourceId ? { projectSourceId } : {}),
+                    ...(artifact.data.access === 'owner' && typeof projectKey === 'string' ? { projectKey } : {}),
                     ...(anchor ? { anchor } : {}),
                 });
                 return null;

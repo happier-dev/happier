@@ -80,7 +80,6 @@ function useSharedFolderParentSection(
   const { scope, folder, onMoved } = props;
   const { accountId, serverId } = scope;
   const editable = folder !== null;
-  const projectKey = folder?.projectKey;
   const [folders, setFolders] = React.useState<
     readonly ArtifactSharedFolderV1[] | null
   >(null);
@@ -98,13 +97,13 @@ function useSharedFolderParentSection(
     const controller = new AbortController();
     void listArtifactSharedFolders(
       { accountId, serverId },
-      projectKey ? { projectKey } : undefined,
+      undefined,
       controller.signal,
     ).then((result) => {
       if (!controller.signal.aborted) setFolders(result.ok ? result.value : []);
     });
     return () => controller.abort();
-  }, [accountId, editable, projectKey, serverId]);
+  }, [accountId, editable, serverId]);
   if (!folder || !folders) return;
   const destinations = folders.filter(
     (entry) =>

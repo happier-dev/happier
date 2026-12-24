@@ -35,7 +35,7 @@ it('opens the existing document share sheet for an Artifact admitted in the moun
     const executeAction = vi.fn(async (_request: unknown): Promise<{ artifact: ReturnType<typeof ArtifactDocumentV1Schema.parse> | null }> => ({
         artifact: {
             artifactId: 'design-artifact', ownerAccountId: 'author', access: 'owner', publicAudience: 'none',
-            storedSizeBytes: 2, header: { kind: 'design_work.v1', title: 'Pricing' }, seq: 1, createdAt: 1, updatedAt: 1,
+            storedSizeBytes: 2, header: { kind: 'design_work.v1', title: 'Pricing', projectKey: 'project-checkout' }, seq: 1, createdAt: 1, updatedAt: 1,
             revision: { headerVersion: 1, bodyVersion: 1 }, body: '{}',
         },
     }));
@@ -55,7 +55,7 @@ it('opens the existing document share sheet for an Artifact admitted in the moun
             method: 'executeAction', payload: { action: 'artifact.get', input: { artifactId: intent.artifactId, projectSourceId: intent.projectSourceId } },
         });
         expect(showDocumentShareSheet).toHaveBeenCalledWith(expect.objectContaining({
-            artifactId: intent.artifactId, kind: 'design_work.v1', name: 'Pricing', scope,
+            artifactId: intent.artifactId, kind: 'design_work.v1', name: 'Pricing', scope, projectKey: 'project-checkout',
         }));
         executeAction.mockResolvedValueOnce({ artifact: null });
         await expect(adapter.api.openResource(intent)).rejects.toMatchObject({ code: 'unavailable' });

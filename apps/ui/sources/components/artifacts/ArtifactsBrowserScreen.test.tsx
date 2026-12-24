@@ -423,6 +423,25 @@ describe('Artifacts browser row operations', () => {
         await hook.unmount();
     });
 
+    it.each([
+        { access: 'owner' as const, projectKey: 'project-checkout' },
+        // A Project belongs to its owner's Account: somebody else's grant on the document doesn't name one of theirs.
+        { access: 'admin' as const, projectKey: undefined },
+    ])('shares a Project document from its own Project for $access', async ({ access, projectKey }) => {
+        const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://artifact-project-share.test', accountId: 'owner' }],
+            route: () => undefined });
+        disposeHome = served.dispose;
+        const artifact = artifactFixture('project-work', { access,
+            header: { v: 1, kind: 'prompt_doc.v2', title: 'Launch notes', projectKey: 'project-checkout' }, body: undefined });
+        const hook = await renderHook(() => useArtifactOperations(artifact, () => {}));
+        vi.mocked(Modal.show).mockClear();
+        await act(async () => { hook.getCurrent().share(); });
+        const opened = vi.mocked(Modal.show).mock.calls[0]?.[0] as { props?: { projectKey?: string } } | undefined;
+        expect(opened?.props).toMatchObject({ artifactId: artifact.id });
+        expect(opened?.props?.projectKey).toBe(projectKey);
+        await hook.unmount();
+    });
+
     it('keeps Share available to an owner of an unlisted dashboard', async () => {
         const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://artifact-dashboard-share.test', accountId: 'owner' }],
             route: () => undefined });

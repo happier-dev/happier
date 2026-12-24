@@ -73,10 +73,12 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     const shareArtifact = (target: DecryptedArtifact, anchor?: ShareSheetAnchor) => {
         if (!scope || !readArtifactOperationCapabilities(target).canShare) return;
         const targetHeader = target.rawHeader ?? target.header ?? {};
+        const projectKey = readArtifactAccessCapabilities(target).isOwner ? targetHeader.projectKey : undefined;
         showDocumentShareSheet({ artifactId: target.id, kind: typeof targetHeader.kind === 'string' ? targetHeader.kind : null,
             kindLabel: artifactKindLabel(classifyArtifactViewKind(target)), scope,
             name: target.title || t('artifacts.untitled'), linkPath: artifactViewRoute(target.id), ...(anchor ? { anchor } : {}),
             ...(target.bodyVersion !== undefined ? { revision: { headerVersion: target.headerVersion, bodyVersion: target.bodyVersion } } : {}),
+            ...(typeof projectKey === 'string' ? { projectKey } : {}),
             ...(target.storageMode === 'e2ee' ? { sealed: true } : {}) });
     };
     const share = (anchor?: ShareSheetAnchor) => {

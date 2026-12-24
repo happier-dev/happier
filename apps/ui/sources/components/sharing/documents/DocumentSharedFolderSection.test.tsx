@@ -108,6 +108,31 @@ describe('DocumentSharedFolderSection', () => {
     await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
   });
 
+  it('offers a Project folder every folder the person can use as its parent', async () => {
+    const base = { parentId: null, ownerAccountId: accountId, access: 'owner' } as const;
+    const inProject = { ...base, id: 'launch', name: 'Launch', projectKey: 'project-checkout' };
+    const plain = { ...base, id: 'designs', name: 'Designs', projectKey: null };
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+      route: request => {
+        if (request.method !== 'GET') return undefined;
+        if (request.path === '/v1/artifacts/art-1/folder') return Response.json({ folder: inProject });
+        // The Home answers a Project query with that Project's folders only.
+        if (request.path === '/v1/artifact-folders') return Response.json({ folders:
+          request.url.searchParams.has('projectKey') ? [inProject] : [inProject, plain] });
+        if (request.path === '/v1/artifact-folders/launch/access/grants') return Response.json({ folder: inProject, grants: [] });
+        return undefined;
+      },
+    });
+    const screen = await renderScreen(<ModalProvider><DocumentSharedFolderSection
+      scope={{ serverId: served.homes.home!.id, accountId }} artifactId="art-1" editable /></ModalProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.change-on-folder')).not.toBeNull());
+      await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
+      await vi.waitFor(() => expect(screen.findHostByTestId('shared-folder-share.parent.designs')).not.toBeNull());
+    } finally { await screen.unmount(); }
+  });
+
   it('preserves the folder owner refusal and presents its reason before any placement write', async () => {
     let writes = 0;
     const folder = { id: 'destination', name: 'Designs', parentId: null, projectKey: null,

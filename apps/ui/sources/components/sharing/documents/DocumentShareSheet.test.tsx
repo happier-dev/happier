@@ -163,6 +163,8 @@ const host = vi.hoisted(() => ({
     attachedWorkflows: [] as import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1').WorkflowAttachedTriggerV1[],
     attachedWorkflowPages: [] as import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1').WorkflowAttachedTriggerPageV1[],
     automationQueries: [] as unknown[],
+    /** Set while the Home keeps shared folders: what it was asked to create. */
+    sharedFolderCreates: null as Array<unknown> | null,
 }));
 
 /** A saved Workflow linked to the shared approval profile; its grants reuse the fixture's one roster. */
@@ -435,6 +437,16 @@ async function serveHome(): Promise<void> {
                 ? Response.json({ error: 'content_unavailable' }, { status: 404 }) : Response.json({
                 blobId: binaryBlobId(), content: { t: 'plain', v: encodeBase64(new TextEncoder().encode(host.document.body)) },
             });
+            if (host.sharedFolderCreates !== null) {
+                const folder = { id: 'folder-new', name: 'Launch', parentId: null, projectKey: null, ownerAccountId: 'owner', access: 'owner' };
+                if (request.path === '/v1/artifact-folders') {
+                    if (request.method === 'GET') return Response.json({ folders: [] });
+                    host.sharedFolderCreates.push(request.body);
+                    return Response.json(folder);
+                }
+                if (request.path.endsWith('/folder/preview')) return Response.json({ currentFolderId: null, accessLost: [], accessDowngraded: [] });
+                if (request.path.endsWith('/folder')) return Response.json(request.method === 'GET' ? { folder: null } : { folder, prepare: [] });
+            }
             const route = /^\/v1\/artifacts\/([^/]+)(\/access\/grants|\/content\/binary)?$/.exec(request.path);
             if (!route) return undefined;
             const artifactId = decodeURIComponent(route[1]!);
@@ -682,6 +694,18 @@ describe('DocumentShareSheet', () => {
         await settle();
         expect(hook.getCurrent().shareUrl).toBeNull();
         expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
+    });
+
+    it('starts a new shared folder in the Project the document belongs to', async () => {
+        host.sharedFolderCreates = [];
+        vi.mocked(renderedModalHost.prompt).mockResolvedValueOnce('Launch');
+        try {
+            const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" projectKey="project-checkout" />);
+            await settle();
+            await screen.pressByTestIdAsync('document-shared-folder.create');
+            await settle();
+            expect(host.sharedFolderCreates).toEqual([{ name: 'Launch', projectKey: 'project-checkout' }]);
+        } finally { host.sharedFolderCreates = null; }
     });
 
     it.each(['admin', 'edit', 'view'] as const)('refuses public-link reads before a held roster settles for %s', async access => {
