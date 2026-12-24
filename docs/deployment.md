@@ -5019,7 +5019,9 @@ manifest and destination and takes a verified safety backup for meaningful
 existing data. Confirm restores into an operation-owned database, checks
 integrity before activation, preserves the incumbent under its recovery name,
 and requires activated integrity and service health before `restored` with
-`verified: true`. If the amcheck extension is absent, an otherwise correct restore
+`verified: true`. A service that was just started is waited for until its own
+health check answers. A service that declares no health check only has to run:
+the restore succeeds and its `health` step is recorded as `skipped`. If the amcheck extension is absent, an otherwise correct restore
 activates with `verified: false` and the typed integrity-unavailable remedy below.
 When Confirmation fails before changing the active database or volume, the
 Receipt reports `notActivated`. Active data is unchanged. If writers still need

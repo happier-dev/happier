@@ -113,6 +113,10 @@ function restoreServices(input: NativeRestoreServiceInput) {
         return native.lifecycle;
     };
     return { lifecycle,
+        settledHealth(name: string, justStarted: boolean) {
+            lifecycle(name);
+            return services.get(name)!.native.settledHealth({ signal: input.context.operation.signal, justStarted });
+        },
         async readRunning(names: readonly string[]): Promise<string[] | null> {
             // Every read borrows the admitted native project until it settles.
             const signal = input.context.operation.signal;
@@ -278,6 +282,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
     const attachment = 'execEnv' in input ? await input.execEnv.prepare({ backupDestination: { configKey: 'destination' } }, { signal }) : undefined;
     const services = restoreServices(input);
     const stoppedServices = new Set<string>();
+    const startedServices = new Set<string>();
     const expectedDownServices = new Set<string>();
     const volumeProjects: NativeComposeEnvironmentProject[] = [];
     let hasPrimaryError = false;
@@ -366,7 +371,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                         await input.onIncumbentServicesChanged?.([...stoppedServices]);
                         await input.onExpectedDownServicesChanged?.([...expectedDownServices]);
                         return { kind: 'health', status: active.health === 'healthy' || !request.destination.runningServices.length
-                            ? 'healthy' : 'unknown' };
+                            ? 'healthy' : 'unverified' };
                     }
                     case 'writers': {
                         if (request.operation === 'stop') {
@@ -394,6 +399,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                                         failedWriters.push(name);
                                     } else {
                                         restarted = true;
+                                        startedServices.add(name);
                                         stoppedServices.delete(name);
                                     }
                                 }
@@ -415,9 +421,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                         return completedControl;
                     }
                     case 'health': {
-                        const result = await nativeService(request.service).inspect({ signal: input.context.operation.signal });
-                        return { kind: 'health', status: result.phase === 'running' && result.readiness === 'ready' ? 'healthy'
-                            : result.phase === 'stopped' || result.phase === 'running' && result.readiness === 'not_ready' ? 'unhealthy' : 'unknown' };
+                        return { kind: 'health', status: await services.settledHealth(request.service, startedServices.has(request.service)) };
                     }
                 }
             });

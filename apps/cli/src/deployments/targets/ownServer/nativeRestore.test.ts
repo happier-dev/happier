@@ -149,7 +149,7 @@ describe('native restore adapter', () => {
             { signal: new AbortController().signal }, async () => { throw failure; })).rejects.toBe(failure);
     });
 
-    it.each(['success', 'amcheckMissing', 'failure', 'cancel', 'missingTool', 'healthFailure', 'cancelPublication', 'safety', 'copySafety', 'copySafetyFailure', 'receiptCapture', 'publicRestore', 'publicRestoreMissing', 'publicRestoreUnknown', 'publicRestoreFailure', 'rollbackUnhealthyCandidate', 'dumpFailure', 'repositoryOnly', 'volumeBackup', 'volumeBackupFailure', 'volumeRestore', 'volumeRestoreStopped', 'volumeRestoreFailure', 'volumeUpload', 'volumeUploadStaleMount', 'volumeRender', 'sqlUploadUnsafe', 'sqlUploadBinary', 'sqlUploadCustom', 'sqlUploadCustomChunks', 'sqliteBackup', 'mongoBackupRestore'] as const)(
+    it.each(['success', 'amcheckMissing', 'failure', 'cancel', 'missingTool', 'healthFailure', 'cancelPublication', 'safety', 'copySafety', 'copySafetyFailure', 'receiptCapture', 'publicRestore', 'publicRestoreMissing', 'publicRestoreUnknown', 'publicRestoreFailure', 'rollbackUnhealthyCandidate', 'dumpFailure', 'repositoryOnly', 'volumeBackup', 'volumeBackupFailure', 'volumeRestore', 'volumeRestoreStopped', 'volumeRestoreNoHealthCheck', 'volumeRestoreFailure', 'volumeUpload', 'volumeUploadStaleMount', 'volumeRender', 'sqlUploadUnsafe', 'sqlUploadBinary', 'sqlUploadCustom', 'sqlUploadCustomChunks', 'sqliteBackup', 'mongoBackupRestore'] as const)(
         'settles the real restore and releases its one backup preparation: %s', async mode => {
             await withFiniteComposeFixture(async ({ project, docker, source, root, exec, io }) => {
                 await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
@@ -373,7 +373,7 @@ describe('native restore adapter', () => {
                             if (custom) expect(events.some(row => row.argv?.[0] === 'pg_restore' && row.argv.includes('--list'))).toBe(true);
                             return;
                         }
-                        if (mode === 'volumeRestore' || mode === 'volumeRestoreStopped' || mode === 'volumeRestoreFailure' || mode === 'volumeUpload' || mode === 'volumeUploadStaleMount') {
+                        if (mode === 'volumeRestore' || mode === 'volumeRestoreStopped' || mode === 'volumeRestoreNoHealthCheck' || mode === 'volumeRestoreFailure' || mode === 'volumeUpload' || mode === 'volumeUploadStaleMount') {
                             const staleMount = mode === 'volumeUploadStaleMount';
                             const uploadVolume = staleMount || mode === 'volumeUpload';
                             const volumeSnapshot = { ...sourceManifest, sourceId: 'data', kind: 'volume' as const, producerChecksumSha256: undefined,
@@ -388,6 +388,7 @@ describe('native restore adapter', () => {
                             const stoppedWriter = dockerState.containers.find((row: { Config: { Labels: Record<string, string> } }) =>
                                 row.Config.Labels['com.docker.compose.service'] === 'writer');
                             if (mode === 'volumeRestoreStopped') stoppedWriter.State.Status = 'exited';
+                            if (mode === 'volumeRestoreNoHealthCheck') dockerState.health.worker = 'not_reported';
                             await writeFile(dockerStatePath, JSON.stringify(dockerState));
                             const capture = { operationId: 'volume-restore-prepare', source: volumeSnapshot, sourceFormat: 'volume',
                                 destination: { environmentId: source.environmentId, revision: 1, adapter: 'volume-v1',
@@ -834,7 +835,7 @@ describe('native restore adapter', () => {
                         else expect(command.argv).toContain(`--username=${username}`);
                     }
                 }
-                if (mode === 'sqliteBackup' || mode === 'mongoBackupRestore' || mode === 'volumeBackup' || mode === 'volumeBackupFailure' || mode === 'volumeRestore' || mode === 'volumeRestoreStopped' || mode === 'volumeRestoreFailure') {
+                if (mode === 'sqliteBackup' || mode === 'mongoBackupRestore' || mode === 'volumeBackup' || mode === 'volumeBackupFailure' || mode === 'volumeRestore' || mode === 'volumeRestoreStopped' || mode === 'volumeRestoreNoHealthCheck' || mode === 'volumeRestoreFailure') {
                     expect(await docker.readOperationContainerIds()).toEqual([]);
                     expect(events.some(row => row.kind === 'imported')).toBe(false);
                     return;
@@ -882,7 +883,7 @@ describe('native restore adapter', () => {
                     expect(events.some(row => row.kind === 'restic' && row.argv.includes('s3:https://fixture.invalid/changed-destination'))).toBe(false);
                 }
                 expect(await docker.readOperationContainerIds()).toEqual([]);
-            }, { nativeExecutableIo: true, ...(mode === 'volumeBackup' || mode === 'volumeBackupFailure' || mode === 'volumeRestore' || mode === 'volumeRestoreStopped' || mode === 'volumeRestoreFailure' || mode === 'volumeUpload' || mode === 'volumeUploadStaleMount' || mode === 'volumeRender' || mode === 'sqliteBackup' ? { namedVolume: true } : {}),
+            }, { nativeExecutableIo: true, ...(mode === 'volumeBackup' || mode === 'volumeBackupFailure' || mode === 'volumeRestore' || mode === 'volumeRestoreStopped' || mode === 'volumeRestoreNoHealthCheck' || mode === 'volumeRestoreFailure' || mode === 'volumeUpload' || mode === 'volumeUploadStaleMount' || mode === 'volumeRender' || mode === 'sqliteBackup' ? { namedVolume: true } : {}),
                 ...(mode === 'sqliteBackup' ? { sqliteRuntime: true } : {}),
                 ...(mode === 'healthFailure' || mode === 'cancelPublication' || mode === 'volumeRestoreStopped' ? { writerService: true } : {}) });
         }, 60_000);

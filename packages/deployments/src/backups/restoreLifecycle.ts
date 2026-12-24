@@ -76,7 +76,8 @@ export type DeploymentRestoreNativeResultV1 = Readonly<{ kind: 'outcome_unknown'
     | (Omit<Extract<DeploymentBackupNativeResultV1, { kind: 'completed' }>, 'producer'> & Readonly<{
         producer?: Readonly<{ exitCode: number; checksumSha256: string; bytes: number }>;
     }>)
-    | Readonly<{ kind: 'health'; status: 'healthy' | 'unhealthy' | 'unknown' }>
+    /** `unverified` is a running service that declares no health check of its own. */
+    | Readonly<{ kind: 'health'; status: 'healthy' | 'unhealthy' | 'unverified' | 'unknown' }>
     | DeploymentRestoreIntegrityUnavailableV1;
 type NativeExecute = (request: DeploymentRestoreNativeRequestV1) => Promise<DeploymentRestoreNativeResultV1>;
 type RestoreCapture = Readonly<{
@@ -152,9 +153,7 @@ export async function recoverDeploymentRestoreV1(input: Readonly<{
             cancelled(input.signal);
             const health = await steps.run('start', () => input.execute({ kind: 'switchVolume',
                 destination: recovery.destination, physicalName: recovery.destination.currentVolume }));
-            if (health.kind !== 'health' || health.status !== 'healthy') refuse(health.kind === 'health'
-                && health.status === 'unhealthy' ? 'restore_failed' : 'outcome_unknown');
-            steps.record('health', 'completed');
+            steps.record('health', readServing(health));
             return { ...evidence, kind: 'rolledBack', verified: false, nextAction: 'none', steps: steps.snapshot(),
                 ...(previousCode ? { code: codeOf({ code: previousCode }) } : {}) };
         } catch (error) {
@@ -177,6 +176,12 @@ function restoreSteps(input: Pick<RestoreCapture, 'onStep'>, previous: readonly 
         input.onStep?.(step);
     };
     return { record, snapshot: () => steps,
+        /** A service without a health check is no failed restore: the step then says its health was not read. */
+        async health(read: () => Promise<DeploymentRestoreNativeResultV1>) {
+            record('health', 'running');
+            try { record('health', readServing(await read())); }
+            catch (error) { record('health', 'failed'); throw error; }
+        },
         failRunning() { for (const step of steps) if (step.status === 'running') record(step.id, 'failed'); },
         async run<T>(id: DeploymentRestoreStepV1['id'], effect: () => Promise<T>) {
             record(id, 'running');
@@ -184,6 +189,11 @@ function restoreSteps(input: Pick<RestoreCapture, 'onStep'>, previous: readonly 
             catch (error) { record(id, 'failed'); throw error; }
         },
     };
+}
+function readServing(observed: DeploymentRestoreNativeResultV1): 'completed' | 'skipped' {
+    if (observed.kind !== 'health' || observed.status === 'unknown') return refuse('outcome_unknown');
+    if (observed.status === 'unhealthy') return refuse('restore_failed');
+    return observed.status === 'healthy' ? 'completed' : 'skipped';
 }
 function completed(result: DeploymentRestoreNativeResultV1, failureCause?: ActionFailureCauseV1) {
     if (result.kind !== 'completed') return refuse('outcome_unknown');
@@ -468,11 +478,6 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                     services: destination.writerServices })));
                 if (operation === 'start') writersStopped = false;
             };
-            const health = async () => {
-                const observed = await execute({ kind: 'health', service: destination.service });
-                if (observed.kind !== 'health' || observed.status === 'unknown') refuse('outcome_unknown');
-                if (observed.status !== 'healthy') refuse('restore_failed');
-            };
             try {
                 const path = await verifySource(input);
                 await control('stop');
@@ -487,7 +492,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                         || restored.producer.bytes !== source.totalBytesProcessed) refuse('backup_integrity_failed');
                 });
                 await control('start');
-                await steps.run('health', health);
+                await steps.health(() => execute({ kind: 'health', service: destination.service }));
                 return result('restored', 'none');
             } catch (error) {
                 steps.failRunning();
@@ -516,12 +521,8 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                     services: destination.writerServices })));
                 if (operation === 'start') writersStopped = false;
             };
-            const health = async () => {
-                if (!destination.writerServices.includes(destination.service)) return;
-                const observed = await execute({ kind: 'health', service: destination.service });
-                if (observed.kind !== 'health' || observed.status === 'unknown') refuse('outcome_unknown');
-                if (observed.status !== 'healthy') refuse('restore_failed');
-            };
+            const health = () => execute({ kind: 'health', service: destination.service });
+            const restarted = destination.writerServices.includes(destination.service);
             try {
                 await control('stop');
                 if (destination.hasMeaningfulData) {
@@ -532,7 +533,8 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                 activationAttempted = true;
                 await steps.run('restore', async () => completed(await execute({ kind: 'sqlite', operation: 'activate', destination, operationId: prepare.operationId })));
                 await control('start');
-                await steps.run('health', health);
+                if (restarted) await steps.health(health);
+                else steps.record('health', 'skipped');
                 return result('restored', 'none');
             } catch (error) {
                 steps.failRunning();
@@ -542,7 +544,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                         await control('stop');
                         completed(await execute({ kind: 'sqlite', operation: 'recover', destination, operationId: prepare.operationId }));
                         await control('start');
-                        await health();
+                        if (restarted) readServing(await health());
                         return result('rolledBack', 'none', codeOf(error), error);
                     } catch (recoveryError) {
                         return result('recoveryRequired', 'inspectStagingDatabase', codeOf(recoveryError), recoveryError);
@@ -586,15 +588,14 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                     cancelled(input.signal);
                     switchAttempted = true;
                     const health = await steps.run('start', () => execute({ kind: 'switchVolume', destination, physicalName: destination.stagingVolume }));
-                    if (health.kind !== 'health' || health.status !== 'healthy') refuse(health.kind === 'health' && health.status === 'unhealthy'
-                        ? 'restore_failed' : 'outcome_unknown');
-                    steps.record('health', 'completed');
+                    steps.record('health', readServing(health));
                     return result('restored', 'none');
                 } catch (error) {
                     if (switchAttempted) {
                         try {
                             const recovered = await execute({ kind: 'switchVolume', destination, physicalName: destination.currentVolume });
-                            if (recovered.kind === 'health' && recovered.status === 'healthy') return result('rolledBack', 'checkServiceHealth', codeOf(error), error);
+                            readServing(recovered);
+                            return result('rolledBack', 'checkServiceHealth', codeOf(error), error);
                         } catch {
                             // Undo did not verify. Keep the activation's first cause
                             // with the recovery action instead of replacing it with undo's failure.
@@ -781,11 +782,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                 } else {
                     steps.record('start', 'skipped');
                 }
-                await steps.run('health', async () => {
-                    const health = await execute({ kind: 'health', service: destination.service });
-                    if (health.kind !== 'health' || health.status === 'unknown') refuse('outcome_unknown');
-                    if (health.status !== 'healthy') refuse('restore_failed');
-                });
+                await steps.health(() => execute({ kind: 'health', service: destination.service }));
                 outcome = result('restored', 'none');
             } catch (error) {
                 steps.failRunning();

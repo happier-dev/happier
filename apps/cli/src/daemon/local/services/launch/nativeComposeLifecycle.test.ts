@@ -498,6 +498,35 @@ describe('Compose exact native resource lifetime', () => {
         } finally { await observation.dispose(); }
     });
 
+    it.each([
+        ['healthy', 'healthy'], ['unhealthy', 'unhealthy'], ['restarting', 'unhealthy'],
+    ] as const)('waits for the first answer of a just-started service health check (%s)', async (next, expected) => {
+        let events: Readonly<{ event(value: unknown): void }> | undefined;
+        let observed!: () => void;
+        const opened = new Promise<void>(resolve => { observed = resolve; });
+        let state = 'running';
+        let health: string | undefined = 'starting';
+        let restarts = 0;
+        const args = ['compose', '--project-name', 'happier-test', '--file', '/release/compose.yaml'];
+        const capture = createNativeComposeLifecycle({ args, engineId: `engine-first-health-${next}`,
+            environment: { composeService: 'worker', containerIds: ['a'.repeat(64)] },
+            io: { async events(request) { events = request; observed(); return { async dispose() { throw new Error('stream already closed'); } }; },
+                async run(request) { return { exitCode: 0, stdout: request.args.includes('ps') ? 'a'.repeat(64) : JSON.stringify([{
+                    ...container('a', state), RestartCount: restarts, State: { Status: state, ...(health ? { Health: { Status: health } } : {}) } }]) }; } } });
+        capture.bindLaunch({ command: '/docker', args, cwd: '/release', env: {}, release() {} });
+        const answer = capture.settledHealth();
+        await opened;
+        if (next === 'restarting') state = next; else health = next;
+        events!.event({ Type: 'container', Action: next === 'restarting' ? 'die' : `health_status: ${next}`, Actor: { ID: 'a'.repeat(64) } });
+        expect(await answer).toBe(expected);
+        state = 'running';
+        health = undefined;
+        expect(await capture.settledHealth(), 'a service without a health check').toBe('unverified');
+        restarts = 1;
+        expect(await capture.settledHealth({ justStarted: true }), 'it crashed since it was started').toBe('unhealthy');
+        expect(await capture.settledHealth(), 'an old restart of a service nobody started now').toBe('unverified');
+    });
+
     it('keeps one engine stream while unrelated projects overlap last-observer teardown', async () => {
         let release!: () => void;
         let entered!: () => void;

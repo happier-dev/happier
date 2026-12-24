@@ -342,6 +342,37 @@ describe('exact PostgreSQL restore semantic owner', () => {
         expect(switches).toEqual(['new-content', 'old-content']);
     });
 
+    it('restores a volume of an app that declares no health check, and says its health was not read', async () => {
+        const volumeSource: DeploymentBackupManifestV1 = { ...manifest, kind: 'volume', producerChecksumSha256: undefined,
+            snapshot: { ...manifest.snapshot, paths: ['/happier/source'], tags: ['happier', 'env:source', 'src:main', 'kind:volume'] } };
+        const volumeDestination = { environmentId: 'target', revision: 2, service: 'web', adapter: 'volume-v1' as const,
+            volume: 'content', currentVolume: 'old-content', stagingVolume: 'new-content', hasMeaningfulData: false,
+            writerServices: ['web'], runningServices: ['web'] };
+        const native = boundary({ source: volumeSource });
+        const switches: string[] = [];
+        const capture = { source: volumeSource, sourceFormat: 'volume' as const, destination: volumeDestination, access,
+            signal: new AbortController().signal, async execute(request: DeploymentRestoreNativeRequestV1): Promise<DeploymentRestoreNativeResultV1> {
+                if (request.kind === 'stageVolume') return complete();
+                if (request.kind !== 'switchVolume') return native.execute(request);
+                switches.push(request.physicalName);
+                return { kind: 'health', status: 'unverified' };
+            } };
+        const prepared = await owners.prepareDeploymentRestoreV1({ ...capture, operationId: 'volume-restore' });
+        const result = await owners.confirmDeploymentRestoreV1({ ...capture, prepare: prepared, runProtectedStage: effect => effect() });
+        expect(result).toMatchObject({ kind: 'restored', nextAction: 'none' });
+        expect(result.steps?.at(-1)).toEqual({ id: 'health', status: 'skipped' });
+        expect(switches).toEqual(['new-content']);
+    });
+
+    it('restores PostgreSQL whose service declares no health check', async () => {
+        const native = boundary();
+        const receipt = await prepare(native, { safetyBackup: safetyBackup() });
+        const result = await confirm(native, receipt, { execute: async request => request.kind === 'health'
+            ? { kind: 'health', status: 'unverified' } : native.execute(request) });
+        expect(result).toMatchObject({ kind: 'restored', nextAction: 'none' });
+        expect(result.steps?.at(-1)).toEqual({ id: 'health', status: 'skipped' });
+    });
+
     it.each([false, true])('copies a produced capture using only destination native effects (import failure: %s)', async streamFails => {
         const backup = safetyBackup();
         const produced = await owners.runDeploymentBackupV1({ ...backup,

@@ -916,8 +916,40 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
             }
         },
     };
+    /** A service just started has no answer from its own health check yet; the engine settles that check, not a timer here.
+     * `justStarted`: the caller started it, which resets the engine's restart count, so any restart since is a crash. */
+    const settledHealth = async (options?: Readonly<{ signal?: AbortSignal; justStarted?: boolean }>): Promise<'healthy' | 'unhealthy' | 'unverified' | 'unknown'> => {
+        const settled = (rows: readonly Container[] | null) => {
+            if (!rows?.length) return 'unknown';
+            if (rows.some(row => row.state !== 'running' || row.health === 'unhealthy'
+                || (options?.justStarted || row.health === 'starting') && row.restartCount)) return 'unhealthy';
+            if (rows.some(row => row.health === 'starting')) return null;
+            return rows.every(row => row.health === 'healthy') ? 'healthy' : 'unverified';
+        };
+        const current = settled(await read(options?.signal));
+        if (current) return current;
+        const answered = Promise.withResolvers<NonNullable<typeof current>>();
+        // Opening the observation can fail first; the answer then has no reader.
+        answered.promise.catch(() => undefined);
+        const abort = () => answered.reject(options?.signal?.reason);
+        options?.signal?.addEventListener('abort', abort, { once: true });
+        // The push only says that something changed; a container that ended or an engine that is gone needs its own read.
+        let observation: Awaited<ReturnType<NonNullable<typeof lifecycle.observe>>> | undefined;
+        try {
+            observation = await lifecycle.observe!(() => {
+                void read(options?.signal).then(rows => { const answer = settled(rows); if (answer) answered.resolve(answer); }, answered.reject);
+            }, options);
+            return await answered.promise;
+        } finally {
+            options?.signal?.removeEventListener('abort', abort);
+            await observation?.dispose().catch(error => {
+                logger.warnLocalFile('[Native Compose] Observation disposal failed', projectActionFailureCauseV1(error, 'native_compose.observe.dispose', { allowUnknownErrorCode: false }));
+            });
+        }
+    };
     return {
         lifecycle,
+        settledHealth,
         async assertAvailable(signal?: AbortSignal) {
             if (!launch?.cwd) throw new Error('native_service_admission_required');
             const env: Record<string, string> = {};
