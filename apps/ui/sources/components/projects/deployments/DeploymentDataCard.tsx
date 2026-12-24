@@ -84,7 +84,7 @@ export function DeploymentDataCard(props: Readonly<{
       {discoveredFailed ? <SurfaceStateCard testID={`${id}.failed`} size="line" kind="error"
         title={t('projects.deployments.environmentErrorTitle')} diagnosticCode={discoveredFailed.code}
         action={{ label: t('common.retry'), onPress: discoveredFailed.onRetry }} /> : null}
-      {!hasData && targets.length === 0 && !discoveredLoading && !discoveredFailed ? <SurfaceStateCard testID={`${id}.empty`} size="line" kind="empty"
+      {!hasData && shown.length === 0 && (targets.length === 0 || choices.kind === 'ready') && !discoveredLoading && !discoveredFailed ? <SurfaceStateCard testID={`${id}.empty`} size="line" kind="empty"
         title={t('projects.deployments.dataEmptyShort')}
         {...(props.onAdd ? { action: { label: t('projects.deployments.dataAdd'), onPress: props.onAdd } } : {})} /> : null}
       {hasData && props.detail.content?.backup && props.onBackups ? <Item testID={`${id}.backups`}
