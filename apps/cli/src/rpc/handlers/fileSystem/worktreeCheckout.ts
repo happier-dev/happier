@@ -57,7 +57,7 @@ export async function openLocalWorktreeCheckout(input: Readonly<{
             const operandHashes = expectedOperandHashes && Object.fromEntries(Object.entries(expectedOperandHashes)
                 .map(([operand, hash]) => [resolvePath(operand), hash]));
             let refusal: unknown;
-            const result = await commitGuardedFileReplace({ destPath, expectation: expectedHash, source,
+            const result = await commitGuardedFileReplace({ destPath, expectation: expectedHash, source, projectFile: true,
                 expectedOperandHashes: operandHashes, prepareCommit: async () => {
                     input.signal?.throwIfAborted();
                     try {

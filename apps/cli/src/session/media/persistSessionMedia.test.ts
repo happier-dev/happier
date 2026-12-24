@@ -76,6 +76,7 @@ describe('persistSessionMedia', () => {
       expect(isAbsolute(result.item.path)).toBe(false);
       expect(JSON.stringify(result.item)).not.toContain(pngBytes.toString('base64'));
       await expect(readFile(resolve(workingDirectory, result.item.path))).resolves.toEqual(pngBytes);
+      if (process.platform !== 'win32') expect((await stat(resolve(workingDirectory, result.item.path))).mode & 0o777).toBe(0o600);
       await expect(readFile(join(workingDirectory, '.git', 'info', 'exclude'), 'utf8')).resolves.toContain('/.happier/uploads/');
     } finally {
       await rm(workingDirectory, { recursive: true, force: true });

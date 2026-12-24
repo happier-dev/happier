@@ -21,6 +21,8 @@ type GuardedFileReplaceOptions = Readonly<{
   /** Transfer authorization and OS-boundary adapters apply to staging, never replacement of the destination. */
   fileOperations?: MoveFileOperations;
   prepareCommit?: () => Promise<void>;
+  /** A new file of the person's Project gets what its folder gives any new file; every other new file stays private. */
+  projectFile?: true;
 }>;
 
 class FileWriteGuardError extends Error {
@@ -97,14 +99,15 @@ export async function commitGuardedFileReplace(input: GuardedFileReplaceOptions 
     checkFileWriteExpectation(destPath, input.expectation);
     // Atomic rename must preserve the existing writer's OS permission refusal;
     // writable parent directories alone do not admit overwriting read-only files.
-    await access(destPath, constants.W_OK).catch((error: unknown) => {
+    const isNew = await access(destPath, constants.W_OK).then(() => false, (error: unknown) => {
       if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+      return true;
     });
     const source = input.source;
     const hash = source.kind === 'bytes' ? createHash('sha256').update(source.bytes).digest('hex') : source.sha256;
     await writeFileAtomically({ path: destPath, mode: 'preserve', fsync: true,
       writeTemporaryFile: async temporary => {
-        if (source.kind === 'bytes') await writeFile(temporary, source.bytes, { mode: 0o600 });
+        if (source.kind === 'bytes') await writeFile(temporary, source.bytes, { mode: isNew && input.projectFile ? 0o666 : 0o600 });
         else {
           // Transfers can start in a private directory; retain that privacy before entering the workspace.
           await chmod(source.path, 0o600);

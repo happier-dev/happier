@@ -69,6 +69,14 @@ describe('guarded filesystem RPC', () => {
       expect((await stat(path)).mode & 0o777).toBe(0o600);
     }
   });
+  it.skipIf(process.platform === 'win32')('creates a new file with the permissions its folder gives any new file', async () => {
+    const { root, path, deps } = await fixture();
+    const plain = join(root, 'plain.txt');
+    await writeFile(plain, 'made by an editor');
+    expect(await writeFileForRpc({ path, content: Buffer.from('mine').toString('base64'), expectedHash: null }, deps))
+      .toEqual({ success: true, hash: hash('mine') });
+    expect((await stat(path)).mode & 0o777).toBe((await stat(plain)).mode & 0o777);
+  });
   it('refuses a write that races between the initial hash check and publication', async () => {
     const { root, path, deps } = await fixture();
     await writeFile(path, 'before');

@@ -256,7 +256,7 @@ export function createAcpClientFsMethods(params: {
     owner?.assertCurrent();
     const bytes = Buffer.from(req.content, 'utf8');
     if (expectation !== undefined) {
-      const result = await source.replaceFile({ destPath: targetPath, expectation, source: { kind: 'bytes', bytes } });
+      const result = await source.replaceFile({ destPath: targetPath, expectation, projectFile: true, source: { kind: 'bytes', bytes } });
       if (!result.success) throw RequestError.internalError({ path: targetPath, errno: result.errorCode }, result.error);
     } else {
       await source.writeFile(targetPath, bytes).catch(rethrowAsAcpFsError);

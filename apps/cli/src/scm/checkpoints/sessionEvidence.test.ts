@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -92,6 +92,7 @@ describe('checkpoint/commit correspondence', () => {
       const directory = join(cwd, git(['rev-parse', '--git-path', 'happier/checkpoint-evidence']), encodeRepositoryCheckpointScope(scopeId));
       const turnPath = join(directory, 'turns', `${encodeRepositoryCheckpointScope('turn')}.json`);
       const stored = JSON.parse(readFileSync(turnPath, 'utf8')) as Record<string, unknown>;
+      if (process.platform !== 'win32') expect(statSync(turnPath).mode & 0o777).toBe(0o600);
       writeFileSync(turnPath, JSON.stringify({ ...stored, retiredField: true,
         repositoryCheckpoint: { ...turnChangeSet.repositoryCheckpoint, retiredField: true,
           receipts: turnChangeSet.repositoryCheckpoint.receipts.map(receipt => ({ ...receipt, retiredField: true })) } }));

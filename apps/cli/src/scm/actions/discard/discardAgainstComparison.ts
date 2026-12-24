@@ -168,7 +168,7 @@ export async function prepareDiscardAgainstComparison(params: Params): Promise<P
     ...(undo ? { inverseEdits: [...undo] } : {}), ...(previous ? { previous } : {}) }, async () => {
     context.signal?.throwIfAborted();
     await context.beforeFilesystemMutation?.();
-    return await currentWorkspaceSource().replaceFile({ destPath: path, expectation: hashBefore, source: { kind: 'bytes', bytes: replacement } });
+    return await currentWorkspaceSource().replaceFile({ destPath: path, expectation: hashBefore, projectFile: true, source: { kind: 'bytes', bytes: replacement } });
   });
   return undo && current !== null ? { ...operation, undoPreimage: current } : operation;
 }

@@ -36,7 +36,7 @@ export async function writeFileForRpc(data: WriteFileRequest | undefined, deps: 
     const decodedByteLength = Buffer.byteLength(contentBase64, 'base64');
     if (decodedByteLength > readInlineFilesystemWriteLimit()) return { success: false, error: 'File content is too large to write' };
     await deps.assertCurrentAuthority?.();
-    return await currentWorkspaceSource().replaceFile({ destPath: resolvedPath, expectation: data?.expectedHash,
+    return await currentWorkspaceSource().replaceFile({ destPath: resolvedPath, expectation: data?.expectedHash, projectFile: true,
       source: { kind: 'bytes', bytes: Buffer.from(contentBase64, 'base64') }, prepareCommit: deps.assertCurrentAuthority });
   } catch (error) {
     logger.debug('Failed to write file:', readRpcErrorCode(error));
