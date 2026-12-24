@@ -337,7 +337,7 @@ export async function openCrewRunStartV1(
     // Naming the Session's own model on its own Agent chooses nothing else, so the row still runs like the Session.
     const targetKey = authoredTarget?.key ?? attachedRouting?.key;
     const takesSessionAgent = opened.takesSessionAgent === true && targetKey === attachedRouting?.key;
-    const namesSessionModel = takesSessionAgent && agent !== undefined && targetKey !== undefined && typeof input.modelId === 'string'
+    const namesSessionModel = takesSessionAgent && !!agent && targetKey !== undefined && typeof input.modelId === 'string'
         && input.modelSelection === undefined && input.teamCredentialModel === undefined
         && isCallerEngineV1({ agentTargetKey: targetKey, modelId: input.modelId }, agent.baseline);
     const hasAuthoredModel = !namesSessionModel
