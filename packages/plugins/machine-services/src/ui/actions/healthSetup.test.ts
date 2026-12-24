@@ -4,6 +4,7 @@ import { expect, it } from 'vitest';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { openMachineServiceHealthSetupV1 } from './healthSetup.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
+import { HEALTH_STATUS_EVENT } from '../../healthSetup.js';
 
 it('opens authoring for the exact watched service without enrolling or choosing its observer', async () => {
     const subject = { kind: 'machineService', machineId: 'watched-machine', serviceId: 'systemd:api' } as const;
@@ -15,7 +16,7 @@ it('opens authoring for the exact watched service without enrolling or choosing 
     })).toEqual({ status: 'opened' });
     const admission = ingestPluginManifestV2(PLUGIN_MANIFEST);
     expect(admission.ok, admission.ok ? undefined : JSON.stringify(admission.diagnostics)).toBe(true);
-    const declaration = PLUGIN_MANIFEST.contributes.events?.find(row => row.id === 'health-check-failed');
+    const declaration = PLUGIN_MANIFEST.contributes.events?.find(row => row.id === HEALTH_STATUS_EVENT);
     expect(declaration?.kind).toBe('event');
     if (declaration?.kind !== 'event') throw new Error('Health event is missing');
     const setupSurface = declaration.automation?.source.setupSurface;
