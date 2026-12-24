@@ -48,6 +48,43 @@ it.each(['stopped', 'cancelled', 'interrupted'])('keeps serialized native %s too
     expect(deriveSingle([message]).status).toBe('cancelled');
 });
 
+it('uses the later child run when the earlier parent call is acknowledged after it finishes', () => {
+    const run = createSubAgentMessage({ state: 'error', toolId: 'native-run', input: { sidechainId: 'child-1' } });
+    const receipt = createSubAgentMessage({
+        state: 'completed', toolId: 'parent-launch', createdAt: REQUESTED_AT - 1_000,
+        toolCompletedAt: REQUESTED_AT + 2_000,
+    });
+    receipt.tool.result = { status: 'async_launched', sidechainId: 'child-1' };
+
+    expect(deriveSingle([receipt])).toMatchObject({
+        status: 'unknown',
+        transcript: { sidechainId: 'child-1', toolId: 'parent-launch' },
+    });
+    expect(deriveSingle([receipt]).timestamps).not.toHaveProperty('finishedAtMs');
+    expect(deriveSingle([run, receipt])).toMatchObject({
+        status: 'failed',
+        transcript: { sidechainId: 'child-1', toolId: 'native-run' },
+    });
+});
+
+it('does not attribute an earlier child result to a later submission for the same sidechain', () => {
+    const run = createSubAgentMessage({ state: 'completed', toolId: 'prior-child-run', input: { sidechainId: 'child-1' } });
+    const receipt = createSubAgentMessage({ state: 'completed', toolId: 'follow-up', createdAt: REQUESTED_AT + 2_000 });
+    receipt.tool.result = { status: 'async_launched', sidechainId: 'child-1' };
+
+    expect(deriveSingle([run, receipt])).toMatchObject({
+        status: 'unknown',
+        transcript: { sidechainId: 'child-1', toolId: 'follow-up' },
+    });
+});
+
+it('keeps the transcript link when the runtime loses observation of the child execution', () => {
+    const run = createSubAgentMessage({ state: 'completed', input: { sidechainId: 'child-1' } });
+    run.tool.result = { status: 'unknown', sidechainId: 'child-1' };
+    expect(deriveSingle([run])).toMatchObject({ status: 'unknown', transcript: { sidechainId: 'child-1' } });
+    expect(deriveSingle([run]).timestamps).not.toHaveProperty('finishedAtMs');
+});
+
 describe('deriveSubAgentSidechainSubagents — elapsed time is never fabricated (D-8)', () => {
     it('records the genuine finish instant once the sidechain tool completes', () => {
         const subagent = deriveSingle([

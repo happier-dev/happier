@@ -39,7 +39,7 @@ describe('createOpenCodeTranscriptStreamBridge', () => {
     const next = { ...root, streamKey: 'root-2', messageId: 'msg_root_2' };
     bridge.appendThinkingDelta({ ...next, deltaText: 'Root B' });
     bridge.enableDurableCommitsForStream(next);
-    await bridge.flushAll({ reason: 'abort', interruptedReason: 'cancelled' });
+    await bridge.flushStreamsMatching({ reason: 'abort', interruptedReason: 'cancelled', matches: () => true });
     const lastById = new Map(durableCalls.map((row) => [row.localId, row]));
     expect(Array.from(lastById.values()).map((row) => row.body)).toEqual([
       { type: 'thinking', text: 'Root A\n\nRoot B' },
@@ -70,7 +70,7 @@ describe('createOpenCodeTranscriptStreamBridge', () => {
     bridge.enableDurableCommitsForStream(next);
     bridge.appendThinkingDelta({ ...next, deltaText: 'After tool' });
     bridge.appendAssistantDelta({ ...next, deltaText: 'Reply' });
-    await bridge.flushAll({ reason: 'turn-end' });
+    await bridge.flushStreamsMatching({ reason: 'turn-end', matches: () => true });
 
     const transcript = Array.from(new Map(durableCalls.map((row) => [row.localId, row.body])).values());
     expect(transcript).toEqual([
@@ -94,7 +94,7 @@ describe('createOpenCodeTranscriptStreamBridge', () => {
     const hidden = { ...first, streamKey: 'turn:msg:hidden', messageId: 'hidden' };
     bridge.appendThinkingDelta({ ...hidden, deltaText: 'Not assistant content' });
     bridge.discardStream(hidden);
-    await bridge.flushAll({ reason: 'turn-end' });
+    await bridge.flushStreamsMatching({ reason: 'turn-end', matches: () => true });
 
     const thoughts = durableCalls.filter((row) => (row.body as ACPMessageData).type === 'thinking');
     expect(new Set(thoughts.map((row) => row.localId)).size).toBe(1);
@@ -106,7 +106,7 @@ describe('createOpenCodeTranscriptStreamBridge', () => {
     bridge.appendThinkingDelta({ ...first, deltaText: 'After tool.' });
     bridge.appendAssistantDelta({ ...first, deltaText: 'Reply' });
     bridge.appendThinkingDelta({ ...first, deltaText: 'After reply.' });
-    await bridge.flushAll({ reason: 'turn-end' });
+    await bridge.flushStreamsMatching({ reason: 'turn-end', matches: () => true });
     const completed = durableCalls.filter((row) =>
       (row.body as ACPMessageData).type === 'thinking'
       && (row.meta as Record<string, unknown>)?.happierStreamSegmentV1
@@ -134,7 +134,7 @@ describe('createOpenCodeTranscriptStreamBridge', () => {
     bridge.enableDurableCommitsForStream(next);
     bridge.appendThinkingDelta({ ...next, deltaText: 'Next thought' });
     bridge.overrideThinkingText({ ...first, text: 'Corrected thought' });
-    await bridge.flushAll({ reason: 'turn-end' });
+    await bridge.flushStreamsMatching({ reason: 'turn-end', matches: () => true });
 
     const thoughts = durableCalls.filter((row) => (row.body as ACPMessageData).type === 'thinking');
     const transcript = Array.from(new Map(thoughts.map((row) => [row.localId, row.body])).values());
@@ -187,7 +187,7 @@ describe('createOpenCodeTranscriptStreamBridge', () => {
     });
     await flushTranscriptCommitMicrotasks();
 
-    await bridge.flushAll({ reason: 'turn-end' });
+    await bridge.flushStreamsMatching({ reason: 'turn-end', matches: () => true });
     await flushTranscriptCommitMicrotasks();
 
     expect(durableCalls.map((row) => (row.body as any)?.message)).toEqual(['Hello.', 'Hello.']);
@@ -229,7 +229,7 @@ describe('createOpenCodeTranscriptStreamBridge', () => {
       sidechainId: null,
     });
 
-    await bridge.flushAll({ reason: 'turn-end' });
+    await bridge.flushStreamsMatching({ reason: 'turn-end', matches: () => true });
     await flushTranscriptCommitMicrotasks();
 
     expect(durableCalls).toHaveLength(0);
@@ -256,7 +256,7 @@ describe('createOpenCodeTranscriptStreamBridge', () => {
 
     expect(durableCalls.map((row) => (row.body as any)?.message)).toEqual(['CHILD_OK']);
 
-    await bridge.flushAll({ reason: 'turn-end' });
+    await bridge.flushStreamsMatching({ reason: 'turn-end', matches: () => true });
     await flushTranscriptCommitMicrotasks();
 
     const finalCall = durableCalls[durableCalls.length - 1]!;
@@ -512,7 +512,7 @@ describe('createOpenCodeTranscriptStreamBridge', () => {
       sidechainId: null,
     });
 
-    await bridge.flushAll({ reason: 'turn-end' });
+    await bridge.flushStreamsMatching({ reason: 'turn-end', matches: () => true });
     await flushTranscriptCommitMicrotasks();
 
     expect(sendAgentMessageCommitted).toHaveBeenCalledWith(

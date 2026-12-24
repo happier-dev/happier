@@ -7329,6 +7329,7 @@ deps: {
             more: ({ count }: { count: number }) => `+${count} més`,
         },
         taskLikeSummary: {
+            submitted: 'Enviat',
             createTaskWithSubject: ({ subject }: { subject: string }) => `Crea un subagent: ${subject}`,
             createTask: 'Crea un subagent',
             listTasks: 'Llista els subagents',

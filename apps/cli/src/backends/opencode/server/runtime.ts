@@ -1,3 +1,4 @@
+import { createSubAgentLaunchReceipt } from '@happier-dev/protocol/tools/v2';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
 import type { McpServerConfig } from '@/agent';
@@ -133,7 +134,7 @@ type RequiredMcpServerReadinessOutcome = Readonly<
 
 type OpenCodeToolObservationProvenance = Readonly<
   | { source: 'provider-live-subscription'; inputComplete?: boolean }
-  | { source: 'control-plane-history' }
+  | { source: 'control-plane-history'; observeForeground?: boolean; partId?: string }
 >;
 
 function createDeferred<T>(): Deferred<T> {
@@ -463,7 +464,11 @@ export function createOpenCodeServerRuntime(params: {
   const hasUnconfirmedProviderRequests = (): boolean =>
     providerRequestInventories.some((requests) => [...requests.values()].some((request) => request.state === 'reply_unconfirmed'));
   let providerRequestRetry: ReturnType<typeof setTimeout> | undefined;
-  let providerRequestDiscovery: { sessionId: string; includeForeground: boolean } | null = null;
+  let providerRequestDiscovery: {
+    sessionId: string;
+    includeForeground: boolean;
+    retiredChildren?: Set<string>;
+  } | null = null;
   const clearProviderRequestRetry = (): void => {
     clearTimeout(providerRequestRetry);
     providerRequestRetry = undefined;
@@ -474,10 +479,14 @@ export function createOpenCodeServerRuntime(params: {
         if (request.sessionId === remoteSessionId) requests.delete(id);
       }
     }
-    if (providerRequestDiscovery?.sessionId === remoteSessionId) {
-      providerRequestDiscovery.includeForeground = false;
+    if (providerRequestDiscovery && remoteSessionId) {
+      if (providerRequestDiscovery.sessionId === remoteSessionId) {
+        providerRequestDiscovery.includeForeground = false;
+      } else {
+        (providerRequestDiscovery.retiredChildren ??= new Set()).add(remoteSessionId);
+      }
     }
-    if (providerRequestDiscovery && !providerRequestDiscovery.includeForeground && sidechainIdByRemoteSessionId.size === 0) {
+    if (providerRequestDiscovery && !providerRequestDiscovery.includeForeground && activeNativeChildren.size === 0) {
       providerRequestDiscovery = null;
     }
     if (!providerRequestDiscovery && !hasUnconfirmedProviderRequests()) clearProviderRequestRetry();
@@ -495,7 +504,21 @@ export function createOpenCodeServerRuntime(params: {
   let turnStartSeqInclusive = 0;
 
   let turnStreamKey: string | null = null;
-  const accumulatedTextByPartKey = new Map<string, string>();
+  const accumulatedTextByPartKey = new Map<string, {
+    remoteSessionId: string;
+    messageId: string;
+    type: 'text' | 'reasoning';
+    text: string;
+  }>();
+  const getAccumulatedPart = (remoteSessionId: string, messageId: string, type: 'text' | 'reasoning') => {
+    const key = buildTranscriptPartKey(remoteSessionId, messageId, type);
+    let part = accumulatedTextByPartKey.get(key);
+    if (!part) {
+      part = { remoteSessionId, messageId, type, text: '' };
+      accumulatedTextByPartKey.set(key, part);
+    }
+    return part;
+  };
   const pendingInlinePartSnapshotsByMessagePartKey = new Map<string, {
     text: string;
     partType: string;
@@ -510,8 +533,11 @@ export function createOpenCodeServerRuntime(params: {
   const partTypeByPartKey = new Map<string, string>();
   const suppressedLivePartKeys = new Set<string>();
   const liveMessageProjectionByKey = new Map<string, 'assistant' | 'user' | 'suppressed'>();
-  const toolCallForwardingByCallKey = new Map<string, Promise<void>>();
-  const toolResultSentByCallId = new Set<string>();
+  const toolCallForwardingByCallKey = new Map<string, {
+    publication: Promise<void>;
+    historyResult?: 'pending' | 'retained';
+  }>();
+  const toolResultSentByCallId = new Map<string, 'turn' | 'runtime'>();
   const observedToolPartByCallKey = new Map<string, NonNullable<ReturnType<typeof parseOpenCodeToolPart>>>();
 
   const buildOpenCodeToolCallKey = buildOpenCodeProviderToolCallKey;
@@ -677,11 +703,8 @@ export function createOpenCodeServerRuntime(params: {
           if (parsed.sessionID !== remoteSessionId) continue;
           const callKey = buildOpenCodeToolCallKey(parsed.sessionID, parsed.callID);
           if (!turnLiveKnownToolCallKeys.has(callKey)) continue;
-          observedToolPartByCallKey.set(callKey, parsed);
-          const status = normalizeString(parsed.state.status);
-          if (!isTerminalOpenCodeToolPartStatus(status)) continue;
-          await sendToolFromPart(parsed, null, turnChangeCollectorEpoch, { source: 'control-plane-history' });
-          clearedCount += 1;
+          await sendToolFromPart(parsed, null, turnChangeCollectorEpoch, { source: 'control-plane-history', observeForeground: true });
+          if (isTerminalOpenCodeToolPartStatus(normalizeString(parsed.state.status))) clearedCount += 1;
         }
       }
     }
@@ -693,10 +716,12 @@ export function createOpenCodeServerRuntime(params: {
     }
   };
 
-  const refreshCurrentTurnForegroundToolStateFromHistory = (
+  const refreshCurrentTurnForegroundToolStateFromHistory = async (
     rawMessages: readonly unknown[],
     targetSessionId: string,
-  ): void => {
+    isCurrent: () => boolean,
+  ): Promise<void> => {
+    const epoch = turnChangeCollectorEpoch;
     for (const rawMessage of rawMessages) {
       const message = asRecord(rawMessage);
       if (!message) continue;
@@ -711,11 +736,9 @@ export function createOpenCodeServerRuntime(params: {
         if (parsed.sessionID !== targetSessionId) continue;
         const callKey = buildOpenCodeToolCallKey(parsed.sessionID, parsed.callID);
         if (!messageMatchesLiveTurn && !turnLiveKnownToolCallKeys.has(callKey)) continue;
-        observedToolPartByCallKey.set(callKey, parsed);
-        foregroundToolTracker.observeToolPart({
-          part: parsed,
-          source: 'history',
-          partId: normalizeString(asRecord(rawPart)?.id),
+        if (!isCurrent()) return;
+        await sendToolFromPart(parsed, null, epoch, {
+          source: 'control-plane-history', observeForeground: true, partId: normalizeString(asRecord(rawPart)?.id),
         });
       }
     }
@@ -1193,7 +1216,7 @@ export function createOpenCodeServerRuntime(params: {
     return readNonBlankOpaqueIdentifier(info.parentID) === turnUserMessageId;
   };
 
-  let scheduleAuthoritativeRequestInventoryRefresh: (discover?: boolean) => void = () => {};
+  let scheduleAuthoritativeRequestInventoryRefresh: (discover?: 'runtime' | 'children') => void = () => {};
 
   const attachSubscriptionIfNeeded = (c: OpenCodeServerRuntimeClient): void => {
     if (subscriptionAbort) return;
@@ -1447,10 +1470,9 @@ export function createOpenCodeServerRuntime(params: {
     idleWithoutTerminalAssistantTimer = null;
   };
 
-  const resetTurnEventState = () => {
+  const resetTurnEventState = (completed = false) => {
     clearIdleWithoutTerminalAssistantTimer();
     pendingTurnToolForwardingWork = new Set<Promise<void>>();
-    clearStreamWriters();
     turnStreamKey = null;
     turnPromptActive = false;
     turnActivitySeen = false;
@@ -1480,18 +1502,34 @@ export function createOpenCodeServerRuntime(params: {
     pendingTaskChildSessionDiscoveryCallKeys.clear();
     // Native child sessions belong to the runtime, not the parent foreground turn.
     // Preserve their projection/dedupe state across completion, cancellation and new turns.
-    const clearForegroundEntries = (entries: Map<string, unknown> | Set<string>): void => {
+    transcriptStreamBridge.clear((stream) => stream.sidechainId === null);
+    const activeChildPrefixes = Array.from(activeNativeChildren, (child) => `${child.remoteSessionId}:`);
+    const clearForegroundEntries = (entries: Map<string, unknown> | Set<string>, keep?: (key: string) => boolean): void => {
       for (const key of entries.keys()) {
-        if (![...sidechainIdByRemoteSessionId.keys()].some((id) => key.startsWith(`${id}:`))) entries.delete(key);
+        if (keep?.(key)) continue;
+        if (!activeChildPrefixes.some((prefix) => key.startsWith(prefix))) entries.delete(key);
       }
     };
-    clearForegroundEntries(accumulatedTextByPartKey);
+    for (const [key, part] of accumulatedTextByPartKey) {
+      const child = nativeChildByRemoteSessionId.get(part.remoteSessionId);
+      if (child && activeNativeChildren.has(child)) continue;
+      // A retained child can be reused after its provider turn ends. Keep the streamed
+      // prefix until settled history is committed, so recovery appends only unseen text.
+      if (child?.background && part.type === 'text' && !observedRemoteTextMessageIds.has(part.messageId)
+        && liveMessageProjectionByKey.get(buildLiveMessageKey(part.remoteSessionId, part.messageId)) !== 'suppressed') continue;
+      accumulatedTextByPartKey.delete(key);
+    }
     clearForegroundEntries(pendingInlinePartSnapshotsByMessagePartKey);
     clearForegroundEntries(partTypeByPartKey);
     clearForegroundEntries(suppressedLivePartKeys);
     clearForegroundEntries(liveMessageProjectionByKey);
-    clearForegroundEntries(toolCallForwardingByCallKey);
-    clearForegroundEntries(toolResultSentByCallId);
+    clearForegroundEntries(toolCallForwardingByCallKey, (key) => {
+      if (nativeTaskChildByCallKey.has(key)) return true;
+      const forwarding = toolCallForwardingByCallKey.get(key);
+      if (completed && forwarding?.historyResult === 'pending') forwarding.historyResult = 'retained';
+      return forwarding?.historyResult === 'retained';
+    });
+    clearForegroundEntries(toolResultSentByCallId, (key) => toolResultSentByCallId.get(key) === 'runtime');
     if (turnControlAbort) {
       try {
         turnControlAbort.abort();
@@ -1595,7 +1633,7 @@ export function createOpenCodeServerRuntime(params: {
       // ignore
     }
     setThinking(false);
-    void flushAndClearStreamWriters({ reason: 'abort', interruptedReason });
+    void flushForegroundStreamWriters({ reason: 'abort', interruptedReason });
     surfaceOpenCodeRuntimeFailure(cause, error);
     rejectTurn(error);
   };
@@ -1633,18 +1671,21 @@ export function createOpenCodeServerRuntime(params: {
     return parts.join(', ');
   };
 
+  const projectSessionControlStatus = (map: Record<string, unknown> | null, targetSessionId: string) => {
+    const raw = map?.[targetSessionId];
+    const record = asRecord(raw);
+    const type = normalizeString(record?.type);
+    const missing = raw == null;
+    return { type, record, missing, isIdle: type === 'idle' || (map !== null && missing) };
+  };
+
   const readSessionControlStatus = async (
     c: OpenCodeServerRuntimeClient,
     targetSessionId: string,
     signal?: AbortSignal,
   ) => {
     signal?.throwIfAborted();
-    const map = asRecord(await c.sessionStatusList(signal));
-    const raw = map?.[targetSessionId];
-    const record = asRecord(raw);
-    const type = normalizeString(record?.type);
-    const missing = raw == null;
-    return { type, record, missing, isIdle: type === 'idle' || (map !== null && missing) };
+    return projectSessionControlStatus(asRecord(await c.sessionStatusList(signal)), targetSessionId);
   };
 
   let nextProviderStatusReadSequence = 0;
@@ -1839,7 +1880,7 @@ export function createOpenCodeServerRuntime(params: {
     turnInFlight = false;
     promptAdmitted = false;
     if (!options?.preserveProviderWork) {
-      resetTurnEventState();
+      resetTurnEventState(true);
       beginFreshTurnChangeCollection();
     }
     syncPendingSteering();
@@ -1878,7 +1919,7 @@ export function createOpenCodeServerRuntime(params: {
     }
     if (sessionId) abortOpenCodeSessionAfterFailedTurn(sessionId);
     setThinking(false);
-    void flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'session_error' });
+    void flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'session_error' });
     surfaceOpenCodeRuntimeFailure('status_error', error);
     rejectTurn(error);
   };
@@ -2061,7 +2102,7 @@ export function createOpenCodeServerRuntime(params: {
     if (!turnPromptActive) return;
 
     setThinking(false);
-    void flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'permission_protocol_error' }).finally(() => {
+    void flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'permission_protocol_error' }).finally(() => {
       surfaceOpenCodeRuntimeFailure('permission_blocked', error);
     });
     rejectTurn(error ?? new Error('OpenCode permission request could not be validated'));
@@ -2154,7 +2195,8 @@ export function createOpenCodeServerRuntime(params: {
       const history = inventory ?? [];
       if (!isStillSettling()) return;
       if (hasForegroundProviderRequest()) return;
-      refreshCurrentTurnForegroundToolStateFromHistory(history, ownedSessionId);
+      await refreshCurrentTurnForegroundToolStateFromHistory(history, ownedSessionId, isStillSettling);
+      if (!isStillSettling()) return;
       if (foregroundToolTracker.hasActiveProviderWork()) {
         clearIdleWithoutTerminalAssistantTimer();
         return;
@@ -2283,9 +2325,41 @@ export function createOpenCodeServerRuntime(params: {
     return turnStreamKey;
   };
 
-  const sidechainIdByRemoteSessionId = new Map<string, Readonly<{ sidechainId: string }>>();
-  const completedBackgroundTaskCallKeys = new Set<string>();
-  const backgroundTaskByRemoteSessionId = new Map<string, NonNullable<ReturnType<typeof parseOpenCodeToolPart>>>();
+  type NativeChildCall = {
+    readonly messageId: string;
+    readonly toolName: string;
+    readonly parentSidechainId: string | null;
+  };
+  type NativeChildOutcome = { error?: unknown };
+  type LegacyChildAssistant =
+    | { kind: 'processing'; messageId: string; error?: unknown; idleBeforeCleanup?: true }
+    | { kind: 'finished'; outcome?: NativeChildOutcome };
+  type NativeChildSession = {
+    readonly remoteSessionId: string;
+    readonly sidechainId: string;
+    readonly parentSidechainId: string | null;
+    background: boolean;
+    readonly usesExecutionEvents: boolean;
+    readonly description?: string;
+    readonly calls: Map<string, NativeChildCall>;
+    run?: { callId: string; observationLost: false } | { observationLost: true };
+    legacyAssistant?: LegacyChildAssistant;
+  };
+  const nativeChildByRemoteSessionId = new Map<string, NativeChildSession>();
+  const activeNativeChildren = new Set<NativeChildSession>();
+  const nativeTaskChildByCallKey = new Map<string, NativeChildSession | null>();
+
+  const getActiveNativeChild = (remoteSessionId: string): NativeChildSession | undefined => {
+    const child = nativeChildByRemoteSessionId.get(remoteSessionId);
+    return child && activeNativeChildren.has(child) ? child : undefined;
+  };
+
+  const observeNativeChildActivity = (remoteSessionId: string): NativeChildSession | undefined => {
+    const child = nativeChildByRemoteSessionId.get(remoteSessionId);
+    if (!child) return;
+    if (child.usesExecutionEvents) activeNativeChildren.add(child);
+    return activeNativeChildren.has(child) ? child : undefined;
+  };
 
   const retireNativeChildAttention = (remoteSessionId: string): void => {
     retireProviderRequests(remoteSessionId);
@@ -2297,39 +2371,102 @@ export function createOpenCodeServerRuntime(params: {
     }
   };
 
-  const settleNativeChild = async (remoteSessionId: string, error?: unknown): Promise<void> => {
-    const sidechainId = sidechainIdByRemoteSessionId.get(remoteSessionId)?.sidechainId;
-    if (!sidechainId) return;
-    // Retire before awaiting so duplicate terminal frames cannot publish twice.
-    sidechainIdByRemoteSessionId.delete(remoteSessionId);
-    retireNativeChildAttention(remoteSessionId);
-    const task = backgroundTaskByRemoteSessionId.get(remoteSessionId);
-    backgroundTaskByRemoteSessionId.delete(remoteSessionId);
-    if (task) completedBackgroundTaskCallKeys.add(buildOpenCodeToolCallKey(task.sessionID, task.callID));
-    await flushStreamWritersForSidechainBoundary(sidechainId);
-    if (!task) return;
-    const parentSidechainId = resolveSidechainIdForRemoteSession(task.sessionID);
+  const startNativeChildRun = (child: NativeChildSession): void => {
+    // V1 can repeat Busy after a final assistant message. Idle separates that
+    // observation from fresh work, including after a lost stream.
+    if (child.run && (!child.run.observationLost || !child.usesExecutionEvents)) return;
+    if (child.legacyAssistant?.kind === 'finished') return;
+    if (child.run) retireNativeChildAttention(child.remoteSessionId);
+    if (child.legacyAssistant?.kind === 'processing' && child.legacyAssistant.idleBeforeCleanup) {
+      child.legacyAssistant = undefined;
+    }
+    const callId = randomUUID();
+    child.run = { callId, observationLost: false };
     params.session.sendAgentMessage(provider, {
-      type: 'tool-result', callId: task.callID, id: randomUUID(),
-      output: { status: error ? (isAbortLikeError(error) ? 'cancelled' : 'failed') : 'completed',
-        ...(error ? { error: extractOpenCodeErrorText(error) || 'OpenCode child failed' } : {}),
-        metadata: asRecord(task.state.metadata) ?? {} },
-      ...(error ? { isError: true } : {}),
-      ...(parentSidechainId ? { sidechainId: parentSidechainId } : {}),
+      type: 'tool-call', callId, name: 'SubAgent', id: callId,
+      input: { sidechainId: child.sidechainId, ...(child.description ? { description: child.description } : {}) },
+      ...(child.parentSidechainId ? { sidechainId: child.parentSidechainId } : {}),
     });
   };
-  const settleNativeChildFromAssistantInfo = async (remoteSessionId: string, info: Record<string, unknown>, c: OpenCodeServerRuntimeClient | null): Promise<void> => {
-    if (asRecord(info.time)?.completed === undefined) return;
-    if (info.error) return settleNativeChild(remoteSessionId, info.error);
-    const completion = classifyOpenCodeAssistantCompletion(info);
-    if (completion.kind !== 'terminal_success') return;
 
-    const child = sidechainIdByRemoteSessionId.get(remoteSessionId);
+  const finishNativeChildRun = async (
+    child: NativeChildSession,
+    status: 'completed' | 'failed' | 'cancelled' | 'unknown',
+    error?: unknown,
+  ): Promise<void> => {
+    const run = child.run?.observationLost ? undefined : child.run;
+    child.run = undefined;
+    // Flush the child transcript even when its execution start was missed.
+    await flushStreamWritersForSidechainBoundary(child.sidechainId).catch((flushError) => {
+      logger.infoFile('[OpenCodeServer] opencode_child_settlement_flush_failed');
+      logger.debug('[OpenCodeServer] child settlement transcript flush failed', flushError);
+    });
+    if (!run || nativeChildByRemoteSessionId.get(child.remoteSessionId) !== child) return;
+    params.session.sendAgentMessage(provider, {
+      type: 'tool-result', callId: run.callId, id: randomUUID(), ...(error ? { isError: true } : {}),
+      output: {
+        sidechainId: child.sidechainId,
+        status,
+        ...(error ? { content: extractOpenCodeErrorText(error) || 'OpenCode child failed' } : {}),
+      },
+      ...(child.parentSidechainId ? { sidechainId: child.parentSidechainId } : {}),
+    });
+  };
+
+  const settleNativeChild = async (remoteSessionId: string, outcome?: NativeChildOutcome): Promise<void> => {
+    const child = getActiveNativeChild(remoteSessionId);
     if (!child) return;
-    const evidence = completion.finish === 'length' ? 'length' : 'terminal';
-    const generation = evidence === 'length' ? await readSettlementApiGenerationBestEffort(c, remoteSessionId) : undefined;
-    if (sidechainIdByRemoteSessionId.get(remoteSessionId) !== child || !isTerminalAssistantEvidence(evidence, generation)) return;
-    return settleNativeChild(remoteSessionId);
+    activeNativeChildren.delete(child);
+    if (!child.background) nativeChildByRemoteSessionId.delete(remoteSessionId);
+    child.legacyAssistant = undefined;
+    retireNativeChildAttention(remoteSessionId);
+    const error = outcome?.error;
+    const status = !outcome ? 'unknown' : !error ? 'completed' : isAbortLikeError(error) ? 'cancelled' : 'failed';
+    await finishNativeChildRun(child, status, error);
+  };
+  const observeNativeChildAssistant = async (
+    remoteSessionId: string,
+    info: Record<string, unknown>,
+    projection: Pick<ReturnType<typeof classifyOpenCodeMessageForProjection>, 'kind' | 'messageId'>,
+  ): Promise<void> => {
+    const child = getActiveNativeChild(remoteSessionId);
+    if (!child || child.usesExecutionEvents) return;
+    const isCompaction = projection.kind === 'compaction_internal';
+    const previous = child.legacyAssistant;
+    const sameAssistant = previous?.kind === 'processing' && previous.messageId === projection.messageId;
+    if (asRecord(info.time)?.completed == null) {
+      // The active assistant may already be streaming when a foreground child
+      // is promoted. Keep its identity at the child owner across the transition.
+      if (projection.messageId && !sameAssistant) {
+        child.legacyAssistant = { kind: 'processing', messageId: projection.messageId };
+      }
+      return;
+    }
+
+    if (!projection.messageId) return;
+    if (sameAssistant && previous.idleBeforeCleanup) {
+      return settleNativeChild(remoteSessionId, { error: info.error ?? previous.error });
+    }
+    // An assistant step can finish before OpenCode finishes the child or promotes it.
+    const outcome = info.error ? { error: info.error }
+      : !isCompaction && classifyOpenCodeAssistantCompletion(info).kind === 'terminal_success' ? {} : undefined;
+    child.legacyAssistant = { kind: 'finished', outcome };
+  };
+
+  const closeLostNativeChildObservations = async (): Promise<void> => {
+    const interruptedObservations: Array<Promise<void>> = [];
+    for (const child of nativeChildByRemoteSessionId.values()) {
+      if (child.legacyAssistant?.kind === 'finished') child.legacyAssistant = undefined;
+      if (child.run?.observationLost) continue;
+      if (child.run) {
+        interruptedObservations.push(finishNativeChildRun(child, 'unknown'));
+        child.run = { observationLost: true };
+      } else if (!child.usesExecutionEvents) {
+        // A registered child may have started or been reused while disconnected.
+        child.run = { observationLost: true };
+      }
+    }
+    await Promise.all(interruptedObservations);
   };
 
   const sidechainStreamSeenBySidechainId = new Set<string>();
@@ -2339,7 +2476,7 @@ export function createOpenCodeServerRuntime(params: {
   const resolveSidechainIdForRemoteSession = (remoteSessionId: string): string | null => {
     if (!remoteSessionId) return null;
     if (remoteSessionId === sessionId) return null;
-    return sidechainIdByRemoteSessionId.get(remoteSessionId)?.sidechainId ?? null;
+    return getActiveNativeChild(remoteSessionId)?.sidechainId ?? null;
   };
 
   const markObservedTextHistoryItems = (items: ReadonlyArray<{ messageId: string }>): void => {
@@ -2349,6 +2486,9 @@ export function createOpenCodeServerRuntime(params: {
       observedRemoteTextMessageIds.add(messageId);
     }
   };
+
+  const buildTranscriptPartKey = (remoteSessionId: string, messageId: string, type: 'text' | 'reasoning'): string =>
+    `${remoteSessionId}:${messageId}:${type}`;
 
   // Origin-agnostic transcript projection (Lane H / S2). Mirrors messages that THIS Happier session's
   // OpenCode session (and its known sidechains) produced regardless of which surface authored them —
@@ -2409,12 +2549,9 @@ export function createOpenCodeServerRuntime(params: {
         const c = await ensureClient();
         if (turnPromptActive || sessionId !== projectionSessionId) return;
         // Ownership: only this session's OpenCode session id and its discovered sidechains.
-        const ownedSessions: Array<Readonly<{ remoteSessionId: string; sidechainId: string | null }>> = [
-          { remoteSessionId: projectionSessionId, sidechainId: null },
-          ...Array.from(sidechainIdByRemoteSessionId.entries()).map(([remoteSessionId, child]) => ({
-            remoteSessionId,
-            sidechainId: child.sidechainId,
-          })),
+        const ownedSessions: Array<Readonly<{ remoteSessionId: string; child: NativeChildSession | null }>> = [
+          { remoteSessionId: projectionSessionId, child: null },
+          ...Array.from(activeNativeChildren, (child) => ({ remoteSessionId: child.remoteSessionId, child })),
         ];
         for (const owned of ownedSessions) {
           let raw: unknown;
@@ -2433,7 +2570,9 @@ export function createOpenCodeServerRuntime(params: {
           }
           // A live prompt can acquire ownership while the passive HTTP inventory is in flight.
           if (turnPromptActive || sessionId !== projectionSessionId) return;
-          if (externalHistoryReconciliationPending && owned.sidechainId === null) {
+          // A completed background child still owns the history we already requested for it.
+          if (owned.child && nativeChildByRemoteSessionId.get(owned.remoteSessionId) !== owned.child) continue;
+          if (externalHistoryReconciliationPending && !owned.child) {
             const historicalItems = extractOpenCodeTextHistoryItems(raw);
             let baseline;
             try {
@@ -2460,29 +2599,58 @@ export function createOpenCodeServerRuntime(params: {
             }
             externalHistoryReconciliationPending = false;
           }
-          if (owned.sidechainId) {
-            const latest = [...raw].reverse().map((entry) => asRecord(asRecord(entry)?.info) ?? asRecord(entry))
-              .find((info) => info?.role === 'assistant' || info?.role === 'idle');
-            if (latest?.role === 'idle' && latest.outcome === 'succeeded') await settleNativeChild(owned.remoteSessionId);
-            else if (latest?.role === 'idle' && (latest.outcome === 'failed' || latest.outcome === 'interrupted')) {
-              const error = new Error(`OpenCode child ${latest.outcome}`);
-              if (latest.outcome === 'interrupted') error.name = 'AbortError';
-              await settleNativeChild(owned.remoteSessionId, error);
-            } else if (latest) {
-              await settleNativeChildFromAssistantInfo(owned.remoteSessionId, latest, c);
+          // Reuse the history already fetched for projection to recover a missing launch acknowledgement.
+          if (nativeTaskChildByCallKey.size > 0) {
+            for (const entry of raw) {
+              const parts = asRecord(entry)?.parts;
+              if (!Array.isArray(parts)) continue;
+              for (const rawPart of parts) {
+                const part = parseOpenCodeToolPart(rawPart);
+                if (part?.sessionID !== owned.remoteSessionId
+                  || !nativeTaskChildByCallKey.get(buildOpenCodeToolCallKey(part.sessionID, part.callID))) continue;
+                if (turnPromptActive || sessionId !== projectionSessionId) return;
+                await sendToolFromPart(part, null, turnChangeCollectorEpoch, { source: 'control-plane-history' });
+              }
             }
           }
+          if (turnPromptActive || sessionId !== projectionSessionId) return;
+          // A reused child can still show its previous execution at the history tail.
+          // The live lifecycle owns outcomes; this pass mirrors transcript content.
           const items = buildSettledExternalTranscriptItems(raw);
           if (items.length === 0) continue;
-          await importOpenCodeTextHistoryCommitted({
-            session: params.session,
-            provider,
-            remoteSessionId: owned.remoteSessionId,
-            items,
-            importedFrom: owned.sidechainId ? 'acp-sidechain' : 'acp-history',
-            ...(owned.sidechainId ? { sidechainId: owned.sidechainId } : {}),
-          });
-          markObservedTextHistoryItems(items);
+          const child = owned.child;
+          const streamedItems: typeof items = [];
+          const imports = child ? items.filter((item) => {
+            if (item.role !== 'assistant') return true;
+            const observedText = accumulatedTextByPartKey.get(buildTranscriptPartKey(owned.remoteSessionId, item.messageId, 'text'))?.text;
+            if (!observedText || !item.text.startsWith(observedText)) return true;
+            // Keep the live writer's segmentation. With an equal snapshot, the same writer
+            // may still own an unacknowledged segment from the previous history read.
+            applyInlinePartTextSnapshot({ text: item.text, partType: 'text', remoteSessionId: owned.remoteSessionId,
+              messageID: item.messageId, sidechainId: child.sidechainId });
+            streamedItems.push(item);
+            return false;
+          }) : items;
+          if (streamedItems.length > 0) {
+            const messageIds = new Set(streamedItems.map((item) => item.messageId));
+            const summaries = await transcriptStreamBridge.flushStreamsMatching({ reason: 'tool-call-boundary', matches: (stream) =>
+              stream.remoteSessionId === owned.remoteSessionId && messageIds.has(stream.messageId) });
+            if (turnPromptActive || sessionId !== projectionSessionId) return;
+            if (summaries.every(({ assistant }) => !assistant.sawText || assistant.didDurablyFlush)) {
+              markObservedTextHistoryItems(streamedItems);
+            }
+          }
+          if (imports.length > 0) {
+            await importOpenCodeTextHistoryCommitted({
+              session: params.session,
+              provider,
+              remoteSessionId: owned.remoteSessionId,
+              items: imports,
+              importedFrom: child ? 'acp-sidechain' : 'acp-history',
+              ...(child ? { sidechainId: child.sidechainId } : {}),
+            });
+            markObservedTextHistoryItems(imports);
+          }
         }
       } while (passiveTranscriptProjectionRerunRequested);
     } catch (error) {
@@ -2641,15 +2809,11 @@ export function createOpenCodeServerRuntime(params: {
     transcriptStreamBridge.enableDurableCommitsForStream(buildTranscriptStreamArgsForMessage(remoteSessionId, messageID));
   };
 
-  const clearStreamWriters = () => {
-    transcriptStreamBridge.clear();
-  };
-
-  const flushAndClearStreamWriters = async (opts: {
-    reason: 'tool-call-boundary' | 'turn-end' | 'abort';
+  const flushForegroundStreamWriters = async (opts: {
+    reason: 'turn-end' | 'abort';
     interruptedReason?: string;
   }) => {
-    await transcriptStreamBridge.flushAll(opts);
+    await transcriptStreamBridge.flushStreamsMatching({ ...opts, matches: (stream) => stream.sidechainId === null });
   };
 
   const flushStreamWritersForSidechainBoundary = async (sidechainId: string | null): Promise<void> => {
@@ -2802,7 +2966,7 @@ export function createOpenCodeServerRuntime(params: {
           : new Error('OpenCode provider session error');
       const terminalMarkerId = ensureActiveLifecycleMarkerId();
       setThinking(false);
-      await flushAndClearStreamWriters({
+      await flushForegroundStreamWriters({
         reason: 'abort',
         interruptedReason: 'provider_session_error',
       });
@@ -2944,7 +3108,7 @@ export function createOpenCodeServerRuntime(params: {
       reason: string;
     };
     setThinking(false);
-    void flushAndClearStreamWriters({ reason: 'abort', interruptedReason: code }).finally(() => {
+    void flushForegroundStreamWriters({ reason: 'abort', interruptedReason: code }).finally(() => {
       params.session.sendAgentMessage(provider, failureMarker);
       void params.session.sessionTurnLifecycle?.failTurn({
         provider,
@@ -3140,7 +3304,7 @@ export function createOpenCodeServerRuntime(params: {
       };
     },
     getProviderSessionId: () => sessionId,
-    getActiveSidechainSessionIds: () => Array.from(sidechainIdByRemoteSessionId.keys()),
+    getActiveSidechainSessionIds: () => Array.from(activeNativeChildren, (child) => child.remoteSessionId),
   });
 
   const sendDelta = (delta: string, remoteSessionId: string, messageID: string, sidechainId: string | null) => {
@@ -3187,10 +3351,10 @@ export function createOpenCodeServerRuntime(params: {
     if (!text) return;
 
     const normalizedPartType = partType === 'reasoning' ? 'reasoning' : 'text';
-    const accumulationKey = `${remoteSessionId}:${messageID}:${normalizedPartType}`;
-    const accumulated = accumulatedTextByPartKey.get(accumulationKey) ?? '';
+    const part = getAccumulatedPart(remoteSessionId, messageID, normalizedPartType);
+    const accumulated = part.text;
     if (accumulated === text) return;
-    accumulatedTextByPartKey.set(accumulationKey, text);
+    part.text = text;
 
     if (normalizedPartType === 'reasoning') {
       if (!accumulated) {
@@ -3249,7 +3413,7 @@ export function createOpenCodeServerRuntime(params: {
   }) => {
     const normalizedPartType = paramsForSnapshot.partType === 'reasoning' ? 'reasoning' : 'text';
     pendingInlinePartSnapshotsByMessagePartKey.set(
-      `${paramsForSnapshot.remoteSessionId}:${paramsForSnapshot.messageID}:${normalizedPartType}`,
+      buildTranscriptPartKey(paramsForSnapshot.remoteSessionId, paramsForSnapshot.messageID, normalizedPartType),
       {
         ...paramsForSnapshot,
         partType: normalizedPartType,
@@ -3262,8 +3426,8 @@ export function createOpenCodeServerRuntime(params: {
     messageID: string;
   }): boolean => {
     const keys = [
-      `${paramsForMessage.remoteSessionId}:${paramsForMessage.messageID}:reasoning`,
-      `${paramsForMessage.remoteSessionId}:${paramsForMessage.messageID}:text`,
+      buildTranscriptPartKey(paramsForMessage.remoteSessionId, paramsForMessage.messageID, 'reasoning'),
+      buildTranscriptPartKey(paramsForMessage.remoteSessionId, paramsForMessage.messageID, 'text'),
     ];
     let applied = false;
     for (const key of keys) {
@@ -3288,57 +3452,101 @@ export function createOpenCodeServerRuntime(params: {
     const callId = part.callID;
     const callKey = buildOpenCodeToolCallKey(part.sessionID, callId);
 
-    // History is recovery evidence for the current foreground turn, never live producer input.
-    // Keep foreground tool settlement reconcilable after a dropped/replaced stream, but do not
-    // forward transcript tool lifecycle, refresh the current-turn clock, or synthesize attention.
-    // The discriminant is supplied by this provider adapter, not parsed from editor-controlled
-    // message bytes, so persisted rows cannot promote themselves into the live path.
-    if (provenance.source === 'control-plane-history') {
-      observedToolPartByCallKey.set(callKey, part);
-      foregroundToolTracker.observeToolPart({ part, source: 'history' });
-      return;
-    }
-
-    if (!sidechainId) markTurnActivity();
-    if (sidechainId) sidechainStreamSeenBySidechainId.add(sidechainId);
-
-    if (!sidechainId && turnPromptActive) {
-      turnLiveKnownToolCallKeys.add(callKey);
-    }
-    if (!sidechainId) foregroundToolTracker.observeToolPart({ part, source: 'live' });
-    if (!sidechainId && !isTerminalStatus) {
-      markOpenCodeSessionActive();
-    }
-    const messageID = part.messageID;
     const toolRaw = normalizeString(part.tool).trim();
     const toolLower = toolRaw.toLowerCase();
-    observedToolPartByCallKey.set(callKey, part);
-    const isChangeTitleTool =
-      toolLower === preferredOpenCodeChangeTitleToolName.toLowerCase() || isChangeTitleToolNameAlias(toolLower);
-    if (isChangeTitleTool) {
-      if (!sidechainId && isTerminalStatus) settleThinkingAfterProviderWorkUpdate();
-      return;
-    }
+    const isNativeTask = toolLower === 'task' || toolLower === 'subagent';
+    const messageID = part.messageID;
+    const metadata = asRecord(part.state.metadata);
+    const childRemoteSessionId = isNativeTask ? extractOpenCodeTaskChildSessionId({
+      output: normalizeString(part.state.output),
+      metadata,
+    }) : null;
+    const isBackground = metadata?.background === true || metadata?.status === 'running'
+      || (!isTerminalStatus && toolLower === 'task' && asRecord(part.state.input)?.background === true);
+    const isBackgroundLaunch = isNativeTask && status === 'completed' && isBackground
+      && childRemoteSessionId !== null && childRemoteSessionId !== sessionId;
+    let child = nativeTaskChildByCallKey.get(callKey);
+    let childCall = child?.calls.get(callKey);
+    if (child && childRemoteSessionId && child.remoteSessionId !== childRemoteSessionId) return;
+    if (provenance.source === 'control-plane-history') {
+      const knownPart = observedToolPartByCallKey.get(callKey);
+      if (knownPart && (knownPart.messageID !== messageID || normalizeString(knownPart.tool).toLowerCase() !== toolLower)) return;
+      if (provenance.observeForeground) {
+        observedToolPartByCallKey.set(callKey, part);
+        foregroundToolTracker.observeToolPart({ part, source: 'history', partId: provenance.partId });
+      }
+      if (!isTerminalStatus) return;
+      if (isNativeTask) {
+        // History can acknowledge a known child. Live evidence owns activation and outcomes.
+        if (!child || !childCall || childCall.messageId !== messageID || childCall.toolName !== toolLower
+          || (status === 'completed' && !isBackgroundLaunch)) return;
+        sidechainId = childCall.parentSidechainId;
+      } else if (!provenance.observeForeground || !turnLiveKnownToolCallKeys.has(callKey)
+        || !toolCallForwardingByCallKey.has(callKey)) return;
+    } else {
+      if (toolResultSentByCallId.get(callKey) === 'runtime') return;
+      if (!sidechainId) markTurnActivity();
+      if (sidechainId) sidechainStreamSeenBySidechainId.add(sidechainId);
+      if (!sidechainId && turnPromptActive) turnLiveKnownToolCallKeys.add(callKey);
+      if (!sidechainId) foregroundToolTracker.observeToolPart({ part, source: 'live' });
+      if (!sidechainId && !isTerminalStatus) markOpenCodeSessionActive();
+      observedToolPartByCallKey.set(callKey, part);
+      const isChangeTitleTool =
+        toolLower === preferredOpenCodeChangeTitleToolName.toLowerCase() || isChangeTitleToolNameAlias(toolLower);
+      if (isChangeTitleTool) {
+        if (!sidechainId && isTerminalStatus) settleThinkingAfterProviderWorkUpdate();
+        return;
+      }
 
-    // Task sidechains must be registered without awaiting, because SSE consumers do not await
-    // event handlers and related child-session events (questions/deltas) can arrive immediately.
-    if (toolLower === 'task' || toolLower === 'subagent') {
-      const metadata = asRecord(part.state.metadata) ?? {};
-      const outputText = normalizeString(part.state.output);
-      const remoteSessionId = extractOpenCodeTaskChildSessionId({ output: outputText, metadata });
-      if (remoteSessionId && remoteSessionId !== sessionId && !completedBackgroundTaskCallKeys.has(callKey)) {
-        if (sidechainIdByRemoteSessionId.get(remoteSessionId)?.sidechainId !== callId) {
-          sidechainIdByRemoteSessionId.set(remoteSessionId, { sidechainId: callId });
+      // Progress identifies a live child. Only tool success acknowledges submission to it.
+      if (isNativeTask) {
+        if (childRemoteSessionId && childRemoteSessionId !== sessionId && (!isTerminalStatus || status === 'completed')) {
+          const retainedChild = child ?? nativeChildByRemoteSessionId.get(childRemoteSessionId);
+          child = retainedChild;
+          if (!child) {
+            const description = normalizeString(asRecord(part.state.input)?.description).trim();
+            child = {
+              remoteSessionId: childRemoteSessionId, sidechainId: isBackground ? childRemoteSessionId : callId, parentSidechainId: sidechainId,
+              background: isBackground, usesExecutionEvents: metadata?.status === 'running',
+              ...(description ? { description } : {}), calls: new Map(),
+            };
+            nativeChildByRemoteSessionId.set(childRemoteSessionId, child);
+          }
+          childCall ??= child.calls.get(callKey);
+          if (!childCall) {
+            // A new background call can reuse a finished child. An acknowledgement for an
+            // already registered call cannot reactivate it, and ownership never proves a run started.
+            if (!retainedChild || isBackground) activeNativeChildren.add(child);
+            childCall = { messageId: messageID, toolName: toolLower, parentSidechainId: sidechainId };
+            child.calls.set(callKey, childCall);
+          }
+          pendingTaskChildSessionDiscoveryCallKeys.delete(callKey);
+        } else if (isTerminalStatus) {
+          pendingTaskChildSessionDiscoveryCallKeys.delete(callKey);
+        } else {
+          pendingTaskChildSessionDiscoveryCallKeys.add(callKey);
         }
-        if (metadata.background === true || asRecord(part.state.input)?.background === true
-          || (metadata.status === 'running' && status === 'completed')) {
-          backgroundTaskByRemoteSessionId.set(remoteSessionId, part);
+        nativeTaskChildByCallKey.set(callKey, child ?? null);
+      }
+    }
+    if (child && childCall && isBackground) {
+      const wasBackground = child.background;
+      child.background = true;
+      if (!child.usesExecutionEvents) {
+        const live = provenance.source === 'provider-live-subscription';
+        const registeredChild = nativeChildByRemoteSessionId.get(child.remoteSessionId);
+        const identifiesJob = metadata?.background === true && metadata.jobId === child.remoteSessionId
+          && childCall.messageId === messageID && childCall.toolName === toolLower;
+        if (!registeredChild && identifiesJob && (isBackgroundLaunch || (live && status === 'running'))) {
+          // The promotion receipt can outlive the foreground route. Restore the
+          // known child binding so the next live activity can reuse its sidechain.
+          nativeChildByRemoteSessionId.set(child.remoteSessionId, child);
+          if (live) activeNativeChildren.add(child);
+        } else if (live && registeredChild === child && !isTerminalStatus) {
+          activeNativeChildren.add(child);
+          // This live promotion still has the original execution's child route.
+          if (!wasBackground && identifiesJob) startNativeChildRun(child);
         }
-        pendingTaskChildSessionDiscoveryCallKeys.delete(callKey);
-      } else if (isTerminalStatus) {
-        pendingTaskChildSessionDiscoveryCallKeys.delete(callKey);
-      } else {
-        pendingTaskChildSessionDiscoveryCallKeys.add(callKey);
       }
     }
 
@@ -3348,15 +3556,17 @@ export function createOpenCodeServerRuntime(params: {
       part.sessionID,
       sidechainId,
     );
-    const rawInput = (part.state as any).input ?? {};
+    const rawInput = part.state.input ?? {};
     const hasMeaningfulInput = hasAnyMeaningfulInputFields(rawInput);
     const isBashLike = part.tool === 'bash' || part.tool === 'Bash' || part.tool === 'execute' || part.tool === 'Terminal';
     const commandHint = isBashLike ? extractBashCommandHint(rawInput) : '';
     let callForwarding = toolCallForwardingByCallKey.get(callKey);
-    if (!callForwarding && (provenance.inputComplete || hasMeaningfulInput || commandHint || isTerminalStatus)) {
+    const forwardingIsCurrent = () => toolCallForwardingByCallKey.get(callKey) === callForwarding;
+    if (!callForwarding && ((provenance.source === 'provider-live-subscription' && provenance.inputComplete)
+      || hasMeaningfulInput || commandHint || isTerminalStatus)) {
       // SSE handlers can overlap. Register the call before awaiting the stream flush so
       // further observations share its publication and a terminal result follows it.
-      callForwarding = flushStreamWritersForSidechainBoundary(sidechainId)
+      const publication = flushStreamWritersForSidechainBoundary(sidechainId)
         .catch((error) => {
           logger.debug('[OpenCodeServer] tool-call boundary transcript flush failed (non-fatal)', {
             error,
@@ -3366,27 +3576,45 @@ export function createOpenCodeServerRuntime(params: {
           });
         })
         .then(() => {
+          if (!forwardingIsCurrent()) return;
           params.session.sendAgentMessage(
             provider,
             { type: 'tool-call', callId, name: toolNameForAcp, input: rawInput, id: randomUUID(), ...(sidechainId ? { sidechainId } : null) },
             { meta },
           );
         });
+      callForwarding = { publication };
       toolCallForwardingByCallKey.set(callKey, callForwarding);
     }
-    if (callForwarding) await callForwarding;
-
-    const isBackgroundLaunch = (toolLower === 'task' || toolLower === 'subagent') && status === 'completed'
-      && (asRecord(part.state.metadata)?.background === true || asRecord(part.state.metadata)?.status === 'running')
-      && extractOpenCodeTaskChildSessionId({ output: normalizeString(part.state.output), metadata: part.state.metadata });
-    if (isTerminalStatus && !isBackgroundLaunch && !toolResultSentByCallId.has(callKey)) {
-      toolResultSentByCallId.add(callKey);
+    const publishToolResult = (output: unknown, isError = false): void => {
+      if (toolResultSentByCallId.has(callKey)) return;
+      // A result recovered across a turn reset can still be replayed by the live stream.
+      const survivesTurn = isNativeTask || callForwarding?.historyResult === 'retained';
+      toolResultSentByCallId.set(callKey, survivesTurn ? 'runtime' : 'turn');
+      if (isNativeTask) {
+        child?.calls.delete(callKey);
+        nativeTaskChildByCallKey.delete(callKey);
+        toolCallForwardingByCallKey.delete(callKey);
+      }
+      params.session.sendAgentMessage(
+        provider,
+        { type: 'tool-result', callId, output, id: randomUUID(), ...(isError ? { isError } : {}), ...(sidechainId ? { sidechainId } : {}) },
+        { meta },
+      );
+    };
+    const publishTerminalPart = (): void => {
+      if (!forwardingIsCurrent() || toolResultSentByCallId.has(callKey)) return;
+      if (isBackgroundLaunch && child && childCall) {
+        const registeredChild = nativeChildByRemoteSessionId.get(child.remoteSessionId);
+        publishToolResult(createSubAgentLaunchReceipt((registeredChild ?? child).sidechainId));
+        return;
+      }
       if (status === 'completed') {
         const output = {
           output: normalizeString(part.state.output),
           title: normalizeString(part.state.title),
           metadata: asRecord(part.state.metadata) ?? {},
-          attachments: Array.isArray((part.state as any).attachments) ? (part.state as any).attachments : undefined,
+          attachments: Array.isArray(part.state.attachments) ? part.state.attachments : undefined,
         };
         const fileDiff = extractOpenCodeFileDiff(output);
         if (fileDiff && observedTurnChangeCollectorEpoch === turnChangeCollectorEpoch) {
@@ -3403,64 +3631,66 @@ export function createOpenCodeServerRuntime(params: {
             callId,
           });
         }
-        params.session.sendAgentMessage(
-          provider,
-          { type: 'tool-result', callId, output, id: randomUUID(), ...(sidechainId ? { sidechainId } : null) },
-          { meta },
-        );
-
-        if (toolLower === 'task' || toolLower === 'subagent') {
-          const remoteSessionId = extractOpenCodeTaskChildSessionId({ output: output.output, metadata: output.metadata });
-          if (remoteSessionId) {
-            if (!pendingTaskSidechainImportsBySidechainId.has(callId)) {
-              const importPromise = (async () => {
-                if (sidechainStreamSeenBySidechainId.has(callId)) return;
-                const c = await ensureClient();
-                const imported = await importOpenCodeTaskSidechainBestEffort({
-                  client: c,
-                  session: params.session,
-                  provider,
-                  remoteSessionId,
-                  sidechainId: callId,
-                });
-                if (imported) return;
-                const fallback = output.output.replace(/<task_metadata>[\s\S]*?<\/task_metadata>/gi, '').trim();
-                if (!fallback) return;
-                await params.session.sendAgentMessageCommitted(
-                  provider,
-                  { type: 'message', message: fallback, sidechainId: callId },
-                  { localId: randomUUID(), meta: { importedFrom: 'acp-sidechain', remoteSessionId, sidechainId: callId } },
-                );
-              })().catch((error) => {
-                logger.infoFile('[OpenCodeServer] opencode_task_sidechain_import_failed', { phase: 'history_import' });
-                logger.debug('[OpenCodeServer] Failed to import Task sidechain (non-fatal)', error);
+        publishToolResult(output);
+        if (childRemoteSessionId) {
+          const remoteSessionId = childRemoteSessionId;
+          if (!pendingTaskSidechainImportsBySidechainId.has(callId)) {
+            const importPromise = (async () => {
+              if (sidechainStreamSeenBySidechainId.has(callId)) return;
+              const c = await ensureClient();
+              const imported = await importOpenCodeTaskSidechainBestEffort({
+                client: c,
+                session: params.session,
+                provider,
+                remoteSessionId,
+                sidechainId: callId,
               });
+              if (imported) return;
+              const fallback = output.output.replace(/<task_metadata>[\s\S]*?<\/task_metadata>/gi, '').trim();
+              if (!fallback) return;
+              await params.session.sendAgentMessageCommitted(
+                provider,
+                { type: 'message', message: fallback, sidechainId: callId },
+                { localId: randomUUID(), meta: { importedFrom: 'acp-sidechain', remoteSessionId, sidechainId: callId } },
+              );
+            })().catch((error) => {
+              logger.infoFile('[OpenCodeServer] opencode_task_sidechain_import_failed', { phase: 'history_import' });
+              logger.debug('[OpenCodeServer] Failed to import Task sidechain (non-fatal)', error);
+            });
 
-              pendingTaskSidechainImportsBySidechainId.set(callId, importPromise);
-              void importPromise.finally(() => {
-                if (pendingTaskSidechainImportsBySidechainId.get(callId) === importPromise) {
-                  pendingTaskSidechainImportsBySidechainId.delete(callId);
-                }
-              });
-            }
+            pendingTaskSidechainImportsBySidechainId.set(callId, importPromise);
+            void importPromise.finally(() => {
+              if (pendingTaskSidechainImportsBySidechainId.get(callId) === importPromise) {
+                pendingTaskSidechainImportsBySidechainId.delete(callId);
+              }
+            });
           }
         }
       } else {
-        const metadata = asRecord(part.state.metadata);
-        const error = normalizeString(part.state.error) || `${status || 'tool'} failed`;
-        const output = {
+        publishToolResult({
           status: 'failed',
-          error,
-          ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : null),
-        };
-        params.session.sendAgentMessage(
-          provider,
-          { type: 'tool-result', callId, output, id: randomUUID(), isError: true, ...(sidechainId ? { sidechainId } : null) },
-          { meta },
-        );
+          error: extractOpenCodeErrorText(part.state.error) || `${status || 'tool'} failed`,
+          ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : {}),
+        }, true);
       }
+    };
+    if (provenance.source === 'control-plane-history' && callForwarding) {
+      // Reconciliation can clear foreground work before a pending tool card is published.
+      // Queue its result behind the same card publication, without holding the history read.
+      const forwarding = callForwarding;
+      if (forwarding.historyResult || toolResultSentByCallId.has(callKey)) return;
+      forwarding.historyResult = 'pending';
+      void forwarding.publication.then(publishTerminalPart).catch((error) => {
+        logger.warnFile('[OpenCodeServer] Failed to publish recovered tool result', { callId, sessionId: part.sessionID, error });
+      }).finally(() => {
+        if (forwarding.historyResult === 'retained' && forwardingIsCurrent()) toolCallForwardingByCallKey.delete(callKey);
+        delete forwarding.historyResult;
+      });
+      return;
     }
-    if (!sidechainId && isTerminalStatus) settleThinkingAfterProviderWorkUpdate();
+    await callForwarding?.publication;
+    if (isTerminalStatus) publishTerminalPart();
+    if (provenance.source === 'provider-live-subscription' && !sidechainId && isTerminalStatus) settleThinkingAfterProviderWorkUpdate();
   };
 
   const trackPendingTurnToolForwardingWork = (work: Promise<void>): Promise<void> => {
@@ -3490,10 +3720,9 @@ export function createOpenCodeServerRuntime(params: {
     return work;
   };
 
-  const handleQuestionAsked = async (req: OpenCodeQuestionRequest, reply: SubmitProviderRequestReply) => {
-    if (req.sessionID !== sessionId && !sidechainIdByRemoteSessionId.has(req.sessionID)) return;
-    const child = sidechainIdByRemoteSessionId.get(req.sessionID);
-    const questionIsStillCurrent = () => !child || sidechainIdByRemoteSessionId.get(req.sessionID) === child;
+  const handleQuestionAsked = async (
+    req: OpenCodeQuestionRequest, reply: SubmitProviderRequestReply, isCurrent: () => boolean,
+  ) => {
 
     const isParentRequest = req.sessionID === sessionId;
     if (isParentRequest) {
@@ -3514,7 +3743,7 @@ export function createOpenCodeServerRuntime(params: {
     if (isParentRequest) params.session.sendAgentMessage(provider, { type: 'task_started', id: ensureActiveLifecycleMarkerId() });
 
     const askUserQuestionInput = {
-      ...(child ? { sessionId: req.sessionID } : {}),
+      ...(!isParentRequest ? { sessionId: req.sessionID } : {}),
       questions: questions.map((q) => ({
         question: normalizeString(q.question),
         header: normalizeString(q.header),
@@ -3593,7 +3822,7 @@ export function createOpenCodeServerRuntime(params: {
     try {
       decision = await params.permissionHandler.handleToolCall(req.id, 'AskUserQuestion', askUserQuestionInput);
     } catch (error) {
-      if (!questionIsStillCurrent()) return;
+      if (!isCurrent()) return;
       logger.debug('[OpenCodeServer] question handler threw; rejecting question request (fail-closed)', {
         requestId: req.id,
         sessionId: req.sessionID,
@@ -3607,7 +3836,7 @@ export function createOpenCodeServerRuntime(params: {
     } finally {
       if (isParentRequest) turnAwaitingUserResponseCount = Math.max(0, turnAwaitingUserResponseCount - 1);
     }
-    if (!questionIsStillCurrent()) return;
+    if (!isCurrent()) return;
     if (decision.decision === 'approved' || decision.decision === 'approved_for_session' || decision.decision === 'approved_execpolicy_amendment') {
       const answersByKey = decision.answers;
       const answers = answersByKey && typeof answersByKey === 'object' && !Array.isArray(answersByKey) ? answersByKey : {};
@@ -3624,10 +3853,9 @@ export function createOpenCodeServerRuntime(params: {
     await reply((c) => c.questionReject({ requestId: req.id }));
   };
 
-  const handlePermissionAsked = async (req: OpenCodePermissionRequest, reply: SubmitProviderRequestReply) => {
-    if (req.sessionID !== sessionId && !sidechainIdByRemoteSessionId.has(req.sessionID)) return;
-    const child = sidechainIdByRemoteSessionId.get(req.sessionID);
-    const permissionIsStillCurrent = () => !child || sidechainIdByRemoteSessionId.get(req.sessionID) === child;
+  const handlePermissionAsked = async (
+    req: OpenCodePermissionRequest, reply: SubmitProviderRequestReply, isCurrent: () => boolean,
+  ) => {
     const isParentRequest = req.sessionID === sessionId;
     if (isParentRequest) {
       setThinking(false);
@@ -3654,7 +3882,7 @@ export function createOpenCodeServerRuntime(params: {
     let decision: Awaited<ReturnType<typeof params.permissionHandler.handleToolCall>>;
     try {
       const resolved = await resolvePermissionAskedToolBridge(req);
-      if (!permissionIsStillCurrent()) return;
+      if (!isCurrent()) return;
       if (isParentRequest) turnAwaitingUserResponseCount += 1;
       try {
         decision = await params.permissionHandler.handleToolCall(
@@ -3666,7 +3894,7 @@ export function createOpenCodeServerRuntime(params: {
         if (isParentRequest) turnAwaitingUserResponseCount = Math.max(0, turnAwaitingUserResponseCount - 1);
       }
     } catch (error) {
-      if (!permissionIsStillCurrent()) return;
+      if (!isCurrent()) return;
       logger.debug('[OpenCodeServer] permission handler threw; rejecting permission request (fail-closed)', {
         requestId: req.id,
         permission: req.permission,
@@ -3680,7 +3908,7 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
 
-    if (!permissionIsStillCurrent()) return;
+    if (!isCurrent()) return;
 
     if (decision.permissionModeApproval) {
       await reply(replyWithCurrentMode);
@@ -3739,9 +3967,19 @@ export function createOpenCodeServerRuntime(params: {
   const handleProviderRequestBestEffort = (
     req: OpenCodePermissionRequest | OpenCodeQuestionRequest,
     requests: Map<string, ProviderRequest>,
-    handle: (reply: SubmitProviderRequestReply) => Promise<void>,
+    handle: (reply: SubmitProviderRequestReply, isCurrent: () => boolean) => Promise<void>,
+    fromInventory: boolean,
   ): void => {
-    if (req.sessionID !== sessionId && !sidechainIdByRemoteSessionId.has(req.sessionID)) return;
+    if (req.sessionID !== sessionId && !getActiveNativeChild(req.sessionID)) {
+      if (!nativeChildByRemoteSessionId.get(req.sessionID)?.usesExecutionEvents) return;
+      // A late push could belong to the ended run. The existing inventory proves the
+      // request is still open without inferring which execution received the submission.
+      if (!fromInventory) {
+        scheduleAuthoritativeRequestInventoryRefresh('children');
+        return;
+      }
+      observeNativeChildActivity(req.sessionID);
+    }
     const existing = requests.get(req.id);
     if (existing) {
       if (existing.sessionId === req.sessionID && existing.state === 'reply_unconfirmed' && existing.reply) {
@@ -3766,22 +4004,22 @@ export function createOpenCodeServerRuntime(params: {
         }
       };
       await request.reply();
-    }), true);
+    }, isCurrent), true);
   };
 
-  const handleQuestionAskedBestEffort = (req: OpenCodeQuestionRequest): void => {
-    handleProviderRequestBestEffort(req, questionRequests, (reply) => handleQuestionAsked(req, reply));
+  const handleQuestionAskedBestEffort = (req: OpenCodeQuestionRequest, fromInventory = false): void => {
+    handleProviderRequestBestEffort(req, questionRequests, (reply, isCurrent) => handleQuestionAsked(req, reply, isCurrent), fromInventory);
   };
 
-  const handlePermissionAskedBestEffort = (req: OpenCodePermissionRequest): void => {
-    handleProviderRequestBestEffort(req, permissionRequests, (reply) => handlePermissionAsked(req, reply));
+  const handlePermissionAskedBestEffort = (req: OpenCodePermissionRequest, fromInventory = false): void => {
+    handleProviderRequestBestEffort(req, permissionRequests, (reply, isCurrent) => handlePermissionAsked(req, reply, isCurrent), fromInventory);
   };
 
   const reconcileProviderRequestInventory = async <Request extends { id: string; sessionID: string }>(
     requests: Map<string, ProviderRequest>,
     readProviderRequests: (c: OpenCodeServerRuntimeClient) => Promise<unknown[]>,
     parse: (raw: unknown) => Request | null,
-    handle: (request: Request) => void,
+    handle: (request: Request, fromInventory: true) => void,
     discovery: typeof providerRequestDiscovery,
   ): Promise<boolean> => {
     const unconfirmed = [...requests].filter(([, request]) => request.state === 'reply_unconfirmed');
@@ -3811,7 +4049,8 @@ export function createOpenCodeServerRuntime(params: {
           const request = parse(raw);
           if (!request || requests.has(request.id)) continue;
           if (!discovery.includeForeground && request.sessionID === discovery.sessionId) continue;
-          handle(request);
+          if (discovery.retiredChildren?.has(request.sessionID)) continue;
+          handle(request, true);
         }
       }
       syncPendingSteering();
@@ -3824,7 +4063,7 @@ export function createOpenCodeServerRuntime(params: {
   };
 
   const isProviderRequestDiscoveryIdle = async (targetSessionId: string): Promise<boolean> => {
-    const hasLocalWork = () => turnInFlight || sidechainIdByRemoteSessionId.size > 0;
+    const hasLocalWork = () => turnInFlight || activeNativeChildren.size > 0;
     if (hasLocalWork() || resetInFlight || sessionId !== targetSessionId) return false;
     try {
       const c = await ensureClient();
@@ -3841,10 +4080,14 @@ export function createOpenCodeServerRuntime(params: {
 
   let authoritativeRequestInventoryRefreshInFlight = false;
   let authoritativeRequestInventoryRefreshRequested = false;
-  scheduleAuthoritativeRequestInventoryRefresh = (discover = false) => {
+  scheduleAuthoritativeRequestInventoryRefresh = (discover) => {
     clearProviderRequestRetry();
     authoritativeRequestInventoryRefreshRequested = true;
-    if (discover && sessionId) providerRequestDiscovery = { sessionId, includeForeground: true };
+    if (discover === 'runtime' && sessionId) {
+      providerRequestDiscovery = { sessionId, includeForeground: supportsInFlightSteer() };
+    } else if (discover === 'children' && sessionId && !providerRequestDiscovery) {
+      providerRequestDiscovery = { sessionId, includeForeground: false };
+    }
     if (authoritativeRequestInventoryRefreshInFlight) return;
     authoritativeRequestInventoryRefreshInFlight = true;
     void (async () => {
@@ -3852,6 +4095,8 @@ export function createOpenCodeServerRuntime(params: {
         while (authoritativeRequestInventoryRefreshRequested) {
           const discovery = providerRequestDiscovery;
           authoritativeRequestInventoryRefreshRequested = false;
+          // A live retirement invalidates only this inventory's rows for that child.
+          if (discovery) delete discovery.retiredChildren;
           const results = await Promise.all([
             reconcileProviderRequestInventory(permissionRequests, (c) => c.permissionList(), parsePermissionRequest, handlePermissionAskedBestEffort, discovery),
             reconcileProviderRequestInventory(questionRequests, (c) => c.questionList(), parseQuestionRequest, handleQuestionAskedBestEffort, discovery),
@@ -3860,7 +4105,9 @@ export function createOpenCodeServerRuntime(params: {
           if (discovery && providerRequestDiscovery === discovery) {
             // After reconnect, local turn state can miss work started by another OpenCode client.
             const discoveryComplete = inventoriesRead || await isProviderRequestDiscoveryIdle(discovery.sessionId);
-            if (discoveryComplete && providerRequestDiscovery === discovery) providerRequestDiscovery = null;
+            if (discoveryComplete && providerRequestDiscovery === discovery && !authoritativeRequestInventoryRefreshRequested) {
+              providerRequestDiscovery = null;
+            }
           }
           if (!inventoriesRead) scheduleProviderRequestRetry();
         }
@@ -3935,11 +4182,10 @@ export function createOpenCodeServerRuntime(params: {
     if (!identity) return false;
     const rec = identity.record;
     const eventSessionId = identity.sessionId;
-    const nativeChildSidechainId = sidechainIdByRemoteSessionId.get(eventSessionId)?.sidechainId;
-    if (!eventSessionId || (eventSessionId !== sessionId && !nativeChildSidechainId)) return true;
-    if (eventSessionId !== sessionId && !type.startsWith('session.next.tool.')) return true;
+    if (!eventSessionId) return true;
 
     if (type === 'session.next.retried') {
+      if (eventSessionId !== sessionId) return true;
       const errorRecord = asRecord(rec.error);
       const message = normalizeString(rec.message)
         || extractOpenCodeErrorText(rec.error)
@@ -3974,13 +4220,16 @@ export function createOpenCodeServerRuntime(params: {
             output, ...(rec.error ? { error: extractOpenCodeErrorText(rec.error) } : {}) },
         });
         if (part) {
-          void forwardLiveToolPart(part, nativeChildSidechainId ?? null, phase === 'called' && asRecord(rec.input) !== null);
+          const sidechainId = eventSessionId === sessionId ? null : observeNativeChildActivity(eventSessionId)?.sidechainId;
+          if (eventSessionId === sessionId || sidechainId) {
+            void forwardLiveToolPart(part, sidechainId ?? null, phase === 'called' && asRecord(rec.input) !== null);
+          }
           return true;
         }
       }
       // Older or incomplete frames can still establish foreground activity by call ID.
       // Their missing tool identity prevents transcript publication.
-      if (nativeChildSidechainId || !turnPromptActive) return true;
+      if (eventSessionId !== sessionId || !turnPromptActive) return true;
       const callId = normalizeString(rec.callID)
         || normalizeString(rec.callId)
         || normalizeString(rec.toolCallID)
@@ -4003,6 +4252,7 @@ export function createOpenCodeServerRuntime(params: {
       return true;
     }
 
+    if (eventSessionId !== sessionId) return true;
     if (
       type.startsWith('session.next.text.')
       || type.startsWith('session.next.reasoning.')
@@ -4053,7 +4303,7 @@ export function createOpenCodeServerRuntime(params: {
 
     if (type === 'server.connected') {
       markServerConnected();
-      if (supportsInFlightSteer()) scheduleAuthoritativeRequestInventoryRefresh(true);
+      if (supportsInFlightSteer() || activeNativeChildren.size > 0) scheduleAuthoritativeRequestInventoryRefresh('runtime');
       if (reconcileTranscriptOnConnect) {
         // Origin-agnostic catch-up after reconnect: mirror external (e.g. TUI-authored) turns that
         // landed while disconnected. The initial owned-session attach is already anchored at the
@@ -4062,7 +4312,10 @@ export function createOpenCodeServerRuntime(params: {
       }
       // Inventory snapshots can precede V2 plugin settlement; reconnect also catches missed
       // invalidations. Return the publication work to the existing event sequencing owner.
+      // A reconnect can skip a terminal and a subsequent start for the same child. Keep
+      // its sidechain and attention, and close only the observation whose continuity was lost.
       return Promise.all([
+        ...(reconcileTranscriptOnConnect ? [closeLostNativeChildObservations()] : []),
         refreshLiveKnownOpenCodeStateFromControlPlaneBestEffort(),
         publishDynamicSessionOptionsBestEffort(),
       ]).then(() => {});
@@ -4099,14 +4352,49 @@ export function createOpenCodeServerRuntime(params: {
 
     const eventRecord = asRecord(props);
     const childSessionId = identity?.sessionId ?? '';
-    if (childSessionId && childSessionId !== sessionId && sidechainIdByRemoteSessionId.has(childSessionId)) {
+    const child = childSessionId && childSessionId !== sessionId ? nativeChildByRemoteSessionId.get(childSessionId) : undefined;
+    if (child) {
       const outcome = eventRecord?.executionOutcome;
-      if (outcome === 'succeeded') return settleNativeChild(childSessionId);
-      if (outcome === 'failed') return settleNativeChild(childSessionId, eventRecord?.error ?? new Error('OpenCode child failed'));
+      if (outcome === 'succeeded') return settleNativeChild(childSessionId, {});
+      if (outcome === 'failed') return settleNativeChild(childSessionId, { error: eventRecord?.error ?? new Error('OpenCode child failed') });
       if (outcome === 'interrupted' && eventRecord?.interruptionReason !== 'shutdown') {
         const error = new Error('OpenCode child interrupted');
         error.name = 'AbortError';
-        return settleNativeChild(childSessionId, error);
+        return settleNativeChild(childSessionId, { error });
+      }
+      const legacyChild = !child.usesExecutionEvents;
+      const legacyBackground = legacyChild && child.background;
+      const legacyStatus = legacyChild && type === 'session.status' ? asRecord(eventRecord?.status)?.type : undefined;
+      const legacyAssistant = child.legacyAssistant;
+      if (legacyChild && activeNativeChildren.has(child) && type === 'session.error' && eventRecord?.error) {
+        const error = eventRecord.error;
+        if (legacyAssistant?.kind === 'processing') legacyAssistant.error = error;
+        else child.legacyAssistant = { kind: 'finished', outcome: { error } };
+        return;
+      }
+      if (legacyChild && (legacyStatus === 'idle' || type === 'session.idle')) {
+        // V1's processor can publish idle on error before its final transcript
+        // writes. Keep the child active until that assistant update arrives.
+        if (legacyAssistant?.kind === 'processing' && legacyAssistant.error) {
+          legacyAssistant.idleBeforeCleanup = true;
+          // Idle ends the ambiguity from a stream gap. Keep routing any final
+          // writes, even when the outcome already closed as Unknown.
+          if (child.run?.observationLost) child.run = undefined;
+          return;
+        }
+        const outcome = legacyAssistant?.kind === 'finished' ? legacyAssistant.outcome : undefined;
+        if (activeNativeChildren.has(child)) return settleNativeChild(childSessionId, outcome);
+        child.run = undefined;
+        return;
+      }
+      if (child.background && (eventRecord?.executionStarted === true || (legacyBackground && legacyStatus === 'busy'))) {
+        activeNativeChildren.add(child);
+        startNativeChildRun(child);
+        return;
+      }
+      if (legacyBackground && activeNativeChildren.has(child) && (type === 'question.asked' || type === 'permission.asked')) {
+        // Attention can precede the acknowledgement. It belongs to this same child run.
+        startNativeChildRun(child);
       }
     }
 
@@ -4126,14 +4414,20 @@ export function createOpenCodeServerRuntime(params: {
       const infoSessionId = identity?.sessionId ?? '';
       if (!infoSessionId) return;
       if (infoSessionId !== sessionId) {
-        if (!sidechainIdByRemoteSessionId.has(infoSessionId)) return;
+        const projection = classifyOpenCodeMessageForProjection(info);
+        if (projection.kind === 'compaction_internal') {
+          return observeNativeChildAssistant(infoSessionId, info, projection);
+        }
+        if (projection.kind !== 'assistant_transcript') return;
+        const child = asRecord(info.time)?.completed == null
+          ? observeNativeChildActivity(infoSessionId) : getActiveNativeChild(infoSessionId);
+        if (!child) return;
         const childMessageId = normalizeString(info.id);
-        if (classifyOpenCodeMessageForProjection(info).kind !== 'assistant_transcript') return;
         if (childMessageId) {
           enableDurableCommitsForLiveMessageProjection(infoSessionId, childMessageId);
           flushPendingInlineSnapshotsForMessage({ remoteSessionId: infoSessionId, messageID: childMessageId });
         }
-        return settleNativeChildFromAssistantInfo(infoSessionId, info, client);
+        return observeNativeChildAssistant(infoSessionId, info, projection);
       }
       const projection = classifyOpenCodeMessageForProjection(info);
       const infoMessageId = projection.messageId || normalizeString(info.id);
@@ -4150,8 +4444,8 @@ export function createOpenCodeServerRuntime(params: {
       }
       if (projection.kind === 'user_transcript' && infoMessageId) {
         liveMessageProjectionByKey.set(buildLiveMessageKey(infoSessionId, infoMessageId), 'user');
-        pendingInlinePartSnapshotsByMessagePartKey.delete(`${infoSessionId}:${infoMessageId}:text`);
-        pendingInlinePartSnapshotsByMessagePartKey.delete(`${infoSessionId}:${infoMessageId}:reasoning`);
+        pendingInlinePartSnapshotsByMessagePartKey.delete(buildTranscriptPartKey(infoSessionId, infoMessageId, 'text'));
+        pendingInlinePartSnapshotsByMessagePartKey.delete(buildTranscriptPartKey(infoSessionId, infoMessageId, 'reasoning'));
         noteUserMessageIdForActiveTurn(infoMessageId);
       }
       if (infoMessageId && (projection.kind === 'compaction_internal' || projection.kind === 'ignored_internal')) {
@@ -4265,28 +4559,28 @@ export function createOpenCodeServerRuntime(params: {
       if (!rec) return;
       const sessionID = identity?.sessionId ?? '';
       if (!sessionID) return;
-      const sidechainId = sessionID === sessionId ? null : resolveSidechainIdForRemoteSession(sessionID);
-      if (sessionID !== sessionId && !sidechainId) return;
       const messageID = normalizeString(rec.messageID);
       const partID = normalizeString(rec.partID);
       const delta = normalizeString(rec.delta);
       if (!messageID || !partID || !delta) return;
+      const sidechainId = sessionID === sessionId ? null : observeNativeChildActivity(sessionID)?.sidechainId ?? null;
+      if (sessionID !== sessionId && !sidechainId) return;
       // A producer that already knows the part kind states it, so a live delta never has to wait
       // for the `*.started` frame that would otherwise register the kind.
       const partType = normalizeString(rec.partType) || partTypeByPartKey.get(`${sessionID}:${partID}`) || '';
       const providerAssistant = liveMessageProjectionByKey.get(buildLiveMessageKey(sessionID, messageID)) === 'assistant';
       if (!turnPromptActive && sessionID === sessionId && !providerAssistant) {
         if (!liveMessageProjectionByKey.has(buildLiveMessageKey(sessionID, messageID))) {
-          const key = `${sessionID}:${messageID}:${partType === 'reasoning' ? 'reasoning' : 'text'}`;
+          const key = buildTranscriptPartKey(sessionID, messageID, partType === 'reasoning' ? 'reasoning' : 'text');
           const pendingText = pendingInlinePartSnapshotsByMessagePartKey.get(key)?.text ?? '';
           queuePendingInlinePartSnapshot({ text: pendingText + delta, partType, remoteSessionId: sessionID, messageID, sidechainId });
         }
         return;
       }
-      const accumulationKey = `${sessionID}:${messageID}:${partType === 'reasoning' ? 'reasoning' : 'text'}`;
-      const accumulated = accumulatedTextByPartKey.get(accumulationKey) ?? '';
-      const nextAccumulated = delta.startsWith(accumulated) ? delta : accumulated + delta;
-      accumulatedTextByPartKey.set(accumulationKey, nextAccumulated);
+      const normalizedPartType = partType === 'reasoning' ? 'reasoning' : 'text';
+      const part = getAccumulatedPart(sessionID, messageID, normalizedPartType);
+      const accumulated = part.text;
+      part.text = delta.startsWith(accumulated) ? delta : accumulated + delta;
       if (
         suppressedLivePartKeys.has(buildLivePartKey(sessionID, partID))
         || liveMessageProjectionByKey.get(buildLiveMessageKey(sessionID, messageID)) === 'suppressed'
@@ -4328,7 +4622,7 @@ export function createOpenCodeServerRuntime(params: {
       const rec = asRecord(props);
       const requestId = normalizeString(rec?.id);
       const rawSessionId = normalizeString(rec?.sessionID);
-      const belongsToThisRuntime = rawSessionId && (rawSessionId === sessionId || sidechainIdByRemoteSessionId.has(rawSessionId));
+      const belongsToThisRuntime = rawSessionId && (rawSessionId === sessionId || getActiveNativeChild(rawSessionId));
       if (belongsToThisRuntime && requestId) {
         void (async () => {
           params.session.sendAgentMessage(provider, {
@@ -4374,7 +4668,7 @@ export function createOpenCodeServerRuntime(params: {
       if (statusType === 'idle') {
         observeProviderIdle();
         if (!turnPromptActive) {
-          return flushAndClearStreamWriters({ reason: 'turn-end' }).then(() => scheduleExternalSessionTranscriptProjection());
+          return flushForegroundStreamWriters({ reason: 'turn-end' }).then(() => scheduleExternalSessionTranscriptProjection());
         }
         void maybeResolveTurnOnIdleSignal();
       }
@@ -4395,7 +4689,7 @@ export function createOpenCodeServerRuntime(params: {
       ) {
         compactionInProgress = true;
         setThinking(false);
-        void flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'context_overflow_compaction' }).catch(() => {});
+        void flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'context_overflow_compaction' }).catch(() => {});
         const sanitizedErrorPreview = formatErrorForUi(rec.error ?? rec, { maxChars: 1_000 }).trim();
         sendContextCompactionEvent({
           type: 'context-compaction',
@@ -4439,7 +4733,7 @@ export function createOpenCodeServerRuntime(params: {
           }
         }
       };
-      const flushPromise = flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'session_error' });
+      const flushPromise = flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'session_error' });
       if (turnPromptActive) {
         void flushPromise.finally(surfaceSessionError);
       } else {
@@ -4675,7 +4969,7 @@ export function createOpenCodeServerRuntime(params: {
       }
 
       setThinking(false);
-      await flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'cancelled' });
+      await flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'cancelled' });
       if (cancelledProviderTurnId) {
         await surfacePrimarySessionRuntimeIssue({
           cause: 'cancelled',
@@ -4976,7 +5270,7 @@ export function createOpenCodeServerRuntime(params: {
         model = await resolvePromptModelOverride(paramsWithMeta.meta);
       } catch (error) {
         setThinking(false);
-        await flushAndClearStreamWriters({
+        await flushForegroundStreamWriters({
           reason: 'abort',
           interruptedReason: 'provider_session_error',
         });
@@ -5011,7 +5305,7 @@ export function createOpenCodeServerRuntime(params: {
             : error;
           if (!turnDeferred) throw failure;
           setThinking(false);
-          await flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'native_command_error' });
+          await flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'native_command_error' });
           if (isAbortLikeError(failure)) {
             params.session.sendAgentMessage(provider, { type: 'turn_aborted', id: ensureActiveLifecycleMarkerId() });
           } else {
@@ -5110,7 +5404,7 @@ export function createOpenCodeServerRuntime(params: {
           throw error;
         }
         setThinking(false);
-        await flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'prompt_async_error' });
+        await flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'prompt_async_error' });
         if (isAbortLikeError(error)) {
           params.session.sendAgentMessage(provider, { type: 'turn_aborted', id: ensureActiveLifecycleMarkerId() });
         } else {
@@ -5297,7 +5591,7 @@ export function createOpenCodeServerRuntime(params: {
           });
         }
         setThinking(false);
-        await flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'compact_context_error' });
+        await flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'compact_context_error' });
         rejectTurn(error);
         throw error;
       } finally {
@@ -5333,17 +5627,21 @@ export function createOpenCodeServerRuntime(params: {
       const acquisition = clientAcquisition;
       if (acquisition) acquisition.cancelled = true;
       const operation = Promise.resolve().then(async () => {
+        transcriptStreamBridge.clear(() => true);
         rejectTurn(new Error('OpenCode runtime reset'));
         resetRuntimeState();
         connectedBrokerPreflight = null;
         resetServerConnectedReadiness();
         setThinking(false);
         sessionId = null;
-        const childSessionIds = Array.from(sidechainIdByRemoteSessionId.keys());
-        sidechainIdByRemoteSessionId.clear();
+        const childSessionIds = Array.from(activeNativeChildren, (child) => child.remoteSessionId);
+        activeNativeChildren.clear();
+        nativeChildByRemoteSessionId.clear();
+        accumulatedTextByPartKey.clear();
         for (const childSessionId of childSessionIds) retireNativeChildAttention(childSessionId);
-        backgroundTaskByRemoteSessionId.clear();
-        completedBackgroundTaskCallKeys.clear();
+        nativeTaskChildByCallKey.clear();
+        toolCallForwardingByCallKey.clear();
+        toolResultSentByCallId.clear();
         sidechainStreamSeenBySidechainId.clear();
         pendingTaskSidechainImportsBySidechainId.clear();
         externalHistoryReconciliationPending = false;

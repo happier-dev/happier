@@ -7739,6 +7739,7 @@ export const ru: TranslationStructure = {
       more: ({ count }: { count: number }) => `+${count} ещё`,
     },
     taskLikeSummary: {
+        submitted: 'Отправлено',
       createTaskWithSubject: ({ subject }: { subject: string }) => `Создать субагента: ${subject}`,
       createTask: "Создать субагента",
       listTasks: "Показать субагентов",

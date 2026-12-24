@@ -31,6 +31,7 @@ import { resolveToolRowPinAction } from '@/components/sessions/transcript/toolCa
 import {
     ToolCallsGroupExpandMoreChrome,
     ToolCallsGroupHeaderChrome,
+    type ToolCallsGroupStatus,
 } from '@/components/sessions/transcript/toolCalls/units/toolCallsGroupChrome';
 
 const fallbackMappingHelper = {
@@ -55,7 +56,7 @@ const useToolCallsGroupMappingHelper = resolveToolCallsGroupMappingHelper();
 
 type ToolCallsGroupViewProps = Readonly<{
     id: string;
-    status: 'running' | 'completed' | 'error';
+    status: ToolCallsGroupStatus;
     toolMessages: ToolCallMessage[];
     metadata: Metadata | null;
     sessionId: string;

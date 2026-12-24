@@ -239,6 +239,10 @@ function createFakeClient(opts: Readonly<{
     __emit: async (evt: OpenCodeGlobalEvent, delivery: OpenCodeGlobalEventDelivery = { provenance: 'accepted-live', connectionGeneration: 1 }) => {
       onEvent?.(evt, delivery);
     },
+    // Use the subscriber's completion only when a test needs to assert what it did not publish.
+    __emitAndWait: async (evt: OpenCodeGlobalEvent) => {
+      await onEvent?.(evt, { provenance: 'accepted-live', connectionGeneration: 1 });
+    },
     // Released V2 serves every durable and ephemeral frame on one authoritative stream.
     __emitLive: async (evt: OpenCodeGlobalEvent) => {
       onEvent?.(evt, { provenance: 'accepted-live', connectionGeneration: 1 });
@@ -255,6 +259,7 @@ function createFakeClient(opts: Readonly<{
     sessionMessagesListRaw: vi.fn(async (params: { sessionId: string }) => await clientBase.sessionMessagesList(params)),
   }) satisfies OpenCodeServerRuntimeClient & {
     __emit: (evt: OpenCodeGlobalEvent, delivery?: OpenCodeGlobalEventDelivery) => Promise<void>;
+    __emitAndWait: (evt: OpenCodeGlobalEvent) => Promise<void>;
     __emitLive: (evt: OpenCodeGlobalEvent) => Promise<void>;
     __setStatusType: (next: string) => void;
     __getDirectoryOverride: () => string | null;
@@ -11885,22 +11890,29 @@ describe('createOpenCodeServerRuntime', () => {
     await emitNative('session.tool.success', { ...childTool, content: [{ type: 'text', text: 'child tool output' }], executed: true });
     await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result').some((value) =>
       (value as { callId?: string; sidechainId?: string }).callId === 'child-native-tool'
-      && (value as { sidechainId?: string }).sidechainId === 'native-subagent-call')).toBe(true);
+      && (value as { sidechainId?: string }).sidechainId === 'ses_child')).toBe(true);
     if (terminalBeforeAcknowledgement) {
       await emitNative('session.text.delta', { sessionID: 'ses_child', assistantMessageID: 'child-native-message', ordinal: 0, delta: 'NATIVE_CHILD' });
-      await emitNative('session.execution.succeeded', { sessionID: 'ses_child' });
-      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result').some((value) => (value as { callId?: string }).callId === 'native-subagent-call')).toBe(true);
+      await client.__emitAndWait({
+        directory: '/tmp',
+        payload: normalizeOpenCodeV2Event('session.execution.succeeded', { sessionID: 'ses_child' }),
+      });
+      expect(sentAgentMessagesOfType(session, 'tool-result')).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: 'native-subagent-call' }),
+      ]));
     }
     await emitNative('session.tool.success', { ...parentTool, content: [{ type: 'text', text: 'launch acknowledged' }], metadata: { sessionID: 'ses_child', status: 'running' }, executed: true });
     expect(sentAgentMessagesOfType(session, 'tool-call')).toEqual(expect.arrayContaining([expect.objectContaining({ callId: 'native-subagent-call', name: 'subagent' })]));
-    if (!terminalBeforeAcknowledgement) expect(sentAgentMessagesOfType(session, 'tool-result')).not.toEqual(expect.arrayContaining([expect.objectContaining({ callId: 'native-subagent-call' })]));
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ callId: 'native-subagent-call', output: { status: 'async_launched', sidechainId: 'ses_child' } }),
+    ]));
     await emitTerminalAssistantAndIdle(client, { messageId: 'parent-complete' });
     await promptPromise;
     if (!terminalBeforeAcknowledgement) {
       await emitNative('session.text.delta', { sessionID: 'ses_child', assistantMessageID: 'child-native-message', ordinal: 0, delta: 'NATIVE_CHILD' });
       await emitNative('session.execution.succeeded', { sessionID: 'ses_child' });
     }
-    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'native-subagent-call' }).some((row) => row.body.message === 'NATIVE_CHILD')).toBe(true);
+    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'ses_child' }).some((row) => row.body.message === 'NATIVE_CHILD')).toBe(true);
     await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result').some((value) => (value as { callId?: string }).callId === 'native-subagent-call')).toBe(true);
     expect(sentAgentMessagesOfType(session, 'tool-result').filter((value) => (value as { callId?: string }).callId === 'native-subagent-call')).toHaveLength(1);
     await runtime.reset();
@@ -11913,25 +11925,1099 @@ describe('createOpenCodeServerRuntime', () => {
       callID: 'background-task', tool: 'subagent', state: { status: 'completed', input: { description: 'Background task' },
         output: 'launch acknowledged', metadata: { sessionID: 'ses_child', status: 'running' } },
     } } } });
+    const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_child' });
+    await client.__emitAndWait({ directory: '/tmp', payload: started });
     const parentSettlement = observePromiseSettlement(promptPromise);
     if (outcome === 'failed') {
       await emitAssistantMessageUpdated(client, { sessionId: 'ses_child', messageId: 'truncated-child', finish: 'length' });
-      expect(sentAgentMessagesOfType(session, 'tool-result')).not.toEqual(expect.arrayContaining([
-        expect.objectContaining({ callId: 'background-task' }),
-      ]));
+      expect(sentAgentMessagesOfType(session, 'tool-result')).toMatchObject([
+        { callId: 'background-task', output: { status: 'async_launched', sidechainId: 'ses_child' } },
+      ]);
     }
     const normalized = normalizeOpenCodeV2Event(`session.execution.${outcome}`, {
       sessionID: 'ses_child', reason: 'user', error: { name: 'ProviderError', message: 'Child failed' },
     });
-    await client.__emit({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
-    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result').some((value) =>
-      (value as { callId?: string }).callId === 'background-task')).toBe(true);
+    await client.__emitAndWait({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
     expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ callId: 'background-task', ...(outcome === 'succeeded' ? {} : { isError: true }) }),
+      expect.objectContaining({ callId: 'background-task', output: { status: 'async_launched', sidechainId: 'ses_child' } }),
+      expect.objectContaining({
+        ...(outcome === 'succeeded' ? {} : { isError: true }),
+        output: expect.objectContaining({
+          sidechainId: 'ses_child',
+          status: { succeeded: 'completed', failed: 'failed', interrupted: 'cancelled' }[outcome],
+        }),
+      }),
     ]));
     expect(parentSettlement.status).toBe('pending');
     await runtime.reset();
     await promptPromise.catch(() => undefined);
+  });
+
+  it('acknowledges each submission to the same running child without duplicating its outcome', async () => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const emitNative = async (type: string, data: Record<string, unknown>) => {
+      const normalized = normalizeOpenCodeV2Event(type, data);
+      await client.__emit({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
+    };
+    const initialCall = { sessionID: 'ses_1', assistantMessageID: 'parent-msg-1', id: 'subagent-launch-call' };
+    await emitNative('session.tool.input.started', { ...initialCall, name: 'subagent' });
+    await emitNative('session.tool.called', { ...initialCall, input: { agent: 'general', description: 'Initial child', prompt: 'Start work' }, executed: true });
+    await emitNative('session.tool.success', { ...initialCall, content: [{ type: 'text', text: 'working in background' }], metadata: { sessionID: 'ses_child', status: 'running' }, executed: true });
+
+    await emitNative('session.execution.started', { sessionID: 'ses_child' });
+    await emitNative('session.text.delta', { sessionID: 'ses_child', assistantMessageID: 'child-msg-1', ordinal: 0, delta: 'PART_ONE' });
+
+    const followupCall = { sessionID: 'ses_1', assistantMessageID: 'parent-msg-2', id: 'subagent-followup-call' };
+    await emitNative('session.tool.input.started', { ...followupCall, name: 'subagent' });
+    await emitNative('session.tool.called', { ...followupCall, input: { agent: 'general', description: 'Follow-up', prompt: 'Extra context' }, executed: true });
+    await emitNative('session.tool.success', { ...followupCall, content: [{ type: 'text', text: 'working in background' }], metadata: { sessionID: 'ses_child', status: 'running' }, executed: true });
+
+    await emitNative('session.text.delta', { sessionID: 'ses_child', assistantMessageID: 'child-msg-2', ordinal: 0, delta: 'PART_TWO' });
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-call')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ callId: followupCall.id }),
+    ]));
+
+    const receipts = [
+      expect.objectContaining({ callId: initialCall.id, output: { status: 'async_launched', sidechainId: 'ses_child' } }),
+      expect.objectContaining({ callId: followupCall.id, output: { status: 'async_launched', sidechainId: 'ses_child' } }),
+    ];
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(receipts);
+
+    await emitNative('session.execution.succeeded', { sessionID: 'ses_child' });
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual([
+      ...receipts,
+      expect.objectContaining({ output: { status: 'completed', sidechainId: 'ses_child' } }),
+    ]);
+    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'ses_child' })
+      .map((row) => row.body.message)).toEqual(expect.arrayContaining(['PART_ONE', 'PART_TWO']));
+
+    await emitTerminalAssistantAndIdle(client, { messageId: 'parent-complete' });
+    await promptPromise;
+    await runtime.reset();
+  });
+
+  it('does not use a previous live execution to settle a resumed child follow-up', async () => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const child = { sessionID: 'ses_child' };
+    const initial = { sessionID: 'ses_1', assistantMessageID: 'parent-msg-1', id: 'initial' };
+    const followup = { ...initial, assistantMessageID: 'parent-msg-2', id: 'followup' };
+    const metadata = { ...child, status: 'running' };
+    const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
+      directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
+    });
+    const success = (call: typeof initial) => emit('session.tool.success', { ...call, executed: true,
+      content: [{ type: 'text', text: 'started' }], metadata });
+    const launch = async (call: typeof initial) => {
+      await emit('session.tool.input.started', { ...call, name: 'subagent' });
+      await emit('session.tool.called', { ...call, input: { prompt: call.id, ...(call === followup ? { sessionID: child.sessionID } : {}) }, executed: true });
+      await emit('session.tool.progress', { ...call, metadata });
+    };
+    const results = () => sentAgentMessagesOfType(session, 'tool-result') as Array<{ callId: string }>;
+    const receipts = () => results().filter((result) =>
+      result.callId === initial.id || result.callId === followup.id);
+    const runs = () => (sentAgentMessagesOfType(session, 'tool-call') as Array<{ callId: string; name: string }>)
+      .filter((call) => call.name === 'SubAgent');
+    const outcomes = () => results().filter((result) =>
+      runs().some((run) => run.callId === result.callId));
+    try {
+      await launch(initial);
+      await emit('session.execution.started', child);
+      await success(initial);
+      expect(receipts()).toMatchObject([{ callId: 'initial', output: { status: 'async_launched' } }]);
+      expect(outcomes()).toHaveLength(0);
+      await launch(followup);
+      await emit('session.execution.succeeded', child);
+      await emit('session.execution.started', child);
+      await success(followup);
+      expect(receipts()).toMatchObject([
+        { callId: 'initial', output: { status: 'async_launched', sidechainId: 'ses_child' } },
+        { callId: 'followup', output: { status: 'async_launched', sidechainId: 'ses_child' } },
+      ]);
+      expect(outcomes()).toMatchObject([{ output: { status: 'completed', sidechainId: 'ses_child' } }]);
+      await emit('session.execution.failed', { ...child, error: { name: 'ProviderError', message: 'follow-up failed' } });
+      expect(outcomes()).toMatchObject([
+        { output: { status: 'completed', sidechainId: 'ses_child' } },
+        { isError: true, output: { status: 'failed', sidechainId: 'ses_child', content: 'follow-up failed' } },
+      ]);
+      expect(new Set(runs().map((run) => run.callId)).size).toBe(2);
+      expect(receipts()).toHaveLength(2);
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it.each([
+    'live', 'history', 'retained', 'progress after foreground retirement', 'receipt after foreground retirement',
+    'promotion before foreground idle', 'promotion after a replacement binding',
+  ] as const)('preserves the original child sidechain for a promoted V1 task (%s)', async (evidence) => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const childId = 'ses_promoted_child';
+    const retiredBeforeIdle = evidence === 'promotion before foreground idle';
+    const replacement = evidence === 'promotion after a replacement binding';
+    const retired = retiredBeforeIdle || replacement || evidence.endsWith('after foreground retirement');
+    const task = { id: 'promoted-part', type: 'tool', sessionID: 'ses_1', messageID: 'parent-task-message', callID: 'promoted-task', tool: 'task' };
+    const part = (status: 'running' | 'completed', metadata: Record<string, unknown>) => ({
+      ...task, state: { status, input: { description: 'Promoted task' }, metadata },
+    });
+    const emitTask = (toolPart: ReturnType<typeof part>) => client.__emitAndWait({
+      directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: toolPart } },
+    });
+    try {
+      const background = { sessionId: childId, background: true, jobId: childId };
+      const childBusy = () => client.__emitAndWait({ directory: '/tmp', payload: {
+        type: 'session.status', properties: { sessionID: childId, status: { type: 'busy' } },
+      } });
+      if (evidence === 'retained') {
+        await emitTask({ ...part('completed', background), id: 'previous-part', callID: 'previous-task' });
+        await childBusy();
+        await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'previous-child-message' });
+        await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+          expect.objectContaining({ output: { status: 'completed', sidechainId: childId } }),
+        ]));
+      }
+      await emitTask(part('running', { sessionId: childId }));
+      if (evidence === 'live') await childBusy();
+      if (retiredBeforeIdle) {
+        await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'foreground-child-message', completed: 1, finish: 'stop' });
+      } else if (retired || evidence === 'history') {
+        await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'foreground-child-message' });
+      }
+      if (evidence === 'history') {
+        const parentSettlement = promptPromise.catch(() => undefined);
+        await runtime.cancel();
+        await parentSettlement;
+        client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => sessionId === 'ses_1' ? [{
+          info: { role: 'assistant', id: task.messageID, sessionID: task.sessionID },
+          parts: [part('completed', background)],
+        }] : []);
+        await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      } else if (retired) {
+        if (replacement) {
+          await emitTask({ ...part('completed', background), id: 'replacement-part', callID: 'replacement-task' });
+        }
+        await emitTask(part(evidence === 'receipt after foreground retirement' ? 'completed' : 'running', background));
+        expect(sentAgentMessagesOfType(session, 'tool-call')
+          .filter((call) => (call as { name?: string }).name === 'SubAgent')).toEqual([]);
+        if (retiredBeforeIdle) {
+          await childBusy();
+          await client.__emitAndWait({ directory: '/tmp', payload: {
+            type: 'session.idle', properties: { sessionID: childId },
+          } });
+          expect(sentAgentMessagesOfType(session, 'tool-call')
+            .filter((call) => (call as { name?: string }).name === 'SubAgent')).toEqual([]);
+        }
+        await childBusy();
+        await emitTask(part('completed', background));
+      } else {
+        await emitTask(part('running', background));
+        if (evidence === 'live') {
+          await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'promoted-child-message' });
+        } else {
+          await childBusy();
+        }
+        await emitTask(part('completed', background));
+      }
+      const sidechainId = evidence === 'retained' || replacement ? childId : task.callID;
+      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: task.callID, output: { status: 'async_launched', sidechainId } }),
+      ]));
+      if (replacement) {
+        expect(sentAgentMessagesOfType(session, 'tool-result')).toContainEqual(
+          expect.objectContaining({ callId: 'replacement-task', output: { status: 'async_launched', sidechainId } }),
+        );
+      }
+      const runs = sentAgentMessagesOfType(session, 'tool-call') as Array<{ callId: string; name: string; input: unknown }>;
+      const childRuns = runs.filter(value => value.name === 'SubAgent');
+      if (evidence === 'history') {
+        expect(childRuns).toEqual([]);
+        await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'promoted-child-message', completed: 1, finish: 'stop' });
+        expect(sentAgentMessagesOfType(session, 'tool-call')).toEqual(runs);
+        expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual([
+          expect.objectContaining({ callId: task.callID, output: { status: 'async_launched', sidechainId } }),
+        ]);
+        await childBusy();
+        const liveRun = (sentAgentMessagesOfType(session, 'tool-call') as typeof runs).find((call) => call.name === 'SubAgent');
+        expect(liveRun?.input).toMatchObject({ sidechainId });
+        await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'witnessed-child-message' });
+        expect(sentAgentMessagesOfType(session, 'tool-result')).toContainEqual(
+          expect.objectContaining({ callId: liveRun?.callId, output: { status: 'completed', sidechainId } }),
+        );
+        return;
+      }
+      expect(childRuns).toHaveLength(evidence === 'retained' ? 2 : 1);
+      const run = childRuns.at(-1);
+      expect(run?.input).toMatchObject({ sidechainId });
+      if (evidence === 'retained' || retired) {
+        await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'promoted-child-message' });
+      }
+      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: run?.callId, output: { status: 'completed', sidechainId } }),
+      ]));
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it.each([
+    { overlappingProgress: false, firstEvidence: 'attention' },
+    { overlappingProgress: true, firstEvidence: 'attention' },
+    { overlappingProgress: true, firstEvidence: 'text' },
+  ] as const)('routes a reused V2 child on $firstEvidence after a missed start (overlap: $overlappingProgress)', async ({ overlappingProgress, firstEvidence }) => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const child = { sessionID: 'ses_reused_child' };
+    const metadata = { ...child, status: 'running' };
+    const initial = { sessionID: 'ses_1', assistantMessageID: 'first-task-message', id: 'first-task' };
+    const followup = { ...initial, assistantMessageID: 'next-task-message', id: 'next-task' };
+    const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
+      directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
+    });
+    const acknowledge = (call: typeof initial) => emit('session.tool.success', { ...call, metadata, executed: true });
+    const askPermission = (id: string) => client.__emitAndWait({ directory: '/tmp', payload: {
+      type: 'permission.asked', properties: { ...child, id, permission: 'bash', patterns: ['echo child'] },
+    } });
+    try {
+      await emit('session.tool.input.started', { ...initial, name: 'subagent' });
+      await emit('session.tool.progress', { ...initial, metadata });
+      await emit('session.execution.started', child);
+      const followupProgress = async () => {
+        await emit('session.tool.input.started', { ...followup, name: 'subagent' });
+        await emit('session.tool.called', { ...followup, input: { sessionID: child.sessionID, prompt: 'Follow up' }, executed: true });
+        await emit('session.tool.progress', { ...followup, metadata });
+      };
+      if (overlappingProgress) {
+        await acknowledge(initial);
+        await followupProgress();
+        await emit('session.execution.succeeded', child);
+      } else {
+        await emit('session.execution.succeeded', child);
+        await acknowledge(initial);
+        const permissionReads = client.permissionList.mock.calls.length;
+        await askPermission('already-finished');
+        await expect.poll(() => client.permissionList.mock.calls.length).toBe(permissionReads + 1);
+        await followupProgress();
+      }
+      await acknowledge(followup);
+      expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: followup.id, output: { status: 'async_launched', sidechainId: child.sessionID } }),
+      ]));
+      client.permissionList.mockClear();
+      client.questionList.mockClear();
+      const request = { ...child, id: 'reused-child-request', permission: 'bash', patterns: ['echo child'] };
+      client.permissionList.mockResolvedValue([request]);
+      const emitChildText = () => emit('session.text.delta', { ...child, assistantMessageID: 'followup-text', ordinal: 0, delta: 'Follow-up output' });
+      if (firstEvidence === 'text') await emitChildText();
+      await askPermission(request.id);
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([[{ requestId: request.id, reply: 'once' }]]);
+      const inventoryReads = overlappingProgress && firstEvidence === 'attention' ? 1 : 0;
+      expect(client.permissionList.mock.calls).toHaveLength(inventoryReads);
+      expect(client.questionList.mock.calls).toHaveLength(inventoryReads);
+      if (firstEvidence === 'attention') await emitChildText();
+      await emit('session.execution.succeeded', child);
+      expect(getCommittedTranscriptRows(session, { type: 'message', sidechainId: child.sessionID }))
+        .toEqual(expect.arrayContaining([expect.objectContaining({ body: expect.objectContaining({ message: 'Follow-up output' }) })]));
+      expect(sentAgentMessagesOfType(session, 'tool-call').filter(value => (value as { name?: string }).name === 'SubAgent')).toHaveLength(1);
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it('acknowledges a V2 background subagent without input.background when child terminates before tool acknowledgement', async () => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const emitNative = async (type: string, data: Record<string, unknown>) => {
+      const normalized = normalizeOpenCodeV2Event(type, data);
+      await client.__emit({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
+    };
+    const fastCall = { sessionID: 'ses_1', assistantMessageID: 'parent-fast-msg', id: 'fast-subagent-call' };
+    await emitNative('session.tool.input.started', { ...fastCall, name: 'subagent' });
+    await emitNative('session.tool.called', { ...fastCall, input: { agent: 'general', description: 'Fast child', prompt: 'Quick task' }, executed: true });
+    await emitNative('session.tool.progress', { ...fastCall, metadata: { sessionID: 'ses_fast_child', status: 'running' } });
+    await emitNative('session.execution.succeeded', { sessionID: 'ses_fast_child' });
+    await emitNative('session.tool.success', { ...fastCall, content: [{ type: 'text', text: 'working in background' }], metadata: { sessionID: 'ses_fast_child', status: 'running' }, executed: true });
+
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')
+      .filter((value) => (value as { callId?: string }).callId === 'fast-subagent-call')).toHaveLength(1);
+    expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ callId: 'fast-subagent-call', output: { status: 'async_launched', sidechainId: 'ses_fast_child' } }),
+    ]));
+
+    await emitTerminalAssistantAndIdle(client, { messageId: 'parent-fast-complete' });
+    await promptPromise;
+    await runtime.reset();
+  });
+
+  it.each(['tool_failed_first', 'child_settled_first'] as const)('does not emit duplicate tool-results when a V2 background subagent call fails (%s)', async (order) => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const emitNative = async (type: string, data: Record<string, unknown>) => {
+      const normalized = normalizeOpenCodeV2Event(type, data);
+      await client.__emit({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
+    };
+    const failingCall = { sessionID: 'ses_1', assistantMessageID: 'parent-fail-msg', id: `failing-subagent-${order}` };
+    await emitNative('session.tool.input.started', { ...failingCall, name: 'subagent' });
+    await emitNative('session.tool.called', { ...failingCall, input: { agent: 'general', description: 'Failing child', prompt: 'Work' }, executed: true });
+    await emitNative('session.tool.progress', { ...failingCall, metadata: { sessionID: 'ses_fail_child', status: 'running' } });
+
+    if (order === 'tool_failed_first') {
+      await emitNative('session.tool.failed', { ...failingCall, error: 'Subagent launch failed', metadata: { sessionID: 'ses_fail_child', status: 'running' }, executed: true });
+      await emitNative('session.execution.succeeded', { sessionID: 'ses_fail_child' });
+    } else {
+      await emitNative('session.execution.succeeded', { sessionID: 'ses_fail_child' });
+      await emitNative('session.tool.failed', { ...failingCall, error: 'Late launch failure', metadata: { sessionID: 'ses_fail_child', status: 'running' }, executed: true });
+    }
+
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')
+      .filter((value) => (value as { callId?: string }).callId === failingCall.id)).toHaveLength(1);
+    const [result] = sentAgentMessagesOfType(session, 'tool-result')
+      .filter((value) => (value as { callId?: string }).callId === failingCall.id) as Array<{ isError?: boolean; output?: { status?: string } }>;
+    expect(result).toMatchObject({ isError: true, output: { status: 'failed' } });
+
+    await emitTerminalAssistantAndIdle(client, { messageId: `parent-fail-complete-${order}` });
+    await promptPromise;
+    await runtime.reset();
+  });
+
+  it('preserves real tool input and publishes one call and result when progress precedes the input', async () => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const emitNative = async (type: string, data: Record<string, unknown>) => {
+      const normalized = normalizeOpenCodeV2Event(type, data);
+      await client.__emit({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
+    };
+    const progressOnlyCall = { sessionID: 'ses_1', assistantMessageID: 'parent-progress-msg', id: 'progress-only-subagent-call' };
+    await emitNative('session.tool.input.started', { ...progressOnlyCall, name: 'subagent' });
+    await emitNative('session.tool.progress', { ...progressOnlyCall, metadata: { sessionID: 'ses_progress_child', status: 'running' } });
+    await emitNative('session.execution.succeeded', { sessionID: 'ses_progress_child' });
+
+    const input = { agent: 'general', description: 'Progress first', prompt: 'Do the work' };
+    await emitNative('session.tool.called', { ...progressOnlyCall, input, executed: true });
+    const ack = { ...progressOnlyCall, content: [{ type: 'text', text: 'working in background' }], metadata: { sessionID: 'ses_progress_child', status: 'running' }, executed: true };
+    await emitNative('session.tool.success', ack);
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ callId: progressOnlyCall.id, output: { status: 'async_launched', sidechainId: 'ses_progress_child' } }),
+    ]));
+    const parentSettlement = promptPromise.catch(() => undefined);
+    await runtime.cancel();
+    await emitNative('session.tool.success', ack);
+    const witness = { sessionID: 'ses_1', assistantMessageID: 'next-parent-message', id: 'later-tool' };
+    await emitNative('session.tool.input.started', { ...witness, name: 'bash' });
+    await emitNative('session.tool.called', { ...witness, input: { command: 'pwd' }, executed: true });
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-call')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ callId: witness.id }),
+    ]));
+    const messages = session.sendAgentMessage.mock.calls
+      .map(([, message]: unknown[]) => message)
+      .filter((message: unknown) => (message as { callId?: string } | null)?.callId === progressOnlyCall.id);
+    expect(messages).toEqual([
+      expect.objectContaining({ type: 'tool-call', input }),
+      expect.objectContaining({ type: 'tool-result' }),
+    ]);
+
+    await parentSettlement;
+    await runtime.reset();
+  });
+
+  it.each(['new registration', 'new user message', 'new acknowledged call', 'new progress before acknowledgement'] as const)(
+    'does not use stale passive history to settle current child work (%s)',
+    async (staleEvidence) => {
+      const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+      const childSessionId = 'ses_history_child';
+      const emitChildOutcome = async (outcome: 'succeeded' | 'failed') => {
+        const { type, properties } = normalizeOpenCodeV2Event(`session.execution.${outcome}`, {
+          sessionID: childSessionId, error: 'Current run failed',
+        });
+        await client.__emit({ directory: '/tmp', payload: { type, properties } });
+      };
+      const attachChildCall = async (callId: string, status = 'completed') => {
+        await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
+          type: 'tool', sessionID: 'ses_1', messageID: `msg-${callId}`, callID: callId, tool: 'subagent',
+          state: { status, input: { prompt: 'Work' }, metadata: { sessionID: childSessionId, status: 'running' } },
+        } } } });
+      };
+      const currentCallId = 'current-history-child-call';
+      await attachChildCall(staleEvidence === 'new user message' ? currentCallId : 'old-history-child-call');
+      await client.__emitAndWait({ directory: '/tmp', payload: normalizeOpenCodeV2Event('session.execution.started', { sessionID: childSessionId }) });
+      await emitTerminalAssistantAndIdle(client, { messageId: 'parent-before-child-history' });
+      await promptPromise;
+
+      const childHistory = createDeferred<unknown[]>();
+      const secondParentRead = createDeferred<void>();
+      let parentReads = 0;
+      let firstChildRead = true;
+      client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => {
+        if (sessionId === childSessionId && firstChildRead) {
+          firstChildRead = false;
+          return childHistory.promise;
+        }
+        if (sessionId === 'ses_1' && ++parentReads === 2) secondParentRead.resolve();
+        return [];
+      });
+      const parentIdle = { directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } };
+      client.sessionMessagesListRaw.mockClear();
+      await client.__emit(parentIdle);
+      await expect.poll(() => client.sessionMessagesListRaw.mock.calls).toContainEqual([{ sessionId: childSessionId }]);
+
+      if (staleEvidence === 'new registration') {
+        await emitChildOutcome('succeeded');
+        await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+          expect.objectContaining({ output: { status: 'completed', sidechainId: childSessionId } }),
+        ]));
+        const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: childSessionId });
+        await client.__emitAndWait({ directory: '/tmp', payload: started });
+        expect(sentAgentMessagesOfType(session, 'tool-call')).toEqual(expect.arrayContaining([
+          expect.objectContaining({ input: expect.objectContaining({ sidechainId: childSessionId }) }),
+        ]));
+      }
+      if (staleEvidence !== 'new user message') {
+        await attachChildCall(currentCallId, staleEvidence === 'new progress before acknowledgement' ? 'running' : 'completed');
+        await expect.poll(() => sentAgentMessagesOfType(session, 'tool-call')).toEqual(expect.arrayContaining([
+          expect.objectContaining({ callId: currentCallId }),
+        ]));
+      }
+      await client.__emit(parentIdle);
+      childHistory.resolve([
+        { info: { role: 'idle', outcome: 'succeeded' } },
+        ...(staleEvidence === 'new user message' ? [{ info: { role: 'user', id: 'later-child-prompt' } }] : []),
+      ]);
+      await secondParentRead.promise;
+      if (staleEvidence === 'new progress before acknowledgement') await attachChildCall(currentCallId);
+      await emitChildOutcome('failed');
+      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: currentCallId, output: { status: 'async_launched', sidechainId: childSessionId } }),
+        expect.objectContaining({ isError: true,
+          output: expect.objectContaining({ status: 'failed', sidechainId: childSessionId }) }),
+      ]));
+      await runtime.reset();
+    },
+  );
+
+  it.each([true, false])('does not give a new child execution’s outcome to an earlier run after reconnect (witnessed start: %s)', async (witnessedStart) => {
+    vi.stubEnv('HAPPIER_STREAM_INITIAL_CHECKPOINT_MS', '1000000');
+    const session = createFakeSession();
+    session.sendAgentMessageEphemeral = vi.fn(() => ({ accepted: true, epoch: 1 }));
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ session });
+    const childId = 'ses_history_running';
+    const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
+      directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
+    });
+    try {
+      const call = { sessionID: 'ses_1', assistantMessageID: 'parent-history', id: 'history-launch' };
+      await emit('session.tool.input.started', { ...call, name: 'subagent' });
+      await emit('session.tool.called', { ...call, input: { prompt: 'Work' }, executed: true });
+      await emit('session.tool.progress', { ...call, metadata: { sessionID: childId, status: 'running' } });
+      if (witnessedStart) await emit('session.execution.started', { sessionID: childId });
+      await emit('session.tool.success', { ...call, metadata: { sessionID: childId, status: 'running' }, executed: true });
+      await emitTerminalAssistantAndIdle(client, { messageId: 'foreground-history-end' });
+      await promptPromise;
+
+      const childResults = () => (sentAgentMessagesOfType(session, 'tool-result') as Array<{ callId: string }>)
+        .filter((result) => result.callId !== call.id);
+      client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => sessionId === childId ? [
+        { info: { role: 'idle', outcome: 'succeeded', time: { created: 21 } } },
+        { info: { role: 'user', id: 'another-prompt', time: { created: 22 } } },
+        { info: { role: 'idle', outcome: 'failed', time: { created: 25 }, error: { message: 'Later execution failed' } } },
+      ] : []);
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      const childMessageId = 'resumed-child-text';
+      await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: childMessageId, completed: null });
+      await emit('session.text.delta', { sessionID: childId, assistantMessageID: childMessageId, ordinal: 0, delta: 'Buffered child text' });
+      const committedChildText = () => getCommittedTranscriptRows(session, { type: 'message', sidechainId: childId })
+        .map((row) => row.body.message);
+      expect(committedChildText()).toEqual([]);
+      await emit('session.execution.failed', { sessionID: childId, error: { message: 'Uncorrelated terminal' } });
+      expect(committedChildText()).toEqual(['Buffered child text']);
+      expect(childResults()).toMatchObject(witnessedStart ? [
+        { output: { status: 'unknown', sidechainId: childId } },
+      ] : []);
+
+      await emit('session.execution.started', { sessionID: childId });
+      await emit('session.execution.succeeded', { sessionID: childId });
+      expect(childResults().at(-1)).toMatchObject({ output: { status: 'completed', sidechainId: childId } });
+    } finally {
+      vi.unstubAllEnvs();
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it.each(['completed', 'error'] as const)('recovers the exact live-known task acknowledgement from parent history after a stream gap (%s)', async (status) => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const identity = { sessionID: 'ses_1', assistantMessageID: 'parent-recovered-ack', id: 'recovered-ack' };
+    const input = { agent: 'general', description: 'Recovery', prompt: 'Work', background: true };
+    const metadata = { sessionID: 'ses_ack_child', status: 'running' };
+    const emitNative = async (type: string, data: Record<string, unknown>) => {
+      const normalized = normalizeOpenCodeV2Event(type, data);
+      await client.__emit({ directory: '/tmp', payload: normalized });
+    };
+    try {
+      await emitNative('session.tool.input.started', { ...identity, name: 'subagent' });
+      await emitNative('session.tool.called', { ...identity, input, executed: true });
+      await emitNative('session.tool.progress', { ...identity, metadata });
+      await emitNative('session.execution.started', { sessionID: metadata.sessionID });
+      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-call')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: identity.id, input }),
+      ]));
+      const parentSettlement = promptPromise.catch(() => undefined);
+      await runtime.cancel();
+      await parentSettlement;
+      await emitNative('session.execution.succeeded', { sessionID: metadata.sessionID });
+      client.sessionMessagesListRaw.mockClear();
+      client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => sessionId === 'ses_1' ? [{
+        info: { role: 'assistant', id: identity.assistantMessageID, sessionID: identity.sessionID },
+        parts: [
+          { type: 'tool', id: 'mismatched-message', messageID: 'other-message', sessionID: identity.sessionID,
+            callID: identity.id, tool: 'subagent', state: { status: 'error', input, error: 'Stale launch' } },
+          { type: 'tool', id: 'mismatched-child', messageID: identity.assistantMessageID, sessionID: identity.sessionID,
+            callID: identity.id, tool: 'subagent', state: { status: 'error', input, error: 'Different child',
+              metadata: { sessionID: 'other-child' } } },
+          { type: 'tool', id: 'unobserved', messageID: identity.assistantMessageID, sessionID: identity.sessionID,
+            callID: 'unobserved', tool: 'subagent', state: { status: 'completed', input, metadata } },
+          { type: 'tool', id: 'persisted-part', messageID: identity.assistantMessageID, sessionID: identity.sessionID,
+            callID: identity.id, tool: 'subagent', state: { status, input, metadata,
+              ...(status === 'error' ? { error: { name: 'ProviderError', message: 'Launch failed' } } : {}) } },
+        ],
+      }] : [{ info: { role: 'idle', outcome: 'succeeded' } }]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      await expect.poll(() => client.sessionMessagesListRaw.mock.calls).toContainEqual([{ sessionId: 'ses_1' }]);
+      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual([
+        expect.objectContaining({ output: { status: 'completed', sidechainId: metadata.sessionID } }),
+        expect.objectContaining({ callId: identity.id, output: expect.objectContaining(status === 'error'
+          ? { status: 'failed', error: 'Launch failed' }
+          : { status: 'async_launched', sidechainId: metadata.sessionID }) }),
+      ]);
+      expect(sentAgentMessagesOfType(session, 'tool-call')).toEqual([
+        expect.objectContaining({ callId: identity.id, input }),
+        expect.objectContaining({ name: 'SubAgent', input: expect.objectContaining({ sidechainId: metadata.sessionID }) }),
+      ]);
+    } finally {
+      await runtime.reset();
+    }
+  });
+
+  it('settles the parent while a recovered submission is waiting to publish after its tool call', async () => {
+    vi.stubEnv('HAPPIER_OPENCODE_SERVER_IDLE_PENDING_TOOL_FORWARDING_TIMEOUT_MS', '100');
+    const session = createFakeSession();
+    const flushStarted = createDeferred();
+    const releaseFlush = createDeferred();
+    session.sendAgentMessageCommitted = vi.fn(async () => {
+      flushStarted.resolve();
+      await releaseFlush.promise;
+    });
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ session });
+    const settlement = observePromiseSettlement(promptPromise);
+    const identity = { sessionID: 'ses_1', assistantMessageID: 'tool-message', id: 'tool-launch' };
+    const input = { prompt: 'Work' };
+    const metadata = { sessionID: 'ses_child', status: 'running' };
+    const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
+      directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
+    });
+    const launchEvents = () => session.sendAgentMessage.mock.calls
+      .map(([, body]: [unknown, { callId?: string }]) => body)
+      .filter((body: { callId?: string }) => body.callId === identity.id);
+    try {
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'message.part.updated', properties: {
+        part: { id: 'text-before-launch', type: 'text', sessionID: 'ses_1' },
+      } } });
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'message.part.delta', properties: {
+        sessionID: 'ses_1', messageID: 'text-message', partID: 'text-before-launch', delta: 'Working',
+      } } });
+      await emit('session.tool.input.started', { ...identity, name: 'subagent' });
+      await emit('session.tool.called', { ...identity, input, executed: true });
+      await emit('session.tool.progress', { ...identity, metadata });
+      await flushStarted.promise;
+      expect(launchEvents()).toEqual([]);
+
+      client.sessionMessagesListRaw.mockResolvedValue([{
+        info: { role: 'assistant', id: identity.assistantMessageID, sessionID: identity.sessionID },
+        parts: [{ type: 'tool', id: 'persisted-part', messageID: identity.assistantMessageID, sessionID: identity.sessionID,
+          callID: identity.id, tool: 'subagent', state: { status: 'completed', input, metadata } }],
+      }]);
+      await emitTerminalAssistantAndIdle(client, { messageId: 'foreground-finished' });
+      await expect.poll(() => client.sessionMessagesListRaw.mock.calls).toContainEqual([{ sessionId: 'ses_1' }]);
+      await expect.poll(() => settlement.status).toBe('resolved');
+
+      releaseFlush.resolve();
+      await expect.poll(launchEvents).toEqual([
+        expect.objectContaining({ type: 'tool-call' }),
+        expect.objectContaining({ type: 'tool-result', output: { status: 'async_launched', sidechainId: metadata.sessionID } }),
+      ]);
+    } finally {
+      releaseFlush.resolve();
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it.each([true, false])('delivers retained and missed child requests after reconnect (steering: %s)', async (supportsSteering) => {
+    let agentState: AgentState = { requests: {}, completedRequests: {} };
+    const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
+    const permissionSession = createMutableApiSessionClientFixture({ overrides: {
+      sessionId: session.sessionId,
+      getAgentStateSnapshot: () => agentState,
+      updateAgentState: async (updater) => { agentState = updater(agentState); },
+      updateAgentStateRequestSettlement: async (updater) => { agentState = updater(agentState); },
+    } });
+    const register = vi.spyOn(permissionSession.rpcHandlerManager, 'registerHandler');
+    const permissionHandler = new ProviderEnforcedPermissionHandler(permissionSession, { logPrefix: '[Test]' });
+    const reply = register.mock.calls.find(([method]) => method === 'permission')?.[1];
+    if (!reply) throw new Error('Permission RPC was not registered');
+    const requestClient = createFakeClient();
+    requestClient.supportsInFlightSteer.mockReturnValue(supportsSteering);
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ client: requestClient, permissionHandler, session });
+    const childId = 'retained-attention-child';
+    const emit = (type: string, properties: Record<string, unknown>) => client.__emitAndWait({ directory: '/tmp', payload: { type, properties } });
+    try {
+      await emit('message.part.updated', { part: {
+        id: 'retained-launch', type: 'tool', sessionID: 'ses_1', messageID: 'retained-parent', callID: 'retained-launch', tool: 'subagent',
+        state: { status: 'completed', input: { background: true }, metadata: { sessionID: childId, status: 'running' } },
+      } });
+      await client.__emitAndWait({ directory: '/tmp', payload: normalizeOpenCodeV2Event('session.execution.started', { sessionID: childId }) });
+      const questionWork = emit('question.asked', {
+        id: 'retained-question', sessionID: childId, questions: [{ question: 'Continue?', header: 'Question', options: [] }],
+      });
+      const permissionWork = emit('permission.asked', {
+        id: 'retained-permission', sessionID: childId, permission: 'bash', patterns: ['echo child'],
+      });
+      await expect.poll(() => Object.keys(agentState.requests ?? {}).sort()).toEqual(['retained-permission', 'retained-question']);
+      client.permissionList.mockResolvedValue([
+        { id: 'retained-permission', sessionID: childId, permission: 'bash', patterns: ['echo child'] },
+        { id: 'missed-permission', sessionID: childId, permission: 'bash', patterns: ['echo missed'] },
+        { id: 'unowned-permission', sessionID: 'unowned', permission: 'bash', patterns: ['echo unowned'] },
+      ]);
+      await emit('server.connected', {});
+      await expect.poll(() => Object.keys(agentState.requests ?? {}).sort()).toEqual([
+        'missed-permission', 'retained-permission', 'retained-question',
+      ]);
+      await reply({ id: 'retained-question', approved: false, decision: 'denied' });
+      await reply({ id: 'retained-permission', approved: true, decision: 'approved' });
+      await reply({ id: 'missed-permission', approved: false, decision: 'denied' });
+      await Promise.all([questionWork, permissionWork]);
+      await expect.poll(() => client.questionReject.mock.calls).toEqual([[{ requestId: 'retained-question' }]]);
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([
+        [{ requestId: 'retained-permission', reply: 'once' }],
+        [{ requestId: 'missed-permission', reply: 'reject' }],
+      ]);
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it('imports settled history already requested for a background child that finishes during the read', async () => {
+    const { client, runtime, promptPromise, session } = await beginOpenCodePromptForTest({});
+    const childId = 'child-finishing-during-history';
+    const historyRead = createDeferred();
+    const childHistory = createDeferred<unknown[]>();
+    const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
+      directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
+    });
+    const launch = { sessionID: 'ses_1', assistantMessageID: 'parent-history-race', id: 'launch-history-race' };
+    try {
+      await emit('session.tool.input.started', { ...launch, name: 'subagent' });
+      await emit('session.tool.success', { ...launch, executed: true, metadata: { sessionID: childId, status: 'running' } });
+      await emit('session.execution.started', { sessionID: childId });
+      await emitTerminalAssistantAndIdle(client, { messageId: 'foreground-before-history-race' });
+      await promptPromise;
+      client.sessionMessagesListRaw.mockClear();
+      client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => {
+        if (sessionId !== childId) return [];
+        historyRead.resolve();
+        return await childHistory.promise;
+      });
+      const idle = () => client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      await idle();
+      await historyRead.promise;
+      await emit('session.execution.succeeded', { sessionID: childId });
+      childHistory.resolve([{
+        info: { id: 'child-text-during-gap', sessionID: childId, role: 'assistant', finish: 'stop', time: { completed: 1 } },
+        parts: [{ type: 'text', text: 'Recovered background answer' }],
+      }]);
+      await expect.poll(() => getCommittedTranscriptRows(session, { type: 'message', sidechainId: childId })
+        .map(row => row.body.message)).toEqual(['Recovered background answer']);
+      await idle();
+      expect(client.sessionMessagesListRaw.mock.calls.filter(([input]) => input.sessionId === childId)).toHaveLength(1);
+    } finally {
+      childHistory.resolve([]);
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it.each(['', ' and a missed suffix'])('recovers only unseen text when a finished child is reused (suffix %j)', async (suffix) => {
+    const session = createFakeSession();
+    session.sendAgentMessageEphemeral = vi.fn(() => ({ accepted: true, epoch: 1 }));
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ session });
+    const childId = 'retained-transcript-child';
+    const messageId = 'retained-transcript-message';
+    const text = 'Saved from the first child execution';
+    const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
+      directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
+    });
+    const launch = async (id: string) => {
+      const identity = { sessionID: 'ses_1', assistantMessageID: `parent-${id}`, id };
+      await emit('session.tool.input.started', { ...identity, name: 'subagent' });
+      await emit('session.tool.success', { ...identity, executed: true, metadata: { sessionID: childId, status: 'running' } });
+    };
+    const texts = () => [...new Map(getCommittedTranscriptRows(session, { type: 'message', sidechainId: childId })
+      .map(row => [row.localId, row.body.message])).values()];
+    try {
+      await launch('first-transcript-launch');
+      await emit('session.execution.started', { sessionID: childId });
+      await emit('session.text.delta', { sessionID: childId, assistantMessageID: messageId, ordinal: 0, delta: text });
+      await emit('session.execution.succeeded', { sessionID: childId });
+      expect(texts()).toEqual([text]);
+      await emitTerminalAssistantAndIdle(client, { messageId: 'foreground-before-reuse' });
+      await promptPromise;
+
+      await launch('second-transcript-launch');
+      client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => sessionId === childId ? [
+        { info: { id: messageId, sessionID: childId, role: 'assistant', finish: 'stop', time: { completed: 1 } },
+          parts: [{ type: 'text', text: text + suffix }] },
+        { info: { id: 'missed-text-from-followup', sessionID: childId, role: 'assistant', finish: 'stop', time: { completed: 2 } },
+          parts: [{ type: 'text', text: 'Recovered follow-up' }] },
+      ] : []);
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      await expect.poll(texts).toContain('Recovered follow-up');
+      expect(texts()).toEqual([text, ...(suffix ? [suffix] : []), 'Recovered follow-up']);
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it('imports V1 child history without settling a follow-up from the previous assistant message', async () => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const childId = 'legacy-child';
+    const sendTask = (callID: string) => client.__emitAndWait({ directory: '/tmp', payload: {
+      type: 'message.part.updated', properties: { part: {
+        id: callID, type: 'tool', sessionID: 'ses_1', messageID: `parent-${callID}`, callID, tool: 'task',
+        state: { status: 'completed', input: { prompt: callID }, metadata: { sessionId: childId, background: true } },
+      } },
+    } });
+    const childStatus = (type: 'busy' | 'idle') => client.__emitAndWait({
+      directory: '/tmp', payload: { type: 'session.status', properties: { sessionID: childId, status: { type } } },
+    });
+    const settleChild = async (messageId: string, previousOutcomeCount: number) => {
+      await emitAssistantMessageUpdated(client, { sessionId: childId, messageId, finish: 'stop' });
+      // OpenCode's loop publishes busy again before noticing the completed assistant and going idle.
+      await childStatus('busy');
+      expect(childOutcomes()).toHaveLength(previousOutcomeCount);
+      await childStatus('idle');
+    };
+    const childOutcomes = () => sentAgentMessagesOfType(session, 'tool-result')
+      .filter((result) => (result as { output?: { status?: string } }).output?.status === 'completed');
+    try {
+      await sendTask('first');
+      await childStatus('busy');
+      await settleChild('previous-child-message', 0);
+      await expect.poll(childOutcomes).toHaveLength(1);
+      await sendTask('follow-up');
+      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toContainEqual(
+        expect.objectContaining({ callId: 'follow-up', output: { status: 'async_launched', sidechainId: childId } }),
+      );
+      await emitTerminalAssistantAndIdle(client, { messageId: 'parent-finished' });
+      await promptPromise;
+
+      client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => sessionId === childId ? [{
+        info: { id: 'previous-child-message', sessionID: childId, role: 'assistant', finish: 'stop', time: { completed: 1 } },
+        parts: [{ type: 'text', text: 'Previous child text' }],
+      }] : []);
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      await expect.poll(() => getCommittedTranscriptRows(session, { type: 'message', sidechainId: childId })
+        .map((row) => row.body.message)).toEqual(['Previous child text']);
+      expect(childOutcomes()).toHaveLength(1);
+      await childStatus('busy');
+      await settleChild('next-child-message', 1);
+      await expect.poll(childOutcomes).toHaveLength(2);
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it.each(['before assistant creation', 'processor', 'processor after reconnect', 'processor after promotion', 'cleanup lost across reconnect', 'compaction'] as const)('routes V1 child cleanup and its observed outcome during %s', async (failure) => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const childId = 'legacy-failed-child';
+    const emit = (type: string, properties: Record<string, unknown>) =>
+      client.__emitAndWait({ directory: '/tmp', payload: { type, properties } });
+    const childStatus = (type: 'busy' | 'idle') => emit('session.status', { sessionID: childId, status: { type } });
+    const childResults = () => sentAgentMessagesOfType(session, 'tool-result')
+      .filter((result) => (result as { callId?: string }).callId !== 'failed-child-launch');
+    const error = { name: 'ProviderError', message: 'Could not finish the child' };
+    const assistant = { id: 'legacy-child-assistant', role: 'assistant', sessionID: childId };
+    const promoted = failure === 'processor after promotion';
+    const sidechainId = promoted ? 'failed-child-launch' : childId;
+    const emitTask = (status: 'running' | 'completed', metadata: Record<string, unknown>) => emit('message.part.updated', { part: {
+      id: 'launch-part', type: 'tool', sessionID: 'ses_1', messageID: 'parent', callID: 'failed-child-launch', tool: 'task',
+      state: { status, input: { prompt: 'Run child' }, metadata },
+    } });
+    try {
+      if (promoted) await emitTask('running', { sessionId: childId });
+      else await emitTask('completed', { sessionId: childId, background: true });
+      await childStatus('busy');
+      if (failure === 'before assistant creation') {
+        await emit('session.error', { sessionID: childId, error });
+      } else if (failure !== 'compaction') {
+        await emit('message.updated', { info: { ...assistant, time: { created: 1 } } });
+        if (promoted) {
+          const background = { sessionId: childId, background: true, jobId: childId };
+          await emitTask('running', background);
+          await emitTask('completed', background);
+        }
+        if (failure === 'processor after reconnect') await emit('server.connected', {});
+        await emit('session.error', { sessionID: childId, error });
+        await childStatus('idle');
+        await emit('session.idle', { sessionID: childId });
+        const lost = failure === 'processor after reconnect';
+        expect(childResults()).toHaveLength(lost ? 1 : 0);
+        if (failure === 'cleanup lost across reconnect') {
+          await emit('server.connected', {});
+          expect(childResults()).toEqual([expect.objectContaining({ output: { status: 'unknown', sidechainId } })]);
+          await childStatus('idle');
+          await childStatus('busy');
+          await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'next-child-assistant' });
+          expect(childResults()).toEqual([
+            expect.objectContaining({ output: { status: 'unknown', sidechainId } }),
+            expect.objectContaining({ output: { status: 'completed', sidechainId } }),
+          ]);
+          return;
+        }
+        await emit('message.part.updated', { part: {
+          id: 'legacy-child-cleanup-tool', type: 'tool', sessionID: childId, messageID: assistant.id,
+          callID: 'child-cleanup-tool', tool: 'bash', state: { status: 'error', input: { command: 'exit 1' }, error: 'Aborted' },
+        } });
+        expect(sentAgentMessagesOfType(session, 'tool-call')).toContainEqual(
+          expect.objectContaining({ callId: 'child-cleanup-tool', sidechainId }),
+        );
+        await emit('message.updated', { info: { ...assistant, time: { completed: 2 }, error } });
+      } else {
+        await emit('message.updated', { info: { ...assistant, time: { completed: 2 }, finish: 'stop' } });
+        const summary = { ...assistant, id: 'compaction-summary', summary: true };
+        await emit('message.updated', { info: { ...summary, time: { created: 3 } } });
+        await emit('message.updated', { info: { ...summary, time: { completed: 4 }, finish: 'error', error } });
+      }
+      await childStatus('idle');
+      await emit('session.idle', { sessionID: childId });
+      const outcomes = childResults().filter((result) => (result as { callId?: string }).callId !== 'child-cleanup-tool');
+      expect(outcomes).toEqual([expect.objectContaining(failure === 'processor after reconnect'
+        ? { output: { status: 'unknown', sidechainId } }
+        : { isError: true, output: { status: 'failed', sidechainId, content: 'Could not finish the child' } })]);
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it.each([2, 20])('closes interrupted V1 observations without a status lookup for %i children', async (childCount) => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const sendTask = (childId: string, callId = childId, status = 'completed') => client.__emitAndWait({ directory: '/tmp', payload: {
+      type: 'message.part.updated', properties: { part: {
+        id: callId, type: 'tool', sessionID: 'ses_1', messageID: 'parent', callID: callId, tool: 'task',
+        state: { status, input: { prompt: callId }, metadata: { sessionId: childId, background: true } },
+      } },
+    } });
+    const childStates = () => sentAgentMessagesOfType(session, 'tool-result')
+      .map((result) => (result as { output?: { sidechainId?: string; status?: string } }).output)
+      .filter((output) => output?.sidechainId && output.status !== 'async_launched');
+    const childId = 'busy-child-0';
+    const reconnect = () => client.__emitAndWait({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+    const childStatus = (sessionID: string, type: 'idle' | 'busy') =>
+      client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.status', properties: { sessionID, status: { type } } } });
+    try {
+      const activeChildren = Array.from({ length: childCount - 1 }, (_, index) => `busy-child-${index}`);
+      const children = ['idle-child', ...activeChildren];
+      for (const id of children) {
+        if (id === childId) continue;
+        await sendTask(id);
+        await childStatus(id, 'busy');
+      }
+      await emitTerminalAssistantAndIdle(client, { messageId: 'parent-finished' });
+      await promptPromise;
+      // A child can be known from Task metadata before its busy frame or receipt arrives.
+      await sendTask(childId, childId, 'running');
+      client.sessionStatusList.mockClear();
+      client.sessionStatusList.mockResolvedValue(Object.fromEntries(activeChildren.map((id) => [id, { type: 'busy' }])));
+      await reconnect();
+      const lost = children.filter(id => id !== childId).map((sidechainId) => ({ sidechainId, status: 'unknown' }));
+      await expect.poll(childStates).toEqual(lost);
+      expect(client.sessionStatusList).not.toHaveBeenCalled();
+
+      await reconnect();
+      await childStatus(childId, 'busy');
+      await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'ambiguous-child-terminal', finish: 'stop' });
+      expect(childStates()).toEqual(lost);
+
+      const resumedChildId = 'idle-child';
+      await sendTask(resumedChildId, 'new-follow-up');
+      const emitChildMessage = (info: Record<string, unknown>) => client.__emitAndWait({ directory: '/tmp', payload: {
+        type: 'message.updated', properties: { info: { sessionID: resumedChildId, ...info } },
+      } });
+      // V1 can replay a user prompt with a new ID during the old run's automatic
+      // compaction, even after accepting a follow-up for this same background job.
+      await emitChildMessage({ id: 'replayed-child-prompt', role: 'user', time: { created: 3 } });
+      await emitChildMessage({ id: 'old-child-reply', role: 'assistant', parentID: 'replayed-child-prompt', time: { created: 4 } });
+      await emitChildMessage({ id: 'old-child-reply', role: 'assistant', parentID: 'replayed-child-prompt', finish: 'stop', time: { completed: 5 } });
+      expect(childStates()).toEqual(lost);
+
+      await sendTask(resumedChildId, 'while-still-busy');
+      await emitChildMessage({ id: 'later-old-child-reply', role: 'assistant', finish: 'stop', time: { completed: 6 } });
+      expect(childStates()).toEqual(lost);
+      await childStatus(resumedChildId, 'idle');
+      await client.__emitAndWait({ directory: '/tmp', payload: {
+        type: 'session.idle', properties: { sessionID: resumedChildId },
+      } });
+      await childStatus(resumedChildId, 'busy');
+      await emitChildMessage({ id: 'observed-child-reply', role: 'assistant', finish: 'stop', time: { completed: 7 } });
+      await childStatus(resumedChildId, 'idle');
+      const settled = [...lost, { sidechainId: resumedChildId, status: 'completed' }];
+      await expect.poll(childStates).toEqual(settled);
+
+      // A retained child can also start again while the transport is disconnected.
+      await reconnect();
+      await childStatus(resumedChildId, 'busy');
+      await emitChildMessage({ id: 'missed-reuse-child-reply', role: 'assistant', finish: 'stop', time: { completed: 8 } });
+      expect(childStates()).toEqual(settled);
+      expect(client.sessionStatusList).not.toHaveBeenCalled();
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it.each([
+    { suffix: '', failFirstRecovery: false },
+    { suffix: ' and recovered suffix', failFirstRecovery: false },
+    { suffix: ' and recovered suffix', failFirstRecovery: true },
+  ])('only imports the missing V2 child text on reconnect ($suffix, initial write failure: $failFirstRecovery)', async ({ suffix, failFirstRecovery }) => {
+    vi.stubEnv('HAPPIER_STREAM_INITIAL_CHECKPOINT_MS', '1000000');
+    const session = createFakeSession();
+    session.sendAgentMessageEphemeral = vi.fn(() => ({ accepted: true, epoch: 1 }));
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ session });
+    const childId = 'child-with-checkpoint';
+    const messageId = 'child-reply';
+    const text = 'Already shown';
+    const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
+      directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
+    });
+    const childRows = new Map<string, string>();
+    const failRecovery = createDeferred<void>();
+    let recoveryWritable = !failFirstRecovery;
+    type CommitAgentMessage = Parameters<typeof createOpenCodeServerRuntimeProduction>[0]['session']['sendAgentMessageCommitted'];
+    session.sendAgentMessageCommitted = vi.fn<CommitAgentMessage>(async (_provider, body, options) => {
+      if (body.type !== 'message' || body.sidechainId !== childId) return;
+      if (body.message === suffix && !recoveryWritable) {
+        failRecovery.resolve();
+        throw new Error('test transcript write failure');
+      }
+      childRows.set(options.localId, body.message);
+    });
+    const childText = () => [...childRows.values()];
+    try {
+      const task = { sessionID: 'ses_1', assistantMessageID: 'parent-task', id: 'launch-checkpoint' };
+      await emit('session.tool.input.started', { ...task, name: 'subagent' });
+      await emit('session.tool.success', { ...task, executed: true, metadata: { sessionID: childId, status: 'running' } });
+      await emit('session.execution.started', { sessionID: childId });
+      await emit('session.text.delta', { sessionID: childId, assistantMessageID: messageId, ordinal: 0, delta: text });
+      const childTool = { sessionID: childId, assistantMessageID: messageId, id: 'child-boundary' };
+      await emit('session.tool.input.started', { ...childTool, name: 'bash' });
+      await emit('session.tool.called', { ...childTool, input: { command: 'echo hi' }, executed: true });
+      await expect.poll(childText).toEqual([text]);
+      await emitTerminalAssistantAndIdle(client, { messageId: 'foreground-done' });
+      await promptPromise;
+
+      client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => sessionId === childId ? [
+        { info: { id: messageId, sessionID: childId, role: 'assistant', finish: 'stop', time: { completed: 1 } },
+          parts: [{ type: 'text', text: text + suffix }] },
+        { info: { id: 'other-message', sessionID: childId, role: 'assistant', finish: 'stop', time: { completed: 2 } },
+          parts: [{ type: 'text', text: 'Missed entirely' }] },
+      ] : []);
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      if (failFirstRecovery) {
+        await failRecovery.promise;
+        await expect.poll(childText).toContain('Missed entirely');
+        expect(childText()).toEqual([text, 'Missed entirely']);
+        recoveryWritable = true;
+        await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+        await expect.poll(childText, { timeout: 500 }).toEqual([text, 'Missed entirely', suffix]);
+      } else {
+        await expect.poll(childText).toContain('Missed entirely');
+        expect(childText()).toEqual([text, ...(suffix ? [suffix] : []), 'Missed entirely']);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it('ignores a pending request inventory captured before the child retired', async () => {
+    const requestClient = createFakeClient();
+    requestClient.supportsInFlightSteer.mockReturnValue(true);
+    const permissionHandler = createFakePermissionHandler();
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ client: requestClient, permissionHandler });
+    const retiredChild = { sessionID: 'retired-child' };
+    const liveChild = { sessionID: 'live-child' };
+    const inventory = createDeferred<unknown[]>();
+    const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
+      directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
+    });
+    const launch = async (child: { sessionID: string }) => {
+      const call = { sessionID: 'ses_1', assistantMessageID: 'parent-launches', id: `launch-${child.sessionID}` };
+      await emit('session.tool.input.started', { ...call, name: 'subagent' });
+      await emit('session.tool.success', { ...call, executed: true, metadata: { ...child, status: 'running' } });
+      await emit('session.execution.started', child);
+    };
+    try {
+      await launch(retiredChild);
+      await launch(liveChild);
+      client.permissionList.mockClear();
+      client.permissionList.mockImplementation(() => inventory.promise);
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      await expect.poll(() => client.permissionList.mock.calls.length).toBe(1);
+      await emit('session.execution.succeeded', retiredChild);
+      inventory.resolve([
+        { id: 'expired', ...retiredChild, permission: 'bash', patterns: ['echo retired'] },
+        { id: 'open', ...liveChild, permission: 'bash', patterns: ['echo active'] },
+      ]);
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([[{ requestId: 'open', reply: 'once' }]]);
+      expect(permissionHandler.handleToolCall).toHaveBeenCalledTimes(1);
+    } finally {
+      inventory.resolve([]);
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it('drops a background tool call and receipt when reset invalidates its waiting transcript flush', async () => {
+    const session = createFakeSession();
+    const flushStarted = createDeferred();
+    const releaseFlush = createDeferred();
+    session.sendAgentMessageCommitted = vi.fn(async () => {
+      flushStarted.resolve();
+      await releaseFlush.promise;
+    });
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ session });
+    const emit = (type: string, properties: Record<string, unknown>) => client.__emitAndWait({ directory: '/tmp', payload: { type, properties } });
+    const callId = 'discarded-background-launch';
+    try {
+      await emit('message.part.updated', { part: { id: 'part_before_reset', type: 'text', sessionID: 'ses_1' } });
+      await emit('message.part.delta', { sessionID: 'ses_1', messageID: 'parent_before_reset', partID: 'part_before_reset', delta: 'Working' });
+      const launch = emit('message.part.updated', { part: {
+        id: callId, type: 'tool', sessionID: 'ses_1', messageID: 'parent_tool_before_reset', callID: callId, tool: 'subagent',
+        state: { status: 'completed', input: { background: true }, metadata: { sessionID: 'discarded-child', status: 'running' } },
+      } });
+      await flushStarted.promise;
+      expect(sentAgentMessagesOfType(session, 'tool-call')).not.toContainEqual(expect.objectContaining({ callId }));
+      await runtime.reset();
+      releaseFlush.resolve();
+      await launch;
+      expect(sentAgentMessagesOfType(session, 'tool-call')).not.toContainEqual(expect.objectContaining({ callId }));
+      expect(sentAgentMessagesOfType(session, 'tool-result')).not.toContainEqual(expect.objectContaining({ callId }));
+    } finally {
+      releaseFlush.resolve();
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
   });
 
   it('retires only a terminal child’s pending attention through the real permission owner', async () => {
@@ -12022,67 +13108,102 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it('keeps background Task output and attention routed after the parent completes, until child termination', async () => {
+  it.each(['completes', 'is cancelled', 'is interrupted for steering'] as const)('keeps background Task output and attention routed after the parent %s', async (parentOutcome) => {
+    vi.stubEnv('HAPPIER_STREAM_INITIAL_CHECKPOINT_MS', '1000000');
+    const userSession = createFakeSession();
+    userSession.sendAgentMessageEphemeral = vi.fn(() => ({ accepted: true, epoch: 1 }));
     const permissionHandler = createFakePermissionHandler();
-    const { client, session, runtime, promptPromise, onThinkingChange } = await beginOpenCodePromptForTest({ permissionHandler });
-    await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
-      id: 'task-background-part', type: 'tool', sessionID: 'ses_1', messageID: 'task-parent-message',
-      callID: 'background-task', tool: 'task', state: { status: 'completed',
-        input: { description: 'Background task' }, output: 'launch acknowledged',
-        metadata: { sessionId: 'ses_child', background: true } },
-    } } } });
-    await flushTranscriptCommitMicrotasks();
-    expect(sentAgentMessagesOfType(session, 'tool-result')).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({ callId: 'background-task' }),
-    ]));
-    await emitTerminalAssistantAndIdle(client, { messageId: 'parent-complete' });
-    await promptPromise;
-    client.sessionMessagesList.mockImplementation(async ({ sessionId }) => sessionId === 'ses_child' ? [{
-      info: { id: 'child-truncated', role: 'assistant', sessionID: 'ses_child', finish: 'length', time: { created: 1_010, completed: 1_020 } },
-      parts: [{ id: 'child-truncated-text', type: 'text', text: 'Recovered child truncation' }],
-    }] : []);
-    await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
-    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'background-task' })
-      .some((row) => row.body.message === 'Recovered child truncation')).toBe(true);
-    expect(sentAgentMessagesOfType(session, 'tool-result')).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({ callId: 'background-task' }),
-    ]));
-    const parentStarts = sentAgentMessagesOfType(session, 'task_started').length;
-    await emitAssistantMessageUpdated(client, { sessionId: 'ses_child', messageId: 'child-message', completed: null });
-    await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
-      id: 'child-text', type: 'text', sessionID: 'ses_child', messageID: 'child-message',
-    } } } });
-    await client.__emit({ directory: '/tmp', payload: { type: 'message.part.delta', properties: {
-      sessionID: 'ses_child', messageID: 'child-message', partID: 'child-text', delta: 'Late child output',
-    } } });
-    await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
-      id: 'child-tool', type: 'tool', sessionID: 'ses_child', messageID: 'child-tool-message',
-      callID: 'child-tool-call', tool: 'bash', state: { status: 'running', input: { command: 'echo child' } },
-    } } } });
-    await client.__emit({ directory: '/tmp', payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'idle' } } } });
-    expect(onThinkingChange.mock.calls.at(-1)).toEqual([false]);
-    await client.__emit({ directory: '/tmp', payload: { type: 'question.asked', properties: {
-      id: 'child-question', sessionID: 'ses_child', questions: [{ question: 'Continue?', header: 'Question', options: [] }],
-    } } });
-    await expect.poll(() => client.questionReply.mock.calls.length).toBe(1);
-    await client.__emit({ directory: '/tmp', payload: { type: 'permission.asked', properties: {
-      id: 'child-permission', sessionID: 'ses_child', permission: 'bash', patterns: ['echo child'],
-    } } });
-    await expect.poll(() => client.permissionReply.mock.calls.length).toBe(1);
-    await emitTerminalAssistantAndIdle(client, { sessionId: 'ses_child', messageId: 'child-message' });
-    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'background-task' })
-      .some((row) => row.body.message === 'Late child output')).toBe(true);
-    expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ callId: 'background-task' }),
-    ]));
-    expect(sentAgentMessagesOfType(session, 'task_started')).toHaveLength(parentStarts);
-    expect(onThinkingChange.mock.calls.at(-1)).toEqual([false]);
-    await client.__emit({ directory: '/tmp', payload: { type: 'question.asked', properties: {
-      id: 'late-retired-question', sessionID: 'ses_child', questions: [{ question: 'Retired?', options: [] }],
-    } } });
-    await flushTranscriptCommitMicrotasks();
-    expect(client.questionReply).toHaveBeenCalledTimes(1);
-    await runtime.reset();
+    const { client, session, runtime, promptPromise, onThinkingChange } = await beginOpenCodePromptForTest({ permissionHandler, session: userSession });
+    try {
+      await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
+        id: 'task-background-part', type: 'tool', sessionID: 'ses_1', messageID: 'task-parent-message',
+        callID: 'background-task', tool: 'task', state: { status: 'completed',
+          input: { description: 'Background task' }, output: 'launch acknowledged',
+          metadata: { sessionId: 'ses_child', background: true } },
+      } } } });
+      await flushTranscriptCommitMicrotasks();
+      expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual([
+        expect.objectContaining({ callId: 'background-task', output: { status: 'async_launched', sidechainId: 'ses_child' } }),
+      ]);
+      expect(sentAgentMessagesOfType(session, 'tool-call')).toHaveLength(1);
+      await client.__emitAndWait({ directory: '/tmp', payload: {
+        type: 'session.status', properties: { sessionID: 'ses_child', status: { type: 'busy' } },
+      } });
+      const legacyChildRuns = sentAgentMessagesOfType(session, 'tool-call').filter((call) => (call as { callId?: string }).callId !== 'background-task');
+      expect(legacyChildRuns).toEqual([expect.objectContaining({
+        name: 'SubAgent', input: expect.objectContaining({ sidechainId: 'ses_child' }),
+      })]);
+      const legacyChildRunId = (legacyChildRuns[0] as { callId: string }).callId;
+      await emitAssistantMessageUpdated(client, { sessionId: 'ses_child', messageId: 'child-message', completed: null });
+      await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
+        id: 'child-text', type: 'text', sessionID: 'ses_child', messageID: 'child-message',
+      } } } });
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'message.part.delta', properties: {
+        sessionID: 'ses_child', messageID: 'child-message', partID: 'child-text', delta: 'Before parent completion. ',
+      } } });
+      expect(getCommittedTranscriptRows(session, { sidechainId: 'ses_child', type: 'message' })).toEqual([]);
+      if (parentOutcome === 'completes') {
+        await emitTerminalAssistantAndIdle(client, { messageId: 'parent-complete' });
+        await promptPromise;
+        client.sessionMessagesList.mockImplementation(async ({ sessionId }) => sessionId === 'ses_child' ? [{
+          info: { id: 'child-truncated', role: 'assistant', sessionID: 'ses_child', finish: 'length', time: { created: 1_010, completed: 1_020 } },
+          parts: [{ id: 'child-truncated-text', type: 'text', text: 'Recovered child truncation' }],
+        }] : []);
+        await client.__emitAndWait({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+        await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'ses_child' })
+          .some((row) => row.body.message === 'Recovered child truncation')).toBe(true);
+        expect(sentAgentMessagesOfType(session, 'tool-result')).toMatchObject([
+          { callId: 'background-task', output: { status: 'async_launched', sidechainId: 'ses_child' } },
+          { callId: legacyChildRunId, output: { status: 'unknown', sidechainId: 'ses_child' } },
+        ]);
+      } else {
+        const assertCancelled = expect(promptPromise).rejects.toThrow('OpenCode session aborted');
+        if (parentOutcome === 'is cancelled') await runtime.cancel();
+        else await runtime.cancelActiveTurnForInterrupt();
+        await assertCancelled;
+      }
+      const parentStarts = sentAgentMessagesOfType(session, 'task_started').length;
+      const existingChildText = getCommittedTranscriptRows(session, { sidechainId: 'ses_child', type: 'message' });
+      await client.__emit({ directory: '/tmp', payload: { type: 'message.part.delta', properties: {
+        sessionID: 'ses_child', messageID: 'child-message', partID: 'child-text', delta: 'Late child output',
+      } } });
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'idle' } } } });
+      expect(getCommittedTranscriptRows(session, { sidechainId: 'ses_child', type: 'message' })).toEqual(existingChildText);
+      await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
+        id: 'child-tool', type: 'tool', sessionID: 'ses_child', messageID: 'child-tool-message',
+        callID: 'child-tool-call', tool: 'bash', state: { status: 'running', input: { command: 'echo child' } },
+      } } } });
+      expect(onThinkingChange.mock.calls.at(-1)).toEqual([false]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'question.asked', properties: {
+        id: 'child-question', sessionID: 'ses_child', questions: [{ question: 'Continue?', header: 'Question', options: [] }],
+      } } });
+      await expect.poll(() => client.questionReply.mock.calls.length).toBe(1);
+      await client.__emit({ directory: '/tmp', payload: { type: 'permission.asked', properties: {
+        id: 'child-permission', sessionID: 'ses_child', permission: 'bash', patterns: ['echo child'],
+      } } });
+      await expect.poll(() => client.permissionReply.mock.calls.length).toBe(1);
+      await emitTerminalAssistantAndIdle(client, { sessionId: 'ses_child', messageId: 'child-message' });
+      await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'ses_child', type: 'message' })
+        .map(row => row.body.message)
+        .filter(text => text !== 'Recovered child truncation')
+        .join('')).toBe('Before parent completion. Late child output');
+      const childResults = sentAgentMessagesOfType(session, 'tool-result')
+        .filter((result) => (result as { callId?: string }).callId === legacyChildRunId);
+      expect(childResults).toEqual([expect.objectContaining({
+        output: { status: parentOutcome === 'completes' ? 'unknown' : 'completed', sidechainId: 'ses_child' },
+      })]);
+      expect(sentAgentMessagesOfType(session, 'tool-call').filter((value) => (value as { callId?: string }).callId === 'background-task')).toHaveLength(1);
+      expect(sentAgentMessagesOfType(session, 'task_started')).toHaveLength(parentStarts);
+      expect(onThinkingChange.mock.calls.at(-1)).toEqual([false]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'question.asked', properties: {
+        id: 'late-retired-question', sessionID: 'ses_child', questions: [{ question: 'Retired?', options: [] }],
+      } } });
+      await flushTranscriptCommitMicrotasks();
+      expect(client.questionReply).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+      await runtime.reset();
+    }
   });
 
   it('streams Task child session deltas and tool calls into a sidechain (during the turn)', async () => {
@@ -12840,6 +13961,57 @@ describe('createOpenCodeServerRuntime', () => {
     expect(taskCompleteIndex).toBeGreaterThan(toolResultIndex);
   });
 
+  it('publishes an exact recovered foreground tool after a successful turn outlasts its transcript flush', async () => {
+    const restoreEnv = withEnvForTest({ HAPPIER_OPENCODE_SERVER_IDLE_PENDING_TOOL_FORWARDING_TIMEOUT_MS: '100' });
+    const session = createFakeSession();
+    const flushStarted = createDeferred();
+    const releaseFlush = createDeferred();
+    session.sendAgentMessageCommitted = vi.fn(async () => {
+      flushStarted.resolve();
+      await releaseFlush.promise;
+    });
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ session });
+    const emit = (type: string, properties: Record<string, unknown>) => client.__emitAndWait({ directory: '/tmp', payload: { type, properties } });
+    const part = {
+      id: 'deferred-bash-part', type: 'tool', sessionID: 'ses_1', messageID: 'deferred-bash-message', callID: 'deferred-bash', tool: 'bash',
+    };
+    const input = { command: 'echo ready' };
+    try {
+      await emit('message.part.updated', { part: { id: 'before-deferred-bash', type: 'text', sessionID: 'ses_1' } });
+      await emit('message.part.delta', { sessionID: 'ses_1', messageID: 'text-before-deferred-bash', partID: 'before-deferred-bash', delta: 'Working' });
+      await client.__emitAndWait({ directory: '/tmp', payload: normalizeOpenCodeV2Event('session.tool.called', {
+        sessionID: part.sessionID, assistantMessageID: part.messageID, id: part.callID, name: part.tool, input, executed: true,
+      }) });
+      await flushStarted.promise;
+      client.sessionMessagesListRaw.mockResolvedValue([{
+        info: { id: part.messageID, role: 'assistant', sessionID: 'ses_1', time: { created: 1 } },
+        parts: [{ ...part, state: { status: 'completed', input, output: 'ready' } }],
+      }]);
+      await emit('server.connected', {});
+      await emitTerminalAssistantAndIdle(client, { messageId: 'answer-after-deferred-bash' });
+      await promptPromise;
+      expect(sentAgentMessagesOfType(session, 'tool-call')).not.toContainEqual(expect.objectContaining({ callId: part.callID }));
+      releaseFlush.resolve();
+      const publications = () => {
+        const calls: unknown[][] = session.sendAgentMessage.mock.calls;
+        return calls.map(([, message]) => message).filter((message) =>
+          typeof message === 'object' && message !== null && 'callId' in message && message.callId === part.callID);
+      };
+      const expected = [
+        expect.objectContaining({ type: 'tool-call', input }),
+        expect.objectContaining({ type: 'tool-result', output: expect.objectContaining({ output: 'ready' }) }),
+      ];
+      await expect.poll(publications).toEqual(expected);
+      await emit('message.part.updated', { part: { ...part, state: { status: 'completed', input, output: 'ready' } } });
+      expect(publications()).toEqual(expected);
+    } finally {
+      releaseFlush.resolve();
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+      restoreEnv();
+    }
+  });
+
   it('does not carry timed-out tool forwarding work into the next turn after idle completion', async () => {
     const prior = process.env.HAPPIER_OPENCODE_SERVER_IDLE_PENDING_TOOL_FORWARDING_TIMEOUT_MS;
     const priorPollInterval = process.env.HAPPIER_OPENCODE_SERVER_CONTROL_POLL_INTERVAL_MS;
@@ -13501,7 +14673,7 @@ describe('createOpenCodeServerRuntime', () => {
   });
 
   it.each(['failed', 'cancelled', 'aborted'] as const)(
-    'reconciles a missed terminal %s tool from control-plane history without forwarding provider input',
+    'reconciles a missed terminal %s tool from control-plane history without replaying its call',
     async (status) => {
       const restoreEnv = withEnvForTest({
         HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
@@ -13572,7 +14744,10 @@ describe('createOpenCodeServerRuntime', () => {
         });
 
         await expect(promptPromise).resolves.toBeUndefined();
-        expect(sentAgentMessagesOfType(session, 'tool-result')).toHaveLength(0);
+        expect(sentAgentMessagesOfType(session, 'tool-call')).toHaveLength(1);
+        expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual([
+          expect.objectContaining({ callId: `call_reconnect_tool_${status}`, isError: true }),
+        ]);
       } finally {
         await runtime?.cancel().catch(() => {});
         await promptPromise?.catch(() => undefined);
@@ -14113,7 +15288,7 @@ describe('createOpenCodeServerRuntime managed-server generation recovery (Lane E
 
   const emitRunningTool = async (
     client: ReturnType<typeof createFakeClient>,
-    opts?: { messageId?: string; callId?: string; sessionId?: string; tool?: string },
+    opts?: { messageId?: string; callId?: string; sessionId?: string; tool?: string; input?: Record<string, unknown> },
   ) => {
     const messageId = opts?.messageId ?? 'msg_tool';
     const callId = opts?.callId ?? 'call_x';
@@ -14131,7 +15306,7 @@ describe('createOpenCodeServerRuntime managed-server generation recovery (Lane E
             messageID: messageId,
             callID: callId,
             tool,
-            state: { status: 'running', input: {} },
+            state: { status: 'running', input: opts?.input ?? {} },
           },
         },
       },
@@ -14216,7 +15391,10 @@ describe('createOpenCodeServerRuntime managed-server generation recovery (Lane E
   it('does not fail with the restart issue when the live-known tool reconciles terminal on the replacement server', async () => {
     const { client, session, runtime, getOnChange } = await startGenerationRecoveryTurn();
     try {
-      await emitRunningTool(client);
+      await emitRunningTool(client, { input: { filePath: '/tmp/example' } });
+      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-call')).toContainEqual(
+        expect.objectContaining({ callId: 'call_x' }),
+      );
       // Replacement server's durable history shows the tool completed: forward + continue.
       (client.sessionMessagesList as any).mockResolvedValue([toolHistoryMessage('completed')]);
       client.__setManagedServerIdentity(buildIdentity('gen-B'));
@@ -14226,6 +15404,9 @@ describe('createOpenCodeServerRuntime managed-server generation recovery (Lane E
       await flushTranscriptCommitMicrotasks();
 
       const turnFailed = sentAgentMessagesOfType(session, 'turn_failed') as Array<{ code?: string }>;
+      expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual([
+        expect.objectContaining({ callId: 'call_x', output: expect.objectContaining({ output: 'done' }) }),
+      ]);
       expect(turnFailed.some((m) => m.code === OPENCODE_SERVER_RESTARTED_DURING_TURN_ISSUE_CODE)).toBe(false);
       expect(client.sessionAbort).not.toHaveBeenCalled();
     } finally {
