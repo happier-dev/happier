@@ -298,11 +298,18 @@ function shortImagePin(pin: string): string {
   return pin.replace(/sha256:([0-9a-f]{12})[0-9a-f]{20,}/u, 'sha256:$1…');
 }
 
-/** Whether the Project's loaded Environments already hold a production one (read from what the page loaded, no request). */
-function projectHasProductionEnvironment(lifetime: ServerAccountScopeLifetime | null, projectSourceId: string): boolean {
-  return readLoadedProjectEnvironmentCollection(lifetime, projectSourceId)?.items.some(({ environment }) =>
-    environment.projectSourceId === projectSourceId && environment.deletedAtMs === undefined
-    && environment.purpose === 'standard' && environment.protection === 'production') ?? false;
+/** A name the Project's loaded Environments do not have yet (no request): Production, else Staging, Staging 2 and on. */
+function suggestEnvironmentName(lifetime: ServerAccountScopeLifetime | null, projectSourceId: string | null): string {
+  const existing = (projectSourceId ? readLoadedProjectEnvironmentCollection(lifetime, projectSourceId)?.items ?? [] : [])
+    .filter(({ environment }) => environment.projectSourceId === projectSourceId && environment.deletedAtMs === undefined
+      && environment.purpose === 'standard');
+  const isFree = (name: string) => !existing.some(({ title }) => title !== undefined && isSameDeploymentName(title, name));
+  const production = t('newApp.deploy.defaultEnvironmentName');
+  if (isFree(production) && !existing.some(({ environment }) => environment.protection === 'production')) return production;
+  const second = t('newApp.deploy.secondEnvironmentName');
+  let name = second;
+  for (let count = 2; !isFree(name); count += 1) name = `${second} ${count}`;
+  return name;
 }
 
 function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly<{
@@ -531,13 +538,11 @@ export const DeploymentEnvironmentDraft = React.memo(
     // that already has a production Environment gets a second, non-production one by default (UI-FIDELITY-R3 R3-16).
     const [name, setName] = React.useState(() => props.copyFrom
       ? t('projects.deployments.copy.name', { name: props.copyFrom.content?.name ?? props.copyFrom.environment.id })
-      : !stepped ? ''
-      : sourceId && projectHasProductionEnvironment(props.lifetime ?? null, sourceId)
-        ? t('newApp.deploy.secondEnvironmentName') : t('newApp.deploy.defaultEnvironmentName'));
+      : !stepped ? '' : suggestEnvironmentName(props.lifetime ?? null, sourceId));
     const [formStep, setFormStep] = React.useState<'where' | 'configure'>(props.initialStep ?? 'where');
     const [nameConflict, setNameConflict] = React.useState<Readonly<{
-      environment: WizardEnvironmentMatch['environment'];
-      place: string | null;
+      environment: WizardEnvironmentMatch;
+      place: string;
     }> | null>(null);
     // A fresh Machine's setup questions open behind Setup's one-line prerequisite (lab deploy-target-step r4/r5).
     const [hostSetupOpen, setHostSetupOpen] = React.useState(false);
@@ -832,6 +837,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       && allMachines != null && machines.length === 0 && machineId === null;
     const targetKey = pickedTargetKey ?? (startsWithoutMachine ? CONNECT_SERVER_TARGET : startingTarget);
     const connectServerSelected = targetKey === CONNECT_SERVER_TARGET;
+    // Where a taken name was found: another target or another Machine is another place.
+    const namePlace = `${targetKey}:${machineId}`;
     const platformTarget = props.platformAvailable === true ? platformTargets.find((target) => target.key === targetKey) ?? null : null;
     const hostedNewProject = !sourceId && (!attachProjectSourceId || openingProject?.repository) ? pastedNewProject : null;
     React.useEffect(() => setPlatformProvider(null), [platformTarget?.key, source?.revision, hostedNewProject?.requestKey]);
@@ -1120,14 +1127,12 @@ export const DeploymentEnvironmentDraft = React.memo(
             ? pastedCreateTarget.projectSourceId
             : (resolvedPastedSource?.id ?? sourceId);
           if (stepped && resolvedSourceId && !props.copyFrom) {
-            const existing = await findWizardEnvironment(props.lifetime, {
+            const environment = await findWizardEnvironment(props.lifetime, {
               projectSourceId: resolvedSourceId, name: name.trim(), protection: production ? 'production' : 'nonProduction',
               machineId: controllerMachineId, platform: onPlatform ? platformTarget : null,
             }, { signal: wizardAbort.signal });
-            if (existing) {
-              const { environment } = existing;
-              if (existing.kind === 'open') openSavedEnvironment(environment.id, environment.projectSourceId);
-              else setNameConflict({ environment, place: targetKey });
+            if (environment) {
+              setNameConflict({ environment, place: namePlace });
               return;
             }
           }
@@ -1728,8 +1733,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const checkoutResourceName = checkoutLocation.request?.createdResourceName;
     // Choosing another folder, the press clones there and deploys: it says Deploy, never a name that reads as the folder (R5 E4).
     const checkoutTitle = !reviewingCheckout && checkoutLocation.request ? t('newApp.deploy.deploy') : t('projects.open.submit');
-    const conflictingEnvironment = nameConflict?.place === targetKey && nameConflict.environment.name === name.trim()
-      && nameConflict.environment.projectSourceId === sourceId
+    const conflictingEnvironment = nameConflict?.place === namePlace && isSameDeploymentName(nameConflict.environment.name, name)
+      && (sourceId === null || nameConflict.environment.projectSourceId === sourceId)
       && nameConflict.environment.protection === (production ? 'production' : 'nonProduction') ? nameConflict.environment : null;
     const primary = draftStep === 'where'
       ? { title: t('common.continue'), disabled: !whereReady, loading: false, testID: 'project-deployments.draft.continue' }
@@ -1821,7 +1826,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       : deployAskLine ? [deployAskLine.title, deployAskLine.reason].filter(Boolean).join(' · ')
       : draftStep !== 'configure' ? null
       : stepped && conflictingEnvironment ? [t('newApp.deploy.plan.nameTaken'),
-        t('newApp.deploy.plan.nameTakenRename', { name: conflictingEnvironment.name })].join(' · ')
+        t('newApp.deploy.plan.nameTakenInProject', { name: conflictingEnvironment.name })].join(' · ')
       : revising?.link ? null : placeStop;
     // Setup asks its question with a lead under it (lab f-d1, f-d11): Railpack builds, a Machine runs Compose or an image
     // as it is (UI-FIDELITY-R3 R3-3). A platform names its own question, or the step names what it makes.
@@ -1992,16 +1997,15 @@ export const DeploymentEnvironmentDraft = React.memo(
     // The recovery owner names where a refusal is fixed: a Machine cause, or the unavailable target, is that Machine.
     const machineCausedRefusal = awayMachine !== null && draftRefusal !== null && (draftRefusal.code === 'target_unavailable'
       || refusalRecovery?.nextAction.destination === 'machines');
+    // It stands right under the name it is about (R6 D10); the other Environment stays one press away.
     const nameTakenStop = conflictingEnvironment ? (
       <SurfaceStateCard testID="project-deployments.draft.duplicateEnvironment" size="line" kind="error"
         title={t('newApp.deploy.plan.nameTaken')}
-        // Stepped, it says the fix (the name is in More settings, just below); the other Environment stays one press away.
-        reason={stepped ? t('newApp.deploy.plan.nameTakenRename', { name: conflictingEnvironment.name }) : conflictingEnvironment.name}
+        reason={t('newApp.deploy.plan.nameTakenInProject', { name: conflictingEnvironment.name })}
         action={{ label: t('projects.deployments.openEnvironment'),
           onPress: () => openSavedEnvironment(conflictingEnvironment.id, conflictingEnvironment.projectSourceId) }} />
     ) : null;
-    // Setup's name-taken stop stands under the map, by the name it is about (R6 D10); elsewhere it leads the draft.
-    const refusalBanner = nameTakenStop && !stepped ? nameTakenStop : createOutcomeUnknown ? (
+    const refusalBanner = createOutcomeUnknown ? (
       <AttentionBanner testID="project-deployments.draft.outcome-unknown" tone="neutral"
         title={t(recoveryEnvironmentId ? 'projects.deployments.createResultUnknownTitle' : 'projects.deployments.createOutcomeUnknownTitle')}
         description={t('projects.deployments.createOutcomeUnknownBody')}
@@ -2928,6 +2932,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 <View key="who">{whoMayDeployControl}</View>,
               ]}
             </HappierFieldRow>
+            {nameTakenStop}
             {(() => {
               const setupProductionField = (
                 <HappierField
@@ -3055,7 +3060,6 @@ export const DeploymentEnvironmentDraft = React.memo(
             </ItemGroup>
           )
           : stepReview ? reviewFacts : null}
-        {nameTakenStop ? <ItemGroup surface="none" header="none">{nameTakenStop}</ItemGroup> : null}
         </View>
       </View>
     );

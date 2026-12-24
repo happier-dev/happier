@@ -40,7 +40,7 @@ const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedCho
 const { ProjectRefSelect } = await import('@/components/projects/ProjectRefSelect');
 const { ProjectSourceRepositorySelectorV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
 const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
-const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
 const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
 const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
 const { HappyError } = await import('@/utils/errors/errors');
@@ -179,6 +179,92 @@ describe('Deploy an app: a failed first deploy of a pasted repository (finding 8
         await settle(() => expect(frame().step).toBe('deploying'));
       } finally { await screen.unmount(); }
     } finally {
+      account.dispose();
+      storage.setState(previous);
+    }
+  });
+});
+
+describe('Deploy an app: a Project that already has these Environments (finding 89)', () => {
+  it('suggests a free name, and says at the name when the typed one exists without losing what was chosen', async () => {
+    await homes.reset();
+    const serverId = await homes.addHome({ name: 'Deploy', serverUrl: 'https://draft-name-exists.test', accountId: 'alice',
+      serverIdentityId: `srv_${'7'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const lifetime = account.accountLifetime;
+    const previous = storage.getState();
+    const frames: DeploymentDraftFrame[] = [];
+    const existing = (['Production', 'Staging'] as const).map(name => {
+      const link = createDeploymentTargetLinkHeaderV1({ id: `link-${name}`, environmentId: `env-${name}`, source: { kind: 'host', id: 'own-server' },
+        machines: ['runtime'], members: [{ machineId: 'runtime', installationId: 'runtime-installation', state: 'active' }] });
+      const environment = createDeploymentEnvironmentHeaderV1({ id: `env-${name}`, projectSourceId: 'source-app', purpose: 'standard',
+        serverId: `srv_${'7'.repeat(32)}`, controllerMachineId: 'runtime', runtimeTargetLinkId: link.id, contentArtifactId: `content-${name}`,
+        protection: name === 'Production' ? 'production' : 'nonProduction' });
+      return { name, link, environment };
+    });
+    homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
+      id: 'source-app', revision: 1, name: 'storefront', owner: { kind: 'account', accountId: 'alice' }, audience: [],
+      createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
+    homes.answer(serverId, 'GET /v1/deployments/environments', { body: { ok: true, items: existing.map(item => item.environment),
+      runtimeTargetLinks: existing.map(item => item.link), nextCursor: null, coverage: 'complete' } });
+    for (const { name, environment } of existing) await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: name },
+      body: JSON.stringify({ ...createDeploymentEnvironmentDetailV1().content, name }) });
+    await publishMachineInventoryForTest(lifetime.scope,
+      [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+    const { readDeploymentProjectOwner } = await import('./useDeploymentProject');
+    const lease = readDeploymentProjectOwner(lifetime, 'source-app').controller
+      .acquireCollection({}, { mounted: true, visible: true, focused: true });
+    try {
+      await lease.refresh();
+      type Actions = ReturnType<typeof createDeploymentActions>;
+      const creates: Parameters<Actions['prepareCreate']>[0][] = [];
+      const saved: string[] = [];
+      const actions: Actions = { ...createDeploymentActions(lifetime), prepareCreate: async input => {
+        creates.push(input);
+        return { review: null, run: async () => ({ ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' }) };
+      } };
+      const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
+      const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+      const { ModalProvider } = await import('@/modal');
+      const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
+      const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+      const { t } = await import('@/text');
+      const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider>
+        <DeploymentEnvironmentDraft lifetime={lifetime} sourceId="source-app" phone={false} initialMachineId="runtime"
+          actions={actions} steps={steps} onApprovalRequested={() => {}} onSaved={id => { saved.push(id); }} onDiscard={() => {}} />
+      </ModalProvider></InjectedAuthProvider>);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      const nameField = () => screen.findAllByType(FieldTextInput).find(node => node.props.testID === 'project-deployments.draft.nameField')!;
+      const buildStrategy = () => screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testIDPrefix === 'project-deployments.draft.buildStrategy')!;
+      const taken = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'project-deployments.draft.duplicateEnvironment');
+      try {
+        await settle(() => expect(frame()?.primary.disabled).toBe(false));
+        await act(async () => frame().press());
+        await settle(() => expect(frame().step).toBe('configure'));
+        expect(nameField().props.value).toBe('Staging 2');
+        await act(async () => { buildStrategy().props.onChange('railpack'); });
+        await act(async () => { nameField().props.onChangeText('staging'); });
+        await settle(() => expect(frame().primary.disabled).toBe(false));
+        await act(async () => frame().press());
+
+        // The form stays with everything chosen in it, says so by the name, and the other Environment is one press away.
+        await settle(() => expect(taken()?.props.reason, screen.getTextContent()).toBe(t('newApp.deploy.plan.nameTakenInProject', { name: 'Staging' })));
+        expect(saved).toEqual([]);
+        expect(creates).toEqual([]);
+        expect(nameField().props.value).toBe('staging');
+        expect(buildStrategy().props.value).toBe('railpack');
+        await act(async () => taken()!.props.action.onPress());
+        expect(saved).toEqual(['env-Staging']);
+
+        await act(async () => { nameField().props.onChangeText('Preview'); });
+        await settle(() => expect(frame().primary.disabled).toBe(false));
+        await act(async () => frame().press());
+        await settle(() => expect(creates).toEqual([expect.objectContaining({ name: 'Preview', definition: { from: 'repository', ref: 'main', railpack: {} } })]));
+      } finally { await screen.unmount(); }
+    } finally {
+      lease.release();
       account.dispose();
       storage.setState(previous);
     }

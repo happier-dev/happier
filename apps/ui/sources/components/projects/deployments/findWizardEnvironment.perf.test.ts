@@ -131,7 +131,7 @@ describe('findWizardEnvironment performance & cancellation contracts (Finding #1
                 return p === '/v1/artifacts/read' || p.startsWith('/v1/artifacts/');
             }).length;
 
-            // 1. Matching linked host environment -> 'open'
+            // 1. Matching linked host environment
             const hostMatch = await findWizardEnvironment(lifetime, {
                 projectSourceId,
                 name: 'Production',
@@ -139,9 +139,9 @@ describe('findWizardEnvironment performance & cancellation contracts (Finding #1
                 machineId,
                 platform: null,
             });
-            expect(hostMatch).toMatchObject({ kind: 'open', environment: { id: hostEnv.id, name: 'Production' } });
+            expect(hostMatch).toMatchObject({ id: hostEnv.id, name: 'Production' });
 
-            // 2. Matching unlinked platform draft -> 'name-taken' (using intendedPlatform from loaded collection)
+            // 2. Matching unlinked platform draft (using intendedPlatform from loaded collection)
             const draftMatch = await findWizardEnvironment(lifetime, {
                 projectSourceId,
                 name: 'Cloudflare Prod',
@@ -149,7 +149,7 @@ describe('findWizardEnvironment performance & cancellation contracts (Finding #1
                 machineId,
                 platform: { pluginId: 'happier.deploy.cloudflare', targetId: 'workers' },
             });
-            expect(draftMatch).toMatchObject({ kind: 'name-taken', environment: { id: draftEnv.id, name: 'Cloudflare Prod' } });
+            expect(draftMatch).toMatchObject({ id: draftEnv.id, name: 'Cloudflare Prod' });
 
             // 3. Non-matching new name -> null
             const noneMatch = await findWizardEnvironment(lifetime, {

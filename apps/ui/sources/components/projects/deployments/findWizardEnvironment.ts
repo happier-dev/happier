@@ -4,14 +4,13 @@ import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deploy
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { HappyError } from '@/utils/errors/errors';
 
+import { isSameDeploymentName } from './DeploymentEnvironmentCollection';
 import { createDeploymentReadTransport, type DeploymentEnvironmentNamePage } from './deploymentReadTransport';
 import type { DeploymentPlatformTarget } from './platformTargetLink';
 import { readLoadedProjectEnvironmentCollection } from './useDeploymentProject';
 
-export type WizardEnvironmentMatch = Readonly<{
-  kind: 'open' | 'name-taken';
-  environment: DeploymentEnvironmentNamePage['items'][number];
-}>;
+/** An Environment of the Project that already has the chosen name in the chosen place. */
+export type WizardEnvironmentMatch = DeploymentEnvironmentNamePage['items'][number];
 
 export type FindWizardEnvironmentChoice = Readonly<{
   projectSourceId: string;
@@ -42,20 +41,20 @@ function matchWizardEnvironmentInCollection(
   for (const item of collection.items) {
     const { environment } = item;
     if (environment.projectSourceId !== choice.projectSourceId || environment.deletedAtMs !== undefined) continue;
-    if (item.title !== choice.name || environment.protection !== choice.protection || environment.purpose !== 'standard') continue;
-    const namedEnvironment: DeploymentEnvironmentNamePage['items'][number] = { ...environment, name: item.title };
+    if (item.title === undefined || !isSameDeploymentName(item.title, choice.name) || environment.protection !== choice.protection || environment.purpose !== 'standard') continue;
+    const namedEnvironment: WizardEnvironmentMatch = { ...environment, name: item.title };
     const link = environment.runtimeTargetLinkId ? item.runtimeTargetLink : null;
     if (link) {
       const samePlace = choice.platform
         ? link.source.kind === 'plugin' && link.source.contribution.pluginId === choice.platform.pluginId
           && link.source.contribution.localId === choice.platform.targetId
         : link.source.kind === 'host' && choice.machineId !== null && link.machines.includes(choice.machineId);
-      if (samePlace) return { kind: choice.platform ? 'name-taken' : 'open', environment: namedEnvironment };
+      if (samePlace) return namedEnvironment;
     } else if (choice.platform && !environment.runtimeTargetLinkId && environment.controllerMachineId === choice.machineId) {
       if (environment.contentRedacted === true) { partial = true; continue; }
       const intended = item.intendedPlatform;
       if (intended?.pluginId === choice.platform.pluginId && intended.localId === choice.platform.targetId) {
-        return { kind: 'name-taken', environment: namedEnvironment };
+        return namedEnvironment;
       }
     }
   }
@@ -91,14 +90,14 @@ export async function findWizardEnvironment(
     }
     const links = new Map(page.value.runtimeTargetLinks?.map(link => [link.id, link]));
     for (const environment of page.value.items) {
-      if (environment.name !== choice.name || environment.protection !== choice.protection || environment.purpose !== 'standard') continue;
+      if (!isSameDeploymentName(environment.name, choice.name) || environment.protection !== choice.protection || environment.purpose !== 'standard') continue;
       const link = environment.runtimeTargetLinkId && links.get(environment.runtimeTargetLinkId);
       if (link) {
         const samePlace = choice.platform
           ? link.source.kind === 'plugin' && link.source.contribution.pluginId === choice.platform.pluginId
             && link.source.contribution.localId === choice.platform.targetId
           : link.source.kind === 'host' && choice.machineId !== null && link.machines.includes(choice.machineId);
-        if (samePlace) return { kind: choice.platform ? 'name-taken' : 'open', environment };
+        if (samePlace) return environment;
       } else if (choice.platform && !environment.runtimeTargetLinkId && environment.controllerMachineId === choice.machineId) {
         // Create may have settled before Link refused. Recover the draft only for its intended place.
         throwIfWizardAborted(signal);
@@ -111,7 +110,7 @@ export async function findWizardEnvironment(
         if (detail.value.content === null) { partial = true; continue; }
         const intended = detail.value.content.intendedPlatform;
         if (intended?.pluginId === choice.platform.pluginId && intended.localId === choice.platform.targetId) {
-          return { kind: 'name-taken', environment };
+          return environment;
         }
       }
     }
