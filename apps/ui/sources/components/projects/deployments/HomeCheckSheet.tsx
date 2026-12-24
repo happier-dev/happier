@@ -37,7 +37,7 @@ const TEST_ID = 'home-check';
 const WHEN_FAILS = ['sendPrompt', 'notifyMe'] as const;
 type WhenFails = (typeof WHEN_FAILS)[number];
 export type FieldCheck = Parameters<React.ComponentProps<typeof HomeHealthCheckFields>['onChange']>[0];
-type Check = Extract<HealthCheckMonitorPlacementInputV1, { placement: 'home' }>['check'];
+type Check = HealthCheckMonitorPlacementInputV1['check'];
 const NO_WORKFLOWS = Object.freeze([]);
 const NO_INPUT_TEXT = Object.freeze({});
 const NOTHING = () => {};
@@ -152,7 +152,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
       fireAndForget(sync.refreshAutomations());
       onClose();
       router.push(buildServiceCheckHref({ automationId: result.automationId, triggerId: result.triggerId,
-        checkId: result.triggerId }) as never);
+        checkId: result.triggerId }));
       return;
     }
     const line = result.kind === 'failed' ? resolveWorkflowProblemPresentation(result.error).message

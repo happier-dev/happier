@@ -1,5 +1,5 @@
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema, type AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
-import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { AutomationSourceSelectorIdV1Schema, type AutomationSourceSelectorIdV1 } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema, type AutomationTriggerId, type AutomationTriggerRevision } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { PluginEventAutomationSetupResultV1Schema, type PluginEventAutomationSetupResultV1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { PluginWebhookEndpointIdV1Schema, type PluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -92,7 +92,7 @@ export type HealthCheckMachineSource = Readonly<{
     triggerId: AutomationTriggerId;
     revision: AutomationTriggerRevision;
     enabled: boolean;
-    sourceSelectorId?: string;
+    sourceSelectorId: AutomationSourceSelectorIdV1;
     trigger: AutomationPluginEventDefinitionTrigger;
     config: HealthCheckSourceConfigV1;
 }>;
@@ -243,8 +243,9 @@ function readHealthCheckMachineSource(
         ...source, kind: 'pluginEvent', eventRef, sourceContractVersion,
         observationTransport: { kind: observation.kind, watcherMaterializationRef },
     });
-    return config.success && machine.success ? { triggerId: trigger.id, revision: trigger.revision, enabled: trigger.enabled,
-        sourceSelectorId: trigger.sourceSelectorId, trigger: machine.data, config: config.data } : null;
+    const sourceSelectorId = AutomationSourceSelectorIdV1Schema.safeParse(trigger.sourceSelectorId);
+    return config.success && machine.success && sourceSelectorId.success ? { triggerId: trigger.id, revision: trigger.revision, enabled: trigger.enabled,
+        sourceSelectorId: sourceSelectorId.data, trigger: machine.data, config: config.data } : null;
 }
 
 /** Reads placement without presenting a Home probe as a Machine-hosted plugin Event. */

@@ -144,7 +144,7 @@ type SavedAs = Readonly<{
   secret?: Uint8Array; startsWorkflow?: true; enabled?: boolean; homeEnabled?: boolean; lastResults?: ManagedConfiguredCheckRow['lastResults'];
 }>;
 
-const seal = (secret: Uint8Array, revision: number, sourceConfig: object) => sealAutomationTriggerDefinitionStoredEnvelopeV1({
+const seal = (secret: Uint8Array, revision: number, sourceConfig: SavedSource & { v: number }) => sealAutomationTriggerDefinitionStoredEnvelopeV1({
   mode: 'e2ee', material: { type: 'legacy', secret }, randomBytes: length => new Uint8Array(length).fill(7),
   writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
   binding: { v: 1, automationId: id, triggerId, triggerRevision: revision, triggerKind: 'pluginEvent',

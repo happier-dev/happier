@@ -27,10 +27,10 @@ export type ServiceCheckAddress = Readonly<{ automationId: string; triggerId: st
     /** The shared Environment a colleague's check is read through; absent for the person's own check. */
     environmentId?: string }>;
 
-export function buildServiceCheckHref(input: ServiceCheckAddress): string {
-    return `${SERVICE_CHECK_ROUTE}?automation=${encodeURIComponent(input.automationId)}&trigger=${encodeURIComponent(input.triggerId)}`
-        + (input.checkId === undefined ? '' : `&check=${encodeURIComponent(input.checkId)}`)
-        + (input.environmentId === undefined ? '' : `&environment=${encodeURIComponent(input.environmentId)}`);
+export function buildServiceCheckHref(input: ServiceCheckAddress): `${typeof SERVICE_CHECK_ROUTE}?${string}` {
+    const check = input.checkId === undefined ? '' : `&check=${encodeURIComponent(input.checkId)}`;
+    const environment = input.environmentId === undefined ? '' : `&environment=${encodeURIComponent(input.environmentId)}`;
+    return `${SERVICE_CHECK_ROUTE}?automation=${encodeURIComponent(input.automationId)}&trigger=${encodeURIComponent(input.triggerId)}${check}${environment}`;
 }
 
 export function readServiceCheckRouteParams(params: Readonly<Record<string, string | string[] | undefined>>): ServiceCheckAddress | null {
