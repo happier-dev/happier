@@ -222,6 +222,12 @@ async function tests({ sha, previous }) {
   for (const [folder, group] of groups) {
     const report = join(out, `${folder.replaceAll('/', '-')}.json`);
     const config = existsSync(join(root, folder, 'vitest.config.ts')) ? 'vitest.config.ts' : join(root, 'vitest.config.ts');
+    if (folder === 'apps/cli') {
+      // Its tests need two native programs. The launcher owns their recipe, which returns at once when they are current.
+      const built = await sh(`bash -c "$(sed -n '/^build_native() {/,/^}/p' apps/stack/bin/hstack-exec); build_native"`, { minutes: 30 });
+      if (built.code !== 0) { notRun.push(`${group.length} test files of ${folder}: native programs: ${built.reason}`); again.push(...group); continue; }
+      needRoom();
+    }
     const prepare = folder === 'apps/server' ? 'pnpm --silent run test:prepare && ' : folder === 'apps/ui' ? 'node scripts/prepareUiBrowserBundles.mjs && ' : '';
     const run = await sh(`${prepare}node ${join(root, 'node_modules/vitest/vitest.mjs')} run --config ${config} --passWithNoTests --reporter=json --outputFile=${report} ${
       group.map(file => `'${posix.relative(folder, file)}'`).join(' ')}`, { cwd: join(root, folder), minutes: 10 });
