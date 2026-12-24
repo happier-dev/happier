@@ -377,9 +377,9 @@ describe('SearchSettingsView', () => {
         expect(option).not.toBeNull();
         expect(option!.props.disabled ?? option!.props.accessibilityState?.disabled ?? option!.props['aria-disabled']).not.toBe(true);
         await screen.pressByTestIdAsync('search-settings-target.picker-option:m1');
+        expect((await renderedControl(screen, 'search-settings-standard')).props.value).toBe(true);
         expect(readMachineAdministrationTargetPreferencesFixture()[MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory])
             .toEqual({ serverIdentityId, machineId: 'm1' });
-        expect((await renderedControl(screen, 'search-settings-standard')).props.value).toBe(true);
         await enabledClearControl(screen);
         expect(machineRpcSpy.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET)
             .map(([request]) => request)).toContainEqual(expect.objectContaining({ machineId: 'm1', serverId }));
