@@ -51,7 +51,6 @@ import {
 } from '@/sync/domains/local/services/publicPreview/presentation';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { isActionApprovalRequiredForHome } from '@/sync/domains/settings/actionsSettings';
 import { canRegisterLocalServicePreview, readLaunchPreviewServiceTarget } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 
 import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
@@ -394,21 +393,9 @@ async function requestPublicLink(input: Readonly<{
         });
         if (!prepared || !hasPreviewId(target)) return;
     }
-    let confirmationRequired: boolean;
-    try {
-        // Deliberately probe only the UI surface: adding the host stamp would
-        // treat this as direct human execution and silently skip the exposure review.
-        confirmationRequired = registrationRequired || Boolean(input.temporaryOffers?.length)
-            || await isActionApprovalRequiredForHome('localServices.publicPreview.create', { surface: 'ui' }, input.actions.serverId);
-    } catch (error) {
-        await input.run({ id: `create:${target.targetKey}`, failureTitle: t('localServices.actions.failureTitle.expose'),
-            action: async () => { throw error; } });
-        return;
-    }
-    // A people share needs its audience chosen, so only a link mode can skip the sheet.
-    const linkChoice = input.modeChoices.find((choice) => choice.mode !== 'people');
     const address = readServiceAddress(target.target);
-    const decision = confirmationRequired || !linkChoice ? await showLocalServiceExposureSheet({
+    // Who may open the link and for how long is the person's choice, whether or not creating one needs an approval.
+    const decision = await showLocalServiceExposureSheet({
         serviceTitle: target.title,
         ...(address ? { address } : {}),
         machineId: target.target.machineId,
@@ -419,9 +406,7 @@ async function requestPublicLink(input: Readonly<{
         ...(input.homeRoute ? { homeRoute: input.homeRoute } : {}),
         testIDPrefix: `local-service-exposure-sheet:${target.targetKey}`,
         ...(input.actions.serverId ? { serverId: input.actions.serverId } : {}),
-    }) : input.ttlChoices[0]
-        ? { mode: linkChoice.mode, ttlMs: input.ttlChoices[0].ttlMs }
-        : null;
+    });
     if (!decision) return;
     await input.run({
         id: `create:${target.targetKey}`,

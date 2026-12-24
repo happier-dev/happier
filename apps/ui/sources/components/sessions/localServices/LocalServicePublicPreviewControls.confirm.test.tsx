@@ -518,20 +518,35 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         } finally { await result.unmount(); }
     });
 
-    it('honours the UI create waiver with the current policy-admitted link choices', async () => {
+    it('asks who may open the link and for how long even when creating one needs no approval', async () => {
         storage.setState({ settings: { ...originalSettings, actionsSettingsV1: {
             v: 1, actions: {}, approvalWaivedSurfaces: { 'localServices.publicPreview.create': ['ui'] },
         } } });
+        const hour = 60 * 60_000;
+        const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            ...snapshot,
+            policy: { ...snapshot.policy, allowedModes: ['secret_link', 'people'], maxTtlMs: 24 * hour },
+        });
         const create = vi.fn(async () => undefined);
         const result = await renderWithAppProviders(
-            <LocalServicePublicPreviewControls launchTargets={[target]} state={previewState}
+            <LocalServicePublicPreviewControls launchTargets={[target]} state={state}
                 actions={{ create, copyUrl: vi.fn(async () => true), revoke: vi.fn() }} />,
         );
-        await findCreatePressable(result).props.onPress();
-        await flushCreateChain();
-        expect(modalSpies.show).not.toHaveBeenCalled();
-        expect(create).toHaveBeenCalledWith(target, { mode: 'secret_link', ttlMs: 600_000 });
-        await result.unmount();
+        try {
+            answerExposureSheet(null);
+            await findCreatePressable(result).props.onPress();
+            await flushCreateChain();
+            expect(modalSpies.show).toHaveBeenCalledTimes(1);
+            expect(create).not.toHaveBeenCalled();
+
+            const offered = lastExposureSheetProps().ttlChoices.map((choice) => choice.ttlMs);
+            const shortest = offered.length - 1;
+            expect(offered[shortest]).toBeLessThan(offered[0]!);
+            answerExposureSheet({ chooseTtlIndex: shortest });
+            await findCreatePressable(result).props.onPress();
+            await flushCreateChain();
+            expect(create).toHaveBeenCalledExactlyOnceWith(target, expect.objectContaining({ ttlMs: offered[shortest] }));
+        } finally { await result.unmount(); }
     });
 
     it.each([

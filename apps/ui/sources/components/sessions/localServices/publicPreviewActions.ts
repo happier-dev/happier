@@ -112,7 +112,7 @@ function defaultCreateRequest(
         ...(options?.mode === 'people' && options.audience ? { audience: options.audience } : {}),
         ...(options?.temporaryProvider ? { temporaryProvider: options.temporaryProvider } : {}),
         ttlMs: options?.ttlMs ?? DEFAULT_LOCAL_SERVICE_PUBLIC_PREVIEW_TTL_MS,
-        // The reviewed chooser or the person's configured waiver supplies explicit acknowledgement.
+        // The reviewed chooser supplies explicit acknowledgement.
         confirmation: { acknowledged: true },
     } satisfies LocalServicePublicPreviewCreateOptions & Pick<DaemonLocalServicePublicPreviewCreateRequestV1, 'confirmation'>;
     if (preview?.serviceTarget) return { ...preview, ...exposure };
