@@ -11,8 +11,10 @@ import {
   DeploymentEnvironmentCreateResultV1Schema,
   DeploymentEnvironmentGetResultV1Schema,
   DeploymentEnvironmentUpdateResultV1Schema,
+  DeploymentReceiptListResultV1Schema,
   DeploymentReceiptResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
@@ -28,7 +30,7 @@ import { repoRootDir } from '../../src/testkit/paths';
 // daemon → native Compose deploy. Nothing internal is mocked. G1 control
 // P3-F5a-known-good-team-deploy: the chosen Team's member deploys natively
 // before the withdrawn-membership refusal counts.
-it('TS.P3.F5a: a Team chosen through CLI Environment update admits its member to deploy and edit until membership ends', async () => {
+async function teamDeployJourney(memberDeploy: 'runs' | 'asks the owner') {
   const started = Date.now();
   const step = (label: string) => console.info(`TS.P3.F5a +${Math.round((Date.now() - started) / 1000)}s ${label}`);
   const testDir = await mkdtemp(join(tmpdir(), 'happier-dbw-f5a-'));
@@ -38,7 +40,7 @@ it('TS.P3.F5a: a Team chosen through CLI Environment update admits its member to
     const owner = await fixture.createAccount('f5a-owner');
     const member = await fixture.createAccount('f5a-member');
     await fixture.claimHomeOwner(owner);
-    const machine = await fixture.enrollDaemon(owner, {
+    const daemonLaunch = {
       cliLaunchSpec: {
         command: process.execPath,
         args: [
@@ -51,7 +53,11 @@ it('TS.P3.F5a: a Team chosen through CLI Environment update admits its member to
         ],
         cwd: repoRootDir(),
       },
-    });
+    };
+    const machine = await fixture.enrollDaemon(owner, daemonLaunch);
+    // A CLI sign-in reaches a shared computer only from a computer of its own person.
+    const ownerCli = await owner.actionsFromEnrolledCli(machine);
+    const memberCli = await member.actionsFromEnrolledCli(await fixture.enrollDaemon(member, daemonLaunch));
     step('enrolled');
     const installation = MachineInstallationIdentityV1Schema.parse(
       JSON.parse(
@@ -85,7 +91,7 @@ it('TS.P3.F5a: a Team chosen through CLI Environment update admits its member to
     }
 
     // The owner answers their own Ask for an access change in place (existing Environment editor Save).
-    async function reviewed(account: typeof owner, actionId: ActionId, input: unknown) {
+    async function reviewed(account: Pick<typeof owner, 'executeReviewed'>, actionId: ActionId, input: unknown) {
       const result = await account.executeReviewed(actionId, input, { presentUserConfirmation: { actionId } });
       if (!result.ok) throw new Error(`F5a ${actionId} refused (${result.errorCode})`);
       return result.result;
@@ -127,7 +133,7 @@ it('TS.P3.F5a: a Team chosen through CLI Environment update admits its member to
       throw new Error('F5a setup PostgreSQL app is unavailable');
     }
     step('catalog read');
-    const created = await owner.executeReviewed(
+    const created = await ownerCli.executeReviewed(
       'deployments.environments.create',
       DeploymentEnvironmentCreateIntentInputV1Schema.parse({
         serverId: fixture.serverId,
@@ -240,7 +246,7 @@ it('TS.P3.F5a: a Team chosen through CLI Environment update admits its member to
     };
     const save = async (expectedRevision: number) =>
       DeploymentEnvironmentUpdateResultV1Schema.parse(
-        await reviewed(owner, 'deployments.environments.update', {
+        await reviewed(ownerCli, 'deployments.environments.update', {
           ...address,
           ...content,
           expectedRevision,
@@ -317,7 +323,8 @@ it('TS.P3.F5a: a Team chosen through CLI Environment update admits its member to
     await reviewed(owner, 'teams.members.add', {
       v: 1, teamId: machineTeam.id, accountId: memberAccountId, role: 'member', historyAccess: 'all_existing',
     });
-    await reviewed(owner, 'machines.access.grant.set', {
+    // The Home takes a Machine grant only from the person's App sign-in, never from the CLI's.
+    await asPerson(owner, 'machines.access.grant.set', {
       ...machine.target,
       principal: { kind: 'team', teamId: machineTeam.id },
       level: 'view',
@@ -329,21 +336,33 @@ it('TS.P3.F5a: a Team chosen through CLI Environment update admits its member to
 
     // G1 control: the member's deploy is admitted and runs natively on the controller.
     const deploy = () =>
-      member.executeReviewed(
+      memberCli.executeReviewed(
         'deployments.deploy',
         { ...address, targetLinkId },
         onMachine('deployments.deploy'),
       );
-    const deployed = await deploy();
-    if (!deployed.ok)
-      throw new Error(`F5a G1 member deploy refused (${deployed.errorCode})`);
-    const receipt = DeploymentReceiptResultV1Schema.parse(deployed.result);
-    expect(receipt, JSON.stringify(receipt)).toMatchObject({
-      ok: true,
-      state: 'succeeded',
-    });
+    if (memberDeploy === 'runs') {
+      const deployed = await deploy();
+      if (!deployed.ok)
+        throw new Error(`F5a G1 member deploy refused (${deployed.errorCode})`);
+      const receipt = DeploymentReceiptResultV1Schema.parse(deployed.result);
+      expect(receipt, JSON.stringify(receipt)).toMatchObject({
+        ok: true,
+        state: 'succeeded',
+      });
+      console.info('P3-F5a-known-good-team-deploy passed');
+    } else {
+      const receipts = async () => DeploymentReceiptListResultV1Schema.parse(
+        await asPerson(owner, 'deployments.receipts.list', address),
+      );
+      const beforeRefusal = await receipts();
+      expect(beforeRefusal).toMatchObject({ ok: true });
+      const { errorCode, details } = createDeploymentEnvironmentOwnerDeployRefusalV1();
+      expect(await deploy()).toMatchObject({ ok: false, errorCode, details });
+      expect(await receipts()).toEqual(beforeRefusal);
+      step('encrypted member deploy refused before it started');
+    }
 
-    console.info('P3-F5a-known-good-team-deploy passed');
     // Membership ends: the next admission refuses the deploy and the edit through the same matcher.
     await reviewed(owner, 'teams.members.remove', {
       v: 1,
@@ -363,5 +382,15 @@ it('TS.P3.F5a: a Team chosen through CLI Environment update admits its member to
       environment: { capabilities: { deploy: true, editData: true } },
     });
   });
-  // One fixture start plus one native PostgreSQL deploy (the R6 recipe exceeds the 180 s suite default).
-}, 1_200_000);
+}
+
+// One fixture start plus one native PostgreSQL deploy (the R6 recipe exceeds the 180 s suite default).
+const journeyTimeoutMs = 1_200_000;
+
+// Waits for the encryption work that saves the owner's choice of deployers inside the encrypted Environment.
+// When that lands, run this row again and delete the refusal row below.
+it.skip('TS.P3.F5a: a Team chosen through CLI Environment update admits its member to deploy and edit until membership ends',
+  () => teamDeployJourney('runs'), journeyTimeoutMs);
+
+it('TS.P3.F5a refusal: a member of the chosen Team is told to ask the owner before an encrypted deploy starts',
+  () => teamDeployJourney('asks the owner'), journeyTimeoutMs);

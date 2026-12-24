@@ -1,8 +1,9 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { isDeploymentDataSizeActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { deploymentOperationForRootActionV1, isDeploymentDataSizeActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
-import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { ArtifactEncryptionMaterialUnavailableError, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -36,6 +37,14 @@ function isEligibleForeignDatabaseRead(context: ActionExecutorContext): boolean 
     if (isDeploymentDataSizeActionIdV1(binding.actionId)) return true;
     const read = binding.deploymentReadAdmission;
     return Boolean(read && ('databaseTarget' in read || 'databaseEnvironment' in read));
+}
+
+/** Temporary: a deploy the Home admitted for somebody else has no way to open an encrypted Environment yet. */
+function isDeployForAnotherPerson(context: ActionExecutorContext): boolean {
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    if (!binding || binding.accountId === binding.custodianAccountId) return false;
+    const operation = deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission);
+    return operation !== undefined && operation !== 'teardown';
 }
 
 /**
@@ -83,6 +92,9 @@ export async function openEnvironmentArtifactWithCustodianFallback(input: Readon
         && await isServerProfileHomeIdentity(serverId, custodian.serverIdentityId ?? ''),
     );
     if (!canFallback) {
+        if (requesterError instanceof ArtifactEncryptionMaterialUnavailableError && isDeployForAnotherPerson(context)) {
+            throw createActionExecuteFailureError(createDeploymentEnvironmentOwnerDeployRefusalV1());
+        }
         if (requesterThrew) throw requesterError;
         return { document: null, custodianOpened: false };
     }

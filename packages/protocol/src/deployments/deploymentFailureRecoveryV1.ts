@@ -375,6 +375,14 @@ function recoveryDetails(details: Record<string, unknown>): Record<string, unkno
         ? details.failure : details;
 }
 
+/** Temporary: an encrypted Environment cannot be opened yet for somebody its owner let deploy. */
+const environmentDeployNeedsOwner = { errorCode: 'artifact_encryption_material_unavailable', requiredFact: 'environmentOpenedForDeployer' } as const;
+export function createDeploymentEnvironmentOwnerDeployRefusalV1() {
+    const { errorCode, requiredFact } = environmentDeployNeedsOwner;
+    return { ok: false as const, errorCode, error: errorCode, effectAttempted: false as const,
+        details: { requiredFact, remedy: cases.environment_deploy_needs_owner.remedy } };
+}
+
 export const DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1 = 'machine_installation_replaced';
 
 const [reinstallLink, reinstallBindings, reinstallDeploy] = DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1;
@@ -449,6 +457,7 @@ const cases = {
     preview_parent_required: previewParentRecovery,
     checkout_destination_occupied: occupiedCheckoutRecovery,
     domain_id_in_use: recovery(deploymentDomainIdInUseV1.remedy, 'domains', 'Open Domains'),
+    environment_deploy_needs_owner: recovery('Your Team can deploy here, but the encrypted Environment can’t be opened for you yet. Ask its owner to deploy.', 'permissions', 'View permissions'),
     compose_file_unreadable: recovery('Happier can’t read this Compose file. Check its YAML, then try again.', 'review', 'Correct Compose file'),
     source_remote_unreadable: recovery('Happier couldn’t read this branch from its Git host. Check the internet connection and Git sign-in of the computer that deploys, then try again.', 'source', 'Open Source details'),
     collector_source_address_hidden: recovery('This Machine hides callers’ private-network addresses, so the collector cannot accept private traffic. Use a public collector Domain or have an administrator configure source preservation on a dedicated collector Machine. This setting affects subnet routing. Then review Add address or verify the existing address again.', 'domains', 'Open Domains'),
@@ -567,6 +576,8 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     if (code === 'required_fact_unavailable' && typeof fact === 'string' && Object.hasOwn(missingFacts, fact)) {
         return missingFacts[fact as keyof typeof missingFacts];
     }
+    if (errorCode === environmentDeployNeedsOwner.errorCode && fact === environmentDeployNeedsOwner.requiredFact)
+        return cases.environment_deploy_needs_owner;
     return code ? recoveries[code] : fallback;
 }
 

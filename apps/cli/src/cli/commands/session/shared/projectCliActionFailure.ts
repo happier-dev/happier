@@ -7,7 +7,7 @@ import {
   type ActionExecuteResult,
   type ActionFailureCauseV1,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readDeploymentInstallationReplacementRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentInstallationReplacementRefusalV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -99,6 +99,9 @@ export function resolveActionFailureMessage(
   if (model) return model;
   const handoff = !message || message === errorCode ? describeKeyHandoffRefusal(errorCode, details) : undefined;
   if (handoff) return handoff;
+  if (errorCode === 'artifact_encryption_material_unavailable' && (!message || message === errorCode)) {
+    return readDeploymentRefusalRecoveryV1(errorCode, details)?.remedy ?? message;
+  }
   const replacement = readDeploymentInstallationReplacementRefusalV1(errorCode, details);
   return replacement && (!message || message === errorCode) ? replacement.remedy : message;
 }

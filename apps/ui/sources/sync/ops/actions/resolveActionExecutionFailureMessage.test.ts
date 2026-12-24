@@ -1,6 +1,7 @@
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
@@ -904,5 +905,16 @@ describe('Action failure presentation', () => {
         const failure = { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };
         expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('errors.unreadableReply'));
         expect(presentActionExecutionFailure(failure, 'Request failed', { closedCodesOnly: true }).reason).toBe(t('errors.unreadableReply'));
+    });
+
+    it('says to ask the owner when a Team member cannot open the encrypted Environment they deploy', async () => {
+        await preloadTranslations('de');
+        const previous = getPreferredLanguage();
+        const { details, ...failure } = createDeploymentEnvironmentOwnerDeployRefusalV1();
+        try {
+            setPreferredLanguageFromSettings('de');
+            expect(resolveActionExecutionFailureMessage({ ...failure, details }, 'fallback')).toMatch(/verschlüsselte Umgebung.*Bitte ihren Eigentümer/);
+            expect(resolveActionExecutionFailureMessage(failure, 'fallback')).not.toMatch(/Eigentümer/);
+        } finally { setPreferredLanguageFromSettings(previous); }
     });
 });
