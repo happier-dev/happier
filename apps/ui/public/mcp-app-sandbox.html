@@ -58,6 +58,8 @@
         const method = data && typeof data === 'object' && typeof data.method === 'string' ? data.method : '';
         if (source === host && origin === hostOrigin) {
             if (!view && method === reserved + 'resource-ready' && data.params) load(data.params);
+            // The host starts listening again when its screen returns, and may have missed the first notice.
+            else if (!view && method === reserved + 'host-listening') notice('proxy-ready');
             else if (view && !method.startsWith(reserved) && (hostedHtml || rpc)) {
                 view.contentWindow?.postMessage(data, '*', ports);
             }

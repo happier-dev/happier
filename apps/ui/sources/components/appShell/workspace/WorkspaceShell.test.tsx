@@ -95,12 +95,15 @@ function PresetRouteProbe() { return React.createElement('PresetRouteProbe', { d
 let nextBodyMount = 0;
 let bodyUnmounts = 0;
 const bodyRenders = new Map<string | null, number>();
+/** Tab bodies whose layout effects are connected: a page's bridge to its frame lives in one. */
+const connectedBodies = new Set<string | null>();
 function StatefulRouteBody(props: Readonly<{ plugin?: true }> = {}) {
     const tabId = useDestinationInstanceKey();
     bodyRenders.set(tabId, (bodyRenders.get(tabId) ?? 0) + 1);
     const focused = useDestinationFocus();
     const windowEligible = usePluginSurfaceFocusEligibility();
     React.useEffect(() => () => { bodyUnmounts += 1; }, []);
+    React.useLayoutEffect(() => { connectedBodies.add(tabId); return () => { connectedBodies.delete(tabId); }; }, [tabId]);
     useScreenSafeAreaBackdrop(`tab-${tabId}`);
     const safeArea = useHorizontalSafeArea();
     const bleed = useScreenSafeAreaBleed();
@@ -718,9 +721,13 @@ describe('WorkspaceShell', () => {
             expect(layerIsHidden(pluginTabId)).toBe(true);
         });
         expect(bodyUnmounts).toBe(unmounted);
+        // A plugin page's connection ends with its layout effects and can't be taken up again by the same page.
+        expect(connectedBodies.has(pluginTabId)).toBe(true);
         await act(async () => { window.history.forward(); });
         await settle(() => { expect(detailBody().props).toMatchObject({ mount: detailMount, focused: true }); });
         expect(bodyUnmounts).toBe(unmounted);
+        // An ordinary hidden page still pauses.
+        expect(connectedBodies.has('home')).toBe(false);
     });
 
     it.each(['sessions', 'project'] as const)('keeps the %s destination and sidebar across New open, picker and close', async kind => {

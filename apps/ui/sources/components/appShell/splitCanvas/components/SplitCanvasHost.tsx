@@ -66,6 +66,8 @@ export type SplitCanvasRetainedLeafContent = Readonly<{
     id: string;
     leafId: string;
     isActive: boolean;
+    /** Content that can't pause while hidden: a plugin's page loses its connection to the App for good. */
+    staysConnected?: boolean;
     render: (context: SplitCanvasRetainedLeafContentContext) => React.ReactNode;
 }>;
 type RenderLeaf<TLeafPayload> = (input: Readonly<{
@@ -543,7 +545,7 @@ function SplitCanvasRetainedMemberLayerInner<TLeafPayload>(props: Readonly<{
                 { ...ALL_EDGES, right: props.edgeRight, bottom: props.edgeBottom }, { x: props.insetX, y: props.insetY }),
             { overflow: 'hidden' },
         ]}>
-        <RetainedPanelSurface isActive={props.visible} mode="flow" suspendWhenHidden>
+        <RetainedPanelSurface isActive={props.visible} mode="flow" suspendWhenHidden={!member.staysConnected}>
             <SplitCanvasRetainedMemberRenderer id={member.id} leafId={member.leafId}
                 isFocused={props.isFocused} isVisible={props.visible}
                 touchesLeftEdge={props.touchesLeftEdge} touchesRightEdge={props.touchesRightEdge}

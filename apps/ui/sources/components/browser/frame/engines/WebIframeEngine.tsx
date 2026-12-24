@@ -189,6 +189,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         return url.href;
     }, [hostOrigin]);
     const hostedLoadRef = React.useRef<() => void>(() => undefined);
+    const listenedFrameRef = React.useRef<HTMLIFrameElement | null>(null);
 
     // This real URL has its own response policy. The opaque wrapper receives
     // opened HTML only in the browser and relays the guest's Document port.
@@ -212,6 +213,12 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             }
         };
         window.addEventListener('message', receive);
+        // A hidden screen doesn't listen, but its frame goes on loading. Back on the same frame, ask again: a page
+        // that is still without its document says ready once more.
+        if (listenedFrameRef.current === iframeRef.current) {
+            iframeRef.current?.contentWindow?.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-host-listening' }, '*');
+        }
+        listenedFrameRef.current = iframeRef.current;
         return () => window.removeEventListener('message', receive);
     }, [hostedDocument, hostedSandbox, props.allow, props.html, props.onUnexpectedNavigation, props.title, navigationKey]);
     const collectorScript = React.useMemo(() => {

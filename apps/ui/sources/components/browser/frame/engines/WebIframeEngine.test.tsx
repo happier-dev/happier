@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -134,6 +135,38 @@ describe('WebIframeEngine diagnostics wiring', () => {
                 method: 'ui/notifications/sandbox-resource-ready',
                 params: expect.objectContaining({ html, mode: 'hosted-html' }),
             }), '*');
+        } finally { await screen.unmount(); }
+    });
+    it('gives a page that became ready while its screen was hidden its document when the screen returns', async () => {
+        const host = installTestWindow();
+        Object.defineProperty(host, 'location', { value: new URL('https://app.example.test/') });
+        const html = '<p>private authored content</p>';
+        // The shipped sandbox page, running its own script inside the frame.
+        const pageScript = /<script>([\s\S]*)<\/script>/u.exec(await readFile(new URL('../../../../../public/mcp-app-sandbox.html', import.meta.url), 'utf8'))![1]!;
+        const documents: string[] = [];
+        let receive: ((event: unknown) => void) | undefined;
+        const page = { postMessage: (data: unknown) => receive?.({ data, source: hostSide, origin: 'https://app.example.test', ports: [] }) };
+        const hostSide = { postMessage: (data: unknown) => dispatchMessage(host, { data, origin: 'null', source: page as unknown as WindowProxy }) };
+        const startPage = () => new Function('window', 'location', 'document', 'globalThis', pageScript)(
+            { parent: hostSide, addEventListener: (_type: string, listener: (event: unknown) => void) => { receive = listener; } },
+            { hash: '#hostOrigin=https%3A%2F%2Fapp.example.test', origin: 'https://app.example.test' },
+            { createElement: () => ({ setAttribute: () => undefined, outerHTML: '' }), body: { append: (frame: { srcdoc: string }) => documents.push(frame.srcdoc) } },
+            { origin: 'null' },
+        );
+        const frame = { contentWindow: page };
+        const screenAt = (mode: 'visible' | 'hidden') => <React.Activity mode={mode}><WebIframeEngine title="Design" html={html}
+            sandbox="allow-scripts" testID="returning-page" /></React.Activity>;
+        const screen = await renderScreen(screenAt('visible'), { createNodeMock: node => node.type === 'iframe' ? frame : null });
+        try {
+            await screen.update(screenAt('hidden'));
+            await act(async () => startPage());
+            expect(documents).toEqual([]);
+            await screen.update(screenAt('visible'));
+            expect(documents).toEqual([expect.stringContaining(html)]);
+            // A later return keeps the document it has.
+            await screen.update(screenAt('hidden'));
+            await screen.update(screenAt('visible'));
+            expect(documents).toHaveLength(1);
         } finally { await screen.unmount(); }
     });
     it('admits a diagnostics-only relay collector from its exact-source ready handshake', async () => {

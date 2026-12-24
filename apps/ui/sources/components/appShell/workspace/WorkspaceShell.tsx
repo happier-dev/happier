@@ -3,7 +3,7 @@ import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { hrefForDestinationRef, type CompactAppDestination, type DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { hrefForDestinationRef, readWorkspacePluginAppPageAddress, type CompactAppDestination, type DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import type { DestinationNavigation } from './destinationInstanceContext';
 import { DETAILS_TAB_STRIP_METRICS as M } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import { SplitCanvasHost, type SplitCanvasRetainedLeafContent } from '@/components/appShell/splitCanvas/components/SplitCanvasHost';
@@ -204,6 +204,7 @@ function WorkspaceCanvas(props: Readonly<{
                     && previous.phone === phone && previous.inputPending === (workspace.inputPending === true) && previous.catalog === props.catalog
                     ? previous
                     : { id: tabId, leafId: group.id, isActive, target: tab.target, navigation, phone, inputPending: workspace.inputPending === true, catalog: props.catalog,
+                        staysConnected: readWorkspacePluginAppPageAddress(tab.target) !== null,
                         render: ({ isFocused, isVisible, touchesLeftEdge, touchesRightEdge }) => <RetainedWorkspaceTab
                             tabId={tabId} groupId={group.id} target={tab.target} catalog={props.catalog} navigation={navigation} phone={phone} inputPending={workspace.inputPending === true}
                             focused={isFocused && isVisible} visible={isVisible}
