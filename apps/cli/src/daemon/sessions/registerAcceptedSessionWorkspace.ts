@@ -54,7 +54,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
   resolveServerFeaturesSnapshot?: () => Pick<FeaturesResponse, 'features'> | null | undefined;
 }>): (metadata: Metadata, sessionId: string) => Promise<void> {
   const register = async (metadata: Metadata, sessionId: string): Promise<void> => {
-    // Managed folders stay private unless the accepted recipe retained an exact Project checkout.
+    // Managed folders stay private unless the accepted recipe retained an exact Project checkout or copy.
     const managed = readSessionDirectoryKind(metadata) === 'managed';
     const observedPlacement = { ...metadata, machineId: input.machineId };
     const serverId = await resolveServerProfileHomeIdentityId(input.serverId);
@@ -100,11 +100,16 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
       };
       const recipe = managed ? readSessionCreationCorrespondence(metadata)?.recipe : undefined;
       const inPlaceWorkspace = recipe?.inPlaceWorkspace;
-      if (inPlaceWorkspace?.agent === 'controller' && inPlaceWorkspace.controller.machineId === input.machineId) {
+      const copiedWorkspace = recipe?.projectFilesOrigin?.targetWorkspace;
+      const retainedWorkspace = inPlaceWorkspace?.agent === 'controller' && inPlaceWorkspace.controller.machineId === input.machineId
+        ? inPlaceWorkspace
+        : copiedWorkspace && copiedWorkspace.kind !== 'managed' && copiedWorkspace.machineId === input.machineId
+          ? copiedWorkspace : undefined;
+      if (retainedWorkspace) {
         const snapshot = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({
           ...authority, selection: { kinds: ['workspace-ref'], serverId },
         }));
-        const accepted = resolveWorkspaceRefV1(snapshot.workspaceRefs, inPlaceWorkspace);
+        const accepted = resolveWorkspaceRefV1(snapshot.workspaceRefs, retainedWorkspace);
         if (accepted.kind === 'resolved') {
           await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishAcceptedSessionProject({
             credentials, sessionId, rawSession: session, observedMetadata: observedPlacement,
@@ -119,8 +124,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
         let checkoutWorkspaceId: string | null = null;
         const currentRoot = resolveSessionWorkspaceRootForMachine({ metadata, machineId: input.machineId,
           candidatePath: metadata.path }).machinePath;
-        if (checkout.targetWorkspace.kind === 'managed'
-          && normalizeWorkspaceRootPathV1(currentRoot) === normalizeWorkspaceRootPathV1(checkout.checkoutPath)
+        if (normalizeWorkspaceRootPathV1(currentRoot) === normalizeWorkspaceRootPathV1(checkout.checkoutPath)
           && normalizeWorkspaceRootPathV1(checkout.targetWorkspace.rootPath) === normalizeWorkspaceRootPathV1(checkout.checkoutPath)) {
           const snapshot = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({
             ...authority, selection: { kinds: ['workspace-ref'], serverId },

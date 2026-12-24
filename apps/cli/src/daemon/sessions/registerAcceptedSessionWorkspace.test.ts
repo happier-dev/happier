@@ -8,7 +8,7 @@ import { setImmediate } from 'node:timers/promises';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema, buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { projectWorkspaceRefV1, workspaceAddressFromRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -43,9 +43,10 @@ describe('accepted Session workspace registration', () => {
     { name: 'settles accepted-workspace status reads after in-flight registration', checkStatus: true },
     { name: 'registers true SCM roots and joins only a unique proven hosting anchor without resurrecting Hide', checkStatus: false },
     { name: 'links an accepted managed Git clone to its Project', checkStatus: false, managedCase: true },
+    { name: 'links a Session in a copied folder to the Project it was copied from', checkStatus: false, copyCase: true },
     { name: 'publishes the accepted remote checkout for a controller Agent', checkStatus: false, controllerCase: 'exact' },
     { name: 'leaves checkout occupancy unproved for a controller Agent whose accepted address changed', checkStatus: false, controllerCase: 'changed' },
-  ])('$name', async ({ checkStatus, managedCase, controllerCase }) => {
+  ])('$name', async ({ checkStatus, managedCase, copyCase, controllerCase }) => {
     const scratch = await mkdtemp(join(tmpdir(), 'happier-accepted-workspace-'));
     const root = await realpath(scratch);
     const directory = join(root, 'packages', 'app');
@@ -239,6 +240,30 @@ describe('accepted Session workspace registration', () => {
           expect(fetchPage).toHaveBeenCalled();
           expect(metadataPatches.at(-1)).toMatchObject({ workspaceId: null, projectKey: null });
         }
+        return;
+      }
+      if (copyCase) {
+        const source = materializeWorkspaceRefForMachineRoot([], { serverId: 'srv_rf10_home', machineId: 'machine-b',
+          rootPath: '/home/person/project', nowMs: 3, createId: () => 'copied-from' });
+        const sourceWorkspace = workspaceAddressFromRefV1(source.workspaceRef);
+        const { workspaceRefs, workspaceRef: copy } = materializeWorkspaceRefForMachineRoot(source.workspaceRefs, {
+          serverId: 'srv_rf10_home', machineId: 'machine-a', rootPath: '/managed/copy', parentWorkspace: sourceWorkspace,
+          nowMs: 3, createId: () => 'copied-to' });
+        for (const ref of workspaceRefs) {
+          const key = { kind: 'workspace-ref' as const, serverId: ref.serverId, id: ref.id };
+          rows.push({ key, revision: 0, content: { t: 'plain', v: { key, value: ref } } });
+        }
+        await register(createTestMetadata({
+          path: '/managed/copy', sessionDirectoryV1: { v: 1, kind: 'managed' },
+          sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'owner', creationKey: 'copied-project' },
+            recipe: { execution: { machineId: 'machine-a', directory: { kind: 'path', path: '/managed/copy' } },
+              organization: { folderId: null, tagIds: [] },
+              agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+              projectFilesOrigin: { sourceWorkspace, targetWorkspace: workspaceAddressFromRefV1(copy) } },
+          }) }), 'accepted-session');
+        expect(metadataPatches.at(-1)).toMatchObject({ projectKey: 'copied-from',
+          ownerMetadata: { t: 'plain', v: { workspace: { workspaceId: 'copied-to', projectId: 'copied-from' } } } });
         return;
       }
       if (managedCase) {

@@ -282,7 +282,16 @@ describe('openProject with a subfolder the repository lacks', () => {
         expect(opened).toMatchObject({ kind: 'opened', workspace: { workspaceId: qualifiedId, machineId: 'target', rootPath: targetRoot } });
         expect(await readFile(join(targetRoot, 'payload.txt'), 'utf8')).toBe('visible bytes');
         await expect(access(join(targetRoot, 'secrets', 'ignored.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
-        expect(final.workspaceRefs).toMatchObject([{ id: checkout.workspaceId }, { id: qualifiedId, machineId: 'target' }]);
+        // Without a Git remote only the copy's source says which Project the copied folder belongs to.
+        expect(final.workspaceRefs).toMatchObject([{ id: checkout.workspaceId, projectKey: checkout.workspaceId },
+          { id: qualifiedId, machineId: 'target', projectKey: checkout.workspaceId }]);
+        const otherRoot = join(fixture, 'other');
+        await mkdir(otherRoot);
+        const other = await openProject({ serverId, machineId: 'target', source: { kind: 'folder', path: otherRoot },
+          materialization: { kind: 'attach' } }, { ...runtime, machineId: 'target' }, { ...context, machineAdmission: machineAdmission('target') });
+        if (other.kind !== 'opened') throw new Error(`Ordinary folder did not open: ${other.kind}`);
+        expect((await readRows()).workspaceRefs.find(ref => ref.rootPath === otherRoot))
+          .toMatchObject({ id: other.workspace.workspaceId, projectKey: other.workspace.workspaceId });
       } else {
         // The Source's typed refusal survives a cleanup that cannot settle.
         expect(opened).toMatchObject({ kind: 'refused', code: 'workspace_sync_child_unavailable', failureCause: {

@@ -15,7 +15,7 @@ import { resolveCanonicalAbsolutePathComparisonIdentity } from '@/utils/path/exp
 import { resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncTransportAddress } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { isManagedWorkspaceRefV2, type MachineWorkspaceRefV1, type ManagedWorkspaceRefV2, type ManagedWorkspaceLocatorV2, type WorkspaceAddressV1, type WorkspaceProjectFactsV1, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type MachineWorkspaceRefV1, type ManagedWorkspaceRefV2, type ManagedWorkspaceLocatorV2, type WorkspaceAddressV2, type WorkspaceProjectFactsV1, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectWorkspaceRefV1, resolveWorkspaceRefV1, workspaceAddressFromRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { StoredCredentials } from '@/persistence';
@@ -365,7 +365,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       let sourceWorkspaceRefId: string | undefined;
       let managedCopySource: ManagedWorkspaceRefV2 | undefined;
       let facts: WorkspaceProjectFactsV1 = {};
-      let parentWorkspace: WorkspaceAddressV1 | undefined;
+      let parentWorkspace: WorkspaceAddressV2 | undefined;
       if (selectedFolder !== undefined) {
         sourceDirectory = sourceRootPath = selectedFolder;
         if (input.materialization.kind === 'attach') sourceWorkspaceRefId = resolveWorkspaceRefForMachineRoot(snapshot.workspaceRefs,
@@ -394,7 +394,9 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         if (input.materialization.kind !== 'sync' && sourceMachineId !== runtime.machineId) return refused('source_machine_mismatch');
         sourceDirectory = sourceRootPath = source.ref.rootPath;
         sourceWorkspaceRefId = source.ref.id;
-        if (input.materialization.kind === 'worktree') parentWorkspace = workspaceAddressFromRefV1(source.ref);
+        // A worktree or finite copy joins its source's Project, also without a repository remote.
+        if (input.materialization.kind === 'worktree' || input.materialization.kind === 'sync'
+          && input.materialization.workspaceAction.kind === 'copy_once') parentWorkspace = workspaceAddressFromRefV2(source.ref);
         facts = { ...(source.ref.repositoryIdentity ? { repositoryIdentity: source.ref.repositoryIdentity } : {}),
           ...(source.ref.source ? { source: source.ref.source } : {}) };
       }
