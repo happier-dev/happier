@@ -272,6 +272,19 @@ export async function readScopedSessionRequester(sessionId: string): Promise<Sto
   return marker?.scopedSessionRequester ?? (await readStoppedScopedSessionFile(stoppedScopedSessionPath(sessionId)))?.scopedSessionRequester ?? null;
 }
 
+/**
+ * Where this Session last ran here, for the person it ran for; null for everybody else, this Machine's owner included.
+ * Only a recorded start without a managed target says that it ran on the Machine itself.
+ */
+export async function readRequesterSessionPlacement(sessionId: string, accountId: string): Promise<Readonly<{ requiresManagedTarget: boolean }> | null> {
+  const marker = (await listSessionMarkers()).filter(marker => marker.happySessionId === sessionId)
+    .sort((left, right) => left.updatedAt - right.updatedAt).at(-1);
+  const record = marker ?? await readStoppedScopedSessionFile(stoppedScopedSessionPath(sessionId));
+  const requester = marker?.requesterWorkAttributionV1 ?? record?.scopedSessionRequester?.attribution;
+  if (!record || requester?.accountId !== accountId) return null;
+  return { requiresManagedTarget: !record.respawn || record.respawn.managedTargetPlacement !== undefined };
+}
+
 function sessionMarkerFileName(trackingKey: SessionTrackingKey): string {
   return `${trackingKey}.json`;
 }

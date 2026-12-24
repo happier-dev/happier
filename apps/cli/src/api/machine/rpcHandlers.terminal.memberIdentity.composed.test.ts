@@ -1,13 +1,13 @@
 import axios from 'axios';
-import { access, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { Readable } from 'node:stream';
+import { Duplex, Readable } from 'node:stream';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame, type TerminalStreamBytesFrame } from '@happier-dev/protocol';
+import { SessionOwnerMetadataV1Schema, sealSessionOwnerMetadataEnvelopeV1, TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame, type TerminalStreamBytesFrame } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -39,7 +39,15 @@ import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRef
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { writeStoredCredentialsForServerId } from '@/persistence';
+import { removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
+import { spawnSessionHolderChild } from '@/subprocess/supervision/sessionHolder';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import * as ptyBoundary from '@/terminal/pty/provider';
 import * as processBoundary from '@happier-dev/cli-common/process';
 import * as terminationBoundary from '@/processes/terminate/terminateProcessTree';
@@ -191,7 +199,9 @@ class NativePty implements PtyProcess {
   waitForSettlement() { return this.settled; }
 }
 
-async function fixture(options: Readonly<{ cold?: true; finite?: true; setup?: true; nativePackageScript?: true; requesterAsk?: true; ownerAgent?: true; accountId?: 'member-a' | 'requester'; isolationEnabled?: boolean; legacy?: true; acceptedWorkspace?: false; policyUnread?: true }> = {}) {
+async function fixture(options: Readonly<{ cold?: true; finite?: true; setup?: true; nativePackageScript?: true; requesterAsk?: true; ownerAgent?: true; accountId?: 'member-a' | 'requester'; isolationEnabled?: boolean; legacy?: true; acceptedWorkspace?: false; policyUnread?: true;
+  /** The guest's Account is encrypted: this computer gets their sign-in and never their key. */
+  encryptedGuest?: true }> = {}) {
   const accountId = options.accountId ?? 'member-a';
   const isolationEnabled = options.isolationEnabled ?? true;
   const actionId = options.finite ? 'projects.script.run' : 'machines.terminal.open';
@@ -312,6 +322,19 @@ child.on('close', code => { process.exitCode = code ?? 1; });
       : { kind: 'named', name: 'finite' } });
   const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'installed-member-terminal',
     target: { kind: 'machine', machineId: f.machineId }, input: finiteInput });
+  const encryptedGuest = options.encryptedGuest === true;
+  const actorToken = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+  const encryptedCurrentness = { mode: 'e2ee', version: 1, signingKeyFingerprint: null,
+    contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(45)), updatedAt: 1, settingsVersion: 1 };
+  const sealedSession = (sessionId: string) => {
+    const own = createSessionNotificationContextFixture(sessionId);
+    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(11) }, randomBytes: length => new Uint8Array(length).fill(7),
+      ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { path: f.directory, machineId: f.machineId } }) });
+    return { ...own, encryptionMode: 'e2ee' as const, metadataLayoutVersion: 1, ownerMetadata,
+      ...(sessionId === 'shared-with-guest' ? { effectiveAccess: { ...own.effectiveAccess, level: 'view' as const,
+        sources: [{ kind: 'direct' as const, shareId: 'share' }] } } : {}) };
+  };
   const originalGet = vi.mocked(axios.get).getMockImplementation()!;
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     if (accountSettings && String(url).endsWith('/v2/account/settings')) {
@@ -321,6 +344,17 @@ child.on('close', code => { process.exitCode = code ?? 1; });
     if (String(url).endsWith('/v1/account/profile')) {
       const authorization = options?.headers?.Authorization;
       return { status: 200, data: { id: typeof authorization === 'string' ? readAccountIdFromToken(authorization.slice(7)) : 'requester' } };
+    }
+    if (encryptedGuest && options?.headers?.Authorization === `Bearer ${actorToken}`) {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: encryptedCurrentness };
+      const sessionId = path.match(/^\/v2\/sessions\/([^/]+)$/u)?.[1];
+      if (sessionId) return { status: 200, data: { session: sealedSession(sessionId) } };
+      const bound = path.match(/^\/v1\/access-keys\/([^/]+)\/([^/]+)$/u);
+      // Home knows which computer each Session of this person runs on.
+      if (bound) return { status: 200, data: { accessKey: bound[1] === 'guest-session' && bound[2] === f.machineId
+        ? { machineEnvelope: null } : null } };
     }
     return originalGet(url, options);
   });
@@ -362,7 +396,7 @@ child.on('close', code => { process.exitCode = code ?? 1; });
     sourceTurnId: 'approved-terminal-turn', callerPermissionMode: null, requestId: 'installed-member-terminal' } : undefined;
   const wire = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'member-terminal-root', binding: {
     accountId, custodianAccountId: 'requester', serverIdentityId: f.homeServerIdentityId, machineId: f.machineId,
-    installationId: f.installation.installationId, actionId, accountEncryptionMode: 'plain',
+    installationId: f.installation.installationId, actionId, accountEncryptionMode: encryptedGuest ? 'e2ee' : 'plain',
     authentication: { kind: 'account', tokenEpoch: 0 }, requestId: 'installed-member-terminal',
     requestEnvelopeDigest: options.finite ? computeExternalActionRequestEnvelopeDigestV1(envelope) : 'a'.repeat(43),
     target: { kind: 'machine', machineId: f.machineId },
@@ -374,7 +408,7 @@ child.on('close', code => { process.exitCode = code ?? 1; });
     invocation: ownerAgentOrigin
       ? { surface: 'agent', authority: 'account_automation', caller: ownerAgentOrigin.caller }
       : { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
-    credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null },
+    credentials: { token: actorToken, encryption: null },
     serverId: f.serverId, serverIdentityId: f.homeServerIdentityId, serverHttpBaseUrl: f.serverHttpBaseUrl, isCurrent: async () => f.isHomeCurrent() });
   if (!account) throw new Error('Genuine requester Account admission failed');
   onTestFinished(async () => {
@@ -420,6 +454,16 @@ child.on('close', code => { process.exitCode = code ?? 1; });
       verifyMachineAdmissionCurrent: async () => f.isHomeCurrent() } });
   return { ...f, member, workspace, workspaceBacking, sharedHome, accountId, account, finiteInput, rows,
     invokeTerminal: invoke, invokeInstalledTerminal, invokeOwnerAgentTerminal, invokeFinite, operation, processes, preparation };
+}
+
+const holderPath = process.env.HAPPIER_SESSION_HOLDER_TEST_EXECUTABLE ?? resolveSessionHolderExecutablePath();
+
+/** What this computer's daemon keeps of a Session it started, for another person or (without `accountId`) for its owner. */
+const recordSessionStart = async (sessionId: string, accountId: string | null, start: Readonly<{ directory: string; managedTargetPlacement?: Readonly<{ managedId: string; workspaceRoot: string }> }>) => {
+  await removeSessionMarker(legacyPidSessionTrackingKey(51_900));
+  await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(51_900), pid: 51_900, happySessionId: sessionId,
+    ...(accountId ? { requesterWorkAttributionV1: { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' } } : {}),
+    respawn: { version: 1, ...start } });
 }
 
 describe.skipIf(process.platform !== 'linux')('installed host-composed member terminal native identity', () => {
@@ -653,6 +697,89 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
     expect(await f.invokeTerminal(RPC_METHODS.DAEMON_TERMINAL_INPUT, { terminalId: opened.terminalId, data: 'use-project\n' },
       'member-a', agent, undefined, 'use')).toMatchObject({ ok: true });
     expect(f.processes[1]!.writes).toEqual(['use-project\n']);
+  });
+
+  it.each([RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_RESTART].flatMap(method => (['use', 'manage'] as const)
+    .flatMap(role => [true, false].map(isolationEnabled => ({ method, role, isolationEnabled })))))(
+    'opens an encrypted guest\'s Shell in their own Session with $role, separated users $isolationEnabled, through $method',
+    async ({ method, role, isolationEnabled }) => {
+      const f = await fixture({ encryptedGuest: true, isolationEnabled, acceptedWorkspace: false });
+      const cwd = isolationEnabled ? f.member.workspaceRoot : f.directory;
+      const open = (sessionId: string, actor = f.accountId, folder: string | undefined = cwd) => f.invokeTerminal(method,
+        { terminalKey: `session:${sessionId}`, sessionId, ...(folder ? { cwd: folder } : {}) }, actor, false, undefined, role);
+      // Another person, a Session only shared with the guest, and the guest's own Session on another computer.
+      expect(await open('guest-session', 'member-b')).toMatchObject({ ok: false, errorCode: 'terminal_unavailable' });
+      expect(await open('shared-with-guest')).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+      expect(await open('guest-session-elsewhere')).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+      // Home alone isn't enough: this computer's own record must name the guest, not nobody, its owner or another guest.
+      expect(await open('guest-session')).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+      for (const other of [null, 'member-b']) {
+        await recordSessionStart('guest-session', other, { directory: cwd });
+        expect(await open('guest-session')).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+      }
+      expect(f.processes).toEqual([]);
+
+      await recordSessionStart('guest-session', f.accountId, { directory: cwd });
+      const opened = await open('guest-session');
+      expect(opened).toMatchObject({ ok: true, terminalId: expect.any(String) });
+      const terminalId = String(Reflect.get(Object(opened), 'terminalId'));
+      expect(f.processes).toHaveLength(1);
+      if (isolationEnabled) {
+        expect(f.processes[0]!.params.args).toEqual(['-n', '-u', f.member.username, '--', '/opt/happier/cli/current/happier', 'agent-launch']);
+        expect(f.processes[0]!.frames[0]!.cwd).toBe(cwd);
+      } else expect(f.processes[0]!.params.options.cwd).toBe(cwd);
+      expect(await f.invokeTerminal(RPC_METHODS.DAEMON_TERMINAL_INPUT, { terminalId, data: 'own\n' }, f.accountId, false, undefined, role))
+        .toMatchObject({ ok: true });
+      expect(await f.invokeTerminal(RPC_METHODS.DAEMON_TERMINAL_INPUT, { terminalId, data: 'foreign\n' }, 'member-b', false, undefined, role))
+        .toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+    });
+
+  it.skipIf(!holderPath)('keeps an encrypted guest\'s Shell inside the container of their placed Session', async () => {
+    const f = await fixture({ encryptedGuest: true, isolationEnabled: false, acceptedWorkspace: false });
+    const placed = { directory: f.directory, managedTargetPlacement: { managedId: 'container', workspaceRoot: '/work' } };
+    await recordSessionStart('guest-session', f.accountId, placed);
+    const open = (terminalKey: string) => f.invokeTerminal(RPC_METHODS.DAEMON_TERMINAL_ENSURE,
+      { terminalKey, sessionId: 'guest-session', cwd: f.directory }, f.accountId, false, undefined, 'use');
+    // Stopped container: refused, and nothing starts on the computer itself.
+    expect(await open('stopped')).toMatchObject({ ok: false, errorCode: 'terminal_unavailable' });
+    expect(f.processes).toEqual([]);
+
+    const socketDirectory = await mkdtemp('/tmp/guest-placed-');
+    const lifetime = new AbortController();
+    const openChannel = vi.fn((argv: readonly string[]) => {
+      const child = spawn(argv[0]!, argv.slice(1), { stdio: ['pipe', 'pipe', 'ignore'] });
+      const channel = Duplex.from({ readable: child.stdout!, writable: child.stdin! });
+      child.once('close', () => channel.destroy());
+      return channel;
+    });
+    const target = { id: 'managed:container', holderPath: holderPath!, helperPath: '/unused', socketDirectory, openChannel,
+      exec: async () => { throw new Error('A terminal attaches to the running holder'); } };
+    // The running Session's Agent, held inside the container; the Shell attaches beside it.
+    const primarySocketPath = join(socketDirectory, 'primary.sock');
+    const agent = spawnSessionHolderChild({ executablePath: holderPath!, socketPath: primarySocketPath, command: '/bin/sleep', args: ['600'], cwd: socketDirectory });
+    onTestFinished(async () => {
+      lifetime.abort();
+      await agent.terminateGroup({ graceMs: 100 });
+      await rm(socketDirectory, { recursive: true, force: true });
+    });
+    await new Promise<void>((resolve, reject) => { agent.once('spawn', resolve); agent.once('error', reject); });
+    openChannel.mockClear();
+    registerSessionTargetWorkspace({ sessionId: 'guest-session', lifetime: lifetime.signal, primarySocketPath, target,
+      workspace: { hostRoot: f.directory, targetRoot: socketDirectory } });
+    // The computer owner's running Session and another guest's stay closed, whatever Home says.
+    for (const other of [null, 'member-b']) {
+      await recordSessionStart('guest-session', other, placed);
+      expect(await open('foreign')).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+    }
+    expect(openChannel).not.toHaveBeenCalled();
+    expect(f.processes).toEqual([]);
+    await recordSessionStart('guest-session', f.accountId, placed);
+    const opened = await open('running');
+    expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, terminalId: expect.any(String) });
+    expect(openChannel).toHaveBeenCalled();
+    expect(f.processes).toEqual([]);
+    await f.invokeTerminal(RPC_METHODS.DAEMON_TERMINAL_CLOSE, { terminalId: String(Reflect.get(Object(opened), 'terminalId')) },
+      f.accountId, false, undefined, 'use');
   });
 
   // Owner ruling 2026-11-27: on a Machine that places Agents as separate member

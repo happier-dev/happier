@@ -1384,6 +1384,11 @@ export class ApiMachineClient {
     }>) {
         const installed = this.connectedAccountPurposeBindingRuntime;
         if (input.sessionId) {
+            // An encrypted guest's Account material never reaches this computer, so their Session's shell opens without its tool sign-ins.
+            const guest = readRequesterAccountActionContext(input.authorization);
+            if (guest && !guest.accountSettingsContext) return {
+                produce: async (environment: Readonly<Record<string, string>>) => ({ environment, secretValues: [] as readonly string[] }),
+                dispose: async () => {} };
             const materialize = installed?.materializeSessionProcessEnvironment;
             if (!materialize) throw new PluginError({ code: 'credential_unavailable', message: 'Session credential bindings are unavailable', retryable: false });
             return { produce: async (environment: Readonly<Record<string, string>>, signal: AbortSignal) =>

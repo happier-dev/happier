@@ -7,6 +7,22 @@ import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthentic
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
+const accessKeyPath = (sessionId: string, machineId: string): string =>
+    `/v1/access-keys/${encodeURIComponent(sessionId)}/${encodeURIComponent(machineId)}`;
+
+/** Home's own record that this person's Session runs on this Machine. Home answers it only to that person. */
+export async function readSessionMachineAccessKeyBinding(params: Readonly<{
+    serverUrl: string; token: string; sessionId: string; machineId: string; signal?: AbortSignal;
+}>): Promise<boolean> {
+    const response = await axios.get(`${params.serverUrl}${accessKeyPath(params.sessionId, params.machineId)}`, {
+        headers: { ...buildCurrentSessionRunnerCompatibilityHttpHeaders(), Authorization: `Bearer ${params.token}` },
+        signal: params.signal, timeout: configuration.sessionControlHttpTimeoutMs, validateStatus: () => true,
+    });
+    if (response.status === 404) return false;
+    if (response.status !== 200) throw createHttpStatusError(response.status, 'Session machine access-key lookup failed');
+    return Boolean(response.data?.accessKey);
+}
+
 const ACCESS_KEY_BINDING_CACHE_TTL_MS = 30_000;
 const MAX_ACCESS_KEY_BINDING_CACHE_ENTRIES = 2_048;
 
@@ -77,7 +93,7 @@ async function ensureSessionMachineAccessKeyBindingUncached(params: Parameters<t
     machineId: string;
     timeoutMs: number;
 }>): Promise<void> {
-    const path = `/v1/access-keys/${encodeURIComponent(params.sessionId)}/${encodeURIComponent(params.machineId)}`;
+    const path = accessKeyPath(params.sessionId, params.machineId);
     const requestConfig = (method: 'GET' | 'POST', body?: unknown) => {
         const authorizationHeaders = params.authorizeRequest
             ? params.authorizeRequest({ method, path, ...(body !== undefined ? { body } : {}) })

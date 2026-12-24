@@ -15,6 +15,9 @@ import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readSessionMachineAccessKeyBinding } from '@/api/session/ensureSessionMachineAccessKeyBinding';
+import { readRequesterSessionPlacement } from '@/daemon/sessionRegistry';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -144,7 +147,19 @@ export async function readOwnSessionMachineWorkspace(input: Readonly<{
   }
   if (mode.kind !== 'resolved') return null;
   const metadata = tryDecryptSessionOwnerMetadataView({ credentials: input.credentials, accountEncryptionMode: mode.mode, rawSession: session });
-  if (!metadata) return null;
+  if (!metadata) {
+    // Another person's computer holds no key of an encrypted Account, so the Session's private facts stay closed
+    // here. Home still says that the Session is theirs and runs on this Machine; their own device names the folder.
+    if (mode.mode !== 'e2ee' || input.credentials.encryption !== null || input.candidatePath === undefined) return null;
+    const here = await readSessionMachineAccessKeyBinding({ serverUrl: input.serverHttpBaseUrl, token: input.credentials.token,
+      sessionId: input.sessionId, machineId: input.machineId, signal: input.signal });
+    const accountId = readAccountIdFromToken(input.credentials.token);
+    if (!here || !accountId) return null;
+    // This Machine's own record says whom the Session ran for and whether it lives in a managed target.
+    const placement = await readRequesterSessionPlacement(input.sessionId, accountId);
+    return placement ? { rootPath: input.candidatePath, requestedPath: input.candidatePath,
+      ...(placement.requiresManagedTarget ? { requiresManagedTarget: true as const } : {}) } : null;
+  }
   const locality = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => resolveMachineControlLocalityProof({
     sessionMachineId: metadata.machineId, currentMachineId: input.machineId,
     sessionHost: metadata.host, sessionHomeDir: metadata.homeDir,
