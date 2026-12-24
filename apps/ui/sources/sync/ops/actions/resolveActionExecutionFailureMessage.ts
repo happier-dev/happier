@@ -1,3 +1,4 @@
+import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
@@ -298,6 +299,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'recipient_key_unavailable' && asRecord(record.details)?.reason === 'update_required') {
         return t('settingsAccount.encryptionUpdateRequired');
     }
+    if (isAccountModeDowngradeUnverifiedError({ code })) return t('server.homes.accountModeDowngradeUnverifiedTitle');
     if (code === VENDOR_HANDOFF_UNSUPPORTED) return t('session.actionMenu.handoffUnavailable.agentUnsupported');
     if (code === 'handoff_guest_unsupported') return t('sessionHandoff.failure.guestAgent');
     const transition = SessionModelTransitionResultV1Schema.safeParse(record.details);

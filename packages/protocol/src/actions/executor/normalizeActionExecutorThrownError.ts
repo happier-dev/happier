@@ -10,6 +10,7 @@ import { ArtifactOrganizationMutationFailureV1, ArtifactOrganizationMutationFail
 import { PromptStackPreparationError } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { SessionOrganizationContentUnavailableError } from '../../sessions/organization/content.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '../../account/encryptionMode.js';
 import { AccountScopedContentRootRequiredError } from '../../crypto/accountScopedCipher.js';
 import { PairingContentRelinkRequiredError } from '../../crypto/pairingProvisioning.js';
 import { ActionCatalogUnavailableError } from '../actionCatalogFailure.js';
@@ -121,6 +122,9 @@ function classifyActionExecutorThrownError(
   const errorRecord = readRecord(error);
   if (errorRecord.code === 'action_account_scope_changed') {
     return { errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+  }
+  if (errorRecord.code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) {
+    return withClassifiedCause({ errorCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, error: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED });
   }
   const authorityFailure = readHomeAuthorityMismatchFailure(errorRecord.code, errorRecord.message);
   if (authorityFailure) return withClassifiedCause({ errorCode: authorityFailure.code, error: authorityFailure.message,

@@ -1,3 +1,4 @@
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -165,6 +166,12 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage({ ok: false,
             ...normalizeActionExecutorThrownError(new AccountRecipientKeyUnavailableError('update_required')) }, 'fallback'))
             .toBe(t('settingsAccount.encryptionUpdateRequired'));
+    });
+    it('says in words that the Home reports an encrypted Account as unencrypted', () => {
+        const failure = normalizeActionExecutorThrownError(new AccountModeDowngradeUnverifiedError());
+        expect(failure.errorCode).toBe('account_mode_downgrade_unverified');
+        expect(resolveActionExecutionFailureMessage({ ok: false, ...failure }, 'fallback'))
+            .toBe(t('server.homes.accountModeDowngradeUnverifiedTitle'));
     });
     it('guides a refused in-session model change to a new session', () => {
         const activeSelection = {
