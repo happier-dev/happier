@@ -168,6 +168,7 @@ function areSessionListCacheEntriesEqual(
         && areResponsibleAccountSummariesEqual(nextEntry.responsibleAccount, previousEntry.responsibleAccount)
         && nextEntry.name === previousEntry.name
         && nextEntry.summaryText === previousEntry.summaryText
+        && nextEntry.summaryTextStored === previousEntry.summaryTextStored
         && areCacheJsonValuesEqual(nextEntry.agentActivityHeadline, previousEntry.agentActivityHeadline)
         && areCacheJsonValuesEqual(nextEntry.workDisplay, previousEntry.workDisplay)
         && areCacheJsonValuesEqual(nextEntry.workflowHeadline, previousEntry.workflowHeadline)
@@ -264,6 +265,7 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
             terminalControlServiceabilityV1: entry.terminalControlServiceabilityV1,
             name: entry.name,
             summaryText: entry.summaryText ?? null,
+            ...(entry.summaryTextStored !== undefined ? { summaryTextStored: entry.summaryTextStored } : {}),
             path: entry.path,
             ...(entry.branch !== undefined ? { branch: entry.branch } : {}),
             ...(entry.projectId !== undefined ? { projectId: entry.projectId } : {}),
@@ -473,6 +475,7 @@ export function buildSessionListCacheEntryFromRenderable(
             : {}),
         name: preserveMetadata ? previousEntry.name : projectedMetadata?.name,
         summaryText: preserveMetadata ? previousEntry.summaryText ?? null : session.metadata?.summaryText ?? null,
+        summaryTextStored: preserveMetadata ? previousEntry.summaryTextStored : session.metadata?.summaryTextStored,
         agentActivityHeadline: preserveMetadata ? previousEntry.agentActivityHeadline : session.agentActivityHeadline,
         workDisplay: preserveMetadata ? previousEntry.workDisplay : session.workDisplay,
         workflowHeadline: preserveMetadata ? previousEntry.workflowHeadline : session.workflowHeadline,

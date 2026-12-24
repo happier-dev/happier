@@ -117,6 +117,8 @@ export interface SessionListRenderableMetadata {
     botFace?: SessionBotFaceV1;
     name?: string;
     summaryText?: string | null;
+    /** Whether the opened document held a title. Absent when it was not opened: that is not a removal. */
+    summaryTextStored?: boolean;
     path: string;
     homeDir?: string | null;
     host?: string | null;
@@ -640,8 +642,7 @@ function readPreviousSessionListTitle(
         || isSessionAccessRecipient(previous.access, previous.accessLevel) !== isSessionAccessRecipient(next.access, next.accessLevel)) {
         return null;
     }
-    return readSessionDisplayTitleField({ metadata: previous.metadata }).value
-        ?? projectSessionSummaryV1(undefined, previous.metadata.name)?.text ?? null;
+    return readSessionDisplayTitleField({ metadata: previous.metadata }).value;
 }
 
 function preserveSessionListRenderableTitle(
@@ -653,6 +654,7 @@ function preserveSessionListRenderableTitle(
         || projectSessionSummaryV1(undefined, next.metadata.name)) {
         return next;
     }
+    if (previous.metadata.summaryTextStored && next.metadata.summaryTextStored === false) return next;
     // Display updates can open a newer document without carrying the transcript's title.
     const title = readPreviousSessionListTitle(previous, next);
     return title === null ? next : { ...next, metadata: { ...next.metadata, summaryText: title } };
@@ -793,14 +795,23 @@ export function buildSessionListRenderableFromSession(
         && isSessionAccessRecipient(session.access, session.accessLevel)
         ? readSessionDisplayTitleField({ lockedDisplayTitle: session.lockedDisplayTitle }).value
         : null;
+    // An owner-only display is built without opening the shared document that holds the title.
+    const titleDocumentOpened = !metadataUndecided || displayAdmission?.openedMetadataVersion === session.metadataVersion;
+    const titleRemoved = titleDocumentOpened && previous?.metadata?.summaryTextStored === true
+        && nextMetadata?.summaryTextStored === false;
+    const fallbackTitle = titleRemoved ? null : readPreviousSessionListTitle(previous, session);
     const displayTitle = readSessionDisplayTitleField({ metadata: nextMetadata }, {
         messages: titleFallbackMessages,
         // A metadata-only hydration can precede the transcript. Keep the
         // already projected readable title without reviving a retired locked title.
-        fallbackTitle: readPreviousSessionListTitle(previous, session),
+        fallbackTitle,
     }).value;
-    const projectedMetadata = nextMetadata && displayTitle && displayTitle !== nextMetadata.summaryText
-        ? { ...nextMetadata, summaryText: displayTitle }
+    const summaryTextStored = titleDocumentOpened || nextMetadata === previousMetadata
+        ? nextMetadata?.summaryTextStored
+        : fallbackTitle !== null && displayTitle === fallbackTitle ? previous?.metadata?.summaryTextStored : undefined;
+    const projectedMetadata = nextMetadata && ((displayTitle && displayTitle !== nextMetadata.summaryText)
+        || summaryTextStored !== nextMetadata.summaryTextStored)
+        ? { ...nextMetadata, summaryText: displayTitle ?? nextMetadata.summaryText, summaryTextStored }
         : nextMetadata;
     const readableActivity: SessionListReadableActivitySummary | undefined = aggregate
         ? {

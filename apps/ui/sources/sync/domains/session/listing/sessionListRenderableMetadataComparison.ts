@@ -51,6 +51,7 @@ export type SessionListRenderableMetadataComparison = Readonly<{
     botFace?: SessionBotFaceV1;
     name: string | undefined;
     summaryText: string | null;
+    summaryTextStored?: boolean;
     path: string;
     homeDir: string | null;
     host: string | null;
@@ -85,6 +86,7 @@ type SessionListRenderableMetadataComparisonSnapshot = Readonly<{
     botFace?: unknown;
     name?: string;
     summaryText: string | null;
+    summaryTextStored?: boolean;
     path: string;
     homeDir: string | null;
     host: string | null;
@@ -255,6 +257,7 @@ function isSessionListRenderableMetadataComparisonSnapshotEqual(
         && (readSessionBotV1(previous.bot)?.kind ?? null) === (readSessionBotV1(snapshot.bot)?.kind ?? null)
         && areSessionBotFacesEqual(previous.botFace, readSessionBotFaceV1(snapshot.botFace))
         && (previous.summaryText ?? null) === snapshot.summaryText
+        && previous.summaryTextStored === snapshot.summaryTextStored
         && previous.path === snapshot.path
         && (previous.homeDir ?? null) === snapshot.homeDir
         && (previous.host ?? null) === snapshot.host
@@ -341,6 +344,7 @@ export function normalizeSessionListRenderableMetadataComparison(
         ...(nextBotFace ? { botFace: areSessionBotFacesEqual(previous?.botFace, nextBotFace) ? previous?.botFace : nextBotFace } : {}),
         name: normalizedSnapshot.name,
         summaryText: normalizedSnapshot.summaryText,
+        ...(normalizedSnapshot.summaryTextStored === undefined ? {} : { summaryTextStored: normalizedSnapshot.summaryTextStored }),
         path: normalizedSnapshot.path,
         homeDir: normalizedSnapshot.homeDir,
         host: normalizedSnapshot.host,
@@ -385,6 +389,7 @@ export function readSessionListRenderableMetadataComparison(
         botFace: metadata.botFace,
         name: typeof metadata.name === 'string' ? metadata.name : undefined,
         summaryText: readRenderableSummaryText(metadata),
+        summaryTextStored: !!readRenderableSummaryText(metadata)?.trim(),
         path: typeof metadata.path === 'string' ? metadata.path : '',
         homeDir: typeof metadata.homeDir === 'string' ? metadata.homeDir : null,
         host: typeof metadata.host === 'string' ? metadata.host : null,
@@ -416,6 +421,7 @@ export function readSessionListRenderableMetadataComparisonFromDisplay(
         bot: display.shared.bot,
         botFace: display.shared.botFace,
         summaryText: display.shared.summaryText ?? null,
+        summaryTextStored: !!display.shared.summaryText?.trim(),
         path: owner?.path ?? '', homeDir: owner?.homeDir ?? null, host: owner?.host ?? null,
         machineId: owner?.machineId ?? null,
         sessionWorkspaceLocationV1: owner?.sessionWorkspaceLocationV1 ?? null,
@@ -445,6 +451,7 @@ export function readSessionListRenderableMetadataComparisonFromRenderable(
         botFace: metadata.botFace,
         name: metadata.name,
         summaryText: metadata.summaryText ?? null,
+        summaryTextStored: metadata.summaryTextStored,
         path: metadata.path,
         homeDir: metadata.homeDir ?? null,
         host: metadata.host ?? null,
@@ -492,6 +499,7 @@ export function areSessionListRenderableMetadataComparisonsEqual(
         && (previous.bot?.kind ?? null) === (next.bot?.kind ?? null)
         && areSessionBotFacesEqual(previous.botFace, next.botFace)
         && (previous.summaryText ?? null) === (next.summaryText ?? null)
+        && previous.summaryTextStored === next.summaryTextStored
         && previous.path === next.path
         && (previous.homeDir ?? null) === (next.homeDir ?? null)
         && (previous.host ?? null) === (next.host ?? null)

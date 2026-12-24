@@ -362,6 +362,34 @@ describe('preserveSessionListRenderableStaleFields', () => {
         expect(renamed.metadata?.summaryText).toBe('Rename received');
     });
 
+    it.each(['replacement', 'patch'] as const)('drops a stored title that was removed, and keeps one the transcript supplied, on %s', (mode) => {
+        const settle = (previous: SessionListRenderableSession, next: SessionListRenderableSession) => mode === 'patch'
+            ? applySessionListRenderablePatch(previous, next)
+            : preserveSessionListRenderableStaleFields(previous, next);
+        const untitled = createSessionFixture({ id: 's_removed_title', metadataVersion: 2,
+            metadata: { path: '/work/project', host: 'work', summary: undefined } });
+        const titled = { ...untitled, metadataVersion: 1,
+            metadata: { ...untitled.metadata!, summary: { text: 'Named by its Agent', updatedAt: 1 } } };
+        const stored = buildSessionListRenderableFromSession(titled);
+        expect(stored.metadata?.summaryText).toBe('Named by its Agent');
+
+        // An unopened refresh says nothing about the title.
+        const unopened = settle(stored, buildSessionListRenderableFromSession(
+            { ...untitled, metadata: null, metadataUndecided: true, metadataVersion: 1, updatedAt: untitled.updatedAt + 1 }, stored));
+        expect(unopened.metadata?.summaryText).toBe('Named by its Agent');
+
+        // The opened newer document no longer has one: it was taken away.
+        const removed = settle(unopened, buildSessionListRenderableFromSession(untitled, unopened));
+        expect(removed.metadata?.summaryText ?? null).toBeNull();
+
+        const fromTranscript = buildSessionListRenderableFromSession({ ...untitled, metadataVersion: 1 }, undefined, [
+            { kind: 'user-text', id: 'first', localId: null, createdAt: 1, text: 'Fix the red tests' },
+        ]);
+        expect(fromTranscript.metadata?.summaryText).toBe('Fix the red tests');
+        expect(settle(fromTranscript, buildSessionListRenderableFromSession(untitled, fromTranscript)).metadata?.summaryText)
+            .toBe('Fix the red tests');
+    });
+
     it.each(['replacement', 'patch'] as const)('does not bring a title across changed document custody on %s', (mode) => {
         const admission = { scope: 'home:account', metadataLayoutVersion: 1, metadataAudience: 'owner',
             encryptionMode: 'e2ee', dataEncryptionKey: 'key-1' } as const;
@@ -757,6 +785,7 @@ describe('buildSessionListRenderableFromSession', () => {
         expect(renderable.metadata).toEqual({
             name: undefined,
             summaryText: 'Shared title',
+            summaryTextStored: true,
             sessionWorkspaceLocationV1: null,
             path: '',
             homeDir: null,

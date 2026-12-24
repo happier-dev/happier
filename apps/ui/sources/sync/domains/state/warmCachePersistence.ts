@@ -454,6 +454,7 @@ export const SessionListCacheEntryV1Schema = z.object({
     responsibleAccount: zMini.optional(zMini.nullable(SessionAccessAccountSummaryV1Schema)),
     name: z.optional(z.string()),
     summaryText: z.optional(z.nullable(z.string())),
+    summaryTextStored: z.optional(z.boolean()),
     agentActivityHeadline: zMini.optional(zMini.nullable(SessionAgentActivityHeadlineV1Schema)),
     workDisplay: zMini.optional(zMini.nullable(SessionWorkDisplayV1Schema)),
     workflowHeadline: zMini.optional(zMini.nullable(SessionWorkflowActivityHeadlineV1Schema)),

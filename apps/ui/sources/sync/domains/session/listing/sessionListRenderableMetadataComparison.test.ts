@@ -238,6 +238,7 @@ describe('sessionListRenderableMetadataComparison', () => {
         expect(comparison).toEqual({
             name: undefined,
             summaryText: 'Summary',
+            summaryTextStored: true,
             path: '/home/u/repo',
             homeDir: null,
             host: null,
