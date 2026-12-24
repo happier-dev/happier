@@ -123,8 +123,9 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
         if (!isStillOffered()) return;
         onSelectionChange?.();
         setActionInput((previous) => {
+            const { sessionConfigOptionOverrides: _previousModelOptions, ...kept } = previous;
             const next: Record<string, unknown> = {
-                ...previous,
+                ...kept,
                 teamCredentialModel: outcome.selection,
                 modelId: outcome.selection.modelId,
                 ...(teamVisible && sessionId

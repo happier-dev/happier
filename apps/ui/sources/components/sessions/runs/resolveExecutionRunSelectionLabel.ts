@@ -5,6 +5,7 @@ import { buildBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV
 import type { ScmDiffSummaryCatalogProfile } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 
 import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
+import { formatReasoningEffortTierLabel } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
 import { isBundledAgentId } from '@/agents/catalog/catalog';
 import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
@@ -32,6 +33,8 @@ export function resolveExecutionRunSelectionLabel(
   resolvedSourceLabel?: string | null,
   /** The Agent catalog's title for one of its own models; a Provider or Team model id is already its name. */
   nativeModelLabel?: (modelId: string) => string | null,
+  /** The effort the Run was started with; none when its Agent has no such option. */
+  reasoningEffort?: string | null,
 ): string | null {
   if (!selection) return null;
   const connectionId = selection.modelSelection ? readSessionModelRefProviderConnectionId(selection.modelSelection) : null;
@@ -47,6 +50,7 @@ export function resolveExecutionRunSelectionLabel(
     t(PROVENANCE_KEY[selection.source]),
     connectionId ? connectionLabel(connectionId) : resolvedSourceLabel,
     model,
+    reasoningEffort ? formatReasoningEffortTierLabel(reasoningEffort) : null,
   ]
     .filter((part): part is string => Boolean(part))
     .join(' · ');

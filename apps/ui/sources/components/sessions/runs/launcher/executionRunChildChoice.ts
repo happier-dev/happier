@@ -5,9 +5,10 @@ import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/se
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '@happier-dev/protocol/account/settings/connected-services';
+import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 
-import { reviewLauncherMachineLogin, updateReviewLauncherEngineConfiguration } from './reviewLauncherSelection';
+import { reviewLauncherEngineConfiguration, reviewLauncherMachineLogin, updateReviewLauncherEngineConfiguration } from './reviewLauncherSelection';
 
 /** The part of a refused start a chooser reads: an Action result, or one member of a fan-out. */
 export type ExecutionRunStartRefusal = Readonly<{ ok: boolean; error?: string; errorCode?: string; details?: unknown }>;
@@ -40,11 +41,11 @@ export function readExecutionRunFanoutMembers(result: ActionExecuteResult): read
 export type ExecutionRunChildSelection = 'agentDefault' | PersonalSessionModelRef
     | Readonly<{ teamCredentialModel: TeamCredentialProviderModelSelectionV1 }>;
 
-/** A start input with no model or route of its own: the session's (attached omission inherits at admission). */
+/** A start input with no model, model options or route of its own: the session's (attached omission inherits at admission). */
 function clearChildConfiguration(input: Record<string, unknown>): Record<string, unknown> {
     const { modelId: _modelId, modelSelection: _modelSelection, teamCredentialModel: _team, teamCredentialSessionBindingConsent: _consent,
         connectedServices: _connected, connectedServicesDefaultServiceIds: _defaults, connectedServicesByBackendTargetKey: _byTarget,
-        childSelection: _child, ...rest } = input;
+        childSelection: _child, sessionConfigOptionOverrides: _options, ...rest } = input;
     return rest;
 }
 
@@ -52,9 +53,27 @@ export function clearExecutionRunChildSelection<T extends Record<string, unknown
     return Array.isArray(input.reviewers) ? updateReviewLauncherEngineConfiguration(input, clearChildConfiguration) : clearChildConfiguration(input);
 }
 
+/** The option values this start names (its thinking level), by option id. */
+export function readExecutionRunOptionValues(input: Record<string, unknown>): Readonly<Record<string, string>> {
+    const parsed = AcpConfigOptionOverridesV1Schema.safeParse(reviewLauncherEngineConfiguration(input).sessionConfigOptionOverrides);
+    return Object.fromEntries(Object.entries(parsed.success ? parsed.data.overrides : {})
+        .flatMap(([optionId, { value }]) => typeof value === 'string' ? [[optionId, value]] : []));
+}
+
+/** Names one option for this start; its model may still be the session's. */
+export function setExecutionRunOptionValue(input: Record<string, unknown>, optionId: string, value: string): Record<string, unknown> {
+    const apply = (configuration: Record<string, unknown>) => {
+        const parsed = AcpConfigOptionOverridesV1Schema.safeParse(configuration.sessionConfigOptionOverrides);
+        const updatedAt = Date.now();
+        return { ...configuration, sessionConfigOptionOverrides: { v: 1, updatedAt,
+            overrides: { ...(parsed.success ? parsed.data.overrides : {}), [optionId]: { updatedAt, value } } } };
+    };
+    return Array.isArray(input.reviewers) ? updateReviewLauncherEngineConfiguration(input, apply) : apply(input);
+}
+
 /** Switching runners drops the preceding Agent's model, account and native options. */
 export function selectReviewLauncherRunner(input: Record<string, unknown>, runnerAgentTarget: AgentExecutionTargetV1 | null): Record<string, unknown> {
-    const { runnerAgentTarget: _runner, sessionConfigOptionOverrides: _config, ...rest } = clearChildConfiguration(input);
+    const { runnerAgentTarget: _runner, ...rest } = clearChildConfiguration(input);
     return { ...rest, ...(runnerAgentTarget ? { runnerAgentTarget } : reviewLauncherMachineLogin) };
 }
 

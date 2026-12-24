@@ -30,14 +30,48 @@ it('exposes the applied inherited draft tuple without stamping it into child lau
     expect(hook.getCurrent().actionInput).not.toHaveProperty('modelSelection');
     const otherTarget = hook.getCurrent().model.backendChoices.find((choice) => choice.backendId === 'claude')?.targetKey;
     expect(otherTarget).toBeTypeOf('string');
+    const chosenEffort = { v: 1, updatedAt: 1, overrides: { reasoning_effort: { updatedAt: 1, value: 'low' } } };
+    await act(async () => hook.getCurrent().model.onPatch({ sessionConfigOptionOverrides: chosenEffort }));
+    expect(hook.getCurrent().actionInput).toHaveProperty('sessionConfigOptionOverrides', chosenEffort);
     await act(async () => hook.getCurrent().model.onSelectBackend(otherTarget!));
     expect(hook.getCurrent().model.inheritedDraftSelection).toBeNull();
+    // A thinking level belongs to the Agent it was chosen for.
+    expect(hook.getCurrent().actionInput).not.toHaveProperty('sessionConfigOptionOverrides');
     const parentTarget = hook.getCurrent().model.backendChoices.find((choice) => choice.backendId === 'codex')?.targetKey;
     expect(parentTarget).toBeTypeOf('string');
     await act(async () => hook.getCurrent().model.onSelectBackend(parentTarget!));
     await act(async () => hook.getCurrent().model.onPatch({ modelSelection: null }));
     expect(hook.getCurrent().model.inheritedDraftSelection).toBeNull();
     expect(hook.getCurrent().actionInput).toHaveProperty('modelSelection', null);
+});
+
+it('never sends one thinking level to two Agents', async () => {
+    const chosenEffort = { v: 1, updatedAt: 1, overrides: { reasoning_effort: { updatedAt: 1, value: 'low' } } };
+    const hook = await renderHook(() => {
+        const [actionInput, setActionInput] = React.useState<Record<string, unknown>>({ permissionMode: 'read_only' });
+        const model = useExecutionRunLauncherOptionsModel({
+            sessionId: 'session_1', intent: 'delegate', actionInput, setActionInput,
+            enabledAgentIds: ['codex', 'claude'], executionRunsBackends: {
+                codex: { available: true, intents: ['delegate'] }, claude: { available: true, intents: ['delegate'] },
+            }, acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: [] } },
+            initialBackendTarget: { kind: 'backend', backendId: 'codex' }, fallbackAgentId: 'codex', machineCapabilitiesState: { status: 'idle' },
+        });
+        return { model, actionInput, setActionInput };
+    });
+    const key = (backendId: string) => hook.getCurrent().model.backendChoices.find(choice => choice.backendId === backendId)!.targetKey;
+    const [codex, claude] = [key('codex'), key('claude')];
+    const start = async (backendTargetKeys: string[]) => await act(async () => hook.getCurrent().setActionInput({
+        permissionMode: 'read_only', backendTargetKeys, sessionConfigOptionOverrides: chosenEffort }));
+
+    await start([codex]);
+    await act(async () => hook.getCurrent().model.onSelectBackend(claude));
+    expect(hook.getCurrent().actionInput).toMatchObject({ backendTargetKeys: [codex], sessionConfigOptionOverrides: chosenEffort });
+
+    // A start that was filled in with two Agents: the level doesn't stay for the one that is left.
+    await start([codex, claude]);
+    await act(async () => hook.getCurrent().model.onSelectBackend(codex));
+    expect(hook.getCurrent().actionInput).toHaveProperty('backendTargetKeys', [claude]);
+    expect(hook.getCurrent().actionInput).not.toHaveProperty('sessionConfigOptionOverrides');
 });
 
 afterEach(standardCleanup);

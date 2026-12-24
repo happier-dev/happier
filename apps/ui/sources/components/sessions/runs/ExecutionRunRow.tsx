@@ -29,11 +29,12 @@ export type ExecutionRunRowRun =
     & Partial<Pick<ExecutionRunPublicState, 'error'>>
     /** A daemon marker records only its failure code. */
     & Readonly<{ errorCode?: string }>
-    & Partial<Pick<ExecutionRunPublicState, 'startedAtMs' | 'finishedAtMs' | 'runClass' | 'turnInFlight' | 'resolvedSelection'>>;
+    & Partial<Pick<ExecutionRunPublicState, 'startedAtMs' | 'finishedAtMs' | 'runClass' | 'turnInFlight' | 'resolvedSelection' | 'requestedConfiguration'>>;
 
 function ExecutionRunScopedSubtitle(props: Readonly<{
     backendTarget: ExecutionRunRowRun['backendTarget'];
     selection: NonNullable<ExecutionRunPublicState['resolvedSelection']>;
+    reasoningEffort?: string;
     serverId: string;
     lead: string | null;
     subtitle: string | null;
@@ -46,7 +47,7 @@ function ExecutionRunScopedSubtitle(props: Readonly<{
     const sourceLabel = useExecutionRunSourceLabel(props.selection, props.serverId);
     const selectionLabel = resolveExecutionRunSelectionLabel(props.selection, (connectionId) => (
         connections.find(connection => connection.id === connectionId)?.displayName ?? null
-    ), sourceLabel, resolveRunNativeModelLabel(props.backendTarget, props.nativeModelCatalog, props.selection));
+    ), sourceLabel, resolveRunNativeModelLabel(props.backendTarget, props.nativeModelCatalog, props.selection), props.reasoningEffort);
     return <Text style={subtitleStyle} numberOfLines={1}>
         {[props.failure, props.lead, selectionLabel, props.subtitle].filter(Boolean).join(' · ')}
     </Text>;
@@ -90,10 +91,11 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
         'summary', backendLabel);
     const lead = backendLabel && backendLabel !== title ? backendLabel : null;
     const selectionLabel = resolveExecutionRunSelectionLabel(run.resolvedSelection, () => null, null,
-        resolveRunNativeModelLabel(run.backendTarget, props.nativeModelCatalog, run.resolvedSelection));
+        resolveRunNativeModelLabel(run.backendTarget, props.nativeModelCatalog, run.resolvedSelection), run.requestedConfiguration?.reasoningEffort);
 
     const rowSubtitle = run.resolvedSelection && props.serverId ? (
         <ExecutionRunScopedSubtitle backendTarget={run.backendTarget} selection={run.resolvedSelection} serverId={props.serverId}
+            reasoningEffort={run.requestedConfiguration?.reasoningEffort}
             lead={lead} subtitle={subtitle} failure={failure} nativeModelCatalog={props.nativeModelCatalog} />
     ) : ([failure, lead, selectionLabel, subtitle].filter(Boolean).join(' · ') || undefined);
 

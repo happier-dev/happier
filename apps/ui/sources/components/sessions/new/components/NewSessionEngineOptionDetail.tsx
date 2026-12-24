@@ -30,6 +30,7 @@ import { buildFavoriteBackendIdentity } from '@/sync/domains/models/favoriteMode
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useFavoriteModelPresentations } from '@/sync/domains/state/favoriteModelPresentationUiState';
 import {
+    computeOfferedModelOptionControls,
     findModelOptionForEffectiveModelId,
     resolveCanonicalModelOptionId,
     resolveCanonicalNativeModelSelectionRef,
@@ -335,18 +336,9 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         [configOptions, modelConfigOptionId, modelOptions, providerId, selectedConfigOverrides],
     );
 
-    const selectedModelOptionControls = React.useMemo(() => {
-        const selectedModel = findModelOptionForEffectiveModelId(modelOptions, canonicalSelectedModelId);
-        if (!selectedModel?.modelOptions?.length) return null;
-        return computeAcpConfigOptionControlsForProvider({
-            providerId,
-            configOptions: selectedModel.modelOptions,
-            modelScope: { modelId: canonicalSelectedModelId },
-            overrides: Object.fromEntries(
-                Object.entries(selectedConfigOverrides).map(([optionId, value]) => [optionId, { value }]),
-            ),
-        }) ?? null;
-    }, [canonicalSelectedModelId, modelOptions, providerId, selectedConfigOverrides]);
+    const selectedModelOptionControls = React.useMemo(() => computeOfferedModelOptionControls({
+        providerId, modelOptions, modelId: canonicalSelectedModelId, optionValues: selectedConfigOverrides,
+    }), [canonicalSelectedModelId, modelOptions, providerId, selectedConfigOverrides]);
 
     const sanitizeConfigOverridesForModel = React.useCallback((
         modelId: string,

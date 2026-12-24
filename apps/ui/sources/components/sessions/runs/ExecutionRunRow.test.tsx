@@ -48,6 +48,15 @@ describe('ExecutionRunRow', () => {
         standardCleanup();
     });
 
+    it.each([undefined, 'server-1'])('names the effort the Run started with (Home %s)', async serverId => {
+        const screen = await renderScreen(<ExecutionRunRow serverId={serverId} run={{ ...run,
+            resolvedSelection: { source: 'inherited', modelId: 'applied-model', connectedServices: null },
+            requestedConfiguration: { modelId: 'applied-model', reasoningEffort: 'low' },
+        }} />);
+        expect(screen.getTextContent()).toContain('applied-model · Low');
+        standardCleanup();
+    });
+
     it('says a failed Run\'s typed cause in its row instead of only its process facts', async () => {
         const screen = await renderScreen(<ExecutionRunRow run={{ ...run, status: 'failed', error: { code: 'usage_limit', runtimeIssueV1: {
             v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1, code: 'usage_limit', source: 'usage_limit',

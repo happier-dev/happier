@@ -19,7 +19,7 @@ import { SessionAuthoringConnectedServicesField } from '@/components/sessions/au
 import { t } from '@/text';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import { useExecutionRunTeamCredentialModel } from './useExecutionRunTeamCredentialModel';
-import { applyExecutionRunChildSelection, clearExecutionRunChildSelection } from './executionRunChildChoice';
+import { applyExecutionRunChildSelection, clearExecutionRunChildSelection, readExecutionRunOptionValues, setExecutionRunOptionValue } from './executionRunChildChoice';
 
 /** Mount the exact Agent's Team demand only while its model detail is open. */
 type AgentModelPickerProps = Readonly<{
@@ -32,6 +32,8 @@ type AgentModelPickerProps = Readonly<{
     providerProtocols?: SessionModelPickerProps['providerProtocols'];
     connectedAccountPurposes?: NonNullable<ReviewEngineListItem['runnerAgents']>[number]['connectedAccountPurposes'];
     inheritedTeamCredentialModel: TeamCredentialProviderModelSelectionV1 | null;
+    /** The Session's option values, while the shown model is the Session's: the Run takes them too. */
+    inheritedOptionValues?: Readonly<Record<string, string>>;
     /** Said beside the sign-in choice while the Agent's own sign-in is the route and the Machine has none. */
     signInNeeded?: string;
     selectBackend: (targetKey: string) => void;
@@ -115,6 +117,10 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
         const parsed = ConnectedServiceBindingsV2Schema.safeParse(props.actionInput.connectedServices);
         return parsed.success ? parsed.data : undefined;
     }, [props.actionInput.connectedServices]);
+    const optionValues = React.useMemo(() => ({ ...props.inheritedOptionValues, ...readExecutionRunOptionValues(props.actionInput) }),
+        [props.actionInput, props.inheritedOptionValues]);
+    const selectOptionValue = React.useCallback((optionId: string, value: string) => setSelection(previous =>
+        setExecutionRunOptionValue(previous, optionId, value)), [setSelection]);
     const catalog = props.choice.agentCatalogEntry;
     const anchorRef = React.useRef(null);
     const chipRenderContext = React.useMemo(() => ({ chipStyle: () => null, iconColor: theme.colors.text.secondary, showLabel: true,
@@ -138,6 +144,8 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
         connectedServices={connectedServices}
         providerProtocols={props.providerProtocols}
         teamModelChoice={team.pickerProps}
+        modelOptionOverrides={optionValues}
+        onSelectOptionControlValue={selectOptionValue}
         title={t('agentInput.model.title')}
         fallbackLabel={t('runPage.menu.selectionChoose')}
         onSelect={(ref, binding) => setSelection(previous => ref

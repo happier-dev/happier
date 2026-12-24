@@ -11,6 +11,8 @@ import { installConnectedAccountDescriptorProjection } from '@/sync/domains/conn
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { SelectionList, type SelectionListOption, type SelectionListProps } from '@/components/ui/selectionList';
 import { t } from '@/text';
+import { getAgentStaticModels } from '@happier-dev/agents';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 // Home HTTP, daemon delivery and native UI are the only substituted boundaries.
 const rpc = createProviderSettingsHarness();
@@ -21,6 +23,7 @@ const { ExecutionRunAgentModelPicker } = await import('./ExecutionRunAgentModelP
 const { ExecutionRunEngineRunnerPicker } = await import('./ExecutionRunEngineRunnerPicker');
 const { resolveExecutionRunLauncherBackendChoices } = await import('./resolveExecutionRunLauncherBackendChoices');
 const { ModalProvider } = await import('@/modal');
+const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 
 afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); });
@@ -217,5 +220,42 @@ it.each([
     } else expect(screen.findByTestId('execution-run-native-account')).not.toBeNull();
     await screen.update(picker());
     expect(screen.getTextContent()).not.toContain(signInNeeded);
+    await screen.unmount();
+});
+
+it('offers the thinking levels of the chosen model with the message box’s own control', async () => {
+    const machineId = 'thinking-machine';
+    rpc.state.machines.push(createMachineFixture({ id: machineId, activeAt: Date.now() }));
+    installBundledProviderDeclarationsRpcBoundary(rpc);
+    const { serverId } = await account.restore({ waivedActions: ['providers.models.refresh'] });
+    const choice = resolveExecutionRunLauncherBackendChoices({ intent: 'delegate', enabledAgentIds: ['claude'], executionRunsBackends: {} })
+        .find(candidate => candidate.agentId === 'claude');
+    if (!choice) throw new Error('Expected the bundled Claude choice');
+    const levels = (modelId: string) => getAgentStaticModels('claude').find(model => model.id === modelId)?.modelOptions
+        ?.find(option => option.id === 'reasoning_effort')?.options?.map(option => option.value) ?? [];
+    const thinks = getAgentStaticModels('claude').find(model => levels(model.id).includes('low'));
+    if (!thinks) throw new Error('Expected a Claude model with thinking levels');
+    const agentTargetKey = buildBackendTargetKeyV2(choice.backendTarget);
+    let current: Record<string, unknown> = {};
+    function Host() {
+        const [input, setInput] = React.useState<Record<string, unknown>>({});
+        current = input;
+        return <ExecutionRunAgentModelPicker choice={choice!} sessionId={null} serverId={serverId} machineId={machineId}
+            actionInput={input} selected={{ agentTargetKey, providerConnectionId: null, modelId: thinks!.id }}
+            inheritedOptionValues={{ reasoning_effort: 'high' }} inheritedTeamCredentialModel={null}
+            selectBackend={() => undefined} setActionInput={setInput} />;
+    }
+    const token = account.home.findByServerUrl('https://provider-settings-account.test')?.token;
+    if (!token) throw new Error('Expected synthetic Account credentials');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={{ token }}><ModalProvider><Host /></ModalProvider></InjectedAuthProvider>);
+    const control = () => screen.findByType(SessionModelPicker).props.selectedOptionControls
+        ?.find((candidate: { option: { id: string } }) => candidate.option.id === 'reasoning_effort');
+    // The Run would take the Session's level, so that is what the control shows first.
+    expect(control()?.effectiveValue).toBe('high');
+    expect(screen.findByTestId('model-picker-overlay-selected-option-control:reasoning_effort')).not.toBeNull();
+    await act(async () => { screen.findByType(SessionModelPicker).props.onSelectOptionControlValue('reasoning_effort', 'low'); });
+    expect(control()?.effectiveValue).toBe('low');
+    expect(current).toMatchObject({ sessionConfigOptionOverrides: { v: 1, overrides: { reasoning_effort: { value: 'low' } } } });
+    expect(current).not.toHaveProperty('modelSelection');
     await screen.unmount();
 });

@@ -54,6 +54,14 @@ describe('resolveExecutionRunSelectionLabel', () => {
     );
   });
 
+  it('ends with the effort, under the name Sessions use, only when the Run records one', () => {
+    const selection = { source: 'inherited', modelId: 'opus' } as const;
+    expect(resolveExecutionRunSelectionLabel(selection, label, null, () => 'Opus', 'xhigh'))
+      .toBe(`${t('runPage.menu.selectionInherited')} · Opus · XHigh`);
+    expect(resolveExecutionRunSelectionLabel(selection, label, null, () => 'Opus'))
+      .toBe(`${t('runPage.menu.selectionInherited')} · Opus`);
+  });
+
   it('keeps an explicit choice visible and never names a connection the Account no longer has', () => {
     expect(
       resolveExecutionRunSelectionLabel(

@@ -118,6 +118,8 @@ import { useExecutionRunChildChoice } from './useExecutionRunChildChoice';
 import {
     applyExecutionRunChildSelection,
     clearExecutionRunChildSelection,
+    readExecutionRunOptionValues,
+    setExecutionRunOptionValue,
     readExecutionRunChildChoice,
     readExecutionRunFanoutMembers,
     type ExecutionRunChildSelection,
@@ -306,7 +308,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const credentialSelectionOnly = props.reviewSelectionProjection === 'executionRunLaunch';
     const launcher = useExecutionRunLaunchContext(props.sessionId, serverId, workspace, runtimeSessionId === null);
     const { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend,
-        backendTarget, inheritedModelSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, machineReachability, startAction, readExactSettings, detachedProtocol } = launcher;
+        backendTarget, inheritedModelSelection, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, machineReachability, startAction, readExactSettings, detachedProtocol } = launcher;
     const [mountedComposerRef, setMountedComposerRef] = React.useState<Extract<ComposerRefV1, { kind: 'participantMessage' | 'newSession' }> | null>(null);
     const initialComposerFocusApplied = React.useRef(false);
     const sessionLaunchability = useSessionExecutionRunLaunchability(
@@ -970,6 +972,13 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const [routeModelDemanded, setRouteModelDemanded] = React.useState(false);
     const demandRouteModel = React.useCallback(() => setRouteModelDemanded(true), []);
     const modelChoiceAgent = pendingChildChoice ? childChoiceAgent : intent === 'review' ? null : selectedChoice;
+    const inheritedDraftOptionValues = options.inheritedDraftSelection || options.inheritedDraftTeamCredentialModel ? inheritedOptionValues : undefined;
+    const draftOptionValues = React.useMemo(() => ({ ...inheritedDraftOptionValues, ...readExecutionRunOptionValues(actionInput) }),
+        [actionInput, inheritedDraftOptionValues]);
+    const chooseDraftOptionValue = React.useCallback((optionId: string, value: string) => {
+        setError(null);
+        setActionInput((previous) => setExecutionRunOptionValue(previous, optionId, value));
+    }, [setActionInput]);
     const exactModelChoice = useExactModelChoice({
         agentTargetKey: pendingChildChoice?.agentTargetKey
             ?? (modelChoiceAgent ? buildBackendTargetKeyV2(modelChoiceAgent.backendTarget) : null),
@@ -977,7 +986,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         machineId,
         serverId,
         selected: pendingChildChoice ? null : draftModelSelection ?? options.inheritedDraftSelection,
-        ...(!pendingChildChoice ? { teamModelChoice: teamCredential.pickerProps } : {}),
+        ...(!pendingChildChoice ? { teamModelChoice: teamCredential.pickerProps,
+            modelOptionOverrides: draftOptionValues, onSelectOptionControlValue: chooseDraftOptionValue } : {}),
         title: pendingChildChoice ? t('session.agentContinuation.childChoice.chooseModel') : t('agentInput.model.title'),
         fallbackLabel: t('runPage.menu.selectionChoose'),
         enabled: pendingChildChoice !== null || routeModelDemanded,
@@ -1303,8 +1313,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             selected={[draftModelSelection, options.inheritedDraftSelection].find(ref => ref && choiceRunsAgent(choice, ref.agentTargetKey)) ?? null}
             inheritedTeamCredentialModel={options.inheritedDraftTeamCredentialModel
                 && choiceRunsAgent(choice, options.inheritedDraftTeamCredentialModel.agentTargetKey) ? options.inheritedDraftTeamCredentialModel : null}
+            inheritedOptionValues={inheritedDraftOptionValues}
             selectBackend={selectBackend} setActionInput={setActionInput} />] as const])]),
-    [agentPickerInput, draftModelSelection, intent, machineId, options.backendChoices, options.inheritedDraftSelection, options.selectedBackendTargetKeys, reviewModelChoice, reviewModelTarget,
+    [agentPickerInput, inheritedDraftOptionValues, draftModelSelection, intent, machineId, options.backendChoices, options.inheritedDraftSelection, options.selectedBackendTargetKeys, reviewModelChoice, reviewModelTarget,
         options.inheritedDraftTeamCredentialModel, props.sessionId, selectBackend, serverId, setActionInput, setupDetails]);
 
     const reviewStepControls = React.useCallback<NonNullable<React.ComponentProps<typeof ReviewStartBody>['stepControls']>>((input, setInput, stepIndex) => {

@@ -16,7 +16,7 @@ import { ExecutionRunSecretReferenceOverlayField, resolveExecutionRunSessionLaun
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import type { useExecutionRunLaunchContext } from './useExecutionRunLaunchContext';
 import { useExecutionRunTeamCredentialModel } from './useExecutionRunTeamCredentialModel';
-import { applyExecutionRunChildSelection, clearExecutionRunChildSelection } from './executionRunChildChoice';
+import { applyExecutionRunChildSelection, clearExecutionRunChildSelection, readExecutionRunOptionValues, setExecutionRunOptionValue } from './executionRunChildChoice';
 import { useReviewLauncherEngineConfiguration } from './reviewLauncherSelection';
 import { t } from '@/text';
 
@@ -109,6 +109,12 @@ export function useReviewExecutionRunLaunchOptions(params: Readonly<{
         params.setActionInput(previous => selection
             ? applyExecutionRunChildSelection(previous, selection, binding) : clearExecutionRunChildSelection(previous));
     }, [params.onSelectionChange, params.setActionInput]);
+    const inheritedOptionValues = !selectedModel && !teamCredential.selected && displayedModel ? launcher.inheritedOptionValues : undefined;
+    const optionValues = React.useMemo(() => ({ ...inheritedOptionValues, ...readExecutionRunOptionValues(launchInput) }), [inheritedOptionValues, launchInput]);
+    const onSelectOptionValue = React.useCallback((optionId: string, value: string) => {
+        params.onSelectionChange?.();
+        params.setActionInput(previous => setExecutionRunOptionValue(previous, optionId, value));
+    }, [params.onSelectionChange, params.setActionInput]);
     // Native, Provider and Team offers share the exact Agent's existing catalog owner.
     const modelChoice = params.credentialSelectionOnly ? teamCredential.picker
         : chosenBackend ? <ExactModelChoicePicker agentTargetKey={chosenBackend.targetKey} agentId={chosenBackend.agentId}
@@ -117,6 +123,7 @@ export function useReviewExecutionRunLaunchOptions(params: Readonly<{
             title={t('agentInput.model.title')} fallbackLabel={t('settingsAgents.defaultModelTitle')}
             clearOptionLabel={t('settingsAgents.defaultModelTitle')}
             teamModelChoice={teamCredential.pickerProps} showTitle={false} multiColumn={false} fillAvailableSpace={false}
+            modelOptionOverrides={optionValues} onSelectOptionControlValue={onSelectOptionValue}
             onSelect={onSelectModel} /> : null;
     const controls = <>
         <ExecutionRunSecretReferenceOverlayField profile={profile} machineId={machineId} serverId={params.serverId}

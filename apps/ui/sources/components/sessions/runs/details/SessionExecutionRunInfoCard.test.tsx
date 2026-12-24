@@ -75,12 +75,12 @@ describe('SessionExecutionRunInfoCard', () => {
             backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
             permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
             ioMode: 'streaming', status: 'running', startedAtMs: 1,
-            requestedConfiguration: { modelId: 'pending-model' },
+            requestedConfiguration: { modelId: 'pending-model', reasoningEffort: 'low' },
             resolvedSelection: { source: 'inherited', modelSelection: {
                 agentTargetKey: 'agent:codex', providerConnectionId: 'connection-parent', modelId: 'applied-model',
             } },
         })} />);
-        expect(screen.getTextContent()).toContain('applied-model');
+        expect(screen.getTextContent()).toContain('applied-model · Low');
         expect(screen.getTextContent()).not.toContain('pending-model');
     });
 

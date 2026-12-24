@@ -7,7 +7,7 @@ import { t } from '@/text';
 import { AGENT_IDS, isBundledAgentId } from '@/agents/catalog/catalog';
 import { readAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
-import { applySessionConfigOptionOverrideRules, computeSessionConfigOptionControls, computeSessionConfigOptionControlsFromOverride, normalizeAcpConfigOptionsArray, resolveSessionConfigOptionOverridesFromMetadata, type AcpConfigOption, type SessionConfigOptionControl } from '@/sync/domains/sessionControl/configOptionsControl';
+import { applySessionConfigOptionOverrideRules, computeAcpConfigOptionControlsForProvider, computeSessionConfigOptionControls, computeSessionConfigOptionControlsFromOverride, normalizeAcpConfigOptionsArray, resolveSessionConfigOptionOverridesFromMetadata, type AcpConfigOption, type SessionConfigOptionControl } from '@/sync/domains/sessionControl/configOptionsControl';
 import { isSessionModelCatalogForAgent, readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
 import {
     getAgentStaticModels,
@@ -427,6 +427,29 @@ export function isModelSelectableForSession(agentType: AgentType, metadata: Comp
 
 export function getModelOptionsForSession(agentType: AgentType, metadata: ComposerOptionsInputV1 | null | undefined, context?: SessionModelOptionsContext): readonly ModelOption[] {
     return resolveModelOptionsForSession(agentType, metadata, context);
+}
+
+/** The controls of a model someone is about to start with, before any Session reports its state. */
+export function computeOfferedModelOptionControls(params: Readonly<{
+    providerId: string;
+    modelOptions: readonly ModelOption[];
+    modelId: string;
+    optionValues: Readonly<Record<string, string>>;
+}>): readonly SessionConfigOptionControl[] | null {
+    const model = findModelOptionForEffectiveModelId(params.modelOptions, params.modelId);
+    if (!model?.modelOptions?.length) return null;
+    return computeAcpConfigOptionControlsForProvider({
+        providerId: params.providerId,
+        configOptions: model.modelOptions,
+        modelScope: { modelId: params.modelId },
+        overrides: Object.fromEntries(Object.entries(params.optionValues).map(([optionId, value]) => [optionId, { value }])),
+    }) ?? null;
+}
+
+/** The option values someone gave a Session, by option id. */
+export function readSessionOptionValues(metadata: ComposerOptionsInputV1 | null | undefined): Readonly<Record<string, string>> {
+    return Object.fromEntries(Object.entries(resolveSessionConfigOptionOverridesFromMetadata({ metadata, configOptions: null }))
+        .flatMap(([optionId, override]) => typeof override.value === 'string' ? [[optionId, override.value]] : []));
 }
 
 /** The selected native model's controls, shared by its picker and Action admission. */

@@ -1293,7 +1293,8 @@ export function ReviewRoundRuns(props: Readonly<{
         const duration = reviewer.startedAt !== undefined && reviewer.finishedAt !== undefined
           ? formatElapsedDuration(reviewer.finishedAt - reviewer.startedAt) : null;
         const model = reviewer.run ? resolveExecutionRunSelectionLabel(reviewer.run.resolvedSelection, () => null, null,
-          resolveRunNativeModelLabel(reviewer.run.backendTarget, undefined, reviewer.run.resolvedSelection)) : null;
+          resolveRunNativeModelLabel(reviewer.run.backendTarget, undefined, reviewer.run.resolvedSelection),
+          reviewer.run.requestedConfiguration?.reasoningEffort) : null;
         const didntFinish = unfinished.has(reviewer.reviewerId);
         const failure = reviewer.failure ? presentActionExecutionFailure(reviewer.failure) : null;
         return <Item key={reviewer.reviewerId} testID={`review-detail:run:${reviewer.runId ?? reviewer.reviewerId}`}

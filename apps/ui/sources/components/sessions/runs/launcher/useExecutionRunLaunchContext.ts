@@ -33,6 +33,7 @@ import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedSer
 import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { resolveSessionRoutePresentation } from '@/providers/session/resolveSessionRoutePresentation';
 import { useExecutionRunSourceLabel } from '@/components/sessions/runs/useExecutionRunSourceLabel';
+import { readSessionOptionValues } from '@/sync/domains/models/modelOptions';
 import { projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import { resolveConnectedServicesAuthLabel } from '@/components/settings/connectedServices/model/resolveConnectedServicesAuthLabel';
 import { t } from '@/text';
@@ -84,6 +85,8 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     }, [session, backendTarget, defaultBackend?.defaultAgentId]);
     const inheritedModelSelection = inheritedAppliedSelection?.model ?? null;
     const inheritedRouteSelection = inheritedAppliedSelection?.route ?? null;
+    /** A Run on the Session's model also takes the options it was given, such as its thinking level. */
+    const inheritedOptionValues = React.useMemo(() => session ? readSessionOptionValues(readSessionOwnerMetadataView(session)) : undefined, [session]);
     const inheritedTeamCredentialModel = React.useMemo<TeamCredentialProviderModelSelectionV1 | null>(() =>
         inheritedRouteSelection && 'source' in inheritedRouteSelection && inheritedRouteSelection.source === 'team_resource'
             ? { kind: 'team_credential_provider_model', teamId: inheritedRouteSelection.teamId,
@@ -185,7 +188,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
                 ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) });
     }, [admitExactTarget, executor.execute, machineId, prepareStartInput, sessionId, workspace?.machineId]);
     return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend, detachedProtocol,
-        backendTarget, inheritedModelSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, admitExactTarget, prepareStartInput, startAction, readExactSettings,
+        backendTarget, inheritedModelSelection, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, admitExactTarget, prepareStartInput, startAction, readExactSettings,
         executeAction: executor.execute,
         isStartCurrent: executor.isCurrent, cancelStart: executor.cancel };
 }

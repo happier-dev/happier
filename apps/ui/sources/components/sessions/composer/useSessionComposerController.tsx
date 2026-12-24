@@ -227,8 +227,7 @@ import { SESSION_PROVIDER_LIMITS_SETTINGS } from "@/components/settings/session/
 import { useMountedActionExecution } from "@/components/approvals/useMountedActionExecution";
 import { isSessionLocallyAttached } from "@/sync/domains/session/control/sessionLocalControl";
 import { resolveSessionNativeGoalOwner } from "@/sync/domains/session/control/sessionGoalExecutionCapabilities";
-import { resolveSessionConfigOptionOverridesFromMetadata } from "@/sync/domains/sessionControl/configOptionsControl";
-import { computeSessionModelConfigOptionControls, getModelOptionsForSession, isModelSelectableForSession, resolveCanonicalNativeModelSelectionRef, resolveSessionModelLabel } from "@/sync/domains/models/modelOptions";
+import { computeSessionModelConfigOptionControls, getModelOptionsForSession, isModelSelectableForSession, readSessionOptionValues, resolveCanonicalNativeModelSelectionRef, resolveSessionModelLabel } from "@/sync/domains/models/modelOptions";
 import { isArmedModelOnlySessionChange } from "@/providers/session/resolveSessionRoutePresentation";
 import { readArmedRouteContinuationLabel } from "@/components/sessions/agentInput/components/agentContinuationSubmitPresentation";
 import { resolveSessionModelSelectionDisposition } from "@/sync/domains/models/resolveSessionModelSelectionDisposition";
@@ -4591,15 +4590,7 @@ export function useSessionComposerController({
         });
     }, [sessionActionDefaultBackend, agentId, controlMachineTarget?.machineId, machineId, sessionRouteServerId,
         liveAuthoringContext.snapshot.directory, liveComposerState.profileId, canSelectModel, ownerMetadata, sessionAccountScope]);
-    const existingSessionModelOptionOverrides = React.useMemo(() => {
-        const overrides: Record<string, string> = {};
-        for (const [configId, override] of Object.entries(resolveSessionConfigOptionOverridesFromMetadata({
-            metadata: composerOptionsInput, configOptions: null,
-        }))) {
-            if (typeof override.value === 'string') overrides[configId] = override.value;
-        }
-        return overrides;
-    }, [composerOptionsInput]);
+    const existingSessionModelOptionOverrides = React.useMemo(() => readSessionOptionValues(composerOptionsInput), [composerOptionsInput]);
     const existingSessionSourceBrowse = React.useMemo(() => ({
         machineId: typeof machineId === 'string' ? machineId : null,
         serverId: sessionRouteServerId,

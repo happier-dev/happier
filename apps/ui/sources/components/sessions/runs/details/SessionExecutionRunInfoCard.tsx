@@ -165,7 +165,7 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
     // D9: "Inherit session · <route> · <model>" or "Chosen for this run · …" when the host recorded it.
     const selectionLabel = resolveExecutionRunSelectionLabel(props.run.resolvedSelection, (connectionId) => (
         providerConnections.find((connection) => connection.id === connectionId)?.displayName ?? null
-    ), resolvedSourceLabel, nativeModelLabel);
+    ), resolvedSourceLabel, nativeModelLabel, props.run.requestedConfiguration?.reasoningEffort);
     const agentAndModel = [agentLabel, selectionLabel ?? (modelId && nativeModelLabel(modelId)) ?? modelId].filter((part): part is string => Boolean(part)).join(' · ') || null;
     const permissionLabel = resolvePermissionLabel(props.run, agentId);
     // `> 0`, not `typeof === 'number'`: an unrecorded start or finish arrives as 0, and a time or a

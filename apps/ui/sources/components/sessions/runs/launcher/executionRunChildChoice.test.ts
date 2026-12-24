@@ -1,9 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { projectExecutionRunChildChoiceV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { applyExecutionRunChildSelection, clearExecutionRunChildSelection, readExecutionRunChildChoice, readExecutionRunFanoutMembers } from './executionRunChildChoice';
+import { applyExecutionRunChildSelection, clearExecutionRunChildSelection, readExecutionRunChildChoice, readExecutionRunFanoutMembers, readExecutionRunOptionValues, setExecutionRunOptionValue } from './executionRunChildChoice';
 import { selectReviewLauncherRetryReviewers } from './reviewLauncherSelection';
 
 describe('child choice permission for a fresh launch', () => {
+    it('writes a chosen effort where the start reads it, and lets another model start without it', () => {
+        const modelSelection = { agentTargetKey: 'agent:claude', providerConnectionId: null, modelId: 'sonnet' };
+        const delegate = setExecutionRunOptionValue({ instructions: 'Inspect' }, 'reasoning_effort', 'low');
+        expect(delegate).toMatchObject({ instructions: 'Inspect', sessionConfigOptionOverrides: {
+            v: 1, overrides: { reasoning_effort: { value: 'low' } } } });
+        expect(readExecutionRunOptionValues(delegate)).toEqual({ reasoning_effort: 'low' });
+        expect(applyExecutionRunChildSelection(delegate, modelSelection)).not.toHaveProperty('sessionConfigOptionOverrides');
+        const review = setExecutionRunOptionValue({ reviewers: [{ kind: 'engine', engineId: 'claude' }] }, 'reasoning_effort', 'high');
+        expect(review).not.toHaveProperty('sessionConfigOptionOverrides');
+        expect(review.reviewers).toMatchObject([{ engineId: 'claude', sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'high' } } } }]);
+        expect(readExecutionRunOptionValues(review)).toEqual({ reasoning_effort: 'high' });
+    });
+
     it('retains an explicit native account when a static or freeform native model has no catalog binding', () => {
         const connectedServices = { v: 2, bindingsByServiceId: {
             'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },

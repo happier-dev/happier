@@ -242,6 +242,13 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         params.setActionInput((previous) => ({ ...previous, ...setValueAtTopLevelPatch(previous, 'permissionMode', next) }));
     }, [actionId, allowedPermissionModes, params.setActionInput, selectedPermissionMode, startsCrewRow]);
 
+    /** A model's options are its Agent's own, so any other choice of Agents starts without them. */
+    const withTargets = React.useCallback((previous: Record<string, unknown>, next: readonly string[]) => {
+        const current = getValueAtPath(previous, targetFieldPath);
+        const { sessionConfigOptionOverrides: _options, ...rest } = previous;
+        const unchanged = Array.isArray(current) && current.length === next.length && current.every((value, index) => String(value) === next[index]);
+        return { ...(unchanged ? previous : rest), ...setValueAtTopLevelPatch(previous, targetFieldPath, next) };
+    }, [targetFieldPath]);
     const onSelectBackend = React.useCallback((targetKey: string) => {
         const choice = backendChoices.find((candidate) => candidate.targetKey === targetKey);
         if (!choice || choice.disabled) return;
@@ -259,21 +266,20 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
                         ? current
                         : [...current, value];
             return params.intent === 'review' ? selectReviewLauncherEngines(previous, next, backendChoices)
-                : { ...previous, ...setValueAtTopLevelPatch(previous, targetFieldPath, next) };
+                : withTargets(previous, next);
         });
-    }, [backendChoices, params.intent, params.setActionInput, params.setUserActionInput, params.singleTarget, targetField?.maxSelections, targetFieldPath]);
+    }, [withTargets, backendChoices, params.intent, params.setActionInput, params.setUserActionInput, params.singleTarget, targetField?.maxSelections, targetFieldPath]);
     const onSelectProfile = React.useCallback((choice: (typeof profileChoices)[number]) => {
         if (!choice.compatibleAgentId) return;
         const backend = backendChoices.find((candidate) => candidate.backendId === choice.compatibleAgentId);
         if (!backend || !isFreshExecutionRunBackendChoice(backend)) return;
         const value = params.intent === 'review' ? backend.reviewEngineId ?? backend.backendId : backend.targetKey;
         (params.setUserActionInput ?? params.setActionInput)((previous) => ({
-            ...previous,
-            ...(params.intent === 'review' ? selectReviewLauncherEngines(previous, [value], backendChoices) : setValueAtTopLevelPatch(previous, targetFieldPath, [value])),
+            ...(params.intent === 'review' ? { ...previous, ...selectReviewLauncherEngines(previous, [value], backendChoices) } : withTargets(previous, [value])),
             profileId: choice.id,
             profileSourceCustody: choice.sourceCustody,
         }));
-    }, [backendChoices, params.intent, params.setActionInput, params.setUserActionInput, profileChoices, targetFieldPath]);
+    }, [withTargets, backendChoices, params.intent, params.setActionInput, params.setUserActionInput, profileChoices]);
     const onPatch = React.useCallback((patch: Record<string, unknown>) => {
         const normalized = normalizeActionInputPatch({ actionId, patch });
         (params.setUserActionInput ?? params.setActionInput)((previous) => ({ ...previous, ...normalized }));

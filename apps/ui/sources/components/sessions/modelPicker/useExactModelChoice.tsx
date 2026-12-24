@@ -18,6 +18,7 @@ import {
   hiddenModelVisibilityKeys,
 } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { computeOfferedModelOptionControls } from '@/sync/domains/models/modelOptions';
 import { Modal } from '@/modal';
 import { useConfirmExperimentalProviderModel } from '@/providers/hooks/useConfirmExperimentalProviderModel';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
@@ -69,6 +70,9 @@ function ExactModelChoiceModal(
     hiddenNativeModelKeys: ReadonlySet<string>;
     selected: PersonalSessionModelRef | null;
     experimentalConfirmation: SessionModelPickerExperimentalConfirmationController;
+    selectedOptionControls?: SessionModelPickerProps['selectedOptionControls'];
+    modelOptionOverrides?: SessionModelPickerProps['modelOptionOverrides'];
+    onSelectOptionControlValue?: SessionModelPickerProps['onSelectOptionControlValue'];
     onSelect: SessionModelPickerProps['onSelect'];
     onClose: () => void;
     onPresented: () => () => void;
@@ -107,6 +111,9 @@ function ExactModelChoiceModal(
       teamCredentialResourceStatusByKey={props.teamCredentialResourceStatusByKey}
       selectedTeamCredentialModel={props.selectedTeamCredentialModel}
       onSelectTeamCredentialModel={props.onSelectTeamCredentialModel}
+      selectedOptionControls={props.selectedOptionControls}
+      modelOptionOverrides={props.modelOptionOverrides}
+      onSelectOptionControlValue={props.onSelectOptionControlValue}
       onSelect={(selection, binding) => {
         props.onSelect(selection, binding);
         props.onClose();
@@ -140,6 +147,9 @@ type ExactModelChoiceParams = Readonly<{
     enabled?: boolean;
     /** Team-capable callers supply the same catalog and selection owner as Session authoring. */
     teamModelChoice?: TeamModelChoiceProps;
+    /** Callers that keep the chosen model's own options (its thinking level) supply their values and take a change. */
+    modelOptionOverrides?: SessionModelPickerProps['modelOptionOverrides'];
+    onSelectOptionControlValue?: SessionModelPickerProps['onSelectOptionControlValue'];
   }>;
 
 type ExactModelChoice = ReturnType<typeof useExactModelChoiceDialog>;
@@ -211,6 +221,12 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
   });
   const nativeModels = React.useMemo(() => params.agentId ? nativeCatalog.modelOptions : [],
     [nativeCatalog.modelOptions, params.agentId]);
+  const { agentId, modelOptionOverrides, onSelectOptionControlValue, selected } = params;
+  // Source-backed rows bring their own options; the picker reads those from the row itself.
+  const selectedOptionControls = React.useMemo(() => agentId && selected && modelOptionOverrides && onSelectOptionControlValue
+    ? computeOfferedModelOptionControls({ providerId: agentId, modelOptions: nativeCatalog.modelOptions, modelId: selected.modelId,
+      optionValues: modelOptionOverrides }) ?? undefined : undefined,
+  [agentId, modelOptionOverrides, nativeCatalog.modelOptions, onSelectOptionControlValue, selected]);
   const clearOption = React.useMemo(() => params.clearOptionLabel ? { label: params.clearOptionLabel,
     ...(params.clearOptionDescription ? { description: params.clearOptionDescription } : {}) } : undefined,
   [params.clearOptionDescription, params.clearOptionLabel]);
@@ -297,6 +313,9 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
       hiddenNativeModelKeys,
       selected: params.selected,
       ...params.teamModelChoice,
+      selectedOptionControls,
+      modelOptionOverrides,
+      onSelectOptionControlValue,
       probe,
       experimentalConfirmation: params.teamModelChoice?.experimentalConfirmation?.pending || params.teamModelChoice?.experimentalConfirmation?.error
         ? params.teamModelChoice.experimentalConfirmation : confirmExperimentalModel,
@@ -309,6 +328,9 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
       currentSelectionRecovery,
       hiddenNativeModelKeys,
       nativeModels,
+      selectedOptionControls,
+      modelOptionOverrides,
+      onSelectOptionControlValue,
       probe,
       params.fallbackLabel,
       params.purpose,
