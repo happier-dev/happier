@@ -1,12 +1,12 @@
 import { normalizeClaudeActivityStatusSignal } from '../activityStatus.js';
 import type { ClaudeProviderEvent } from './providerEvents.js';
 
-type EventOf<Kind extends ClaudeProviderEvent['kind']> = Omit<Extract<ClaudeProviderEvent, { kind: Kind }>, 'sessionId' | 'emittedAtMs'>;
+type EventOf<Kind extends ClaudeProviderEvent['kind']> = Extract<ClaudeProviderEvent, { kind: Kind }>;
 
 export type ClaudeTaskCauseEvent =
-    | EventOf<'provider-continuation-registered'>
-    | EventOf<'provider-continuation-released'>
-    | EventOf<'provider-tool-contexts-released'>;
+    | Pick<EventOf<'provider-continuation-registered'>, 'kind' | 'continuationId' | 'parentTurnId' | 'parentToolCallId'>
+    | Pick<EventOf<'provider-continuation-released'>, 'kind' | 'continuationId'>
+    | Pick<EventOf<'provider-tool-contexts-released'>, 'kind' | 'parentTurnId' | 'toolCallIds'>;
 
 export type ClaudeTurnCause = Readonly<{ continuationId: string; causedByTurnId: string }>;
 
