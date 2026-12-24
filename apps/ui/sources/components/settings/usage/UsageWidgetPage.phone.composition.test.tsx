@@ -113,6 +113,8 @@ const visibleContentGeometry = {
 let home: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
 let readFails = false;
 let refuseRead = false;
+/** What the Home's own Profile says besides its identity; without it no plan is connected. */
+let homeProfile: Parameters<typeof serveActionHomes>[0]['homes'][number]['profile'];
 let readHeld: { promise: Promise<Response>; release: () => void } | null = null;
 let restorePopoverGlobals: (() => void) | undefined;
 
@@ -120,6 +122,7 @@ beforeEach(() => {
   Object.assign(viewport, { width: 390, height: 844 });
   readFails = false;
   refuseRead = false;
+  homeProfile = undefined;
   vi.stubGlobal('navigator', {
     userAgent: 'Mozilla/5.0 (iPhone)',
     maxTouchPoints: 1,
@@ -174,6 +177,7 @@ async function renderUsagePage(
         key: 'a',
         serverUrl: 'https://usage-phone.test',
         accountId: 'account-a',
+        profile: homeProfile,
       },
     ],
     route: async (request) =>
@@ -218,6 +222,8 @@ async function renderUsagePage(
   const credentials = (await TokenStorage.getCredentialsForServerUrl(
     server.serverUrl,
   ))!;
+  // The page reads nothing before its bodies ask, and a body's code is fetched on first use: load it before any wait.
+  await import('./widgets/UsageWidgetBody');
   await beforeRender?.(server.id);
   const chrome = (<UsageWidgetPage
     sessionId={sessionId}
@@ -294,6 +300,10 @@ it('lets a phone choose a view without arranging, and keeps arranging on a wide 
 
 it('reads the selected Plans period when the same Home becomes available after mount', async () => {
   const period = { startMs: Date.UTC(2026, 11, 1), endMs: Date.UTC(2026, 11, 8, 15, 52) };
+  // Plan fit is the card that reads this period; without a connected plan the view folds down to Limits.
+  homeProfile = { connectedAccountsV4: [{ ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'plan' },
+    status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+    credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }] };
   await renderUsagePage('plans', accounting, async () => {
     publishAppliedActiveServerRuntimeAvailability(false);
   }, undefined, undefined, undefined, {
