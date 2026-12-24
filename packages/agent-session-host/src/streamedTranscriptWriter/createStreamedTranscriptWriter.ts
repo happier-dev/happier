@@ -399,6 +399,9 @@ export function createStreamedTranscriptWriter(
         && segment.terminalIntent === null
         && segments.has(segment)
         && segment.liveDelivery.locallyAccepted !== null
+        // A refused send answers at once while the Home is away, so asking again from here never yields to the
+        // timers and sockets that bring the Home back. The next text or the durable write carries this text.
+        && segment.liveDelivery.failureCount === 0
         && hasDirtyLiveDeliveryText(segment.liveDelivery, segment.accumulatedText)
       ) {
         maybeEmitLiveStreamingSnapshot(segment);

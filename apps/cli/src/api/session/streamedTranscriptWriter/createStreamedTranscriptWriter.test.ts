@@ -1665,6 +1665,54 @@ describe('createStreamedTranscriptWriter delta live streaming', () => {
     }
   });
 
+  it('tries text written while the Home is away once, and lets the computer go on', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(0));
+    let connected = true;
+    let refused = 0;
+    const accepted: unknown[] = [];
+    const session = {
+      getEphemeralStreamConnectionEpoch: () => 1,
+      sendAgentMessageEphemeral: vi.fn((_provider: unknown, body: unknown) => {
+        // The bound only ends a writer that repeats forever, so the failure shows as a count instead of a hang.
+        if (!connected && refused < 50) {
+          refused += 1;
+          return { accepted: false as const, epoch: 1, reason: 'disconnected' as const };
+        }
+        accepted.push(body);
+        return { accepted: true as const, epoch: 1 };
+      }),
+      enqueueAgentMessageCommitted: vi.fn(async () => ({ persisted: true as const, delivered: false as const })),
+    };
+
+    try {
+      const writer = createDeltaWriter(session, { liveSnapshotIntervalMs: 100 });
+      writer.appendAssistantDelta('hello');
+      await settleCommittedSnapshot();
+
+      connected = false;
+      vi.advanceTimersByTime(300_000);
+      writer.appendAssistantDelta(' again');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refused).toBe(1);
+
+      connected = true;
+      writer.appendAssistantDelta(' and on');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(accepted).toEqual([
+        { type: 'message', message: 'hello' },
+        { type: 'message', message: 'hello again and on' },
+      ]);
+
+      await writer.flushAll({ reason: 'turn-end' });
+      expect(session.enqueueAgentMessageCommitted).toHaveBeenLastCalledWith(
+        expect.anything(), { type: 'message', message: 'hello again and on' }, expect.anything(),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('coalesces updates while one publication is in flight and drains terminal live state before durable commit', async () => {
     let resolveFirst!: (outcome: { accepted: true; epoch: number }) => void;
     const order: string[] = [];
