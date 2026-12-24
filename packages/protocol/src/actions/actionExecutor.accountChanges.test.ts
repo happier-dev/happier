@@ -234,9 +234,26 @@ describe('Actions that change what belongs to the executing Account', () => {
       expect(JSON.stringify(await recordingExecutor().executor.execute(actionId, { cwd: '/work' }, turnOf('owner'))), actionId).not.toContain('hosting account');
       expect(JSON.stringify(await recordingExecutor().executor.execute(actionId, { cwd: '/work' }, turnOf('guest', { runtimeAccountId: 'guest' }))), actionId).not.toContain('hosting account');
     }
-    for (const actionId of ['scm.status.snapshot', 'scm.diff.file', 'scm.commit.create', 'scm.branch.create', 'scm.branch.checkout', 'scm.stash.create'] as const) {
+    for (const actionId of ['scm.status.snapshot', 'scm.diff.file', 'scm.branch.create', 'scm.branch.checkout', 'scm.commit.undoLast', 'scm.stash.apply', 'scm.branch.operation.abort'] as const) {
       expect(isRefusal(await recordingExecutor().executor.execute(actionId, { cwd: '/work' }, turnOf('guest'))), actionId).toBe(false);
     }
+  });
+
+  it('writes no commit in the owner\u2019s name for another person', async () => {
+    const naming: readonly (readonly [ActionId, Record<string, unknown>?])[] = [['scm.commit.create'], ['scm.commit.backout'], ['scm.branch.merge'],
+      ['scm.branch.rebase'], ['scm.branch.operation.continue'], ['scm.branch.operation.skip'], ['scm.stash.create'],
+      ['scm.diffSummary.commitPlan.accept'], ['scm.diffSummary.commitPlan.includeHookChanges'],
+      ['scm.branch.checkout', { name: 'fern', strategy: 'stash_on_current_branch' }]];
+    for (const [actionId, extra] of naming) {
+      const input = { cwd: '/work', ...extra };
+      const { executor, reached } = recordingExecutor();
+      expect(await executor.execute(actionId, input, turnOf('guest')), actionId).toMatchObject({ ok: false, errorCode: 'permission_denied',
+        error: expect.stringContaining('a person\u2019s name') });
+      expect(reached, actionId).toEqual([]);
+      expect(JSON.stringify(await recordingExecutor().executor.execute(actionId, input, turnOf('owner'))), actionId).not.toContain('a person\u2019s name');
+      expect(JSON.stringify(await recordingExecutor().executor.execute(actionId, input, turnOf('guest', { runtimeAccountId: 'guest' }))), actionId).not.toContain('a person\u2019s name');
+    }
+    expect(isRefusal(await recordingExecutor().executor.execute('scm.branch.checkout', { cwd: '/work', name: 'fern', strategy: 'bring_changes' }, turnOf('guest')))).toBe(false);
   });
 
   it('files no explicit Ask for another person\'s work either', async () => {

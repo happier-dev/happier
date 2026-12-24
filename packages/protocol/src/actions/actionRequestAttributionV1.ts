@@ -114,7 +114,15 @@ export function readAccountChangeRefusalV1(context: RequesterContext | undefined
 export function readHostingAccountRefusalV1(context: RequesterContext | undefined) {
   return isUnapprovedWorkForAnotherPersonV1(context) ? {
     ok: false as const, errorCode: 'permission_denied',
-    error: 'This signs in at a code hosting service, and Happier never uses the Session owner\u2019s hosting account for another person. Work in the local repository, such as commits and branches, needs no account. Ask the Session owner to send this request, or do it in a Session you started yourself, where your own hosting account is used.',
+    error: 'This signs in at a code hosting service, and Happier never uses the Session owner\u2019s hosting account for another person. Reading changes, editing files and switching branches needs no account. Ask the Session owner to send this request, or do it in a Session you started yourself, where your own hosting account is used.',
+  } : null;
+}
+
+/** Until another person's own name reaches this Machine, a commit for them would carry the executing Account's. */
+export function readCommitNameRefusalV1(context: RequesterContext | undefined) {
+  return isUnapprovedWorkForAnotherPersonV1(context) ? {
+    ok: false as const, errorCode: 'permission_denied',
+    error: 'This writes a commit or stash, which carries a person\u2019s name, and Happier never uses the Session owner\u2019s name for another person. The changes stay in the files. Ask the Session owner to send this request, or do it in a Session you started yourself, where your own name is used.',
   } : null;
 }
 

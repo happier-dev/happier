@@ -10117,8 +10117,10 @@ A step that a Workflow itself starts carries a host-only fact, so what the Workf
 counted as the requester's change.
 Work that signs in at a code hosting service is refused for another person in the same place, with its own sentence
 (`readHostingAccountRefusalV1`): the Actions marked `hostingCredentials`, those that call a hosting provider on the
-way (`scmHostingActionIdsV1.ts`), and an Action of a hosting plugin that writes remotely. Local Git work stays open.
-A guest's own Session on the same computer uses the guest's own hosting account.
+way (`scmHostingActionIdsV1.ts`), and an Action of a hosting plugin that writes remotely. An Action that leaves a commit or stash behind
+(`writesScmPersonNameV1`) is refused too (`readCommitNameRefusalV1`), because Git would sign it with the owner's name.
+Other local Git work stays open.
+A guest's own Session on the same computer uses the guest's own hosting account and name.
 A plugin Action answers with the optional `changesAccount` in its
 [declaration](plugin-platform.md); `executeContributedAction.ts` applies the same refusal. Our own plugins say `true`
 also where an Action publishes in the Account's name, deletes at a connected service or creates something there on the

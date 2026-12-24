@@ -1544,6 +1544,17 @@ export function isScmActionIdV1(id: string): boolean {
   return SCM_ACTION_IDS.has(id);
 }
 
+const SCM_PERSON_NAMING_ACTION_IDS: ReadonlySet<string> = new Set<ActionFamilyId>([
+  'scm.commit.create', 'scm.commit.backout', 'scm.branch.merge', 'scm.branch.rebase', 'scm.branch.operation.continue',
+  'scm.branch.operation.skip', 'scm.stash.create', 'scm.diffSummary.commitPlan.accept', 'scm.diffSummary.commitPlan.includeHookChanges',
+]);
+
+/** Source control Actions that leave a commit or stash behind, which Git signs with a person's name. */
+export function writesScmPersonNameV1(id: string, input: unknown): boolean {
+  return SCM_PERSON_NAMING_ACTION_IDS.has(id) || (id === 'scm.branch.checkout'
+    && typeof input === 'object' && input !== null && Reflect.get(input, 'strategy') === 'stash_on_current_branch');
+}
+
 export const ACTION_IDS: readonly ActionFamilyId[] = Object.freeze(Object.values(ACTION_ID_FAMILIES_V1).flat());
 
 /** Only these Machine roots prepare their existing deployment Environment access. */
