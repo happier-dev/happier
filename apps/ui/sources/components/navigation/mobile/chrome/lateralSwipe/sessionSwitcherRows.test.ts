@@ -33,4 +33,18 @@ describe('Session switcher Agent presentation', () => {
         });
         expect(rows[0]?.agentId).toBe(agentId);
     });
+
+    it('excerpts a message as it was shown, not as the Agent received it', () => {
+        const session = createSessionFixture({ id: 'switcher-session', serverId: 'home' });
+        const answer = { kind: 'user-text' as const, id: 'answer', localId: null, createdAt: 1,
+            text: '{"requestId":"request-1","answers":{"plan":["fix"]}}', displayText: 'How should I go on?\nFix total() too' };
+        const rows = readSessionSwitcherRows({
+            entries: [{ key: 'row', section: 'openTabs', sessionKey: 'session-key', tabId: null }],
+            state: { sessions: { [session.id]: session },
+                sessionMessages: { [session.id]: { messageIdsOldestFirst: ['answer'], messagesById: { answer } } } } as never,
+            addressByKey: new Map([['session-key', { sessionId: session.id, serverId: 'home' }]]),
+            tabsById: new Map(), draftScope: null, nowMs: 0,
+        });
+        expect(rows[0]?.excerpt).toBe('How should I go on? Fix total() too');
+    });
 });

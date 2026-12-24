@@ -1164,7 +1164,7 @@ describe('daemon Account Action Session caller context', () => {
       expect('recipient' in delivery ? delivery.recipient : undefined).toEqual(recipient);
       expect(delivery.sessionId).toBe(fixture.sessionId);
       if (delivery.content.t !== 'plain') throw new Error('Expected a plain answer');
-      expect(delivery.content.v).toMatchObject({ meta: { happierInputRequestV1: { returnedAnswer: {
+      expect(delivery.content.v).toMatchObject({ meta: { displayText: 'Which format?\nPlain text', happierInputRequestV1: { returnedAnswer: {
         requestSessionId: fixture.sessionId, requestLocalId: requestId, outcome: 'answer',
       } } } });
     } finally {

@@ -814,7 +814,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 	                items.push({ id: 'markDeliveryHandled', title: t('session.pendingMessages.actions.markHandled'), icon: 'checks', disabled: deliveryActionBusy });
 	                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });
                 } else if (canUsePendingQueueActions) {
-		                if (!isContentLoading && !isHostOnboarding) items.push({ id: 'edit', title: t('session.pendingMessages.actions.edit'), icon: 'pencil' });
+		                if (!isContentLoading && !isHostOnboarding && !presentation.returnedAnswer) items.push({ id: 'edit', title: t('session.pendingMessages.actions.edit'), icon: 'pencil' });
 		                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash' });
                 }
 	            const forward: PendingRowAction[] = [];

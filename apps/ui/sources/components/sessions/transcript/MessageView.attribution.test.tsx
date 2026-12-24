@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { Message, UserTextMessage } from "@happier-dev/session-core/messages";
 import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
@@ -20,7 +20,8 @@ const attributionBoundaries = vi.hoisted(() => ({
 }));
 vi.mock('@/sync/sync', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/sync/sync')>()),
-    sync: { ensureSessionVisibleForMessageRoute: attributionBoundaries.ensureSession },
+    // The feed of people the viewer knows is a Home read as well.
+    sync: { ensureSessionVisibleForMessageRoute: attributionBoundaries.ensureSession, acquirePeripheralFeed: () => () => {} },
 }));
 installMessageViewCommonModuleMocks({
     router: async () => {
@@ -755,6 +756,36 @@ describe('MessageView Account attribution', () => {
         // The receiving Session never references itself in its own transcript; the peer chip stays.
         expect(screen.findHostByTestId('transcript-session-reference:cmvpirtak003tmcz4n0f3vg4a')).not.toBeNull();
         expect(screen.findHostByTestId('transcript-session-reference:cmvpirt8g003rmcz4lk9djsnh')).toBeNull();
+    });
+
+    it.each([
+        ['the viewer', { v: 1, kind: 'happierApp', actor: { kind: 'person', accountId: 'question-viewer' } }, 'workflows.run.answeredByYou'],
+        ['another person', { v: 1, kind: 'happierApp', actor: { kind: 'person', accountId: 'someone-else' } }, 'workflows.run.answeredByPerson'],
+        ['nobody named', undefined, 'tools.askUserQuestion.answered'],
+    ] as const)('heads an answer from %s by who answered, never as a Session, and shows question and choice', async (_who, answeredBy, heading) => {
+        const { publishAppliedActiveServerSnapshot, getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const previousRuntime = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        onTestFinished(() => publishAppliedActiveServerSnapshot(previousRuntime, previousAvailable));
+        const home = await upsertServerProfile({ serverUrl: 'https://question-answer-home.example.test' });
+        storage.getState().activateProfileScope({ serverId: home.id, accountId: 'question-viewer' });
+        publishAppliedActiveServerSnapshot({ serverId: home.id, serverUrl: 'https://question-answer-home.example.test', generation: previousRuntime.generation + 1 });
+        const message: UserTextMessage = { ...returnedAnswerMessage(home.id, 'host', '{"requestId":"question/1","answers":{"plan":["fix"]}}'),
+            displayText: 'How should I go on?\nFix total() too' };
+        const authority = message.meta!.happierInputAuthorityV1 as Record<string, unknown>;
+        authority.returnedAnswer = { requestSessionId: 'asker', requestLocalId: 'question/1', outcome: 'answer', delivery: 'wake',
+            ...(answeredBy ? { answeredBy } : {}) };
+        const screen = await renderScreen(
+            <MessageViewWithSessionCommon sessionId="asker" serverId={home.id} metadata={null} message={message}
+                forkCommon={{ ...settingsDefaults, executionRunsEnabled: false, agentSwitchingEnabled: false, sessionForkSupportSource: null }}
+                messageDisplayCommon={{ ...settingsDefaults, workspacePath: null, debugInformationEnabled: false }}
+                toolChromeCommon={settingsDefaults} toolRouteCommon={{ reducerState: null }} />,
+        );
+        const text = screen.getTextContent();
+        expect(text).toContain(heading);
+        expect(text).not.toContain('message.provenanceSession');
+        expect(text).toContain('Fix total() too');
+        expect(text).not.toContain('requestId');
     });
 
     it.each(['host', 'happierSession'] as const)('quotes a %s returned answer as information instead of a host notice or person’s bubble', async (origin) => {

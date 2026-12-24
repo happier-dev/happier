@@ -14,6 +14,7 @@ import { resolveSessionStartFailureNotice } from '@/components/sessions/startFai
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { readApprovalResultArtifactId } from '@/components/sessions/transcript/references/approvalResultInput';
+import { isReturnedAnswerInputMeta } from '@/sync/domains/session/input/returnedAnswer';
 import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -115,6 +116,8 @@ export type PendingMessageContentPresentation = Readonly<{
     needsYou: boolean;
     /** A decided approval's answer: Happier's record for the agent, so nobody rewrites, drops or re-authors it here. */
     approvalResult: boolean;
+    /** The host's answer to the Agent's question: the Agent reads its payload, so it never opens as text to edit. */
+    returnedAnswer: boolean;
 }>;
 
 export type PendingMessagePresentation = PendingMessageContentPresentation & Readonly<{
@@ -162,6 +165,7 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
         isHostInput: hostOnboarding || reactionWake || approvalResult
             || (contentOpen && isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)),
         approvalResult,
+        returnedAnswer: contentOpen && isReturnedAnswerInputMeta(message.rawRecord?.meta),
         reactionWake,
         hostOnboarding,
         followInput,

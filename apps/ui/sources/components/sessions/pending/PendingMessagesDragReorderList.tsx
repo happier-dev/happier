@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
+import { prepareUserTextMessageBody } from '@/components/sessions/transcript/userMessageDisplayText';
+import { pendingMessageAsUserText } from './pendingMessageUserText';
 import { View } from 'react-native';
 import { useSharedValue } from 'react-native-reanimated';
 import type { PendingReorderInputV1 } from '@happier-dev/protocol/actions/listReorderAction';
@@ -90,7 +91,7 @@ export const PendingMessagesDragReorderList = React.memo<PendingMessagesDragReor
     const binding: EntityFlatReorderBinding = React.useMemo(() => {
         const { scope, sessionId, recipient, messages } = props;
         const reorderableIds = presentation.reorderableIds;
-        const items = presentation.shownRows.filter(row => row.canReorder).map(({ message }) => ({ id: durableId(message), title: readableMessageText(String(message.displayText ?? message.text ?? ''), message.rawRecord?.meta) }));
+        const items = presentation.shownRows.filter(row => row.canReorder).map(({ message }) => ({ id: durableId(message), title: prepareUserTextMessageBody(pendingMessageAsUserText(message)).text ?? '' }));
         return {
             scope, kind: 'pending-input', items,
             getItem: id => scope && reorderableIds.has(id)

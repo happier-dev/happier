@@ -1,4 +1,5 @@
 import type { Message } from '@happier-dev/session-core/messages';
+import { prepareUserTextMessageBody } from '@/components/sessions/transcript/userMessageDisplayText';
 import { isActivityAgentText, normalizeActivityPreviewText } from './buildActivityPreviewText';
 
 export type RecentActivityMessage = Readonly<{ id: string; role: 'user' | 'agent'; text: string }>;
@@ -19,7 +20,8 @@ export function readRecentActivityMessages(transcript: Readonly<{
     for (let index = transcript.messageIdsOldestFirst.length - 1; index >= 0 && messages.length < RECENT_MESSAGE_COUNT; index--) {
         const message = transcript.messagesById[transcript.messageIdsOldestFirst[index]!];
         if (message?.kind !== 'user-text' && !isActivityAgentText(message)) continue;
-        const text = normalizeActivityPreviewText(message.text);
+        const text = normalizeActivityPreviewText(message.kind === 'user-text'
+            ? prepareUserTextMessageBody(message).text ?? '' : message.text);
         if (text) messages.push({ id: message.id, role: message.kind === 'user-text' ? 'user' : 'agent', text });
     }
     return messages.length > 0 ? messages.reverse() : NO_MESSAGES;

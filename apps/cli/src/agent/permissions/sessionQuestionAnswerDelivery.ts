@@ -1,5 +1,7 @@
 import { z } from 'zod/mini';
-import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema,
+    type StructuredQuestionAnswerDetailsV1, type StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { StoredCredentials } from '@/persistence';
@@ -15,6 +17,17 @@ const QuestionResponseTarget = z.strictObject({
     sourceTurnId: z.optional(z.string().check(z.minLength(1))),
     sourceInputId: z.optional(z.string().check(z.minLength(1))),
 });
+
+/** What a person reads for the payload the Agent receives: each question with its answer, worded like the answered card. */
+function readableQuestionAnswer(question: unknown, answers: StructuredQuestionAnswersV1,
+    details: StructuredQuestionAnswerDetailsV1 | undefined): string {
+    return buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: 'AskUserQuestion', toolInput: question }).questions.map(asked => {
+        const detail = details?.[asked.answerKey];
+        const chosen = (answers[asked.answerKey] ?? []).map(value => asked.choices.find(choice => choice.value === value)?.label ?? value);
+        const answer = [...chosen, detail?.freeText].filter(Boolean).join(', ') || '-';
+        return [asked.header ?? asked.question, answer, detail?.note].filter(Boolean).join('\n');
+    }).join('\n\n');
+}
 
 /** Adapt the existing durable response target to S3's sole returned-information owner. */
 export function registerSessionQuestionAnswerDelivery(input: Readonly<{
@@ -43,6 +56,7 @@ export function registerSessionQuestionAnswerDelivery(input: Readonly<{
         const answerDetails = row.answerDetails === undefined ? undefined : StructuredQuestionAnswerDetailsV1Schema.safeParse(row.answerDetails);
         const actor = row.answeredBy === undefined ? undefined : SessionQuestionHandlerV1Schema.safeParse(row.answeredBy);
         if (!question.success || !answers.success || (answerDetails && !answerDetails.success) || (actor && !actor.success)) return false;
+        const displayText = readableQuestionAnswer(row.arguments, answers.data, answerDetails?.data);
         const credentials = await input.readCredentials();
         if (!credentials || input.signal.aborted) return false;
         const run = readRunScopedExecutionPermissionRequestIdentity(dispatch.requestId);
@@ -58,6 +72,7 @@ export function registerSessionQuestionAnswerDelivery(input: Readonly<{
                 message: JSON.stringify({ requestId: dispatch.requestId, question: row.arguments,
                     context: question.data, answers: answers.data,
                     ...(answerDetails?.success ? { answerDetails: answerDetails.data } : {}) }),
+                ...(displayText ? { displayText } : {}),
                 ...(actor?.success && actor.data.kind === 'session' ? {
                     senderSessionId: actor.data.sessionId,
                     answeredBy: { v: 1 as const, kind: 'happierSession' as const,

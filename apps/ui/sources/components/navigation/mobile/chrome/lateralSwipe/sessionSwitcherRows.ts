@@ -9,7 +9,8 @@
  */
 
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
+import { prepareUserTextMessageBody, readableMessageText } from '@/components/sessions/transcript/userMessageDisplayText';
+import type { Message } from '@happier-dev/session-core/messages';
 
 import type { IconName } from '@/components/ui/icons/Icon';
 import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
@@ -238,14 +239,14 @@ function toneOf(status: Pick<ReturnType<typeof getSessionStatus>, 'bucket' | 'to
 }
 
 function readExcerpt(state: RowsState, address: SessionAddress): string | null {
-    const messages = readStoredSessionMessagesForAddress(state as never, address) as ReadonlyArray<{ kind?: string; text?: unknown }>;
+    const messages = readStoredSessionMessagesForAddress(state as never, address) as ReadonlyArray<Message | undefined>;
     // The last thing said, by either side; tool calls are not "said".
     for (let index = messages.length - 1, seen = 0; index >= 0 && seen < 8; index -= 1, seen += 1) {
         const message = messages[index];
-        if ((message?.kind === 'agent-text' || message?.kind === 'user-text') && typeof message.text === 'string') {
-            const text = readableMessageText(message.text).replace(/\s+/g, ' ').trim();
-            if (text) return text;
-        }
+        const said = message?.kind === 'user-text' ? prepareUserTextMessageBody(message).text
+            : message?.kind === 'agent-text' ? readableMessageText(message.text) : null;
+        const text = said?.replace(/\s+/g, ' ').trim();
+        if (text) return text;
     }
     return null;
 }

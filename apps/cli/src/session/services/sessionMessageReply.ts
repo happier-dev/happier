@@ -203,6 +203,8 @@ export async function deliverSessionMessageReply(input: Readonly<{
   requestKind?: 'question' | 'session_input';
   recipient?: Parameters<typeof sendSessionMessage>[0]['recipient'];
   message: string;
+  /** What a person reads where `message` is a payload for the Agent. */
+  displayText?: string;
   outcome: 'answer' | 'pass' | 'failed' | 'cancelled' | 'terminal_no_result';
   mode: 'wait' | 'continue';
   /** Actual answering Session from the question owner, not display attribution. */
@@ -225,6 +227,7 @@ export async function deliverSessionMessageReply(input: Readonly<{
   const senderSessionId = input.requestKind === 'session_input' ? input.requestSessionId : input.senderSessionId;
   return sendSessionMessage({
     credentials: input.credentials, idOrPrefix: input.sessionId, message: input.message, localId,
+    ...(input.displayText === undefined ? {} : { messageMeta: { displayText: input.displayText } }),
     ...(input.recipient ? { recipient: input.recipient } : {}),
     wait: false, timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
     informationDelivery: 'returned_answer', unattendedStart: true, requestedAction: { v: 1, kind: 'enqueue' },

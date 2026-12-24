@@ -15,6 +15,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { invokeTestInstanceHandler, renderScreen as renderFixtureScreen } from '@/dev/testkit/render/renderScreen';
 import { installBrowserClipboardBoundary } from '@/dev/testkit';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingMessage, DiscardedPendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import type { PendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { t } from '@/text';
@@ -826,6 +827,24 @@ describe('PendingMessagesTranscriptBlock', () => {
             await screen.pressByTestIdAsync('pendingMessages.message:pending-held');
             const menuIds = screen.findAllByType('DropdownMenuItem').map(item => String(item.props.testID ?? item.props.accessibilityLabel));
             expect(menuIds).toEqual(['pendingMessages.menu.copy:pending-held', 'pendingMessages.menu.deliverAndResume:pending-held']);
+            await screen.unmount();
+        });
+
+        it('shows a waiting answer to the Agent\'s question as question and choice, copies that and never opens it for editing', async () => {
+            sessionValue = personStoppedSession(createSessionAccessFixture('owner'));
+            const text = '{"requestId":"request-1","answers":{"plan":["fix"]}}';
+            const displayText = 'How should I go on?\nFix total() too';
+            const admission = buildTrustedHostSessionInputAdmissionV1('agent');
+            const screen = await renderHeld(vi.fn(async () => true), { localId: 'question-reply-v1:1', text, displayText,
+                rawRecord: buildProtectedSessionInputTextRecordV1({ text, meta: { displayText }, admission: { provenance: admission.provenance,
+                    request: SessionInputRequestV1Schema.parse({ ...admission.request, returnedAnswer: {
+                        requestSessionId: 's1', requestLocalId: 'request-1', outcome: 'answer', delivery: 'wake' } }) } }) });
+            expect(screen.findByTestId('pendingMessages.message:pending-held')?.props.accessibilityLabel).toBe(displayText);
+            await screen.pressByTestIdAsync('pendingMessages.message:pending-held');
+            const menu = screen.findAllByType('DropdownMenuItem').map(item => String(item.props.accessibilityLabel));
+            expect(menu).toContain(t('common.copy'));
+            expect(menu).toContain(t('common.remove'));
+            expect(menu).not.toContain(t('session.pendingMessages.actions.edit'));
             await screen.unmount();
         });
 

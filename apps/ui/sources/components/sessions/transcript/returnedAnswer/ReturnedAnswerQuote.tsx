@@ -14,6 +14,7 @@ import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
 import { useSelectedSessionMessageReply } from '@/components/sessions/transcript/references/useSelectedSessionMessageReply';
+import { useAskUserQuestionAnsweredByLabel } from '@/components/tools/renderers/workflow/useAskUserQuestionHandler';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -65,6 +66,15 @@ export function ReturnedAnswerQuote(
   // The transcript's own Home qualifies the sender, as the provenance label does.
   const serverId = props.serverId ?? transcriptSource.serverId ?? null;
   const sender = useTranscriptSessionIdentity(senderId, serverId);
+  // An answer no Session sent is a person's: headed as their answered question card is, never as a Session.
+  const answeredBy = props.answer.answeredBy;
+  const answeredByLabel = useAskUserQuestionAnsweredByLabel(
+    answeredBy?.kind === 'happierApp' && answeredBy.actor.kind === 'person' ? answeredBy.actor : undefined,
+    serverId,
+  );
+  const ownHeading = senderId === null && props.answer.outcome === 'answer'
+    ? answeredByLabel ?? t('tools.askUserQuestion.answered')
+    : null;
   const navigate = transcriptSource.navigate;
   const [questionOpen, setQuestionOpen] = React.useState(false);
   // One exact read, only while the question is open; never one per transcript row.
@@ -92,20 +102,23 @@ export function ReturnedAnswerQuote(
         : undefined,
     };
   }, [reply, navigate]);
-  const labels = readLabels();
+  const quoteLabels = readLabels();
+  // That heading already says it was answered.
+  const labels = ownHeading === null ? quoteLabels
+    : { ...quoteLabels, outcome: { ...quoteLabels.outcome, answer: '' } };
   const transcriptTextStyle = useTranscriptMarkdownTextStyle();
 
   return (
     <HappierReturnedAnswerQuote
       testID={`transcript-returned-answer:${props.message.id}`}
-      answerer={sender.name}
+      answerer={ownHeading ?? sender.name}
       outcome={props.answer.outcome}
       onOpenAnswerer={senderId && navigate
         ? () => navigate(buildScopedSessionRouteHref({ sessionId: senderId, serverId }))
         : undefined}
       question={{ open: questionOpen, onToggle: () => setQuestionOpen((open) => !open), state: question }}
       labels={labels}
-      answererMark={<AgentIcon agentId={sender.agentId} size={ICON_SIZE.xs} />}
+      answererMark={ownHeading === null ? <AgentIcon agentId={sender.agentId} size={ICON_SIZE.xs} /> : undefined}
       informationMark={<Icon name="info" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
       Text={QuoteText}
       Action={QuoteAction}

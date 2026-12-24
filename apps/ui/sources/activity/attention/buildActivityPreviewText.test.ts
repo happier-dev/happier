@@ -34,6 +34,13 @@ describe('buildActivityPreviewText', () => {
         ]);
     });
 
+    it('reads a message as it was shown, not as the Agent received it', () => {
+        const answer: Message = { kind: 'user-text', id: 'answer', localId: null, createdAt: 1,
+            text: '{"requestId":"request-1","answers":{"plan":["fix"]}}', displayText: 'How should I go on?\nFix total() too' };
+        expect(readRecentActivityMessages({ messageIdsOldestFirst: ['answer'], messagesById: { answer } }, false))
+            .toEqual([{ id: 'answer', role: 'user', text: 'How should I go on? Fix total() too' }]);
+    });
+
     it('keeps enough recent turns to read a conversation in a tall island, newest last', () => {
         const messages: Message[] = Array.from({ length: 30 }, (_, index) => ({
             kind: index % 2 === 0 ? 'user-text' as const : 'agent-text' as const, id: `m${index}`, localId: null, createdAt: index, text: `Turn ${index}`,
