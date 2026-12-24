@@ -1050,6 +1050,7 @@ export type DeploymentsActionInputById = {
         serverId: string;
         deploymentId?: string | undefined;
         variables?: true | undefined;
+        live?: true | undefined;
     };
     readonly "deployments.bindings.set": {
         referencedSavedSecretRevisions: ActionDtoShape_1bce42835a6ef7f8[];
@@ -2329,6 +2330,7 @@ export type DeploymentsActionResultById = {
         receipt?: undefined | {
             deployment: ActionDtoShape_c1503a5897a99e11;
             providerDeploymentId: string;
+            liveState?: 'cancelled' | 'failed' | 'outcome_unknown' | 'queued' | 'running' | 'running_unverified' | 'succeeded' | undefined;
         };
     };
     readonly "deployments.bindings.set": ActionDtoShape_69b7fa1372cc79a9 | ActionDtoShape_23f4c33c76b271ad | ActionDtoShape_9e83a8520a7c07e5 | ActionDtoShape_fcb9352548c6e468 | ActionDtoShape_bc7f07146091ab32 | ActionDtoShape_859841bc151d97ef | {

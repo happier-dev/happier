@@ -1655,6 +1655,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectAppSheetSubtitle'
     | 'plugins.channels.surface.connectAppSheetTitle'
     | 'plugins.channels.surface.connectionAccount'
+    | 'plugins.channels.surface.connectionAlreadyConnected'
+    | 'plugins.channels.surface.connectionBeingRemovedDescription'
+    | 'plugins.channels.surface.connectionBeingRemovedTitle'
     | 'plugins.channels.surface.connectionCreatedAwaitingBinding'
     | 'plugins.channels.surface.connectionDeleteConfirm'
     | 'plugins.channels.surface.connectionDeleteConfirmDescription'
@@ -2701,6 +2704,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.tablesAndIndexes'
     | 'plugins.database.insights.tablesDescription'
     | 'plugins.database.insights.tablesFailed'
+    | 'plugins.database.insights.tablesOrder'
     | 'plugins.database.insights.title'
     | 'plugins.database.insights.topShare'
     | 'plugins.database.insights.topStatements'
@@ -6639,6 +6643,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.designVisual'
     | 'plugins.social.compose.designVisual.description'
     | 'plugins.social.compose.designWarnings'
+    | 'plugins.social.compose.draftSaved'
+    | 'plugins.social.compose.draftUnsaved'
     | 'plugins.social.compose.failed'
     | 'plugins.social.compose.handoff'
     | 'plugins.social.compose.handoffRefusedImage'
@@ -6694,6 +6700,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.site.none'
     | 'plugins.social.compose.text'
     | 'plugins.social.compose.title'
+    | 'plugins.social.compose.titleDraft'
     | 'plugins.social.compose.trackLinks'
     | 'plugins.social.compose.unconfirmed'
     | 'plugins.social.compose.undoRemove'
@@ -6715,6 +6722,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.detail.sender'
     | 'plugins.social.detail.thread'
     | 'plugins.social.detail.thread.subtitle'
+    | 'plugins.social.drafts'
+    | 'plugins.social.drafts.delete'
+    | 'plugins.social.drafts.deleted'
+    | 'plugins.social.drafts.notDeleted'
+    | 'plugins.social.drafts.notSaved'
+    | 'plugins.social.drafts.readFailed'
+    | 'plugins.social.drafts.retry'
+    | 'plugins.social.drafts.untitled'
     | 'plugins.social.edit.add'
     | 'plugins.social.edit.clockTime'
     | 'plugins.social.edit.date'
@@ -6900,9 +6915,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.text.cancelAScheduledSocialPost'
     | 'plugins.social.text.cancelTheScheduledPostQuestion'
     | 'plugins.social.text.confirmTheOriginalSendHasStoppedBefore'
+    | 'plugins.social.text.deleteASocialDraft'
+    | 'plugins.social.text.deleteThisDraftQuestion'
     | 'plugins.social.text.findTheNextAvailableSocialSlot'
     | 'plugins.social.text.listRepliesToASocialPost'
     | 'plugins.social.text.listScheduledSocialPosts'
+    | 'plugins.social.text.listSocialDrafts'
     | 'plugins.social.text.listSocialProviders'
     | 'plugins.social.text.networkOverrides'
     | 'plugins.social.text.originalPost'
@@ -6936,6 +6954,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.text.reviewThisEvergreenPublicationQuestion'
     | 'plugins.social.text.revisedPosts'
     | 'plugins.social.text.saveAProjectFileAsAnAttachmentQuestion'
+    | 'plugins.social.text.saveASocialDraft'
+    | 'plugins.social.text.saveThisDraftQuestion'
     | 'plugins.social.text.scheduleAFollowUpReply'
     | 'plugins.social.text.scheduleASocialPost'
     | 'plugins.social.text.schedulePostsForTheseAccountsQuestion'
@@ -10390,6 +10410,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectAppSheetSubtitle",
   "plugins.channels.surface.connectAppSheetTitle",
   "plugins.channels.surface.connectionAccount",
+  "plugins.channels.surface.connectionAlreadyConnected",
+  "plugins.channels.surface.connectionBeingRemovedDescription",
+  "plugins.channels.surface.connectionBeingRemovedTitle",
   "plugins.channels.surface.connectionCreatedAwaitingBinding",
   "plugins.channels.surface.connectionDeleteConfirm",
   "plugins.channels.surface.connectionDeleteConfirmDescription",
@@ -11436,6 +11459,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.tablesAndIndexes",
   "plugins.database.insights.tablesDescription",
   "plugins.database.insights.tablesFailed",
+  "plugins.database.insights.tablesOrder",
   "plugins.database.insights.title",
   "plugins.database.insights.topShare",
   "plugins.database.insights.topStatements",
@@ -15374,6 +15398,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.designVisual",
   "plugins.social.compose.designVisual.description",
   "plugins.social.compose.designWarnings",
+  "plugins.social.compose.draftSaved",
+  "plugins.social.compose.draftUnsaved",
   "plugins.social.compose.failed",
   "plugins.social.compose.handoff",
   "plugins.social.compose.handoffRefusedImage",
@@ -15429,6 +15455,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.site.none",
   "plugins.social.compose.text",
   "plugins.social.compose.title",
+  "plugins.social.compose.titleDraft",
   "plugins.social.compose.trackLinks",
   "plugins.social.compose.unconfirmed",
   "plugins.social.compose.undoRemove",
@@ -15450,6 +15477,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.detail.sender",
   "plugins.social.detail.thread",
   "plugins.social.detail.thread.subtitle",
+  "plugins.social.drafts",
+  "plugins.social.drafts.delete",
+  "plugins.social.drafts.deleted",
+  "plugins.social.drafts.notDeleted",
+  "plugins.social.drafts.notSaved",
+  "plugins.social.drafts.readFailed",
+  "plugins.social.drafts.retry",
+  "plugins.social.drafts.untitled",
   "plugins.social.edit.add",
   "plugins.social.edit.clockTime",
   "plugins.social.edit.date",
@@ -15635,9 +15670,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.text.cancelAScheduledSocialPost",
   "plugins.social.text.cancelTheScheduledPostQuestion",
   "plugins.social.text.confirmTheOriginalSendHasStoppedBefore",
+  "plugins.social.text.deleteASocialDraft",
+  "plugins.social.text.deleteThisDraftQuestion",
   "plugins.social.text.findTheNextAvailableSocialSlot",
   "plugins.social.text.listRepliesToASocialPost",
   "plugins.social.text.listScheduledSocialPosts",
+  "plugins.social.text.listSocialDrafts",
   "plugins.social.text.listSocialProviders",
   "plugins.social.text.networkOverrides",
   "plugins.social.text.originalPost",
@@ -15671,6 +15709,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.text.reviewThisEvergreenPublicationQuestion",
   "plugins.social.text.revisedPosts",
   "plugins.social.text.saveAProjectFileAsAnAttachmentQuestion",
+  "plugins.social.text.saveASocialDraft",
+  "plugins.social.text.saveThisDraftQuestion",
   "plugins.social.text.scheduleAFollowUpReply",
   "plugins.social.text.scheduleASocialPost",
   "plugins.social.text.schedulePostsForTheseAccountsQuestion",

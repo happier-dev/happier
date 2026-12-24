@@ -83,9 +83,9 @@ export type PersonalSavedSecretsActionResultById = {
         vaults?: ActionDtoShape_2fa42166e72b7fb1;
         usedBy?: null | undefined | ActionDtoShape_37f93a8c6e61be59[];
         older?: undefined | {
+            secretId: string;
             name: string;
-            status: 'pending' | 'unreadable';
-            secretId?: string | undefined;
+            status: 'unreadable';
         }[];
     };
     readonly "secrets.usedBy": {

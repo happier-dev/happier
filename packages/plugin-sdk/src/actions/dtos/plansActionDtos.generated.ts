@@ -107,6 +107,7 @@ export type PlansActionInputById = {
         };
         sourceSelectorId?: string | undefined;
         previousStatus?: 'degraded' | 'down' | undefined;
+        startsNothing?: true | undefined;
     };
     readonly "billing.alwaysOn.addOns.set": {
         addOn: 'managedServers' | 'serverMonitors';

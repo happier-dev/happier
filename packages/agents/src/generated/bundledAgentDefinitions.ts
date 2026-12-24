@@ -13,7 +13,9 @@ export const BUNDLED_AGENT_NATIVE_HOME_ENVIRONMENT_KEYS: readonly string[] = Obj
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
   "GEMINI_HOME",
+  "HOME",
   "PI_CODING_AGENT_DIR",
+  "QWEN_HOME",
   "XDG_DATA_HOME"
 ]);
 
