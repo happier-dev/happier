@@ -77,7 +77,8 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
     return witness.success && await input.authorizeTurn(witness.data, signal);
   };
   const environment = await selectRequesterMcpEnvironment({ machineEnvironment: sessionProcessEnvironment(),
-    requester: { accountId: bootstrap.attribution.accountId, machineAdmission: operationContext.machineAdmission } });
+    requester: { accountId: bootstrap.attribution.accountId, machineAdmission: operationContext.machineAdmission },
+    ...(input.executionRunOccurrence ? { scope: { kind: 'execution_run' as const } } : { scope: undefined }) });
   const serverFeaturesSnapshot = await input.readServerFeaturesSnapshot();
   const result = await resolveRunnerMcpServers({
     session: {
@@ -93,7 +94,7 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
     ...(input.capabilitySelection ? { capabilitySelection: input.capabilitySelection } : {}),
     ...(input.projectContext ? { projectContext: input.projectContext } : {}),
     ...(input.executionRunOccurrence ? { requestAuthExecutionRun: {
-      ...input.executionRunOccurrence, signal: lifetime,
+      ...input.executionRunOccurrence, signal: lifetime, operationContext,
       isCurrent: () => !lifetime.aborted && !input.signal.aborted,
     } } : {}),
     pluginMcpRuntimeRegistry: input.registry, mcpToolControl: input.toolControl, includeHappierMcpServer: false,

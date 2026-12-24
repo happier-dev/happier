@@ -3376,8 +3376,13 @@ exclusion rules still apply. The private Run launch record supplies the qualifie
 Project on reopen. An attached Run keeps its chosen Project the same way. When
 none was chosen, its first open records the Project it inherits from its Session,
 so moving the Session later does not change the Run. Each open prepares resources
-in the admitted requester's Account scope. Follow-up input reuses the live attachments, and disposal releases
-them with the Run's acquired secret material.
+in the starter's admitted Account scope. A contributor's Run in someone else's
+Session receives no managed servers from that Session. Where Code Mode is
+available, a managed On-demand server is opened by its first discovery or tool
+operation. The pool uses the environment and material prepared for the starter.
+Follow-up input reuses that preparation while the relay applies the live tool
+policy and the current turn's admission. Disposal releases the pool and its
+acquired material.
 
 OAuth capability issuance refuses an unavailable Connected Account credential
 snapshot without fabricating material or borrowing another Account or Home.
@@ -3386,8 +3391,10 @@ failure. `materializeMcpServerConfigRecord` owns strict refusal versus optional
 server omission for ordinary, Agent-spawned and recovered Session startup;
 the runner passes safe request-auth failure codes to that owner. Non-strict
 startup skips the server and publishes the existing capability notice. Strict
-MCP policy still refuses startup, and explicitly selected Saved Secrets retain
-their typed refusal even under non-strict policy.
+MCP policy still validates the launch configuration and refuses startup when
+eager authorization fails. Authorization for an On-demand server is acquired
+on first use. Explicitly selected Saved Secrets retain their typed refusal even
+under non-strict policy.
 
 In 0.3 development, these selected-server startup notices await durable local
 transcript admission, not the Home delivery ACK. The existing mutation journal

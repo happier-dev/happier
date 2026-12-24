@@ -750,6 +750,9 @@ export function registerSessionClientRuntimeHandlers(
                     : null;
                 const runAccountOperationContext = !readsRequesterAccount ? undefined
                     : resolveRunAccountSettingsSnapshot.readOperationContext?.();
+                if (ownerCredentials && !managedMcpExplicitlyEmpty && readsRequesterAccount && !runAccountOperationContext) {
+                    return refuseMcpExecutionSource('requester_authority_unavailable');
+                }
                 const accountSettings = accountSettingsSnapshot?.settings ?? null;
                 // An explicit view, not a spread of the live client: the durable
                 // Session client owns prototype-bound behavior the MCP seam must
@@ -804,8 +807,6 @@ export function registerSessionClientRuntimeHandlers(
                     sessionList,
                     accountSettings,
                     accountSettingsSnapshot,
-                    ...(runAccountOperationContext ? { operationContext: runAccountOperationContext } : {}),
-                    ...(admittedManagedMcp ? { admittedManagedMcp } : {}),
                     ...(readExecutionSource ? { readExecutionSource } : {}),
                     isolationEnabled: context?.isolationEnabled,
                     managedHappierBinaryPath: params.sessionRuntimeControls?.managedHappierBinaryPath,
@@ -834,6 +835,10 @@ export function registerSessionClientRuntimeHandlers(
                     ...(request.projectContext ? { projectContext: request.projectContext } : {}),
                     executionRun: {
                         ...request,
+                        managedMcp: admittedManagedMcp ? { kind: 'prepared', facts: admittedManagedMcp }
+                            : !managedMcpExplicitlyEmpty && runAccountOperationContext
+                                ? { kind: 'requester', operationContext: runAccountOperationContext }
+                                : { kind: 'withheld' },
                         // The host carries a raw mode token; the canonical Session
                         // parser owns its meaning at this boundary.
                         getPermissionMode: () =>

@@ -4,7 +4,11 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { parsePluginHostActionInvocation } from '@happier-dev/plugin-sdk/actions';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
+import { createActionExecutor, type ActionExecuteResult, type ActionExecutorContext, type ActionId } from '@happier-dev/protocol';
+import { isSessionToolsBootstrapAction } from '@/agent/tools/happierTools/actionToolCatalog';
+import { bindSessionToolActions } from '@/mcp/runtime/sessionToolActions';
+import { cacheMcpToolList } from '@/mcp/server/cacheMcpToolList';
+import { SESSION_MCP_CODE_MODE_CAPABILITY } from '@/mcp/runtime/sessionMcpLocalContext';
 import { SKILL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
 import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { actionInputIssueFailure, actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -14,7 +18,7 @@ import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/creat
 import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
 import { resolveHappierMcpServerConfig } from '@/agent/runtime/createHappierMcpBridge';
 import { sessionMcpAgentLaunchContextFile } from '@/daemon/agentIsolation/agentLaunchMaterials';
-import type { ManagedSessionMcpToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
+import type { ManagedSessionMcpToolsBridge, SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
 import type { HostAgentNativeMcpPlacement } from '@/plugins/runtime/invocation/services/exec';
 
 /** Present the Run's existing invocation Actions; the endpoint never grants authority. */
@@ -26,6 +30,7 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
     machineId: string;
     sessionWorkspace?: WorkspaceAddressV1 | null;
     mcpToolCallIdMetaKey?: string;
+    readCodeModeBridge?: () => SessionMcpCustomToolsBridge | undefined;
     executeSkillRead?: (input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
     readPermission: Parameters<typeof createHappierActionIngressExecutor>[0]['readPermission'];
 }>) {
@@ -38,6 +43,13 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
                 try {
                     if (actionId === SKILL_READ_ACTION_ID_V1 && input.executeSkillRead) {
                         return await input.executeSkillRead(rawInput, context);
+                    }
+                    if (isSessionToolsBootstrapAction(actionId)) {
+                        const tools = input.readCodeModeBridge?.();
+                        if (tools) {
+                            const deps = bindSessionToolActions({ bridge: tools, execute: bridge.executeActionByToolName });
+                            return await createActionExecutor(deps).execute(actionId, rawInput, context);
+                        }
                     }
                     // Input refusals use the Action executor's content-free repair envelope,
                     // the answer a Session's Agent gets for the same input; never rejected values.
@@ -86,8 +98,15 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
         import('@/mcp/runtime/sessionMcpRelayEndpoint'),
     ]);
     const createServer = (signal: AbortSignal) => {
-        const mcp = new McpServerCtor({ name: 'Happier', version: '1.0.0' });
+        const tools = input.readCodeModeBridge?.();
+        const codeMode = tools?.codeMode;
+        const mcp = new McpServerCtor({ name: 'Happier', version: '1.0.0' }, codeMode ? {
+            capabilities: { experimental: { [SESSION_MCP_CODE_MODE_CAPABILITY]: { scriptRunner: codeMode.scriptRunner } } },
+        } : undefined);
+        if (tools) cacheMcpToolList(mcp, { sessionToolsBridge: tools, executionSignal: signal,
+            toolCallIdMetaKey: input.mcpToolCallIdMetaKey });
         registerHappierMcpBuiltInTools(mcp, {
+            sessionToolsBootstrap: codeMode?.bootstrap,
             surface: 'agent', workingDirectory: input.directory, sessionMachineId: input.machineId,
             sessionWorkspace: input.sessionWorkspace, requiredDirectActionIds,
             deps: {

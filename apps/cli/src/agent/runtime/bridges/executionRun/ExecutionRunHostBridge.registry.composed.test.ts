@@ -804,6 +804,28 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     } });
   });
 
+  it('starts the plain owner’s Run with managed MCP after the daemon control server restarts', async () => {
+    await withAdmittedSessionRun({
+      parentRuntime: true,
+      tools: { async executeAccountAction() { throw new Error('Unexpected Account Action'); } },
+      async run(fixture) {
+        expect(fixture.credentials.encryption).toBeNull();
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const first = await fixture.start({ runClass: 'long_lived', ioMode: 'streaming' });
+        await vi.waitFor(() => expect(native.opens[0]?.mcpServers?.happier).toBeDefined());
+        await stop(fixture, first.runId);
+        await native.whenDisposed();
+        await fixture.restartDaemon();
+
+        const second = await fixture.start({ runClass: 'long_lived', ioMode: 'streaming' });
+        await vi.waitFor(() => expect(native.opens[1]?.mcpServers?.happier).toBeDefined());
+        expect(await readRun(fixture, second.runId)).toMatchObject({ status: 'running' });
+        await stop(fixture, second.runId);
+      },
+    });
+  });
+
   it.each([
     { name: 'keeps its chosen Project', chosen: true, inProjectA: true, movedTo: null, opened: 'skill-child', reopened: 'skill-child' },
     // Its Project alone gives `skill-parent`; the Run selected the other skill instead.

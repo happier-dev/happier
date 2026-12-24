@@ -199,6 +199,7 @@ export type AdmittedSessionRunFixture = Readonly<{
   lifecycleEvents: readonly HookEventEnvelopeV1[];
   activationDisposals: readonly string[];
   admittedRuntime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>;
+  restartDaemon(): Promise<void>;
   replaceAgent(options: Readonly<{ profile?: boolean; resume?: boolean }>): Promise<void>;
   start(input?: Partial<ExecutionRunManagerStartParams>): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
 }>;
@@ -678,7 +679,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const services = runnerServices;
   const daemonObservations: Array<{ operation: string; status: number; errorCode?: string; schemaIssuePaths?: readonly string[] }> = [];
   const daemonDispatchFailures = new Map<string, { errorCode?: string; schemaIssuePaths: string[] }>();
-  daemon = createDaemonControlApp({
+  const createDaemon = () => createDaemonControlApp({
     ...(skillStore ? { skillStore } : {}),
     getChildren: () => tracked, machineId: 'admitted-machine', controlToken,
     agentRuntimeDaemonServices: { ...(options?.tools ? { authorizeExecutionRunAction: async () => true } : {}), dispatch: async (request, context) => {
@@ -793,30 +794,39 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     verifyRunMaterializeToken: provided => isValidConnectedServiceRunMaterializeToken(provided, controlToken),
     pluginChangeService: pluginChanges,
   });
-  // Observe only the real daemon HTTP response contract. No request values,
-  // response content, credentials, or native arguments enter this diagnostic.
-  daemon.addHook('onSend', async (request, reply, payload) => {
-    if (request.url !== AGENT_RUNTIME_DAEMON_SERVICES_PATH) return payload;
-    const issued = AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request.body);
-    if (!issued.success) return payload;
-    let candidate: unknown;
-    try { candidate = JSON.parse(typeof payload === 'string' ? payload : Buffer.isBuffer(payload) ? payload.toString('utf8') : 'null'); }
-    catch { candidate = null; }
-    const response = AgentRuntimeDaemonServiceResponseV1Schema.safeParse(candidate);
-    const dispatchFailure = daemonDispatchFailures.get(issued.data.operation.kind);
-    daemonObservations.push({ operation: issued.data.operation.kind, status: reply.statusCode,
-      ...(response.success ? response.data.ok ? {} : { errorCode: response.data.error.code }
-        : { schemaIssuePaths: [...response.error.issues.map(issue => issue.path.join('.')),
-          ...(dispatchFailure?.schemaIssuePaths.map(path => `dispatch.${path}`) ?? [])] }),
-      ...(dispatchFailure?.errorCode ? { errorCode: dispatchFailure.errorCode } : {}),
+  const observeDaemon = (daemon: FastifyInstance) => {
+    // Observe only the real daemon HTTP response contract. No request values,
+    // response content, credentials, or native arguments enter this diagnostic.
+    daemon.addHook('onSend', async (request, reply, payload) => {
+      if (request.url !== AGENT_RUNTIME_DAEMON_SERVICES_PATH) return payload;
+      const issued = AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request.body);
+      if (!issued.success) return payload;
+      let candidate: unknown;
+      try { candidate = JSON.parse(typeof payload === 'string' ? payload : Buffer.isBuffer(payload) ? payload.toString('utf8') : 'null'); }
+      catch { candidate = null; }
+      const response = AgentRuntimeDaemonServiceResponseV1Schema.safeParse(candidate);
+      const dispatchFailure = daemonDispatchFailures.get(issued.data.operation.kind);
+      daemonObservations.push({ operation: issued.data.operation.kind, status: reply.statusCode,
+        ...(response.success ? response.data.ok ? {} : { errorCode: response.data.error.code }
+          : { schemaIssuePaths: [...response.error.issues.map(issue => issue.path.join('.')),
+            ...(dispatchFailure?.schemaIssuePaths.map(path => `dispatch.${path}`) ?? [])] }),
+        ...(dispatchFailure?.errorCode ? { errorCode: dispatchFailure.errorCode } : {}),
+      });
+      return payload;
     });
-    return payload;
-  });
-  await daemon.listen({ host: '127.0.0.1', port: 0 });
-  const daemonAddress = daemon.server.address();
-  if (!daemonAddress || typeof daemonAddress === 'string') throw new Error('Missing test daemon TCP address');
-  writeDaemonState({ pid: process.pid, httpPort: daemonAddress.port, startedAt: Date.now(),
-    startedWithCliVersion: '0.0.0-test', controlToken });
+  };
+  const startDaemon = async () => {
+    const next = createDaemon();
+    observeDaemon(next);
+    await next.listen({ host: '127.0.0.1', port: 0 });
+    const address = next.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing test daemon TCP address');
+    writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(),
+      startedWithCliVersion: '0.0.0-test', controlToken });
+    daemon = next;
+    return address.port;
+  };
+  const daemonPort = await startDaemon();
   let credentials: import('@/persistence').StoredCredentials = { token, encryption: null };
   if (source === 'protected child') {
     const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: directory, sessionId: 'admitted-session', attribution, credentials });
@@ -922,7 +932,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:requester-attribution' };
   const path = await createAgentRuntimeDaemonServiceAuthorityPath(configuration);
   const published = await publishAgentRuntimeDaemonServiceAuthority({ ...configuration, path,
-    sessionId: 'admitted-session', runner, retainedAgent: binding, httpPort: daemonAddress.port });
+    sessionId: 'admitted-session', runner, retainedAgent: binding, httpPort: daemonPort });
   tracked.push({ trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', happySessionId: 'admitted-session', ...runner,
     agentRuntimeDaemonServiceAuthorityFilePath: path, agentRuntimeDaemonServiceCapabilityHash: published.capabilityDigest,
     runnerAgentSourceCustodyV1: binding.sourceCustody,
@@ -1145,6 +1155,13 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       await options.run({ credentials, serverHttpBaseUrl: origin, requesterWorkAttributionV1: attribution, rpc, session, trackedSessions: tracked, directory, agentIdentity, nativeOpen, nativeDetachedOpen: nativeConversationOpen, daemonObservations, bridge, lifecycleEvents, activationDisposals,
         readHomeBoundary: () => [...homeBoundary].map(([operation, count]) => ({ operation, count })),
         get admittedRuntime() { return admittedRuntimeFixture!; },
+        async restartDaemon() {
+          await daemon?.close();
+          const httpPort = await startDaemon();
+          const replacement = await publishAgentRuntimeDaemonServiceAuthority({ ...configuration, path,
+            sessionId: session.sessionId, runner, retainedAgent: binding, httpPort });
+          tracked[0]!.agentRuntimeDaemonServiceCapabilityHash = replacement.capabilityDigest;
+        },
         async replaceAgent(selection) {
           const previous = admittedRuntimeFixture;
           admittedRuntimeFixture = await admitAgent(createTestAgentPlugin(skillsScenario, { ...options, ...selection }), true);

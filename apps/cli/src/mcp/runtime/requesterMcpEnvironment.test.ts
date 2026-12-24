@@ -39,4 +39,18 @@ describe('selectRequesterMcpEnvironment', () => {
     expect(selected).toMatchObject({ machineCustodian: true, expansionEnv: { ...session, ...OWN } });
     expect(JSON.stringify(selected)).not.toContain('synthetic-machine-value');
   });
+
+  it('keeps another person’s Run out of the hosted Session environment', async () => {
+    const request = {
+      scope: { kind: 'execution_run', sessionAccountId: 'owner' } as const,
+      requester: { accountId: 'guest', machineAdmission: guest },
+      machineEnvironment: MACHINE,
+      requesterEnvironment: OWN,
+    };
+    const selected = await runInHostedSessionScope({ environment: { SESSION_OWN: 'owner-launch-value' } },
+      () => selectRequesterMcpEnvironment(request));
+    expect(selected).toMatchObject({ machineCustodian: false, expansionEnv: OWN });
+    expect(selected.env).toMatchObject(OWN);
+    expect(JSON.stringify(selected)).not.toContain('owner-launch-value');
+  });
 });

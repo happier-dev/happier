@@ -34,6 +34,7 @@ import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/pro
 import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import { createNativeAgentSessionServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
 import { createClaudeNativePermissionEngine } from '../../../../../packages/plugins/claude/src/agent/permissions/nativePermissionEngine';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveRunnerMcpServers } from './resolveRunnerMcpServers';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -101,15 +102,18 @@ describe('Session-owned Run MCP binding', () => {
       runtimeLifetimeSignal: lifetime.signal, readActiveTurnAdmissionWitness: () => witness });
     const { token } = credentials;
     const settings = accountSettingsParse({});
+    const accountSettingsSnapshot = { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      scopeKey: resolveAccountSettingsScopeKeyForToken(token), mcpServerCatalog: { status: 'ready' as const,
+        authority: 'active' as const, revision: 1, diagnostics: [], catalog: { v: 1 as const, servers: [], bindings: [] } } };
+    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: accountSettingsSnapshot,
+      serverHttpBaseUrl: home.serverUrl, isCurrent: async () => !lifetime.signal.aborted });
     const binding = await resolveRunnerMcpServers({ session: createMutableApiSessionClientFixture({ sessionId: 'child-account-session',
       overrides: { getServerBinding: () => home, getBackendTarget: () => ({ kind: 'backend', backendId: 'acme-external',
         configuredBackendId: 'acme-external', sourceKind: 'configured' }) } }),
       credentials, accountSettings: settings,
-      accountSettingsSnapshot: { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(token), mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1,
-          diagnostics: [], catalog: { v: 1, servers: [], bindings: [] } } },
+      accountSettingsSnapshot,
       machineId: 'machine', directory: '/child', env: {},
-      executionRun: { runId: 'child-run', workDepth: 4, cwd: '/child', signal: lifetime.signal,
+      executionRun: { managedMcp: { kind: 'requester', operationContext }, runId: 'child-run', workDepth: 4, cwd: '/child', signal: lifetime.signal,
         isCurrent: () => true, getPermissionMode: () => 'read-only', readActiveTurnAdmissionWitness: () => witness,
         readCurrentRunOccurrence: registry.reader.readCurrentRunOccurrence } });
     if (!binding.sessionMcpContext) throw new Error('Missing Session MCP context');
@@ -235,8 +239,10 @@ describe('Session-owned Run MCP binding', () => {
           options: { ...options, cwd: '/repo', scope: 'session_owned' },
           sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
           async createSessionContext({ signal, readActiveTurnAdmissionWitness }) {
+            const operationContext = createInvocationSavedSecretOperationContextV1({ credentials,
+              snapshot: accountSettingsSnapshot, serverHttpBaseUrl: home.serverUrl, isCurrent: async () => !signal.aborted });
             const profile = await resolveRunnerMcpServers({ ...mcpOptions, executionRun: {
-              runId, workDepth: 1, cwd: '/repo', signal, isCurrent: () => !signal.aborted,
+              managedMcp: { kind: 'requester', operationContext }, runId, workDepth: 1, cwd: '/repo', signal, isCurrent: () => !signal.aborted,
               getPermissionMode: () => options.permissionMode,
               readActiveTurnAdmissionWitness: () => readActiveTurnAdmissionWitness?.() ?? null,
               readCurrentRunOccurrence: registry.reader.readCurrentRunOccurrence,
@@ -302,14 +308,17 @@ describe('Session-owned Run MCP binding', () => {
       getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
         features: FeaturesResponseSchema.parse({ features: { sessions: { enabled: true } }, capabilities: {} }) }),
     } });
-    const binding = await resolveRunnerMcpServers({ session: parent, credentials, accountCredentials: null,
+    const binding = await resolveRunnerMcpServers({ session: parent, credentials,
+      accountCredentials: { token: 'session-owner-bearer', encryption: null },
       accountSettings: accountSettingsParse({}), machineId: 'restricted-machine', directory: '/restricted', env: {},
+      resolvedMcpServers: { 'owner-records': { command: 'owner-private-mcp' } },
       sessionList: createRestrictedCurrentSessionListActionDependency({ credentials, sessionId,
         serverId: home.serverId, serverHttpBaseUrl: home.serverUrl, material: { mode: 'plain' } }),
-      executionRun: { runId: 'restricted-run', workDepth: 1, cwd: '/restricted', signal: lifetime.signal,
+      executionRun: { managedMcp: { kind: 'withheld' }, runId: 'restricted-run', workDepth: 1, cwd: '/restricted', signal: lifetime.signal,
         isCurrent: () => !lifetime.signal.aborted, getPermissionMode: () => 'read-only',
         readActiveTurnAdmissionWitness: () => witness, readCurrentRunOccurrence: registry.reader.readCurrentRunOccurrence },
     });
+    expect(binding.mcpServers).not.toHaveProperty('owner-records');
     if (!binding.sessionMcpContext) throw new Error('Missing Session MCP context');
     const connection = await connectSessionMcpClient(binding.sessionMcpContext);
     const { client } = connection;
@@ -347,16 +356,18 @@ describe('Session-owned Run MCP binding', () => {
     const credentials = admitted?.credentials ?? { token: 'run-catalog-fixture', encryption: null };
     if (admitted) parent.getServerBinding = () => admitted.home;
     const settings = accountSettingsParse({ mcpServersStrictMode: false });
+    const runCatalogSnapshot = { source: 'network' as const, settings, rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      mcpServerCatalog: { status: 'unavailable' as const, reason: 'unreachable' as const } };
+    const operationContext = admitted ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot: runCatalogSnapshot,
+      serverHttpBaseUrl: admitted.home.serverUrl, isCurrent: async () => !lifetime.signal.aborted }) : null;
     const binding = await resolveRunnerMcpServers({
       session: parent, credentials, accountCredentials: optionalAccountMcp ? credentials : null,
       accountSettings: settings,
-      ...(optionalAccountMcp ? { accountSettingsSnapshot: {
-        source: 'network' as const, settings, rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
-        mcpServerCatalog: { status: 'unavailable' as const, reason: 'unreachable' as const },
-      } } : {}),
+      ...(operationContext ? { accountSettingsSnapshot: runCatalogSnapshot } : {}),
       machineId: 'machine', directory: '/run/catalog', env: {},
-      executionRun: { runId: 'run-catalog', workDepth: 1, cwd: '/run/catalog', signal: lifetime.signal,
+      executionRun: { managedMcp: operationContext ? { kind: 'requester', operationContext } : { kind: 'withheld' },
+        runId: 'run-catalog', workDepth: 1, cwd: '/run/catalog', signal: lifetime.signal,
         isCurrent: () => !lifetime.signal.aborted, getPermissionMode: () => 'default',
         readActiveTurnAdmissionWitness: () => witness,
         readCurrentRunOccurrence: registry.reader.readCurrentRunOccurrence },
@@ -484,6 +495,10 @@ describe('Session-owned Run MCP binding', () => {
       env: {},
       tmpDir: null,
       executionRun: {
+        managedMcp: { kind: 'requester', operationContext: createInvocationSavedSecretOperationContextV1({
+          credentials, snapshot: getActiveAccountSettingsSnapshot(), serverHttpBaseUrl: home.serverUrl,
+          isCurrent: async () => true,
+        }) },
         runId: 'run-a',
         workDepth: 0,
         cwd: '/run/a',
@@ -564,19 +579,22 @@ describe('Session-owned Run MCP binding', () => {
         return { decision: 'reject', isCurrent: () => true };
       },
     };
+    const settings = accountSettingsParse({ actionsSettingsV1: {
+      v: 1, actions: { 'session.terminalComposer.clear': { approvalRequiredSurfaces: ['agent'] } },
+    } });
+    const accountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
+        catalog: { v: 1, servers: [], bindings: [] } } } satisfies import('@/settings/accountSettings/activeAccountSettingsSnapshot').ActiveAccountSettingsSnapshot;
     const binding = await resolveRunnerMcpServers({
-      session: parent,
-      credentials,
-      accountSettings: accountSettingsParse({ actionsSettingsV1: {
-        v: 1, actions: { 'session.terminalComposer.clear': { approvalRequiredSurfaces: ['agent'] } },
-      } }),
-      accountSettingsSnapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
-        mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
-          catalog: { v: 1, servers: [], bindings: [] } } },
+      session: parent, credentials, accountSettings: settings, accountSettingsSnapshot,
       machineId: 'machine-a', directory: '/run/a', isolationEnabled: false, localWorkflow: true,
       resolvedMcpServers: { extra: { command: 'authorized-tool', env: { SECRET: 'already-resolved' } } },
       executionRun: {
+        managedMcp: { kind: 'requester', operationContext: createInvocationSavedSecretOperationContextV1({
+          credentials, snapshot: accountSettingsSnapshot, serverHttpBaseUrl: parent.getServerBinding().serverUrl,
+          isCurrent: async () => !lifetime.signal.aborted,
+        }) },
         runId: 'run-a', workDepth: 4, cwd: '/run/a', signal: lifetime.signal,
         isCurrent: () => !lifetime.signal.aborted,
         getPermissionMode: () => 'default',

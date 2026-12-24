@@ -13,16 +13,20 @@ export async function selectRequesterMcpEnvironment(input: Readonly<{
    * The admitted requester operation this work runs for, or `null` for the installed Account's own
    * work. A requester counts as the custodian only with custody evidence; without it, it does not.
    */
-  requester: CustodianRequesterAdmissionFacts | null;
   machineEnvironment: ProcessEnvInput;
   /** Values the host already admitted for this requester's own launch. */
   requesterEnvironment?: Readonly<Record<string, string>>;
-}>): Promise<Readonly<{ env: ProcessEnvInput; expansionEnv: ProcessEnvInput; machineCustodian: boolean }>> {
+}> & (
+  | Readonly<{ requester: CustodianRequesterAdmissionFacts | null; scope?: undefined }>
+  | Readonly<{ requester: CustodianRequesterAdmissionFacts; scope: { kind: 'execution_run'; sessionAccountId?: string } }>
+)): Promise<Readonly<{ env: ProcessEnvInput; expansionEnv: ProcessEnvInput; machineCustodian: boolean }>> {
   const own = input.requesterEnvironment ?? {};
   // A hosted Session holds no Machine environment, only its own launch environment
   // (hostedSessionScope.ts runInHostedSessionScope/runAddedHostedSession), which another person's
   // launch already had withheld (executeSpawnSessionRequest.ts:380 → resolveSpawnChildEnvironment.ts:845).
-  if (readHostedSessionScope() !== undefined) {
+  const canUseHostedEnvironment = !input.scope || (input.scope.sessionAccountId !== undefined
+    && input.scope.sessionAccountId === input.requester?.accountId);
+  if (canUseHostedEnvironment && readHostedSessionScope() !== undefined) {
     const env: ProcessEnvInput = { ...sessionProcessEnvironment(), ...own };
     return { env, expansionEnv: env, machineCustodian: true };
   }

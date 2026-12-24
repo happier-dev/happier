@@ -1013,6 +1013,8 @@ describe('resolveRunnerMcpServers catalog admission', () => {
         credentials, accountSettings: captured.settings, accountSettingsSnapshot: captured,
         machineId: 'machine-1', directory: '/repo', tmpDir: root, includeHappierMcpServer: false,
         requestAuthExecutionRun: { runId: 'attached-run', occurrenceId: 'attached-occurrence',
+          operationContext: createInvocationSavedSecretOperationContextV1({ credentials, snapshot: captured,
+            serverHttpBaseUrl: session().getServerBinding().serverUrl, isCurrent: async () => !lifetime.signal.aborted }),
           signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted },
       });
       expect(opened).toEqual([expect.objectContaining({
@@ -1034,7 +1036,10 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       accountSettings: accountSettingsParse({ mcpServersStrictMode: false }), accountSettingsSnapshot: {
         ...captured, settings: accountSettingsParse({ mcpServersStrictMode: false }),
       }, machineId: 'machine-1', directory: '/repo', includeHappierMcpServer: false,
-      executionRun: { runId: 'unregistered-run', workDepth: 0, cwd: '/repo', signal: new AbortController().signal,
+      executionRun: { managedMcp: { kind: 'requester', operationContext: createInvocationSavedSecretOperationContextV1({
+          credentials, snapshot: { ...captured, settings: accountSettingsParse({ mcpServersStrictMode: false }) },
+          serverHttpBaseUrl: session().getServerBinding().serverUrl, isCurrent: async () => true,
+        }) }, runId: 'unregistered-run', workDepth: 0, cwd: '/repo', signal: new AbortController().signal,
         isCurrent: () => true, readActiveTurnAdmissionWitness: () => null, readCurrentRunOccurrence: () => null },
     })).rejects.toThrow('mcp_request_auth_not_active');
     expect(open).not.toHaveBeenCalled();

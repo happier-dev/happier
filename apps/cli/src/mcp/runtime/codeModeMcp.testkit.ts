@@ -97,6 +97,7 @@ export function codeModeStdioServer(source: string, tools: readonly (string | {
 export async function openCodeModeMcpFixture(input: Readonly<{
   servers: readonly McpServerCatalogEntryV1[];
   featureEnabled?: boolean;
+  strictMode?: boolean;
   profile?: Partial<Parameters<typeof resolveRunnerMcpServers>[0]>;
   session?: Partial<HappyMcpSessionClient>;
 }>) {
@@ -120,7 +121,7 @@ export async function openCodeModeMcpFixture(input: Readonly<{
   };
   const profile = await runWithServerHttpBaseUrl(serverUrl, async () => {
     const snapshot: ActiveAccountSettingsSnapshot = {
-      source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
+      source: 'network', settings: accountSettingsParse({ mcpServersStrictMode: input.strictMode ?? false }), rawSettings: {}, settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
       mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: {
         v: 1, servers: [...input.servers],

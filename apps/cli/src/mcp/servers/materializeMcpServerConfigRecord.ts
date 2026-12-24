@@ -355,7 +355,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
       ? { target: params.agentLaunchTarget, selectedMaterials: [] }
       : undefined;
     const isHostOnly = params.sessionConnections?.hostOnlyNames.has(serverName) === true;
-    const isLazyHostOnly = !strictMode && isHostOnly && params.sessionConnections?.lazyNames?.has(serverName) === true;
+    const isOnDemandHostOnly = isHostOnly && params.sessionConnections?.lazyNames?.has(serverName) === true;
 
     const resolvedEnv: Record<string, string> = {};
     let missingDetail: string | null = null;
@@ -399,7 +399,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
     }
 
     if (server.transport === 'stdio') {
-      if (isLazyHostOnly) {
+      if (isOnDemandHostOnly && !strictMode) {
         if (!server.stdio) {
           return {
             serverName,
@@ -559,7 +559,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
     }
 
     const openLazyRequestAuth = params.sessionConnections?.openLazyRequestAuth;
-    if (server.remote.auth?.kind === 'oauth' && isLazyHostOnly && openLazyRequestAuth) {
+    if (server.remote.auth?.kind === 'oauth' && isOnDemandHostOnly && openLazyRequestAuth) {
       const baseRemote: RemoteBridgeConfig = {
         transport: server.transport,
         url: resolvedUrl,

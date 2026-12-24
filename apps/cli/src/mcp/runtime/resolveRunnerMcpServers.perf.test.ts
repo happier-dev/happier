@@ -95,7 +95,7 @@ describe('resolveRunnerMcpServers startup cost contracts (CM-B1 / CM-B2)', () =>
     }
   });
 
-  it('CM-B1: defers OAuth requestAuthPort.open for non-strict on_demand servers until first call and retires on close', async () => {
+  it.each([false, true])('defers On-demand OAuth authorization until the first call (strict mode: %s)', async (strictMode) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-cm-b1-oauth-'));
     await chmod(root, 0o700);
     const rootA = await mkdtemp(join(root, 'a-'));
@@ -127,6 +127,7 @@ describe('resolveRunnerMcpServers startup cost contracts (CM-B1 / CM-B2)', () =>
     const { permission, getActiveTurnAdmissionWitness } = createCodeModePermissionFixture();
     const fixture = await openCodeModeMcpFixture({
       featureEnabled: true,
+      strictMode,
       servers: [
         {
           id: 'oauth_a', name: 'oauth_a', transport: 'http',
@@ -223,7 +224,7 @@ describe('resolveRunnerMcpServers startup cost contracts (CM-B1 / CM-B2)', () =>
     await rm(launcherTmpDir, { recursive: true, force: true });
   });
 
-  it('CM-B1: preserves strictMode fail-closed eager validation for on_demand OAuth servers', async () => {
+  it('CM-B1: refuses strict startup when an eager OAuth server is signed out', async () => {
     const requestAuthOpen = vi.fn(async () => {
       throw Object.assign(new Error('sign in required'), { code: 'mcp_sign_in_required' });
     });
@@ -260,7 +261,7 @@ describe('resolveRunnerMcpServers startup cost contracts (CM-B1 / CM-B2)', () =>
             id: 'strict_oauth', name: 'strict_oauth', transport: 'http',
             remote: { url: 'https://strict.example.test/mcp', headers: {}, auth: { kind: 'oauth' } },
             env: {}, createdAt: 1, updatedAt: 1,
-            tools: { default: 'allow_all', overrides: {}, loading: 'on_demand' },
+            tools: { default: 'allow_all', overrides: {}, loading: 'every_turn' },
           }],
           bindings: [{
             id: 'b-strict', serverId: 'strict_oauth', enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1,

@@ -23,7 +23,7 @@ export async function projectSessionMcpToolCallResult(invoke: () => ReturnType<S
 
 export function bindSessionToolActions(params: Readonly<{
   bridge: SessionMcpCustomToolsBridge;
-  sessionId: string;
+  sessionId?: string;
   execute: Execute;
 }>): Required<Pick<ActionExecutorDeps, 'sessionToolsSearch' | 'sessionToolsDescribe' | 'sessionToolsCall'>> {
   const summary = (source: string, tool: string, description?: string | null) => ({

@@ -57,7 +57,7 @@ import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } f
 import { createTempDir, removeTempDir, withTempDir } from '@/testkit/fs/tempDir';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { prepareExecutionRunManagedMcp } from '@/mcp/runtime/resolveRunnerMcpServers';
+import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -89,8 +89,10 @@ it.each([
 ] as const)('does no detached MCP catalog or transport preparation for %s', async (_case, capabilitySelection, agentAcceptsUserMcp) => {
     const resolveAccountSettingsSnapshot = vi.fn<AccountSettingsSnapshotResolver>();
     const assertStdioExecution = vi.fn(async () => undefined);
-    await expect(prepareExecutionRunManagedMcp({
-        resolveAccountSettingsSnapshot,
+    await expect(resolveRunnerMcpServers({
+        kind: 'detached',
+        scope: { kind: 'sealed' },
+        codeModeDelivery: false,
         capabilitySelection,
         runtimeRegistry: null,
         // This canonical fast path returns before any Session UI service is read.
@@ -102,6 +104,7 @@ it.each([
         agentAcceptsUserMcp,
         permissionMode: 'yolo',
         signal: new AbortController().signal,
+        authorizeTool: async () => { throw new Error('No tool may be used'); },
         assertStdioExecution,
     })).resolves.toBeNull();
     expect(resolveAccountSettingsSnapshot).not.toHaveBeenCalled();
@@ -121,8 +124,14 @@ it('honors an explicit managed MCP exclusion without opening a native transport'
         return snapshot;
     }, {}) satisfies AccountSettingsSnapshotResolver;
     const assertStdioExecution = vi.fn(async () => undefined);
-    const prepared = await prepareExecutionRunManagedMcp({
-        resolveAccountSettingsSnapshot,
+    const operationContext = createInvocationSavedSecretOperationContextV1({ snapshot,
+        credentials: { token: 'excluded-account', encryption: null },
+        serverHttpBaseUrl: 'https://excluded.test', isCurrent: async () => true,
+    });
+    const prepared = await resolveRunnerMcpServers({
+        kind: 'detached',
+        scope: { kind: 'requester', operationContext, resolveAccountSettingsSnapshot },
+        codeModeDelivery: false,
         capabilitySelection: SessionCapabilitySelectionV1Schema.parse({ mcp: { forceExcludeServerIds: [excluded.id] } }),
         runtimeRegistry: null,
         currentSession: {} as HostCurrentSessionUiServices,
@@ -133,10 +142,11 @@ it('honors an explicit managed MCP exclusion without opening a native transport'
         agentAcceptsUserMcp: true,
         permissionMode: 'yolo',
         signal: new AbortController().signal,
+        authorizeTool: async () => { throw new Error('No tool may be used'); },
         assertStdioExecution,
     });
     try {
-        expect(prepared?.customServers.size).toBe(0);
+        expect(prepared?.bridge).toBeUndefined();
         expect(requests).toHaveLength(1);
         expect(requests[0]).toMatchObject({ mcpServerCatalog: true });
         expect(assertStdioExecution).not.toHaveBeenCalled();
@@ -145,7 +155,7 @@ it('honors an explicit managed MCP exclusion without opening a native transport'
     }
 });
 
-it('materializes a Project-default MCP service without an explicit managed MCP override', () =>
+it.each([false, true])('materializes a Project-default MCP service (on demand: %s)', onDemand =>
     withTempDir('happier-detached-managed-mcp-', async directory => {
         const lifetime = new AbortController();
         const runId = 'detached-managed-mcp';
@@ -156,15 +166,28 @@ it('materializes a Project-default MCP service without an explicit managed MCP o
             serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'install',
         } } as const;
         const calls = join(directory, 'source-calls');
-        const selected = codeModeStdioServer('records', ['ordinary', { name: 'app_only', _meta: { ui: { visibility: ['app'] } } }], { calls });
+        const spawn = join(directory, 'source-spawn');
+        const idleSpawn = join(directory, 'idle-source-spawn');
+        const recordSource = codeModeStdioServer('records', ['ordinary', { name: 'app_only', _meta: { ui: { visibility: ['app'] } } }], { calls, spawn });
+        const loading = { default: 'allow_all', overrides: {}, loading: 'on_demand' } as const;
+        if (!recordSource.stdio) throw new Error('Expected the stdio boundary fixture');
+        const selected = onDemand ? {
+            ...recordSource, tools: loading, stdio: { ...recordSource.stdio,
+                args: ['-e', `if (process.env.CORE_MCP_OWNER || process.env.CORE_MCP_REQUESTER !== 'guest-admitted') process.exit(1);
+` + recordSource.stdio.args[1], ...recordSource.stdio.args.slice(2)],
+            },
+        } : recordSource;
+        const idle = { ...codeModeStdioServer('idle', ['unused'], { spawn: idleSpawn }), tools: loading };
         const unselected = codeModeStdioServer('unselected', ['ordinary']);
-        const settings = accountSettingsParse({ mcpServersStrictMode: true });
+        const settings = accountSettingsParse({ mcpServersStrictMode: !onDemand });
         const requesterCredentials = { token: 'requester-token', encryption: null };
         const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
             scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token),
             settingsSecretsReadKeys: [], mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
-                catalog: { v: 1, servers: [selected, unselected], bindings: [{ id: 'records-binding', serverId: selected.id,
-                    enabled: true, target: { t: 'project', projectKey: 'project-one' }, createdAt: 1, updatedAt: 1 }] } } };
+                catalog: { v: 1, servers: [selected, unselected, ...(onDemand ? [idle] : [])], bindings: [{ id: 'records-binding', serverId: selected.id,
+                    enabled: true, target: { t: 'project', projectKey: 'project-one' }, createdAt: 1, updatedAt: 1 },
+                    ...(onDemand ? [{ id: 'idle-binding', serverId: idle.id, enabled: true,
+                        target: { t: 'allMachines' as const }, createdAt: 1, updatedAt: 1 }] : [])] } } };
         const operationContext = createInvocationSavedSecretOperationContextV1({
             credentials: requesterCredentials, snapshot,
             serverHttpBaseUrl: 'https://detached-run-requester.test', isCurrent: async () => true,
@@ -190,7 +213,12 @@ it('materializes a Project-default MCP service without an explicit managed MCP o
                 nativeOpenCount += 1;
                 if (request.kind === 'fork') throw new Error('No fork');
                 const config = request.mcpServers?.records;
-                expect(config).toBeDefined();
+                if (onDemand) {
+                    expect(config).toBeUndefined();
+                    expect(request.mcpServers?.idle).toBeUndefined();
+                    await expect(readFile(spawn)).rejects.toMatchObject({ code: 'ENOENT' });
+                    await expect(readFile(idleSpawn)).rejects.toMatchObject({ code: 'ENOENT' });
+                } else expect(config).toBeDefined();
                 expect(request.mcpServers?.unselected).toBeUndefined();
                 let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
                 let sent = 0;
@@ -199,22 +227,37 @@ it('materializes a Project-default MCP service without an explicit managed MCP o
                     async send(input) {
                         listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
                         listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
-                        if (sent++ === 0) {
+                        const first = sent++ === 0;
+                        if (first || onDemand) {
                             const client = new Client({ name: 'detached-native-agent', version: '1' });
                             try {
-                                await client.connect(new StdioClientTransport({ command: config!.command, args: [...(config!.args ?? [])], env: config!.env }));
+                                const connection = onDemand ? request.mcpServers!.happier! : config!;
+                                await client.connect(new StdioClientTransport({ command: connection.command, args: [...(connection.args ?? [])], env: connection.env }));
                                 const arguments_ = { namespace: 'main', key: 'first' };
-                                const toolResult = await client.callTool({ name: 'ordinary', arguments: arguments_ });
-                                expect(toolResult.structuredContent).toEqual({ received: arguments_ });
-                                expect(toolResult.content).toContainEqual({ type: 'text', text: '1' });
-                                await expect(client.readResource({ uri: 'file:///records/schema' })).resolves.toMatchObject({
-                                    contents: [{ uri: 'file:///records/schema', text: 'namespace, key' }],
-                                });
-                                expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['ordinary']);
-                                await expect(client.listResources()).resolves.toMatchObject({ resources: [{ uri: 'file:///records/schema' }] });
-                                await expect(client.readResource({ uri: 'ui://records/dashboard' })).rejects.toMatchObject({ code: -32602 });
-                                await expect(client.readResource({ uri: 'file:///records/app' })).rejects.toMatchObject({ code: -32602 });
-                                await expect(client.callTool({ name: 'app_only', arguments: arguments_ })).resolves.toMatchObject({ isError: true });
+                                if (onDemand) {
+                                    const result = await client.callTool({ name: 'tools_call',
+                                        arguments: { source: 'records', tool: 'ordinary', args: arguments_ } });
+                                    if (first) {
+                                        expect(result.isError).toBeFalsy();
+                                        expect(JSON.stringify(result)).toContain('first');
+                                    } else {
+                                        expect(JSON.stringify(result)).toContain('permission_denied');
+                                    }
+                                    expect(await readFile(spawn, 'utf8')).toBe('spawn\n');
+                                    await expect(readFile(idleSpawn)).rejects.toMatchObject({ code: 'ENOENT' });
+                                } else {
+                                    const toolResult = await client.callTool({ name: 'ordinary', arguments: arguments_ });
+                                    expect(toolResult.structuredContent).toEqual({ received: arguments_ });
+                                    expect(toolResult.content).toContainEqual({ type: 'text', text: '1' });
+                                    await expect(client.readResource({ uri: 'file:///records/schema' })).resolves.toMatchObject({
+                                        contents: [{ uri: 'file:///records/schema', text: 'namespace, key' }],
+                                    });
+                                    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['ordinary']);
+                                    await expect(client.listResources()).resolves.toMatchObject({ resources: [{ uri: 'file:///records/schema' }] });
+                                    await expect(client.readResource({ uri: 'ui://records/dashboard' })).rejects.toMatchObject({ code: -32602 });
+                                    await expect(client.readResource({ uri: 'file:///records/app' })).rejects.toMatchObject({ code: -32602 });
+                                    await expect(client.callTool({ name: 'app_only', arguments: arguments_ })).resolves.toMatchObject({ isError: true });
+                                }
                                 expect(await readFile(calls, 'utf8')).toBe('ordinary\n');
                             } finally { await client.close(); }
                         }
@@ -237,10 +280,18 @@ it('materializes a Project-default MCP service without an explicit managed MCP o
                 directory: detachedMcpProjectCwd, machineId: 'machine', accountSettings: settings, resolveAccountSettingsSnapshot,
                 projectContext: { projectRef: { serverId: 'home', projectKey: 'project-one' } },
                 causalPermissionAuthority: admitted.causalPermissionAuthority,
+                sourceEnvironment: { CORE_MCP_REQUESTER: 'guest-admitted' },
                 agent,
             }),
         });
         vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+        vi.stubEnv('CORE_MCP_OWNER', 'machine-owner-private');
+        const originalFetch = globalThis.fetch;
+        const fetchFeatures = onDemand ? vi.spyOn(globalThis, 'fetch').mockImplementation(async (resource, init) => {
+            if (String(resource) !== 'https://detached-run-requester.test/v1/features/authenticated') return await originalFetch(resource, init);
+            expect(new Headers(init?.headers).get('authorization')).toBe('Bearer requester-token');
+            return Response.json({ features: { sessions: { enabled: true, codeMode: { enabled: true } } }, capabilities: {} });
+        }) : undefined;
         try {
             const { runtimeId } = await host.provisionRuntime();
             await host.deliverInput(runtimeId, { text: 'Read an ordinary MCP record.' }, { localId: 'initial-input',
@@ -248,13 +299,26 @@ it('materializes a Project-default MCP service without an explicit managed MCP o
                     requester: { serverId: 'home', accountId: 'requester' }, persona: { serverId: 'home', sessionId: 'requester-session' }, origin: null }),
                 causalPermissionAuthority: admitted.causalPermissionAuthority,
             });
-            await host.deliverInput(runtimeId, { text: 'Send again without reopening the launch.' }, { localId: 'warm-input' });
+            if (onDemand) {
+                const catalog = snapshot.mcpServerCatalog;
+                if (catalog?.status !== 'ready') throw new Error('Missing guest MCP catalog');
+                expect(await operationContext.commitMcpCatalog({ ...catalog, revision: 2, catalog: {
+                    ...catalog.catalog, servers: catalog.catalog.servers.map(server => server.id === selected.id
+                        ? { ...server, tools: { ...loading, overrides: { ordinary: 'off' } } }
+                        : server),
+                } })).toBe(true);
+            }
+            await host.deliverInput(runtimeId, { text: 'Send again without reopening the launch.' }, { localId: 'warm-input',
+                actionRequestAttributionV1: materializeActionRequestAttributionV1({ requestRef: 'warm-input',
+                    requester: { serverId: 'home', accountId: 'owner' }, persona: { serverId: 'home', sessionId: 'owner-session' }, origin: null }),
+                causalPermissionAuthority: admitted.causalPermissionAuthority,
+            });
             expect(snapshotRequests).toHaveLength(1);
             expect(snapshotRequests[0]).toMatchObject({ mcpServerCatalog: true });
             expect(snapshotRequests[0]?.savedSecretReferences).toBeUndefined();
             expect(nativeOpenCount).toBe(1);
         }
-        finally { await host.dispose(); lifetime.abort(); vi.unstubAllEnvs(); }
+        finally { fetchFeatures?.mockRestore(); await host.dispose(); lifetime.abort(); vi.unstubAllEnvs(); }
     }));
 
 it('keeps a different admitted Project’s default MCP service out of the same detached Machine and cwd launch', () =>
