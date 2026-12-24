@@ -561,6 +561,12 @@ describe('SidebarNavigator real sidebar render stability', () => {
         await place('sidebarTop');
         expect(screen.findHostByTestId('app-rail')).toBeNull();
         expect(read('app-sidebar-nav', 'app-sidebar-nav:')).toEqual(rail);
+        // A theme's CSS reaches the default column's navigation by the same names as the rail's.
+        const addressed = (rootTestId: string) => new Set(screen.findHostByTestId(rootTestId)!.findAll(node =>
+            typeof node.type === 'string' && node.props.dataSet?.surface)
+            .map(node => `${node.props.dataSet.surface}/${node.props.dataSet.part}`));
+        expect([...addressed('app-sidebar-nav')]).toEqual(expect.arrayContaining(['navigation/root', 'navigation/destinations', 'sidebar/row']));
+        expect([...addressed('app-sidebar-nav-foot')]).toContain('sidebar/footer');
         // The open destination has no column of its own, so the column keeps Sessions under the rows.
         expect(sessions()).toEqual(mounted);
         expect(list().props).toMatchObject({ mount: mounted[0], scrollTop: 240 });

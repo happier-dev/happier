@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { HAPPIER_COLLECTION_LIST_METRICS, useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import { useDestinationPathname } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Platform, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -32,6 +33,7 @@ import { sessionListStyles } from '@/components/sessions/shell/sessionListStyles
 import { useCollectionRowSelectedOnPlaneFill } from '@/components/ui/lists/collection/CollectionList';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { useIsTablet } from '@/utils/platform/responsive';
 
 const stylesheet = StyleSheet.create(() => ({
@@ -159,8 +161,14 @@ export const ColumnRow = React.memo(function ColumnRow(props: Readonly<{
     // The open row stands on the column's plane in the plane's selected fill, as every column row does; a hovered row
     // never reads more chosen than the open one.
     const selectedFill = useCollectionRowSelectedOnPlaneFill();
+    const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     // The carried card, Open in menu and composer chip name the row as it reads (a pinned board's own name).
-    return <WorkspaceDestinationRow href={props.href} entityTitle={props.title || undefined}><Item
+    return <WorkspaceDestinationRow
+        href={props.href}
+        entityTitle={props.title || undefined}
+        dataSet={themeSurfaceDataSet('sidebar', 'row', 'default')}
+        style={themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'sidebar', part: 'row' } : undefined)}
+    ><Item
         testID={props.testID}
         title={props.title}
         titleLines={1}

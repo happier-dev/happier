@@ -38,6 +38,8 @@ export type ThemeCssEditorBodyProps = Readonly<{
   surfaces?: readonly ThemeSurfaceReferenceEntry[];
   /** Appends a selector for a surface to the field. */
   onInsertSelector?: (surface: SurfaceId) => void;
+  /** `ItemGroup` turns the line off where the editor ends its section. */
+  showDivider?: boolean;
   /** The code field's id; the coverage line, "Which N?" and its list derive theirs from it. */
   testID: string;
 }>;
@@ -112,7 +114,7 @@ export function ThemeCssEditorBody(props: ThemeCssEditorBodyProps) {
           testID={`${props.testID}-web-only`}
         />
       ) : null}
-      <SectionContentRow continuesRow={(counted || hasSurfaces) && !whichOpen && !surfacesOpen}>
+      <SectionContentRow showDivider={props.showDivider} continuesRow={(counted || hasSurfaces) && !whichOpen && !surfacesOpen}>
         <View style={stylesheet.code}>
           <CodeEditor
             ref={props.editorRef}

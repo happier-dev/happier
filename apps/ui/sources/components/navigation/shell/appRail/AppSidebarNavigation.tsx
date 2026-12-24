@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { HAPPIER_COLLECTION_LIST_METRICS, useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 
 import {
   ColumnRow,
@@ -10,6 +11,7 @@ import {
 } from '@/components/appShell/destinations/ColumnDestinationRows';
 import { CompactAppDestinationBadge } from '@/components/appShell/destinations/CompactAppDestinationBadge';
 import { CollectionShellColumnScope } from '@/components/ui/lists/collection/CollectionList';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import type { SidebarFooterPopoverTrigger } from '../sidebarFooter/SidebarFooterPopoverButton';
 
 import {
@@ -215,6 +217,7 @@ const AppSidebarNavigationPart = React.memo(function AppSidebarNavigationPart(
     [activeId, open],
   );
   const rowHeight = useColumnRowHeight();
+  const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
   if (model.waitingForPlacement) return null;
   // As rows, the Bots pinned to the rail stand in More beside the overflow ones: a strip of faces between the rows
   // reads as noise in a text column (owner, 2026-12-10). The foot keeps them as icons, like the rail.
@@ -318,20 +321,24 @@ const AppSidebarNavigationPart = React.memo(function AppSidebarNavigationPart(
         : [],
     );
     content = (
-      <View testID="app-sidebar-nav" style={styles.top} {...contextMenu}>
-        <CollectionShellColumnScope>
-          <ColumnRowGroup>
-            {nodes}
-            {more('row')}
-          </ColumnRowGroup>
-        </CollectionShellColumnScope>
+      <View testID="app-sidebar-nav" {...{ dataSet: themeSurfaceDataSet('navigation', 'root', 'default') }} style={styles.top} {...contextMenu}>
+        <View {...{ dataSet: themeSurfaceDataSet('navigation', 'destinations', 'default') }}>
+          <CollectionShellColumnScope>
+            <ColumnRowGroup>
+              {nodes}
+              {more('row')}
+            </ColumnRowGroup>
+          </CollectionShellColumnScope>
+        </View>
       </View>
     );
   } else {
     content = (
       <View
         testID="app-sidebar-nav-foot"
-        style={[styles.foot, presentation === 'sidebarTop' ? styles.footPlain : null]}
+        {...{ dataSet: themeSurfaceDataSet('sidebar', 'footer', 'default') }}
+        style={[styles.foot, presentation === 'sidebarTop' ? styles.footPlain : null,
+          themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'sidebar', part: 'footer' } : undefined)]}
         onLayout={measured ? onLayout : undefined}
         {...contextMenu}
       >

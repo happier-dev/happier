@@ -295,7 +295,7 @@ function SlotFooter(
   return (
     <View testID={`settings-theme-slot-${slot.mode}-footer`} style={stylesheet.slotFooter}>
       {slot.onUseOtherDevices ? (
-        <View ref={slot.devicesAnchorRef as React.Ref<React.ElementRef<typeof View>>} collapsable={false}>
+        <View ref={slot.devicesAnchorRef as React.Ref<React.ElementRef<typeof View>>} collapsable={false} style={stylesheet.slotLink}>
         <TextLinkButton
           testID={`settings-theme-slot-${slot.mode}-devices`}
           size="meta"
@@ -471,6 +471,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     alignItems: 'center',
     columnGap: theme.space.s12,
     rowGap: theme.space.s4,
+  },
+  // On a phone the words wrap inside their card.
+  slotLink: {
+    maxWidth: '100%',
   },
   notice: {
     flexDirection: 'row',
