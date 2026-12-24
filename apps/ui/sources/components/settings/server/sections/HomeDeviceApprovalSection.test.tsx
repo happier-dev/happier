@@ -12,10 +12,19 @@ import { setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles'
 import { AccountDirectorySession } from '@/sync/domains/accountDirectory/accountDirectorySession';
 import { completeAccountServicePostAuth, type AccountPostAuthResult } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
 import { cancelPendingDirectoryHomeEnrollment, getPendingDirectoryHomeEnrollment } from '@/sync/ops/accountDirectory/enrollDirectoryHome';
+import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
 import { formatEnrollmentExpiry } from '@/auth/pairing/pairingPresentation';
 
 installTokenStorageWebPlatformMocks();
 const boundary = vi.hoisted(() => ({ request: vi.fn() }));
+const nativeCertificate = vi.hoisted(() => ({ expired: false }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(): Promise<HomeCertificateBindingResolution> {
+            return nativeCertificate.expired ? { status: 'failed', code: 'client_certificate_expired' } : { status: 'unbound' };
+        },
+    },
+}));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
@@ -56,7 +65,7 @@ describe('Home approval visible continuation', () => {
             const url = new URL(String(input));
             return boundary.request(url.origin, `${url.pathname}${url.search}`, init);
         }); });
-    afterEach(async () => { await screen?.unmount(); screen = undefined; await cancelPendingDirectoryHomeEnrollment(); resetRuntimeFetch(); restore(); });
+    afterEach(async () => { await screen?.unmount(); screen = undefined; await cancelPendingDirectoryHomeEnrollment(); resetRuntimeFetch(); nativeCertificate.expired = false; restore(); });
 
     it('discovers pushed approvals and reconciles reconnect and remote decisions without unrelated invalidation reads', async () => {
         const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor, source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
@@ -251,6 +260,27 @@ describe('Home approval visible continuation', () => {
         reachable = true;
         await screen.pressByTestIdAsync('settings.server.homeApprovals.error-retry');
         await vi.waitFor(() => expect(screen?.findByTestId('settings.server.homeApprovals.error')).toBeNull());
+    });
+
+    it.each([
+        ['its gateway got none', 'This Home needs a certificate'],
+        ["this device's own has expired", 'Your certificate has expired'],
+    ] as const)("names the certificate as the cause when %s", async (_, title) => {
+        const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor, source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+        await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: fixture.home.homeServerIdentityId }, { token: fixture.token });
+        nativeCertificate.expired = title === 'Your certificate has expired';
+        boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => path === HOME_LOGIN_APPROVALS_HTTP_PATH_V1
+            ? new Response('<html><center>No required SSL certificate was sent</center></html>', { status: 400, headers: { 'content-type': 'text/html' } })
+            : fixture.request(endpoint, path, init));
+        screen = await renderScreen(<HomeDeviceApprovalSection homes={[home]} />);
+        await vi.waitFor(() => expect(screen?.findByTestId('settings.server.homeApprovals.error')).not.toBeNull());
+        const text = screen.getTextContent();
+        expect(text).toContain(title);
+        expect(text).not.toContain('answered with an error');
+        expect(text).not.toContain('didn’t answer');
+        // The page's own certificate notice says it for the Home in use; this section then only waits.
+        const load = screen.root.findAll((node) => node.props?.testID === 'settings.server.homeApprovals.error' && node.props?.state)[0];
+        expect(load?.props.state).toMatchObject({ kind: 'failed', homeServerIds: [expect.any(String)] });
     });
 
     it('does not report a signed-out Home as a failed load, since retrying cannot reach its approvals', async () => {

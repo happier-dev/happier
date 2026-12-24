@@ -3,8 +3,10 @@ import { isAccountCurrentnessEntityIdV1 } from '@happier-dev/protocol/changes';
 import { HOME_LOGIN_APPROVALS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 
 import {
+    describeUnansweredApprovalList,
     listHomeDeviceApprovals,
     type HomeDeviceApprovalListItem,
+    type HomeDeviceApprovalListResult,
     type HomeDeviceApprovalTarget,
 } from '@/auth/approval/homeDeviceApprovalClient';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
@@ -16,6 +18,7 @@ import {
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { readHomeAccountDepartures, subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { HomeClientCertificateTransportError } from '@/sync/runtime/homeClientCertificates/types';
 import { readHostActivelyViewed, useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 
 export type PendingApproval = Readonly<{
@@ -50,7 +53,10 @@ export async function withHomeApprovalTarget<T>(
     const resolution = await resolveHomeEnrollmentTransport(descriptor, {
         verification: { kind: 'authenticated', token: credentials.token },
     });
-    if (!resolution.ok) return unavailable;
+    if (!resolution.ok) {
+        if (resolution.certificateRepair) throw new HomeClientCertificateTransportError(resolution.certificateRepair.failure.code);
+        return unavailable;
+    }
     const { transport } = resolution;
     try {
         return await operation({ transport, credentials });
@@ -63,7 +69,7 @@ export async function withHomeApprovalTarget<T>(
     }
 }
 
-type ApprovalReadFailure = Readonly<{ home: ServerProfile; result: Awaited<ReturnType<typeof listHomeDeviceApprovals>> }>;
+export type ApprovalReadFailure = Readonly<{ home: ServerProfile; result: HomeDeviceApprovalListResult }>;
 type HomeApprovalObservation = Readonly<{
     home: ServerProfile;
     kind: 'loading' | 'ready' | 'error';
@@ -167,12 +173,16 @@ function HomeApprovalObserver({ home, serverId, demanded, publish }: Readonly<{
         const current = () => live.current && homeRef.current === home && readHomeAccountDepartures(serverId) === departures;
         const operation = (async () => {
             try {
-                const result = await withHomeApprovalTarget(
+                const result = await withHomeApprovalTarget<HomeDeviceApprovalListResult>(
                     home,
-                    { ok: false, reason: 'request_failed', status: 0 } as const,
+                    { ok: false, reason: 'request_failed', status: 0 },
                     listHomeDeviceApprovals,
-                    { ok: false, reason: 'unauthorized', status: 401 } as const,
-                );
+                    { ok: false, reason: 'unauthorized', status: 401 },
+                ).catch((error: unknown) => {
+                    const failure = describeUnansweredApprovalList(error);
+                    if (!failure.certificateFailure) throw error;
+                    return failure;
+                });
                 if (!current()) return;
                 if (!result.ok && result.reason !== 'unauthorized') {
                     if (mode === 'interactive') {

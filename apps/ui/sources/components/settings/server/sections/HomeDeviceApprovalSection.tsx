@@ -8,7 +8,6 @@ import { readHomeAccountDepartures } from '@/sync/runtime/orchestration/homeAcco
 
 import {
     decideHomeDeviceApproval,
-    listHomeDeviceApprovals,
     type HomeDeviceApprovalDecisionResult,
     type HomeDeviceApprovalDecision,
 } from '@/auth/approval/homeDeviceApprovalClient';
@@ -38,6 +37,7 @@ import { describeAccountPostAuthResultReason } from '@/components/account/auth/a
 import { AccountServiceHomeAuthenticationAdapter } from '@/components/account/auth/AccountServiceHomeAuthenticationAdapter';
 import { AUTHENTICATED_ACCOUNT_ENTRY_ROUTE } from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
 import { t } from '@/text';
+import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
 import { resolveHomeDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 
 import {
@@ -45,6 +45,7 @@ import {
     HomeDeviceApprovalProjectionProvider,
     withHomeApprovalTarget,
     type ApprovalProjection,
+    type ApprovalReadFailure,
     type PendingApproval,
 } from './homeDeviceApprovalProjection';
 
@@ -80,10 +81,20 @@ function describeApprovalDecisionFailure(failure: ApprovalDecisionFailure, home:
     return null;
 }
 
-/** Why the list could not load, naming the Homes that failed: unreachable ones, else erroring ones. */
+/** The Home itself was never asked: it didn't answer, or this device's certificate was the cause. */
+function neverAnswered({ result }: ApprovalReadFailure): boolean {
+    return !result.ok && (result.status === 0 || result.certificateFailure !== undefined);
+}
+
+/** Why the list could not load, naming the Homes that failed: a certificate cause, else unreachable ones, else erroring ones. */
 function describeApprovalLoadFailure(
-    failures: ReadonlyArray<Readonly<{ home: ServerProfile; result: Awaited<ReturnType<typeof listHomeDeviceApprovals>> }>>,
+    failures: readonly ApprovalReadFailure[],
 ): string | null {
+    const certificates = failures.flatMap(({ home, result }) => {
+        const copy = !result.ok && result.certificateFailure ? describeHomeCertificateFailure(result.certificateFailure.code) : null;
+        return copy ? [`${homeLabel(home)}: ${copy.title}`] : [];
+    });
+    if (certificates.length > 0) return certificates.join(', ');
     const unreachable = failures.filter(({ result }) => !result.ok && result.status === 0).map(({ home }) => homeLabel(home));
     if (unreachable.length > 0) return t('homeDeviceApproval.loadErrorUnreachable', { homes: unreachable.join(', ') });
     const failing = failures.map(({ home }) => homeLabel(home));
@@ -153,7 +164,7 @@ function HomeDeviceApprovalSectionContent({ homes, projection }: Readonly<{
         const failures = errors.flatMap((observation) => observation?.failure ? [observation.failure] : []);
         return {
             kind: 'error', items, reason: describeApprovalLoadFailure(failures),
-            unreachableServerIds: failures.length === errors.length && failures.every(({ result }) => !result.ok && result.status === 0)
+            unreachableServerIds: failures.length === errors.length && failures.every(neverAnswered)
                 ? failures.map(({ home }) => resolveServerProfileScopeId(home)) : [],
         };
     }, [selected]);

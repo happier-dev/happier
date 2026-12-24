@@ -10,6 +10,7 @@ import {
 
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { readHomeClientCertificateFailure, readHomeClientCertificateRefusal, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 
 export type HomeDeviceApprovalTarget = Readonly<{
     transport: HomeEnrollmentTransport;
@@ -21,7 +22,9 @@ export type HomeDeviceApprovalDecision = HomeDeviceApprovalDecisionRequestV1['de
 export type HomeDeviceApprovalListItem = HomeDeviceApprovalRequestV1;
 export type HomeDeviceApprovalListResult =
     | Readonly<{ ok: true; items: readonly HomeDeviceApprovalListItem[] }>
-    | Readonly<{ ok: false; reason: 'unauthorized' | 'malformed' | 'request_failed'; status: number }>;
+    | Readonly<{ ok: false; reason: 'unauthorized' | 'malformed' | 'request_failed'; status: number;
+        /** This device's certificate is the cause: the Home itself was never asked. */
+        certificateFailure?: HomeClientCertificateFailure }>;
 export type HomeDeviceApprovalDecisionResult =
     | Readonly<{ ok: true; status: 'approved' | 'rejected' }>
     | Readonly<{ ok: false; reason: 'not_found' | 'unauthorized' | 'already_decided' | 'malformed' | 'request_failed'; status: number }>;
@@ -29,6 +32,12 @@ export type HomeDeviceApprovalDecisionResult =
 function createAuthenticatedHomeRequest(target: HomeDeviceApprovalTarget) {
     if (!target.credentials.token) return null;
     return target.transport.createRequest({ credentials: target.credentials });
+}
+
+/** The failed list for a request that never got an answer from the Home. */
+export function describeUnansweredApprovalList(error: unknown): Extract<HomeDeviceApprovalListResult, { ok: false }> {
+    const certificateFailure = readHomeClientCertificateFailure(error);
+    return { ok: false, reason: 'request_failed', status: 0, ...(certificateFailure ? { certificateFailure } : {}) };
 }
 
 export async function listHomeDeviceApprovals(
@@ -44,13 +53,17 @@ export async function listHomeDeviceApprovals(
         if (response.status === 401 || response.status === 403) {
             return { ok: false, reason: 'unauthorized', status: response.status };
         }
+        if (response.status === 400) {
+            const refusal = await readHomeClientCertificateRefusal(response);
+            return { ok: false, reason: 'request_failed', status: 400, ...(refusal.code === 'http_bad_request' ? {} : { certificateFailure: refusal }) };
+        }
         if (!response.ok) return { ok: false, reason: 'request_failed', status: response.status };
         const parsed = HomeDeviceApprovalListV1Schema.safeParse(await response.json().catch(() => null));
         return parsed.success
             ? { ok: true, items: parsed.data }
             : { ok: false, reason: 'malformed', status: 502 };
-    } catch {
-        return { ok: false, reason: 'request_failed', status: 0 };
+    } catch (error) {
+        return describeUnansweredApprovalList(error);
     }
 }
 
