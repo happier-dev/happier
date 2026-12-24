@@ -43,6 +43,9 @@ describe('the configuration Action producer to shared MCP grant/status projectio
     };
     expect(identityOf({ email: 'leeroy@acme.dev', accountId: '8d516553-3119-48fa-ab2b-b000cbd634fd' })).toBe('leeroy@acme.dev');
     expect(identityOf({ accountId: '8d516553-3119-48fa-ab2b-b000cbd634fd' })).toBeNull();
+    // The host sign-in stores the server's own id as the Account label when the server names nobody.
+    const unnamed = mcpSignInGrantView(server, { ...grant, displayName: grant.ref.accountId }, true, { configuration: safe });
+    expect(unnamed).toMatchObject({ state: 'connected', identity: null });
   });
   it('projects the daemon scope challenge as Grant access, and clears after the union grant lands', async () => {
     const safe = await configuration(server.remote!.url, ['write']);

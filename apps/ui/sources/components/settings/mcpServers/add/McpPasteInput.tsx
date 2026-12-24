@@ -31,6 +31,7 @@ import {
 } from '@/sync/domains/capabilities/reach/useReachProjection';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
@@ -129,7 +130,7 @@ export function useMcpPasteDraft(options: DraftOptions): McpPasteDraft {
               },
             } }));
         }
-        updateDocument(state => ({ ...state, error: result.errorCode ?? t('capabilities.mcpAdd.paste.addFailed') }));
+        updateDocument(state => ({ ...state, error: resolveActionExecutionFailureMessage(result, t('capabilities.mcpAdd.paste.addFailed')) }));
         return null;
       }
       const committed = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1[
@@ -204,7 +205,7 @@ export function McpPasteInput(props: Readonly<{
       void execute('mcp.servers.import', { dryRun: true, source: importSource(text) }).then(result => {
         if (!live) return;
         if (!result.ok) {
-          store.update(state => ({ ...state, previewText: text, preview: null, error: result.errorCode ?? result.error }));
+          store.update(state => ({ ...state, previewText: text, preview: null, error: resolveActionExecutionFailureMessage(result, t('capabilities.mcpAdd.paste.unreadable')) }));
           return;
         }
         const parsed = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.import'].safeParse(result.result);

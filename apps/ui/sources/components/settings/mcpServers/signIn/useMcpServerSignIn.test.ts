@@ -188,6 +188,18 @@ describe('useMcpServerSignIn', () => {
     expect(hook.getCurrent().view?.state).toBe('signing');
   });
 
+  it('keeps checking a saved sign-in while no computer has reported yet, and says it did not finish once one has', async () => {
+    getStorage().setState({ machines: {}, machineListByServerId: {}, settings: { ...getStorage().getState().settings,
+      ...machineAdministrationTargetPreferencesFixture({}, getStorage().getState().profileScope!) } });
+    setGrants([grant('connected', 1)]);
+    const unreported = [{ machineId: 'm1', name: 'nl2', online: null }];
+    const hook = await renderHook((machines: typeof unreported | typeof online) => useMcpServerSignIn(server, machines),
+      { initialProps: unreported as typeof unreported | typeof online });
+    expect(hook.getCurrent().view).toEqual({ state: 'starting' });
+    await hook.rerender(online);
+    expect(hook.getCurrent().view?.state).toBe('did_not_finish');
+  });
+
   it('a live address edit cannot retain Connected for the old resource', async () => {
     setGrants([grant('connected', 1)]);
     const hook = await renderHook((current: McpServerCatalogEntryV1) => useMcpServerSignIn(current, online), { initialProps: server });

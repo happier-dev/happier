@@ -23,6 +23,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 
 import type { McpServerSignIn, McpSignInView } from './useMcpServerSignIn';
@@ -232,13 +233,23 @@ function Signing(
           </Text>
           {waiting(
             t('capabilities.mcpSignIn.waiting', { name: props.name }),
-            <RoundButton
-              testID={`${props.testID}:cancel`}
-              size="small"
-              display="inverted"
-              title={t('capabilities.mcpSignIn.cancel')}
-              onPress={() => void props.signIn.cancel()}
-            />,
+            // A browser may drop the window opened when the link arrived, and never says so.
+            <View style={styles.waitingActions}>
+              <RoundButton
+                testID={`${props.testID}:open`}
+                size="small"
+                display="secondary"
+                title={t('connectedServices.oauthPaste.openAuthorizationUrl')}
+                onPress={() => void openExternalUrl(props.authorizationUrl)}
+              />
+              <RoundButton
+                testID={`${props.testID}:cancel`}
+                size="small"
+                display="inverted"
+                title={t('capabilities.mcpSignIn.cancel')}
+                onPress={() => void props.signIn.cancel()}
+              />
+            </View>,
           )}
         </View>
       </SectionContentRow>
@@ -623,11 +634,13 @@ const stylesheet = StyleSheet.create((theme) => ({
   formActionsEnd: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16, marginLeft: 'auto' },
   waitingRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: theme.space.s8,
     marginTop: theme.space.s6,
   },
-  waiting: { flex: 1, color: theme.colors.text.secondary },
+  waiting: { flexGrow: 1, flexShrink: 1, flexBasis: 140, color: theme.colors.text.secondary },
+  waitingActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   elsewhere: {
     flexDirection: 'row',
     alignItems: 'flex-start',

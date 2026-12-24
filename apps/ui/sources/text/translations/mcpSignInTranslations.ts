@@ -137,7 +137,7 @@ const en: McpSignInTranslation = {
   reconnect: 'Reconnect',
   revokedChip: 'Access revoked',
   revokedBody: ({ name }) =>
-    `The access was removed in ${name}’s settings. Your setup is kept.`,
+    `Happier no longer has access to ${name}. Your setup is kept.`,
   signInAgain: 'Sign in again',
   didNotFinishTitle: ({ name }) => `${name} didn’t finish the sign-in`,
   didNotFinishBody: 'Sign-in is not complete. Try again when you’re ready.',
@@ -233,7 +233,7 @@ const ca: McpSignInTranslation = {
   reconnect: 'Torna a connectar',
   revokedChip: 'Accés revocat',
   revokedBody: ({ name }) =>
-    `L’accés s’ha retirat a la configuració de ${name}. La configuració es conserva.`,
+    `Happier ja no té accés a ${name}. La configuració es conserva.`,
   signInAgain: 'Torna a iniciar la sessió',
   didNotFinishTitle: ({ name }) => `${name} no ha acabat l’inici de sessió`,
   didNotFinishBody:
@@ -333,7 +333,7 @@ const de: McpSignInTranslation = {
   reconnect: 'Neu verbinden',
   revokedChip: 'Zugriff widerrufen',
   revokedBody: ({ name }) =>
-    `Der Zugriff wurde in den Einstellungen von ${name} entfernt. Deine Einrichtung bleibt erhalten.`,
+    `Happier hat keinen Zugriff mehr auf ${name}. Deine Einrichtung bleibt erhalten.`,
   signInAgain: 'Erneut anmelden',
   didNotFinishTitle: ({ name }) =>
     `${name} hat die Anmeldung nicht abgeschlossen`,
@@ -432,7 +432,7 @@ const es: McpSignInTranslation = {
   reconnect: 'Volver a conectar',
   revokedChip: 'Acceso revocado',
   revokedBody: ({ name }) =>
-    `El acceso se quitó en los ajustes de ${name}. Tu configuración se conserva.`,
+    `Happier ya no tiene acceso a ${name}. Tu configuración se conserva.`,
   signInAgain: 'Iniciar sesión de nuevo',
   didNotFinishTitle: ({ name }) => `${name} no terminó el inicio de sesión`,
   didNotFinishBody:
@@ -531,7 +531,7 @@ const fr: McpSignInTranslation = {
   reconnect: 'Se reconnecter',
   revokedChip: 'Accès révoqué',
   revokedBody: ({ name }) =>
-    `L’accès a été retiré dans les paramètres de ${name}. Votre configuration est conservée.`,
+    `Happier n’a plus accès à ${name}. Votre configuration est conservée.`,
   signInAgain: 'Se connecter à nouveau',
   didNotFinishTitle: ({ name }) => `${name} n’a pas terminé la connexion`,
   didNotFinishBody:
@@ -629,7 +629,7 @@ const it: McpSignInTranslation = {
   reconnect: 'Riconnetti',
   revokedChip: 'Accesso revocato',
   revokedBody: ({ name }) =>
-    `L’accesso è stato rimosso nelle impostazioni di ${name}. La configurazione viene conservata.`,
+    `Happier non ha più accesso a ${name}. La configurazione viene conservata.`,
   signInAgain: 'Accedi di nuovo',
   didNotFinishTitle: ({ name }) => `${name} non ha completato l’accesso`,
   didNotFinishBody:
@@ -726,7 +726,7 @@ const ja: McpSignInTranslation = {
   reconnect: '再接続',
   revokedChip: 'アクセスが取り消されました',
   revokedBody: ({ name }) =>
-    `${name} の設定でアクセスが削除されました。設定は保持されます。`,
+    `Happier は ${name} にアクセスできなくなりました。設定は保持されます。`,
   signInAgain: '再度サインイン',
   didNotFinishTitle: ({ name }) => `${name} のサインインが完了しませんでした`,
   didNotFinishBody:
@@ -823,7 +823,7 @@ const pl: McpSignInTranslation = {
   reconnect: 'Połącz ponownie',
   revokedChip: 'Dostęp cofnięty',
   revokedBody: ({ name }) =>
-    `Dostęp został usunięty w ustawieniach ${name}. Konfiguracja zostaje.`,
+    `Happier nie ma już dostępu do ${name}. Konfiguracja zostaje.`,
   signInAgain: 'Zaloguj się ponownie',
   didNotFinishTitle: ({ name }) => `${name} nie dokończył logowania`,
   didNotFinishBody:
@@ -920,7 +920,7 @@ const pt: McpSignInTranslation = {
   reconnect: 'Reconectar',
   revokedChip: 'Acesso revogado',
   revokedBody: ({ name }) =>
-    `O acesso foi removido nas configurações de ${name}. Sua configuração é mantida.`,
+    `O Happier não tem mais acesso a ${name}. Sua configuração é mantida.`,
   signInAgain: 'Entrar de novo',
   didNotFinishTitle: ({ name }) => `${name} não concluiu a entrada`,
   didNotFinishBody:
@@ -1017,7 +1017,7 @@ const ru: McpSignInTranslation = {
   reconnect: 'Подключиться заново',
   revokedChip: 'Доступ отозван',
   revokedBody: ({ name }) =>
-    `Доступ удалён в настройках ${name}. Настройки сохранились.`,
+    `У Happier больше нет доступа к ${name}. Настройки сохранились.`,
   signInAgain: 'Войти снова',
   didNotFinishTitle: ({ name }) => `${name} не завершил вход`,
   didNotFinishBody:
@@ -1108,7 +1108,7 @@ const zhHans: McpSignInTranslation = {
   addressChangedBody: '自你登录后，服务器地址已更改。请重新登录以继续使用。',
   reconnect: '重新连接',
   revokedChip: '访问权限已撤销',
-  revokedBody: ({ name }) => `访问权限已在 ${name} 的设置中移除。你的设置会保留。`,
+  revokedBody: ({ name }) => `Happier 已无法再访问 ${name}。你的设置会保留。`,
   signInAgain: '重新登录',
   didNotFinishTitle: ({ name }) => `${name} 未完成登录`,
   didNotFinishBody: '登录尚未完成。准备好后请重试。',
@@ -1195,7 +1195,7 @@ const zhHant: McpSignInTranslation = {
   addressChangedBody: '自你登入後，伺服器位址已變更。請重新登入以繼續使用。',
   reconnect: '重新連線',
   revokedChip: '存取權限已撤銷',
-  revokedBody: ({ name }) => `存取權限已在 ${name} 的設定中移除。你的設定會保留。`,
+  revokedBody: ({ name }) => `Happier 已無法再存取 ${name}。你的設定會保留。`,
   signInAgain: '重新登入',
   didNotFinishTitle: ({ name }) => `${name} 未完成登入`,
   didNotFinishBody: '登入尚未完成。準備好後請重試。',

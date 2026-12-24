@@ -127,7 +127,7 @@ export function useMcpSignInGrantDiagnostics(profiles: readonly QualifiedConnect
     if (!key || !ready || cachedValues) return;
     const current = inputs.current;
     if (!current.machineId) {
-      setState({ key, values: Object.fromEntries(current.grants.map(grant => [grant.ref.accountId, { unavailable: true }])) });
+      setState({ key, values: Object.fromEntries(current.grants.map(grant => [grant.ref.accountId, { unavailable: true, notAsked: true }])) });
       return;
     }
     const controller = new AbortController();

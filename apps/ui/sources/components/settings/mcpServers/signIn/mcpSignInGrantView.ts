@@ -34,6 +34,8 @@ export type McpSignInGrantDiagnostics = Readonly<{
   configuration?: ReturnType<(typeof CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1)['connectedServices.configuration.get']['parse']>;
   revoked?: ReturnType<typeof ConnectedAccountRevokedResponseV1Schema.parse>;
   unavailable?: boolean;
+  /** No computer to ask was known, so nothing was read: not a failed read while presence is still unknown. */
+  notAsked?: boolean;
 }>;
 
 type McpSignInServer = Pick<McpServerCatalogEntryV1, 'id' | 'transport'> & Readonly<{
@@ -42,7 +44,9 @@ type McpSignInServer = Pick<McpServerCatalogEntryV1, 'id' | 'transport'> & Reado
 
 /** Who the sign-in is, in words a person knows (an email or a name); a provider's opaque account id is not one. */
 export function mcpSignInGrantIdentity(grant: QualifiedConnectedAccountProfileV4): string | null {
-  return grant.providerIdentity?.email ?? grant.displayName ?? null;
+  // The host sign-in labels its Account with the server's own id when the server names nobody.
+  const label = grant.displayName === grant.ref.accountId ? null : grant.displayName;
+  return grant.providerIdentity?.email ?? label ?? null;
 }
 
 /** No online machine proves offline only when every supplied presence verdict is known. */
@@ -86,7 +90,7 @@ export function mcpSignInGrantView(server: McpSignInServer, grant: QualifiedConn
   if (!grant) return { state: 'not_connected' };
   if (isConnectedAccountSignedOut(grant.status)) return { state: 'expired', reason: 'expired' };
   // Profile ids alone cannot establish the resource binding. The existing loading state covers this read.
-  return diagnostics?.unavailable ? { state: 'did_not_finish' } : { state: 'starting' };
+  return diagnostics?.unavailable && !(diagnostics.notAsked && anyMachineOnline === null) ? { state: 'did_not_finish' } : { state: 'starting' };
 }
 
 export function mcpSignInFact(view: McpSignInView | null): McpServerSignInFact {

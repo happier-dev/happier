@@ -14,13 +14,13 @@ import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/act
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
-const boundary = vi.hoisted(() => ({ rpc: vi.fn() }));
+const boundary = vi.hoisted(() => ({ rpc: vi.fn(), open: vi.fn(async (_url: string) => true) }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
-vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: async () => true }));
+vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: boundary.open }));
 // Only the daemon transport is replaced; Action admission and the authorization lifecycle remain real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
   (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(boundary.rpc));
@@ -174,6 +174,10 @@ describe('MCP signing display lifecycle', () => {
       operations: boundary.rpc.mock.calls.map(([request]) => request.payload.command.operation),
     })).not.toBeNull());
     expect(configuration).toMatchObject({ serverId: server.id, requestedScopes: ['tools:read'] });
+    // A browser can drop the page's own late window without telling it: the waiting row opens the same sign-in on a press.
+    boundary.open.mockClear();
+    await tree.pressByTestIdAsync('mcp.server.signin:signing:open');
+    expect(boundary.open.mock.calls).toEqual([['https://issuer.test/authorize?state=scope-attempt.nonce']]);
   });
 
   it.each(['layout', 'document'] as const)('keeps signing display quiet while %s is hidden without extending authorization', async hiddenOwner => {
