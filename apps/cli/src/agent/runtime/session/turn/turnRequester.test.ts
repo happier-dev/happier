@@ -132,6 +132,13 @@ it.each(['guest', 'owner'])('takes the limits of the turn that a restarted Sessi
   expect(session.stored).not.toHaveBeenCalled();
 });
 
+it('keeps the guest\u2019s limits when a restarted Session goes on with the owner\u2019s work first', async () => {
+  const session = openSession(async () => ({ relayed: askedBy('guest', 'first-input') }));
+  session.send('connected-service-continuation:89ab', { meta: {} });
+  expect(await session.next()).toBe('the Session\u2019s own Account');
+  expect(await session.turnOf({ text: '', localId: 'follow-wake', hostContextOnly: {} as never })).toBe('guest');
+});
+
 it('leaves the continuation of a stopped turn with the person it goes on for', async () => {
   const session = openSession();
   session.typed('guest', 'guest-message');

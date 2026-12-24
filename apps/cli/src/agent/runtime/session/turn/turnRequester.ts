@@ -33,8 +33,8 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
   const whenOpened = () => session.createdHere ? null : undefined;
   /** Undefined until somebody typed here or the stored messages were read; null when nobody typed yet. */
   let lastTyped: TypedSender | null | undefined = whenOpened();
-  /** The last other person whose Agent sent something since somebody typed. Null once somebody typed here. */
-  let relayed: ActionRequestAttributionV1 | null | undefined;
+  /** The last other person whose Agent sent something since somebody typed; undefined until that is known. */
+  let relayed: ActionRequestAttributionV1 | null | undefined = whenOpened();
   const limit: TurnRequester['limit'] = (startedBy) => {
     if (startedBy?.requester && startedBy.requester.accountId !== session.ownAccountId) return { person: startedBy };
     return lastTyped === undefined ? null : { person: lastTyped?.person ?? startedBy };
@@ -44,7 +44,7 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
     bindSession: (next) => {
       const same = next.sessionId === session.sessionId;
       session = next;
-      if (!same) [lastTyped, relayed] = [whenOpened(), undefined];
+      if (!same) [lastTyped, relayed] = [whenOpened(), whenOpened()];
     },
     observe: (message) => {
       const sender = readTypedSender(message, session.ownAccountId);
@@ -63,7 +63,8 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
       const startedBy = prompt.actionRequestAttributionV1;
       if (!prompt.hostContextOnly && !prompt.nobodyTyped) return startedBy;
       const limited = () => limit(startedBy?.requester ? startedBy : relayed ?? startedBy);
-      const known = limited();
+      // A continuation says for whom it goes on, not what an Agent sent before it.
+      const known = relayed === undefined && !startedBy?.requester && !lastTyped?.person ? null : limited();
       if (known) return known.person;
       const asked = session.sessionId;
       try {
@@ -71,7 +72,7 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
         if (asked !== session.sessionId) throw new Error('Another Session took over');
         // Somebody may have typed or sent something meanwhile.
         if (lastTyped === undefined) lastTyped = stored?.person === undefined ? null : { person: stored.person };
-        if (relayed === undefined) relayed = stored?.relayed;
+        if (relayed === undefined) relayed = stored?.relayed ?? null;
       } catch (cause) {
         signal?.throwIfAborted();
         // The prompt loop keeps this input and tries again; it never runs with more rights instead.
