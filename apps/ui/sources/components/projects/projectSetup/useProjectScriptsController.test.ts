@@ -21,7 +21,7 @@ import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/acti
 
 import { createDeferred } from '@/dev/testkit';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { createDelegatedManagedPresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { createDelegatedManagedPresetFixture, createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 
 const rpc = vi.hoisted(() => ({ machine: vi.fn() }));
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -517,7 +517,7 @@ describe('Project Scripts Setup controls', () => {
     });
 
     it.each(['one-off', 'preset', 'cancel', 'enrollment-pending', 'acquiring-pending', 'pending-cancel', 'pending-retire',
-        'delegated-approve', 'delegated-decline', 'delegated-cancel', 'delegated-decline-failure', 'delegated-establish'] as const)('keeps %s creation sessionless and continues only the current finite Run after actual enrollment', async mode => {
+        'delegated-approve', 'delegated-cancel', 'delegated-refused-answer', 'delegated-establish'] as const)('keeps %s creation sessionless and continues only the current finite Run after actual enrollment', async mode => {
         const delegated = mode.startsWith('delegated-');
         const kind = mode === 'preset' || delegated ? 'preset' : 'one-off';
         const enrollmentGate = createDeferred<void>();
@@ -532,11 +532,15 @@ describe('Project Scripts Setup controls', () => {
         const controller = { machineId: 'controller', installationId: 'installation' };
         const retention = { kind: 'until-delete' } as const;
         const secret = 'correct-horse-battery-staple';
+        const personalPreset = createPlainManagedMachinePresetFixture({ id: 'preset', homeId, revision: 1, name: 'Worker',
+            owner: { kind: 'account', accountId: 'alice' }, launch, controller });
         const draft = createManagedMachineSelectionDraft({ enrollmentIdentity: mode === 'delegated-establish'
             ? { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'ask', administrator: { username: 'operator' } }
             : { kind: 'guestProcess', role: 'sandbox' }, selection: kind === 'preset'
             ? { kind: 'preset', homeId, id: 'preset', revision: 1 }
             : { kind: 'one-off', homeId, launch, controller, retention, wakeOnAcceptedMessage: false },
+            // The chosen preset travels with its content, so the computer is made from what the person reviewed.
+            ...(kind === 'preset' ? { presetContentOverride: { content: personalPreset.content } } : {}),
             receipt: { launch, controller, optionStatus: 'current', prerequisites: [], billing: { location: 'local', stoppedBilling: 'not-billed' },
                 retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] }, retention, wakeOnAcceptedMessage: false } });
         let machine: ManagedMachinePublicFullV1 = { id: 'paid', homeId, custodianAccountId: delegated ? 'company' : 'alice',
@@ -548,10 +552,8 @@ describe('Project Scripts Setup controls', () => {
         let approved: boolean | undefined;
         let questionRead = false;
         const { Modal } = await import('@/modal');
-        const confirmation = delegated ? vi.spyOn(Modal, 'confirm').mockImplementation(async () => {
-            if (mode === 'delegated-cancel') await enrollmentGate.promise;
-            return mode === 'delegated-approve' || mode === 'delegated-cancel';
-        }) : null;
+        // Creating the computer already covers signing it in to the person's own Account, so no second question appears.
+        const confirmation = delegated ? vi.spyOn(Modal, 'confirm').mockResolvedValue(false) : null;
         const secretPrompt = mode === 'delegated-establish' ? vi.spyOn(Modal, 'prompt').mockResolvedValue(secret) : null;
         const preset = delegated ? createDelegatedManagedPresetFixture({ preset: {
             id: 'preset', homeId, revision: 1, name: 'Team worker', owner: { kind: 'team', teamId: 'team' },
@@ -562,11 +564,11 @@ describe('Project Scripts Setup controls', () => {
             resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'], prerequisites: [],
             billing: draft.receipt.billing, retention: draft.receipt.retentionCapabilities,
             actions: { check: 'check', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' },
-        } }) : { id: 'preset', homeId, revision: 1, name: 'Worker', owner: { kind: 'account' as const, accountId: 'alice' }, launch, controller };
+        } }) : personalPreset;
         const { installManagedInstallationResponseBoundary } = await import('@/dev/testkit/harness/managedInstallationResponseBoundary');
         const installation = delegated ? installManagedInstallationResponseBoundary({ homes: harness, serverId,
             serverUrl: 'https://finite-create.test', homeId, token: requesterToken, enrollmentAccountId: 'alice', readMachine: () => machine,
-            ...(mode === 'delegated-decline-failure' ? { refuseAnswer: 'no_prompt' } : {}),
+            ...(mode === 'delegated-refused-answer' ? { refuseAnswer: 'no_prompt' } : {}),
             onAnswer: response => {
                 const answer = response.answer;
                 approved = typeof answer === 'object' && answer !== null && 'approved' in answer && typeof answer.approved === 'boolean'
@@ -590,7 +592,7 @@ describe('Project Scripts Setup controls', () => {
                 throw new Error('unexpected_managed_transport');
             },
             actionOperationAction: async () => {
-                if (mode === 'cancel') await enrollmentGate.promise;
+                if (mode === 'cancel' || mode === 'delegated-cancel') await enrollmentGate.promise;
                 if (delegated && approved === undefined) {
                     expect(questionRead, 'A new operation wait must follow a delivered answer to the displayed question').toBe(false);
                     questionRead = true;
@@ -605,13 +607,9 @@ describe('Project Scripts Setup controls', () => {
                                 : { kind: 'auth.approveRemoteProvisioning', message: 'Sign this worker into your Account?' } } },
                     } };
                 }
-                if (delegated && approved === false) return { kind: 'found', operation: {
-                    version: 1, operationId: 'install', revision: 2, actionId: 'machines.managed.acquire', state: 'failed',
-                    scope: { accountId: 'alice', machineId: 'controller' }, title: 'Install', createdAt: 1, startedAt: 1, settledAt: 2,
-                    cancellation: 'supported', error: { errorCode: 'auth_declined', error: 'Enrollment declined' },
-                    domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller },
-                } };
-                const pending = mode === 'acquiring-pending' || mode === 'pending-cancel' || mode === 'pending-retire';
+                // A creation still at work ends once its computer is enrolled, as the controller reports it.
+                const pending = (mode === 'acquiring-pending' || mode === 'pending-cancel' || mode === 'pending-retire')
+                    && !machine.enrolledMachineId;
                 if (mode !== 'enrollment-pending' && !pending) machine = { ...machine, enrolledMachineId: 'actual-guest' };
                 return { kind: 'found', operation: { version: 1, operationId: 'install', revision: 2, actionId: 'machines.managed.acquire', state: 'succeeded',
                     scope: { accountId: 'alice', machineId: 'controller' }, title: 'Install', createdAt: 1, startedAt: 1,
@@ -637,7 +635,6 @@ describe('Project Scripts Setup controls', () => {
                 let running: Promise<void> | undefined;
                 act(() => { running = hook.getCurrent().run('test', { kind: 'named', name: 'test' }, undefined, draft); });
                 await waitForHomeGovernance(() => expect(hook.getCurrent().managedCreations.test?.acquisition.managedId).toBe('paid'));
-                if (confirmation) await waitForHomeGovernance(() => expect(confirmation).toHaveBeenCalledTimes(1));
                 act(() => hook.getCurrent().cancelRun('test'));
                 enrollmentGate.resolve();
                 await act(async () => { await running; });
@@ -649,11 +646,12 @@ describe('Project Scripts Setup controls', () => {
                 return;
             }
             await act(async () => { await hook.getCurrent().run('test', { kind: 'named', name: 'test' }, undefined, draft); });
-            if (mode === 'delegated-decline' || mode === 'delegated-decline-failure') {
-                expect(hook.getCurrent().failure).toMatchObject({ key: 'test', code: mode === 'delegated-decline' ? 'auth_declined' : 'no_prompt' });
+            if (confirmation) expect(confirmation).not.toHaveBeenCalled();
+            if (mode === 'delegated-refused-answer') {
+                expect(hook.getCurrent().failure).toMatchObject({ key: 'test', code: 'no_prompt' });
                 expect(admissions).toEqual([]);
                 expect(acquisitions).toHaveLength(1);
-                expect(answers).toEqual([expect.objectContaining({ homeId, managedId: 'paid', taskId: 'requester-pairing', answer: { approved: false } })]);
+                expect(answers).toEqual([expect.objectContaining({ homeId, managedId: 'paid', taskId: 'requester-pairing', answer: { approved: true } })]);
                 return;
             }
             if (mode === 'delegated-establish') {
