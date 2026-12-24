@@ -58,7 +58,9 @@ describe('createActionExecutor (review comments)', () => {
     const head = 'a'.repeat(40);
     const pullRequestUrl = 'https://github.com/example/repo/pull/42';
     const first = await records.start({ reviewId, title: 'Review', subjectKind: 'pull_request', sourceKind: 'workflow',
-      reviewerIds: [], reviewedHead: head, startedAt: 1, initialState: 'completed' });
+      reviewerIds: [], reviewedHead: head, startedAt: 1, initialState: 'completed',
+      comparisonCapture: { target: { kind: 'machine', machineId: 'reviewing-machine' },
+        input: { cwd: '/repo', comparisonId: 'c'.repeat(64), source: { kind: 'commit', commit: head } } } });
     await records.start({ reviewId, title: 'Review', subjectKind: 'pull_request', sourceKind: 'workflow',
       reviewerIds: [], reviewedHead: 'b'.repeat(40), startedAt: 2, initialState: 'completed', newRound: true });
     const proposed = ReviewCommentV1Schema.parse({ v: 1, id: 'selected', threadId: 'selected', reviewId,
@@ -85,6 +87,9 @@ describe('createActionExecutor (review comments)', () => {
     expect(preview).toMatchObject({ ok: true, result: { status: 'current', roundOrdinal: first.reviewRound.roundOrdinal,
       commentIds: [proposed.id], summary: { headRevision: head, bodyMarkdown: expect.stringContaining('Selected regression') },
     } });
+    // The saved walkthrough lies on the computer that reviewed; while it can't answer, the verdict and findings still publish.
+    await expect(executor.execute(id.data, { ...input, includeWalkthrough: true }, context))
+      .resolves.toMatchObject({ ok: true, result: { status: 'current', commentIds: [proposed.id] } });
     await expect(executor.execute(id.data, { ...input, pullRequestUrl: 'https://github.com/example/repo/pull/43' }, context))
       .resolves.toMatchObject({ ok: false, errorCode: 'review_publication_selection_unavailable' });
     expect(records.readTransportCounts()).toMatchObject({ creates: before.creates, updates: before.updates });

@@ -455,7 +455,7 @@ it('reopens the Review and GitHub preview with B5 finding history and range qual
                                     const { act } = await import('react-test-renderer');
                                     await act(async () => { preview.findByType(Form.TextField).props.onChange('My verdict for GitHub.'); });
                                     await vi.waitFor(() => {
-                                        expect(preview.findHostByTestId('github-review-publication-preview')).not.toBeNull();
+                                        expect(preview.findHostByTestId('github-review-publication-preview'), preview.getTextContent()).not.toBeNull();
                                         expect(preview.getTextContent()).toContain(range ? 'Range quality: 2/5.' : 'Quality: 5/5.');
                                     });
                                     if (range) {
@@ -1057,7 +1057,8 @@ it('retains reviewer omission explanations, partial coverage and question states
                     await act(async () => notifyExecutionRunActivityFromUpdate(fixture.scope.serverId, {
                         type: 'execution-run-updated', sessionId, run: { runId },
                     }));
-                    expect(fixture.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(0);
+                    // Its open questions ask the reviewer's Run once whether it can still take an answer.
+                    expect(fixture.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(1);
                     expect(screen.findByTestId('review-detail:questions-unavailable')).toBeNull();
                     expect(screen.getTextContent()).toContain(explanation);
                     expect(screen.findByTestId(`review-finding:${finding.id}`)).not.toBeNull();
@@ -1203,7 +1204,7 @@ it('carries an actual Session start through Reviews, a human decision and a cold
                 const list = await openList();
                 try {
                     await list.pressByTestIdAsync(`reviews:column:row:${binding.reviewId}`);
-                    expect(decodeURIComponent(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]))).toContain(`/artifacts/${binding.reviewId}`);
+                    expect(decodeURIComponent(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]))).toContain(`/reviews/${binding.reviewId}`);
                 } finally { await list.unmount(); }
                 // The route owns its real Artifact subscription; no body is seeded into the host.
                 router.setParams({ id: binding.reviewId, thread: commentId });

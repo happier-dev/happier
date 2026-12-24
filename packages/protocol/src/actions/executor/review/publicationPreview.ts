@@ -13,7 +13,6 @@ import {
 import { SETTINGS_GET_ACTION_ID_V1 } from '../../settingsDeclarationActionIdsV1.js';
 import type { ActionId } from '../../actionIds.js';
 import { SettingsDeclarationActionOutputSchemasV1 } from '../../settingsDeclarationActionFamily.js';
-import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 
 type ReadChild = (id: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
@@ -22,25 +21,26 @@ function refusal(errorCode: string) {
   return { ok: false as const, errorCode, error: errorCode };
 }
 
+/** The saved walkthrough of the captured comparison, from the computer that made it. While that computer can't answer, the Review publishes without it. */
 async function readSavedWalkthrough(capture: ReviewRoundComparisonCaptureV1, context: ActionExecutorContext, execute: ReadChild) {
   const { cwd, source, comparisonId, sessionId } = capture.input;
   const captureContext = { ...context, externalActionTarget: capture.target };
   const listed = await execute('scm.diffSummary.result.list', {
     query: { cwd, sessionId: sessionId ?? null, comparisons: [{ source, comparisonId, outputs: ['walkthrough'] }] },
   }, captureContext);
-  if (!listed.ok) return listed;
+  if (!listed.ok) return undefined;
   const inventory = ScmDiffSummaryResultListResponseSchema.parse(listed.result);
-  if (!inventory.success) return readActionFailureEnvelope({ ...inventory, ok: false }) ?? refusal(inventory.errorCode);
+  if (!inventory.success) return undefined;
   for (const candidate of inventory.results) {
     if (!matchesScmDiffSummarySavedComparison(capture.input, candidate)) continue;
     const response = await execute('scm.diffSummary.result.read', { cwd, resultId: candidate.resultId }, captureContext);
-    if (!response.ok) return response;
+    if (!response.ok) return undefined;
     const opened = ScmDiffSummaryResultResponseSchema.parse(response.result);
-    if (!opened.success) return readActionFailureEnvelope({ ...opened, ok: false }) ?? refusal(opened.errorCode);
+    if (!opened.success) return undefined;
     const stops = readScmDiffSummaryCapturedWalkthrough(capture.input, opened.result)?.stops;
-    if (stops?.length) return { ok: true as const, stops: stops.map(({ title, explanationMarkdown }) => ({ title, explanationMarkdown })) };
+    if (stops?.length) return stops.map(({ title, explanationMarkdown }) => ({ title, explanationMarkdown }));
   }
-  return { ok: true as const };
+  return undefined;
 }
 
 /** Read exact persisted Review evidence under the caller's existing Account and Machine authority. */
@@ -85,10 +85,8 @@ export async function dispatchReviewPublicationPreviewV1(inv: Readonly<{
     const value = SettingsDeclarationActionOutputSchemasV1['settings.get'].parse(setting.result);
     quality = projectReviewRoundQualityV1(round, 'value' in value ? ReviewQualityAggregationV1Schema.parse(value.value) : ACCOUNT_SETTING_ARTIFACTS.defaults.reviewQualityAggregation);
   }
-  const saved = input.includeWalkthrough && round.comparisonCapture
+  const walkthrough = input.includeWalkthrough && round.comparisonCapture
     ? await readSavedWalkthrough(round.comparisonCapture, ctx, executeHostChild) : undefined;
-  if (saved && !saved.ok) return saved;
-  const walkthrough = saved?.stops;
   const findings = selected.flatMap(({ id, finding }) => finding
     ? [{ title: finding.title, severity: finding.severity, happierCommentId: id }] : []);
   const summary = input.verdict ? buildReviewPublicationSummaryV1({
