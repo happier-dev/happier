@@ -40,4 +40,9 @@ describe("getLightPublicUrl", () => {
     const url = getLightPublicUrl(env, "foo/bar baz#qux?zap");
     expect(url).toBe("http://localhost:3005/files/foo/bar%20baz%23qux%3Fzap");
   });
+
+  it("uses the address other devices reach this Home at", () => {
+    const env = { PUBLIC_URL: "http://localhost:3005", HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test:8443/base" } as NodeJS.ProcessEnv;
+    expect(getLightPublicUrl(env, "a.png")).toBe("https://home.example.test:8443/base/files/a.png");
+  });
 });

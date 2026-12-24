@@ -1,3 +1,4 @@
+import { resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, posix } from 'node:path';
 import { resolveLightDataDir, resolveLightFilesDir, resolveLightPublicUrl } from './env';
@@ -20,7 +21,7 @@ export async function ensureLightFilesDir(env: NodeJS.ProcessEnv): Promise<void>
 }
 
 export function getLightPublicBaseUrl(env: NodeJS.ProcessEnv): string {
-    return resolveLightPublicUrl(env);
+    return resolveConfiguredPublicServerUrl(env) ?? resolveLightPublicUrl(env);
 }
 
 export function normalizePublicPath(path: string): string {
