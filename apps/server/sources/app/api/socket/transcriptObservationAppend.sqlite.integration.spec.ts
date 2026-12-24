@@ -52,6 +52,12 @@ describe("transcript observation appends on SQLite", () => {
             snapshot: { state: "idle", activeCount: 0 },
         }, () => {});
 
+        const pushed: unknown[] = [];
+        vi.spyOn(eventRouter, "emitUpdate").mockImplementation((params) => {
+            const update = UpdateContainerSchema.parse(params.payload);
+            if ("message" in update.body) pushed.push(update);
+        });
+
         const localId = randomUUID();
         const sourceTime = Date.parse("2026-11-19T00:00:00.000Z");
         const observe = async (shell: string, part: string, sourceRevision: number) => {
@@ -72,13 +78,20 @@ describe("transcript observation appends on SQLite", () => {
         expect(await read()).toMatchObject({ seq: 1, toolOutputBytes: new TextEncoder().encode("first") });
         expect(await observe("corrected-shell", "Y29ycmVjdGVk", 1)).toMatchObject({ ok: true, didUpdate: true });
         expect(await read()).toMatchObject({ seq: 1, toolOutputBytes: new TextEncoder().encode("corrected") });
+        // A connected App learns from the push that an output can be opened; the output itself is never pushed.
+        expect(pushed).toMatchObject([
+            { body: { t: "new-message", message: { localId, toolOutputAvailability: { status: "available" } } } },
+            { body: { t: "message-updated", message: { localId, toolOutputAvailability: { status: "available" } } } },
+        ]);
+        expect(JSON.stringify(pushed)).not.toMatch(/Zmlyc3Q=|Y29ycmVjdGVk/);
 
         const policy = readRetentionPolicyFromEnv({
             HAPPIER_SERVER_RETENTION__ENABLED: "true",
+            HAPPIER_SERVER_RETENTION__DRY_RUN: "false",
             HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE: "delete_older_than",
             HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS: "30",
         });
-        await runRetentionSweep({ policy, now: new Date("2027-01-01T00:00:00Z") });
+        await runRetentionSweep({ policy, now: new Date(Date.now() + 31 * 24 * 60 * 60 * 1_000) });
         const expired = await read();
         expect(expired).toMatchObject({ seq: 1, toolOutputBytes: null, toolOutputExpiredAfterDays: 30 });
         expect(await observe("corrected-shell", "Y29ycmVjdGVk", 1)).toMatchObject({ ok: true, didWrite: false });

@@ -588,6 +588,8 @@ type SessionMessageWriteRow = {
     authorAccountId: string | null;
     /** Server-internal display fields captured with the insert's author foreign key. */
     authorAccountProfile?: import("@/app/account/profile/accountDisplayProfile").AccountDisplayProfileRow | null;
+    /** Set when this write stored a separate tool output; its publisher announces that, never the output. */
+    toolOutputAvailability?: Readonly<{ status: "available" }>;
 };
 
 type SessionMessageWriteRowInput = Omit<
@@ -636,6 +638,7 @@ function getUsageTimingBoundsSchema(): typeof UsageTimingBoundsV1Schema {
 function toSessionMessageWriteRow(
     row: SessionMessageWriteRowInput,
     authorAccountProfileOverride?: AccountDisplayProfileRow | null,
+    storedToolOutput?: StrictSessionStoredMessageContentEnvelope,
 ): SessionMessageWriteRow {
     const rawProvenance = row.transcriptObservationProvenance;
     const provenance = rawProvenance === null || rawProvenance === undefined
@@ -666,6 +669,7 @@ function toSessionMessageWriteRow(
     if (provenance?.success) {
         out.transcriptObservationProvenance = provenance.data;
     }
+    if (storedToolOutput) out.toolOutputAvailability = { status: "available" };
     return out;
 }
 
@@ -1956,7 +1960,7 @@ async function reconcileExistingTrustedLocalIdInTx(params: Readonly<{
             didUpdate: true,
             badgeAttentionChanged: false,
             attentionImpact,
-            message: toSessionMessageWriteRow(updated),
+            message: toSessionMessageWriteRow(updated, undefined, params.toolOutputPart),
             // The stored revision this content replaced: publishers relay a producer's
             // append only when it names exactly this base.
             previousRevision: { updatedAt: existing.updatedAt, sourceUpdatedAt: existing.sourceUpdatedAt },
@@ -2337,7 +2341,7 @@ async function createSessionMessageAttempt(
                 didUpdate: false,
                 badgeAttentionChanged,
                 attentionImpact,
-                message: toSessionMessageWriteRow(created, persisted.authorAccountProfile),
+                message: toSessionMessageWriteRow(created, persisted.authorAccountProfile, params.trustedToolOutputPart),
                 recipientCursors,
                 deliveryAccess,
                 ...(readyProjection ? { readyProjection } : {}),

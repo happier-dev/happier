@@ -45,6 +45,8 @@ type UpdateMessagePayloadInput = Readonly<{
     sidechainId?: string | null;
     deliveryResolution?: SessionMessageDeliveryResolutionV1 | null;
     reactionWithdrawn?: true;
+    /** Says that a separately stored tool output exists, so a connected App can offer it. */
+    toolOutputAvailability?: SessionMessageV1['toolOutputAvailability'];
     acceptedTurnKind?: string | null;
     acceptedTurnId?: string | null;
     turnStartWitnessId?: string | null;
@@ -80,6 +82,7 @@ function serializeUpdateMessage(message: UpdateMessagePayloadInput, options?: Up
     if (typeof message.sidechainId === "string" && message.sidechainId) serialized.sidechainId = message.sidechainId;
     if (message.deliveryResolution) serialized.deliveryResolution = message.deliveryResolution;
     if (message.reactionWithdrawn === true) serialized.reactionWithdrawn = true;
+    if (message.toolOutputAvailability) serialized.toolOutputAvailability = message.toolOutputAvailability;
     if (message.localId !== null) {
         const followDelivery = projectSessionFollowWakeBatchDelivery(message);
         if (followDelivery.followDeliveryProjection !== undefined) {
