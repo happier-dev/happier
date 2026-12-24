@@ -60,6 +60,7 @@ import { WidgetInstanceActionIdV1Schema } from '../widgets/actionIdsV1.js';
 import { isProviderActionIdV1, PROVIDER_ACTION_INPUT_SCHEMAS_V1 } from '../providers/providerActionsV1.js';
 import { ProviderErrorV1Schema } from '../providers/errors.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
+import { MarketplaceRegistryProfileRequirementV1Schema } from '../marketplace/marketplaceIndexV1.js';
 import { PluginPublicationActionOutputSchemas } from '../actions/specs/pluginPublication.js';
 import { DeploymentActionInputSchemasV1, DeploymentBackupFailureDetailsV1Schema, DeploymentTeardownStepV1Schema, DeploymentTeardownRefusalDetailsV1Schema, DeploymentTeardownEnvironmentPartialDetailsV1Schema, DeploymentMachineUnavailableV1Schema } from '../deployments/deploymentActionsV1.js';
 import { DeploymentReceiptAcceptedResultV1Schema, DeploymentReceiptSettlementFailureDetailsV1Schema,
@@ -118,6 +119,11 @@ function parseStrictApprovalFailure(input: Readonly<{
   const workflowRefusal = readActionFailurePresentationV1(input.failure.errorCode, input.failure.details);
   if (workflowRefusal) return { ...input.failure,
     details: workflowRefusal.startRefusal ?? (workflowRefusal.message === null ? undefined : { message: workflowRefusal.message }) };
+  // The error already names the registry and package. The person needs them again to choose a profile.
+  if (input.failure.errorCode === 'plugin_registry_profile_required' && isPluginDevLoopActionIdV1(input.request.actionId)) {
+    const details = MarketplaceRegistryProfileRequirementV1Schema.safeParse(input.failure.details);
+    return details.success ? { ...input.failure, details: details.data } : null;
+  }
   if (input.failure.errorCode === 'approval_request_conflict') {
     const details = (storedRead ? createStoredReadSchema(ApprovalRequestConflictFailureDetailsV1Schema)
       : ApprovalRequestConflictFailureDetailsV1Schema).safeParse(input.failure.details);
