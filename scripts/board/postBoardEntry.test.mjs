@@ -682,6 +682,16 @@ test('rolling generated attribution sends one actionable verdict to a live lane 
   assert.match(await fs.readFile(f.board, 'utf8'), /→ SDK-AUTHOR — URGENT — Unrelated warning/u);
 });
 
+test('rolling generated attribution is delivered when nobody has written on the board lately', async t => {
+  const f = await fixture(t);
+  for (const [lane, key] of [['P03 ORCH', 'a'], ['MONEY-GROWTH-FINISH-1223', 'b']]) {
+    const heading = `### ${utcHeading(Date.now())} UTC — P03-COMMIT-CHECKS → ${lane} — URGENT — Rolling generated outputs RED at 751a7174b22`;
+    await fs.writeFile(f.entryFile, `${heading}\n\nCould not resolve "../../../worker/alphaOAuth"\n\n<!-- rolling-verdict:${key.repeat(64)} -->\n`);
+    await postBoardEntry(f.board, f.entryFile);
+    assert.ok((await fs.readFile(f.board, 'utf8')).includes(heading.replace(`→ ${lane} —`, `→ ${lane} (act) —`)));
+  }
+});
+
 test('rolling type attribution reaches its origin lane or live successor or orchestrator', { timeout: 10_000 }, async t => {
   const now = Date.now();
   const boardOwnerPost = `### ${utcHeading(now - 60_000)} UTC — PACKAGES-ORCH → P03 ORCH — CLAIM — coordinating packages\n\n`;

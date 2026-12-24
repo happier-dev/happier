@@ -90,6 +90,16 @@ test('entry diagnostics ignore timing and resource telemetry', async t => {
   }
 });
 
+test('a bundler failure names the file that could not be built', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'runtime-entry-bundler-' });
+  const entrypoint = fixture.path('entry.mjs');
+  // The shape esbuild gives its BuildFailure.
+  const failure = 'src/Dialog.tsx:21:40: ERROR: Could not resolve "../../worker/alphaOAuth"';
+  await writeFile(entrypoint, `throw new Error(${JSON.stringify(`Build failed with 1 error:\n${failure}`)});`);
+  const result = await probeRuntimeImport({ entrypoint });
+  assert.equal(result.loadError.message, `Build failed with 1 error:\n${failure}`);
+});
+
 test('entry diagnostics retain public failure list items and redact private ones', async t => {
   const fixture = await createTempFixture(t, { prefix: 'runtime-entry-failure-list-' });
   const entrypoint = fixture.path('entry.mjs');

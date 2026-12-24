@@ -525,9 +525,11 @@ async function screenEntry(board, entry) {
       }
       if (attributionLane) {
         const live = names.live.get(liveNameKey(attributionLane));
-        const owner = endedEntries.length || (generatedRed && !live)
+        let owner = endedEntries.length || (generatedRed && !live)
           ? await names.attributionRecipient(attributionLane) : live;
-        if (generatedRed && !owner) throw new Error('No live recipient for rolling generated failure');
+        // This failure holds up everybody's generated files. The lane comes from a recent commit,
+        // so a quiet board is no reason to drop the notice.
+        if (generatedRed) owner ??= endedEntries.length ? DEFAULT_ORCHESTRATOR : attributionLane;
         if (owner) {
           text = text.replace(heading, () => heading.replace(` → ${parsed.to} — `, () => ` → ${owner} (act) — `));
           if (endedEntries.length) {

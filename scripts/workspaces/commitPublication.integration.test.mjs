@@ -12,6 +12,7 @@ import { renderIndexedBundledDeclaration } from '../../apps/cli/src/plugins/proj
 import { finalizeFrozenCommit } from './commitGate.mjs';
 import { publicationRenderScope } from './commitTreeEntryLoads.mjs';
 import { withCommittedCommitGate } from './commitGateBootstrap.mjs';
+import { isWorkspaceBundleLockActive } from './workspaceBundleLock.mjs';
 import { acquireCommitPreparation, commitGateLockPath, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
 
 const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
@@ -1397,6 +1398,20 @@ test('website Action catalog follows source publication without a publication wo
   assert.equal(git('rev-parse', 'HEAD^'), corrected);
   assert.equal(git('show', `HEAD:${catalog}`), 'export default "fixed during the failed render";');
   assert.equal(git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], git('rev-parse', 'HEAD'));
+
+  // The generator's own code can be what a commit repairs. This process keeps the old code for as long as it runs.
+  const parent = git('rev-parse', 'HEAD');
+  const refused = nextInput('refused by the old generator');
+  git('update-ref', 'HEAD', refused, parent);
+  git('push', '-q', 'origin', 'HEAD');
+  const repaired = nextInput('needs the new generator');
+  const handOvers = [];
+  await rollingGenerated(repo, { post, env: { ...failureEnv, ROLLING_FIXTURE_REPO: repo,
+    ROLLING_FIXTURE_PARENT: refused, ROLLING_FIXTURE_NEXT: repaired },
+  toolingChanged: () => git('rev-parse', 'HEAD') === repaired,
+  handOver: () => handOvers.push(isWorkspaceBundleLockActive(join(state, 'rolling-generated.lock'))) });
+  assert.deepEqual(handOvers, [false], 'the successor must find the lock free');
+  assert.equal(git('rev-parse', 'HEAD'), repaired, 'the old generator must leave the newer commit to its successor');
 });
 
 test('publication refuses a stale website catalog when its checker also warns about an unmapped family', async t => {

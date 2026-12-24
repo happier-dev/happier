@@ -17,7 +17,7 @@ export function describeRuntimeImportFailure(stderr, entrypoint = null) {
   // Node's first location names the throwing module, including TDZ failures;
   // bundlers/Vite also publish file:line locations before their stack frames.
   const frames = stderr.split('\n').filter(line => !/\bnode:/u.test(line)).join('\n');
-  const error = stderr.match(/(?:^|\n)([A-Za-z]*Error)(?: \[([^\]]+)\])?: ([^\r\n]*)(?<details>(?:\r?\n- [^\r\n]*)*)/u);
+  const error = stderr.match(/(?:^|\n)([A-Za-z]*Error)(?: \[([^\]]+)\])?: ([^\r\n]*)(?<details>(?:\r?\n(?:- |\S+:\d+:\d+: ERROR: )[^\r\n]*)*)/u);
   const moduleLocation = /(?:file:\/\/\/|[A-Za-z]:[\\/]|\/|(?:\.{1,2}\/)*(?:apps|packages|scripts)\/)[^\s()'"<>]+?:\d+(?::\d+)?/u;
   // A loader can print its own code frame before naming the authored parse
   // error. Its explicit error location is stronger than that wrapper frame.

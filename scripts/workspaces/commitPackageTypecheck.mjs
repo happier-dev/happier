@@ -4353,7 +4353,8 @@ function publishGeneratedCurrent(git, { branch, checked, recorded, isAncestor })
   return published;
 }
 
-export async function rollingGenerated(repo, { env = process.env, post, log = console.error } = {}) {
+export async function rollingGenerated(repo, { env = process.env, post, log = console.error,
+  toolingChanged = () => false, handOver = () => {} } = {}) {
   const git = gitAt(repo);
   const ref = 'refs/heads/v0.3';
   if (git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() !== ref) return 0;
@@ -4376,6 +4377,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
   let publishedApi;
   const run = async () => {
     for (;;) {
+      if (toolingChanged()) return 0;
       const revision = attempted = head();
       const { publishFirst, detachedProof } = await withCommittedCommitGate({ repo, ref }, gate => ({
         publishFirst: gate.supportsPublishFirstGeneratedOutputs === true,
@@ -4594,6 +4596,11 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
   for (;;) {
     attempted = undefined;
     const status = await withRollingLane(state, 'rolling-generated', run);
+    // Commits can land without a pause for hours. The successor starts once the lock is free.
+    if (toolingChanged()) {
+      handOver();
+      return status;
+    }
     // A correction can land while its kick still sees the failed writer's lock.
     if (!attempted || attempted === head()) return status;
   }
@@ -5722,8 +5729,8 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
   }
 }
 
-async function rolling(repo, follow) {
-  const state = commitPackageTypecheckStateDir(repo);
+/** Tells a rolling process whether the code it started with is still the current one. */
+function rollingToolingWatch(repo) {
   // Node keeps loaded modules and resolved package paths for the life of the process. A dependency
   // refresh retired the compiler path under a three-day follower, and apps/ui then never compiled.
   const tooling = () => {
@@ -5732,8 +5739,13 @@ async function rolling(repo, follow) {
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     return JSON.stringify([gitAt(repo)(['rev-parse', 'HEAD:scripts/workspaces']).trim(), compiler]);
   };
-  const loaded = follow && tooling();
-  const status = await runRollingHeadBatches({ repo, follow, toolingChanged: () => tooling() !== loaded,
+  const loaded = tooling();
+  return () => tooling() !== loaded;
+}
+
+async function rolling(repo, follow) {
+  const state = commitPackageTypecheckStateDir(repo);
+  const status = await runRollingHeadBatches({ repo, follow, toolingChanged: rollingToolingWatch(repo),
     handOver: () => spawnRollingModes(repo, process.env, state, ['--rolling']),
     kickAttribution: () => spawnRollingModes(repo, process.env, state, ['--rolling-attribution']) });
   return status === rollingToolingChanged ? 0 : status;
@@ -5866,7 +5878,10 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
   if (argv.includes('--rolling-reports')) return await rollingReports(repo);
   if (argv.includes('--rolling-changed-tests')) return await rollingChangedTests(repo);
   if (argv.includes('--rolling-entry-loads')) return await rollingEntryLoads(repo);
-  if (argv.includes('--rolling-generated')) return await rollingGenerated(repo);
+  if (argv.includes('--rolling-generated')) {
+    return await rollingGenerated(repo, { toolingChanged: rollingToolingWatch(repo),
+      handOver: () => spawnRollingModes(repo, process.env, commitPackageTypecheckStateDir(repo), ['--rolling-generated']) });
+  }
   if (argv.includes('--rolling-census')) {
     const state = commitPackageTypecheckStateDir(repo);
     const { rollingRequestCensus } = await import('./rollingRequestCensus.mjs');
