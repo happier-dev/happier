@@ -783,7 +783,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             const payload = JSON.parse(String(await detailResource.read(coldOpen)));
             expect(payload.document.root.children).toEqual(expect.arrayContaining([
                 expect.objectContaining({ kind: 'status', label: 'Saved query revision', value: String(repinnedSource.savedQuery.revision) }),
-                expect.objectContaining({ kind: 'status', label: 'Observed at', value: new Date(observedAtMs!).toISOString() }),
+                expect.objectContaining({ kind: 'status', label: 'Data as of', value: expect.stringMatching(/^[A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2} [AP]M UTC$/u) }),
             ]));
             expect(analyticsViewContext({ artifactId }, AnalyticsViewDetailSchema.parse(payload.detail)).detail).toEqual({
                 viewId: artifactId, sourceKind: 'database-query', dimensions: [],

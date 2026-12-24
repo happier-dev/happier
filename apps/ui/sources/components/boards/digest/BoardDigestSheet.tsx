@@ -109,6 +109,7 @@ function BoardDigestPicker(props: BoardDigestSheetProps & CustomModalInjectedPro
     onChoose: (automationId: string) => void;
 }>) {
     const { setChrome, onClose, status, retry } = props;
+    const gutter = useFlowSheetGutterPx();
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'pick', title: props.title,
             subtitle: status === 'ready' ? t('boards.digest.pickSubtitle', { count: props.records.length }) : t('boards.digest.subtitle'),
@@ -117,7 +118,7 @@ function BoardDigestPicker(props: BoardDigestSheetProps & CustomModalInjectedPro
             </ModalCardFooterActions> });
     }, [setChrome, onClose, status, retry, props.title, props.records.length]);
     if (status !== 'ready') {
-        return <Text variant="meta" testID="board-digest.loading">{status === 'failed' ? t('boards.digest.loadFailed') : t('common.loading')}</Text>;
+        return <Text variant="meta" style={{ paddingHorizontal: gutter }} testID="board-digest.loading">{status === 'failed' ? t('boards.digest.loadFailed') : t('common.loading')}</Text>;
     }
     const widgetTitles = new Map(props.widgets.map(widget => [widget.id, widget.title]));
     return <ItemGroup surface="none">
@@ -138,6 +139,7 @@ function BoardDigestEdited(props: BoardDigestSheetProps & CustomModalInjectedPro
     record: Extract<BoardDigestRecord, { kind: 'edited' }>;
 }>) {
     const router = useRouter();
+    const gutter = useFlowSheetGutterPx();
     const { setChrome, onClose, record } = props;
     React.useEffect(() => {
         const open = () => {
@@ -150,7 +152,7 @@ function BoardDigestEdited(props: BoardDigestSheetProps & CustomModalInjectedPro
                 <RoundButton testID="board-digest.open-workflow" title={t('boards.digest.openWorkflow')} onPress={open} />
             </ModalCardFooterActions> });
     }, [setChrome, onClose, router, record, props.title]);
-    return <Text variant="meta" testID="board-digest.edited">{t('boards.digest.editedBody')}</Text>;
+    return <Text variant="meta" style={{ paddingHorizontal: gutter }} testID="board-digest.edited">{t('boards.digest.editedBody')}</Text>;
 }
 
 function initialValue(record: Extract<BoardDigestRecord, { kind: 'sheet' }> | null, widgets: readonly BoardDigestWidget[]): BoardDigestValue {

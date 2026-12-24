@@ -99,9 +99,13 @@ const productMeasureLabels = {
     conversionFromStart: 'Conversion rate',
 } satisfies Record<ProductChart['measure'], string>;
 
+/** The document is written once for every reader, so its time names the zone it is written in. */
+const observationTime = new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short', year: 'numeric',
+    hour: 'numeric', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' });
+
 function addSourceObservation(children: PluginUiDeclarativeNodeV2[], observedAtMs?: number, sourceRevision?: number) {
     if (sourceRevision !== undefined) children.push({ kind: 'status', label: 'Saved query revision', value: String(sourceRevision) });
-    if (observedAtMs !== undefined) children.push({ kind: 'status', label: 'Observed at', value: new Date(observedAtMs).toISOString() });
+    if (observedAtMs !== undefined) children.push({ kind: 'status', label: 'Data as of', value: observationTime.format(observedAtMs).replaceAll('\u202f', ' ') });
     return {
         ...(sourceRevision === undefined ? {} : { sourceRevision }),
         ...(observedAtMs === undefined ? {} : { observedAtMs }),
