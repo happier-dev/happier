@@ -43,9 +43,14 @@ it('follows mounted native Review revisions, retains rows on failed reads, and r
     const getPath = `${listPath}/${current.id}`;
     const requestsForPath = (path: string) => homes.requests.filter(request => request.serverId === serverId
         && request.path.split('?')[0] === path);
-    homes.answer(serverId, `GET ${listPath}`, { select: () => ({ body: {
-        items: [current, ...(added ? [added] : [])].map(storePlainReviewCommentFixture), cursor: null,
-    } }) });
+    let burst: readonly ReviewCommentV1[] = [];
+    homes.answer(serverId, `GET ${listPath}`, { select: (_input, { url }) => {
+        // The Home answers a selected read with exactly the comments it names.
+        const selected = new URL(url).searchParams.get('commentIds');
+        const ids = selected === null ? undefined : new Set(JSON.parse(selected) as string[]);
+        return { body: { items: [current, ...(added ? [added] : []), ...burst].filter(comment => ids?.has(comment.id) ?? true)
+            .map(storePlainReviewCommentFixture), cursor: null } };
+    } });
     homes.answer(serverId, `GET ${getPath}`, { select: () => offline
         ? { status: 503, body: { error: 'offline' } }
         : { body: { comment: storePlainReviewCommentFixture(current) } } });
@@ -64,9 +69,13 @@ it('follows mounted native Review revisions, retains rows on failed reads, and r
                 serverRevision: comment.serverRevision, state: comment.state })) }));
         await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ status: 'loaded',
             comments: [{ serverRevision: 2, body: 'Remote edit' }, { id: added!.id }] }));
-        expect(requestsForPath(listPath)).toHaveLength(initialListReads);
-        expect(requestsForPath(getPath)).toHaveLength(1);
-        expect(requestsForPath(addedPath)).toHaveLength(1);
+        // Both changes travel in one selected read, not one read each and not a whole reload.
+        const selectedReads = requestsForPath(listPath).slice(initialListReads);
+        expect(selectedReads).toHaveLength(1);
+        expect(new URL(selectedReads[0]!.path, 'https://mounted-review.example').searchParams.get('commentIds'))
+            .toBe(JSON.stringify([current.id, added.id]));
+        expect(requestsForPath(getPath)).toHaveLength(0);
+        expect(requestsForPath(addedPath)).toHaveLength(0);
         offline = true;
         await act(async () => wake(3));
         await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ status: 'failed',
@@ -81,14 +90,16 @@ it('follows mounted native Review revisions, retains rows on failed reads, and r
         const individualReads = () => homes.requests.filter(request => request.serverId === serverId
             && request.method === 'GET' && request.path.startsWith(`${listPath}/`)).length;
         const beforeBurstIndividualReads = individualReads();
+        // Two full pages of changed comments cost two selected reads, never one read each.
+        burst = Array.from({ length: 2 * REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1 }, (_, index) =>
+            buildReviewCommentFixture({ id: `burst-${index}`, reviewId, accountId, runId: 'mounted-run', body: `Burst ${index}` }));
         await act(async () => publishHomeAccountChange(serverId, [reviewId], { changeKinds: ['artifact'],
-            reviewCommentChanges: Array.from({ length: REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1 + 1 }, (_, index) => ({
-                reviewId, commentId: index === 0 ? current.id : `burst-${index}`,
-                serverRevision: current.serverRevision + 1, state: current.state,
-            })) }));
-        await waitForHomeGovernance(() => expect(requestsForPath(listPath)).toHaveLength(beforeBurst + 1));
+            reviewCommentChanges: burst.map(comment => ({ reviewId, commentId: comment.id,
+                serverRevision: comment.serverRevision, state: comment.state })) }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().comments).toHaveLength(2 + burst.length));
+        expect(requestsForPath(listPath)).toHaveLength(beforeBurst + 2);
         expect(requestsForPath(getPath)).toHaveLength(beforeBurstGets);
-        expect(requestsForPath(addedPath)).toHaveLength(1);
+        expect(requestsForPath(addedPath)).toHaveLength(0);
         expect(individualReads()).toBe(beforeBurstIndividualReads);
         await hook.unmount();
         const readsAfterUnmount = requestsForPath(getPath).length;
