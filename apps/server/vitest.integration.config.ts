@@ -18,6 +18,7 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     setupFiles: [resolve(__dirname, '../../scripts/testing/vitestHomeSetup.mjs'), './sources/configureZodLocale.ts'],
+    globalSetup: ['./scripts/prepareIntegrationRedis.ts'],
     sequence: { setupFiles: 'list' },
     testTimeout: 60_000,
     hookTimeout: 60_000,

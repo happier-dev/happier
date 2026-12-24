@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import { enrollMachineForSocket } from './testkit/machineSocketCredential.testkit';
 import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { io as ioClient } from "socket.io-client";
@@ -87,7 +88,7 @@ async function startReplica(params: Readonly<{
 
 async function connectClient(params: Readonly<{
     port: number;
-    auth: Record<string, string>;
+    auth: Record<string, unknown>;
 }>): Promise<ReturnType<typeof ioClient>> {
     const socket = ioClient(`http://127.0.0.1:${params.port}`, {
         path: "/v1/updates",
@@ -222,11 +223,11 @@ describe("startSocket account revocation with the configured Redis adapter", () 
         const admissions = [
             {
                 name: "user",
-                configure: async (_accountId: string): Promise<Record<string, string>> => ({}),
+                configure: async (_accountId: string): Promise<Record<string, unknown>> => ({}),
             },
             {
                 name: "session",
-                configure: async (accountId: string): Promise<Record<string, string>> => {
+                configure: async (accountId: string): Promise<Record<string, unknown>> => {
                     const sessionId = `s-redis-revocation-${Date.now()}`;
                     await db.session.create({
                         data: {
@@ -242,7 +243,7 @@ describe("startSocket account revocation with the configured Redis adapter", () 
             },
             {
                 name: "machine",
-                configure: async (accountId: string): Promise<Record<string, string>> => {
+                configure: async (accountId: string): Promise<Record<string, unknown>> => {
                     const machineId = `m-redis-revocation-${Date.now()}`;
                     await db.machine.create({
                         data: {
@@ -255,7 +256,7 @@ describe("startSocket account revocation with the configured Redis adapter", () 
                             active: false,
                         },
                     });
-                    return { clientType: "machine-scoped", machineId };
+                    return enrollMachineForSocket(machineId);
                 },
             },
         ] as const;

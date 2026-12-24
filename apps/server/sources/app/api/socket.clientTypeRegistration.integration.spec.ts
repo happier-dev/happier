@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { enrollMachineForSocket } from './testkit/machineSocketCredential.testkit';
 import { Server, type Socket } from 'socket.io';
 import { io as connect, type Socket as ClientSocket } from 'socket.io-client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -8,6 +9,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '
 import { MACHINE_LIVE_STREAM_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
+import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1 } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import { startSocket } from './socket';
 import type { Fastify as AppFastify } from './types';
 import { admitLiveSessionDelivery, retireSessionConsumptionAfterAccessChange } from './socket/sessionConsumption';
@@ -51,9 +53,10 @@ describe('Socket listener registration and Session consumption retention', () =>
         try {
             const url = await app.listen({ port: 0, host: '127.0.0.1' });
             const open = async (scope: { clientType: 'user-scoped' | 'session-scoped' | 'machine-scoped'; sessionId?: string; machineId?: string }) => {
+                const machineAuth = scope.machineId ? await enrollMachineForSocket(scope.machineId) : {};
                 const client = connect(url, {
                     path: '/v1/updates', transports: ['websocket'], forceNew: true, reconnection: false, autoConnect: false,
-                    auth: { token, ...scope, ...(scope.clientType === 'user-scoped' && { clientPurpose: 'sync' }) },
+                    auth: { token, ...scope, ...machineAuth, ...(scope.clientType === 'user-scoped' && { clientPurpose: 'sync' }) },
                 });
                 clients.push(client);
                 await new Promise<void>((resolve, reject) => {
@@ -107,6 +110,12 @@ describe('Socket listener registration and Session consumption retention', () =>
             expect(sessionSocket.server.listenerCount(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE)).toBe(0);
             expect(userSocket.server.listenerCount('machine-update-metadata')).toBe(1);
             expect(machineSocket.server.listenerCount('machine-update-metadata')).toBe(1);
+            expect(sessionSocket.server.listenerCount('machine-update-metadata')).toBe(0);
+            for (const event of [MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1]) {
+                expect(machineSocket.server.listenerCount(event)).toBe(1);
+                expect(userSocket.server.listenerCount(event)).toBe(0);
+                expect(sessionSocket.server.listenerCount(event)).toBe(0);
+            }
 
             for (const event of ['session-alive', 'transcript-stream-segment', 'transcript-stream-segment-delta']) {
                 expect(machineSocket.server.listenerCount(event)).toBe(0);

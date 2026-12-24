@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createMachineSocketToken } from '@/app/api/testkit/machineSocketCredential.testkit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Server } from 'socket.io';
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
@@ -45,7 +46,7 @@ describe('Machine presence and RPCs after reconnect (real SQLite)', () => {
                     happyCliVersion: 'test', homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
                 dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
             } });
-            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const token = await createMachineSocketToken(machine.id);
             const app = createAuthenticatedTestApp({ authentication: 'real' });
             let failNextSnapshot = false;
             let snapshotFailures = 0;

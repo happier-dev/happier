@@ -1,43 +1,29 @@
 import Fastify from 'fastify';
 import { Server } from 'socket.io';
 import { io as ioClient } from 'socket.io-client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc';
 
-// Only persistence is substituted: real tokens, admission, handlers, and sockets
-// exercise connect-time delivery without writing any database.
-const persistence = vi.hoisted(() => {
-    const account = { id: 'connect-rpc-account', tokenEpoch: 0, status: 'active', terminalPresentUserPolicy: 'deny' };
-    const readAccount = vi.fn(async () => account);
-    const database = {
-        account: { findUnique: readAccount },
-        simpleCache: { findUnique: async () => ({ value: 'srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }) },
-        $executeRaw: async () => 0,
-        $queryRaw: async () => [{ statement_timeout: '0' }],
-        $executeRawUnsafe: async () => 0,
-        $transaction: async <T>(run: (tx: unknown) => Promise<T>): Promise<T> => run(database),
-    };
-    return { database, readAccount, account };
-});
-vi.mock('@/storage/db', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@/storage/db')>(),
-    db: persistence.database,
-}));
-
 import { auth } from '@/app/auth/auth';
+import { setAccountStatusInTx } from '@/app/home/governance/accountLifecycle';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { startSocket } from './socket';
 import type { Fastify as AppFastify } from './types';
 
 describe('connect-time RPC delivery', () => {
-    afterEach(() => { vi.unstubAllEnvs(); });
+    let harness: LightSqliteHarness;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-connect-rpc-', initAuth: true,
+            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_SOCKET_ADAPTER: 'memory' } });
+    }, 120_000);
+    afterAll(async () => { await harness?.close(); });
 
     it('refuses an unregistered acknowledged event while keeping registered events usable', async () => {
-        persistence.account.status = 'active';
-        vi.stubEnv('HANDY_MASTER_SECRET', 'connect-rpc-test-only-master-secret');
-        vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
-        await auth.init();
-        const token = await auth.createToken(persistence.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -67,11 +53,8 @@ describe('connect-time RPC delivery', () => {
     });
 
     it.each(['admitted', 'revoked', 'disconnected'] as const)('settles a connect-time scoped RPC after delayed admission (%s)', async (outcome) => {
-        persistence.account.status = 'active';
-        vi.stubEnv('HANDY_MASTER_SECRET', 'connect-rpc-test-only-master-secret');
-        vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
-        await auth.init();
-        const token = await auth.createToken(persistence.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         const server = app.machineDaemonPresence;
@@ -88,10 +71,11 @@ describe('connect-time RPC delivery', () => {
             socket.onAny(event => { if (event === SOCKET_RPC_EVENTS.CALL) packetArrived(); });
             socket.once('disconnect', disconnected);
         });
-        persistence.readAccount.mockImplementation(async () => {
-            if (postConnect) await pendingAdmission;
-            return persistence.account;
-        });
+        // Delay the real Socket.IO adapter's room join, which admission awaits before it confirms the Account.
+        const adapter = server.of('/').adapter;
+        const addAll = adapter.addAll.bind(adapter);
+        vi.spyOn(adapter, 'addAll').mockImplementation((...args) => postConnect
+            ? pendingAdmission.then(() => addAll(...args)) : addAll(...args));
         await app.listen({ port: 0, host: '127.0.0.1' });
         const address = app.server.address();
         if (!address || typeof address === 'string') throw new Error('Expected bound server');
@@ -110,7 +94,10 @@ describe('connect-time RPC delivery', () => {
             }).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
             caller.connect();
             await receivedPacket;
-            if (outcome === 'revoked') persistence.account.status = 'disabled';
+            if (outcome === 'revoked') {
+                expect(await inTx(tx => setAccountStatusInTx(tx, { actorAccountId: account.id, targetAccountId: account.id,
+                    status: 'suspended', authority: 'account_erasure' }))).toEqual({ status: 'applied' });
+            }
             if (outcome === 'disconnected') {
                 caller.close();
                 await serverDisconnected;
@@ -125,8 +112,6 @@ describe('connect-time RPC delivery', () => {
             }
         } finally {
             releaseAdmission();
-            persistence.account.status = 'active';
-            persistence.readAccount.mockImplementation(async () => persistence.account);
             caller.close();
             await app.close();
         }

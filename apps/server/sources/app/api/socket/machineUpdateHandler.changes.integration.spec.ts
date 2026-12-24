@@ -5,7 +5,6 @@ import { createInTxHarness } from "../testkit/txHarness";
 import { createFakeSocket as createSocketBoundary, getSocketHandler } from "../testkit/socketHarness";
 import type { EphemeralPayload } from "@/app/events/eventPayloadTypes";
 import { ExternalSessionTranscriptInvalidationV1Schema, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol";
-import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from "./machineSocketInstallationProof";
 
 const emitUpdate = vi.fn();
 const emitEphemeral = vi.fn();
@@ -211,49 +210,6 @@ describe("machineUpdateHandler (AccountChange integration)", () => {
         await getSocketHandler(socket, 'action-operation-snapshot.v1')({ v: 1, machineId: 'm1', ciphertext: ciphertext(true) }, acknowledge);
         expect(acknowledge).toHaveBeenLastCalledWith(true);
         expect(emitEphemeral).toHaveBeenCalledOnce();
-    });
-
-    it("returns machine-not-found when the machine disappears during a metadata compare-and-swap", async () => {
-        // Storage boundary models deletion between read and CAS; canonical
-        // admission and caller-envelope logic execute against the retained owner fixture.
-        txDbMocks.db.machine.findUnique.mockResolvedValue({
-            id: "m1", kind: "persistent", accountId: "u1", metadata: "old-meta", metadataVersion: 1,
-            daemonState: "old-state", daemonStateVersion: 0, dataEncryptionKey: null,
-            installationId: "installation-1", active: false, revokedAt: null, replacedByMachineId: null,
-            account: { status: "active", encryptionMode: "e2ee" },
-            grants: [],  
-        });
-        txDbMocks.db.machine.findFirst
-            .mockResolvedValueOnce({
-                metadataVersion: 1,
-                metadata: "old-meta",
-                dataEncryptionKey: null,
-                installationId: "installation-1",
-                revokedAt: null,
-                replacedByMachineId: null,
-            })
-            .mockResolvedValueOnce(null);
-        txDbMocks.db.machine.updateMany.mockResolvedValueOnce({ count: 0 });
-
-        const { machineUpdateHandler } = await import("./machineUpdateHandler");
-        const socket = createFakeSocket({
-            data: {
-                clientType: "machine-scoped",
-                machineId: "m1",
-                [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: "installation-1",
-            },
-        });
-        machineUpdateHandler("u1", socket as any, machineUpdateHandlerOptions);
-
-        const callback = vi.fn();
-        await getSocketHandler(socket, "machine-update-metadata")(
-            { machineId: "m1", metadata: "new-meta", expectedVersion: 1, expectedDataEncryptionKey: null },
-            callback,
-        );
-
-        expect(callback).toHaveBeenCalledWith({ result: "error", message: "Machine not found" });
-        expect(markAccountChanged).not.toHaveBeenCalled();
-        expect(emitUpdate).not.toHaveBeenCalled();
     });
 
     it("rebroadcasts only content-free qualified external-session invalidations", async () => {

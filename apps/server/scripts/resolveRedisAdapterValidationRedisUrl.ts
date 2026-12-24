@@ -15,7 +15,7 @@ type RedisMemoryServerModule = Readonly<{
     }>;
 }>;
 
-const REDIS_MEMORY_SERVER_VERSION = '7.2.4';
+export const REDIS_MEMORY_SERVER_VERSION = '7.2.4';
 
 function isRedisMemoryServerModule(value: unknown): value is RedisMemoryServerModule {
     if (!value || typeof value !== 'object' || !('RedisMemoryServer' in value)) return false;

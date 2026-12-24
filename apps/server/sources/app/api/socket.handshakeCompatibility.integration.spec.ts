@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { enrollMachineForSocket } from './testkit/machineSocketCredential.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { io as ioClient } from 'socket.io-client';
 import {
@@ -230,7 +231,7 @@ describe('startSocket handshake compatibility', () => {
         const baseAuth = {
             token,
             clientType,
-            ...(machineId ? { machineId } : null),
+            ...(machineId ? await enrollMachineForSocket(machineId) : null),
         };
         const { app, port } = await startSocketApp();
         const legacy = ioClient(`http://127.0.0.1:${port}`, {

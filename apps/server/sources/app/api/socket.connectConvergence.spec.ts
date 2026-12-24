@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import { enrollMachineForSocket } from './testkit/machineSocketCredential.testkit';
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -56,6 +57,7 @@ describe("startSocket connect convergence", () => {
             id: randomUUID(), accountId: account.id, metadata: '{}', active: false,
         } }) : null;
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const machineAuth = machine ? await enrollMachineForSocket(machine.id) : {};
         const sockets = new Map<string, { connected: boolean }>();
         const adapter = Object.assign(new EventEmitter(), { rooms: new Map<string, Set<string>>() });
         const server = { ...createSocketRoomDiscoveryHarness(async () => []),
@@ -70,7 +72,7 @@ describe("startSocket connect convergence", () => {
             ...base,
             data: {} as Record<string, unknown>,
             handshake: { auth: { token, clientType: machine ? "machine-scoped" : "user-scoped", clientPurpose: "stress",
-                ...(machine ? { machineId: machine.id } : {}) }, address: "127.0.0.1", headers: { "user-agent": "test-agent" } },
+                ...machineAuth }, address: "127.0.0.1", headers: { "user-agent": "test-agent" } },
             conn: { transport: { name: "websocket" } },
             request: { socket: {} },
             join: vi.fn(join),
@@ -78,6 +80,7 @@ describe("startSocket connect convergence", () => {
             leave: vi.fn(),
             on: events.on.bind(events),
             once: events.once.bind(events),
+            off: events.off.bind(events),
             disconnect: vi.fn(() => {
                 socket.connected = false;
                 events.emit("disconnect", "server namespace disconnect");

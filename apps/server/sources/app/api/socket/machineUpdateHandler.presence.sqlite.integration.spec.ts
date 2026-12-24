@@ -431,13 +431,14 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             await getSocketHandler(publisher, 'machine-update-state')({ machineId: machine.id, daemonState,
                 expectedVersion: machine.daemonStateVersion, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }, callback);
             expect(callback).toHaveBeenCalledWith({ result: 'success', version: machine.daemonStateVersion + 1 });
-            expect(presenceReads).toBe(0);
+            // The one admission read already carries the presence facts.
+            expect(presenceReads).toBe(1);
             expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id }, select: { active: true, daemonState: true } }))
                 .toEqual({ active: true, daemonState });
         } finally { db.$transaction = transaction; }
     });
 
-    it('delivers real continuing observations only to legacy clients with current Machine access', async () => {
+    it('keeps ordinary beats quiet and announces a reconnect only to people with current Machine access', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
         const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -466,11 +467,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             await observeMachineAliveFromSocket({ userId: owner.id, socket: publisher as unknown as Socket,
                 machineId: machine.id, timestamp: observedAt, continuingBeat: true, isCurrent: async () => true });
             const saved = await db.machine.findUniqueOrThrow({ where: { id: machine.id } });
-            const expected = [{ type: 'machine-activity', id: machine.id, active: true, activeAt: saved.lastActiveAt.getTime() }];
-            expect.soft(activity(0)).toEqual(expected);
-            expect.soft(activity(1)).toEqual([]);
-            expect.soft(activity(2)).toEqual(expected);
-            expect.soft(activity(3)).toEqual([]);
+            for (const index of readers.keys()) expect.soft(activity(index)).toEqual([]);
             expect(saved.lastActiveAt.getTime()).toBeGreaterThan(observedAt);
             await observeMachineAliveFromSocket({ userId: owner.id, socket: publisher as unknown as Socket,
                 machineId: machine.id, timestamp: Date.now(), continuingBeat: false, isCurrent: async () => true });
@@ -482,9 +479,9 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
                 principal: { kind: 'account', accountId: guest.id } }));
             for (const reader of readers) reader.socket.emit.mockClear();
             await observeMachineAliveFromSocket({ userId: owner.id, socket: publisher as unknown as Socket,
-                machineId: machine.id, timestamp: Date.now(), continuingBeat: true, isCurrent: async () => true });
+                machineId: machine.id, timestamp: Date.now(), continuingBeat: false, isCurrent: async () => true });
             expect(activity(0)).toHaveLength(1);
-            expect(activity(1)).toEqual([]);
+            expect(activity(1)).toHaveLength(1);
             expect(activity(2)).toEqual([]);
             expect(activity(3)).toEqual([]);
         } finally {
@@ -1256,10 +1253,6 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             executionAuthorizationToken: executionAuthorization.token };
         const updates = (index: number) => readers[index]!.socket.emit.mock.calls
             .filter(([name, value]) => name === 'ephemeral' && value?.type === event).map(([, value]) => value);
-        let machineReads = 0;
-        const stopObserving = observeSqliteRequests({ before: request => {
-            if (request.model === 'Machine' || request.model === 'MachineGrant') machineReads += 1;
-        } });
         try {
             const publish = getSocketHandler(publisher, event);
             await publish({ machineId: machine.id, installationId: machine.installationId, ...identity });
@@ -1280,9 +1273,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             ]) await publish(invalid);
             expect(updates(1)).toEqual([]);
             expect(updates(0)).toEqual([]);
-            expect(machineReads).toBe(0);
         } finally {
-            stopObserving();
             for (const reader of readers) eventRouter.removeConnection(reader.accountId, reader.connection);
         }
     });

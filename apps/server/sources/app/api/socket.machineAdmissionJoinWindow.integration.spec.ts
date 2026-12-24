@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import { createMachineSocketToken } from './testkit/machineSocketCredential.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { io as ioClient } from "socket.io-client";
 import tweetnacl from "tweetnacl";
@@ -69,7 +70,7 @@ describe("machine-scoped socket admission across the room-join window", () => {
         } });
         const token = appCredential
             ? await auth.createToken(account.id, { session: signInId }, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' })
-            : await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+            : await createMachineSocketToken(machine.id);
         let revoked = false;
         let handshakeChecked = false;
         // The handshake's last Machine check is the capability withdrawal read (inside its own transaction).

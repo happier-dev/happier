@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { enrollMachineForSocket } from './testkit/machineSocketCredential.testkit';
 import Fastify from "fastify";
 import { Redis } from "ioredis";
 import { Server } from 'socket.io';
@@ -29,7 +30,8 @@ const shutdownRuntime = vi.hoisted(() => ({
     callbacks: [] as Array<() => Promise<void>>,
 }));
 
-vi.mock("@/storage/redis/redis", () => ({
+vi.mock("@/storage/redis/redis", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/storage/redis/redis")>(),
     // Separate production replicas own separate process-local clients. This
     // in-process harness preserves that topology with two real Redis clients.
     getRedisClient: () => redisRuntime.activeClient,
@@ -296,11 +298,7 @@ describe("ephemeral Runner revocation with the configured Redis adapter", () => 
         });
         const siblingMachine = createClient({
             port: replicaA.port,
-            auth: {
-                token: fixture.accountToken,
-                clientType: "machine-scoped",
-                machineId: siblingMachineId,
-            },
+            auth: await enrollMachineForSocket(siblingMachineId),
         });
         // The creator's own Session socket carries no Machine binding, so it is a
         // participant of the shared Session rather than a member of the exact

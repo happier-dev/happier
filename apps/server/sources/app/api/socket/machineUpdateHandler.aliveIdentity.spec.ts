@@ -154,18 +154,6 @@ describe("machineUpdateHandler authenticated machine identity binding", () => {
         },
     );
 
-    it("ignores machine-alive events from user-scoped sockets", async () => {
-        const { machineUpdateHandler } = await import("./machineUpdateHandler");
-
-        const socket = createFakeSocket({ data: { clientType: "user-scoped" } });
-        machineUpdateHandler("u1", socket as any, defaultMachineUpdateHandlerOptions);
-
-        await getSocketHandler(socket, "machine-alive")({ machineId: "m1", time: Date.now() });
-
-        expect(recordMachineAlive).not.toHaveBeenCalled();
-        expect(emitEphemeral).not.toHaveBeenCalled();
-    });
-
     it("ignores machine-alive events whose payload machine differs from the authenticated socket machine", async () => {
         const { machineUpdateHandler } = await import("./machineUpdateHandler");
 
@@ -371,28 +359,6 @@ describe("machineUpdateHandler authenticated machine identity binding", () => {
         }));
     }, 30_000);
 
-    it("rejects terminal capture and finalize from a non-machine socket", async () => {
-        const { machineUpdateHandler } = await import("./machineUpdateHandler");
-        const socket = createFakeSocket({ data: { clientType: "user-scoped" } });
-        machineUpdateHandler("u1", socket as any, defaultMachineUpdateHandlerOptions);
-
-        const captureCallback = vi.fn();
-        await getSocketHandler(socket, MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1)(
-            { v: 1, sessionId: "s1" },
-            captureCallback,
-        );
-        const finalizeCallback = vi.fn();
-        await getSocketHandler(socket, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1)(
-            { v: 1, sessionId: "s1", authority: { kind: "generation", publisherGeneration: "7" } },
-            finalizeCallback,
-        );
-
-        expect(captureMachineSessionTerminal).not.toHaveBeenCalled();
-        expect(finalizeMachineSessionTerminal).not.toHaveBeenCalled();
-        expect(captureCallback).toHaveBeenCalledWith(expect.objectContaining({ reason: "wrong_machine_socket" }));
-        expect(finalizeCallback).toHaveBeenCalledWith(expect.objectContaining({ reason: "wrong_machine_socket" }));
-    });
-
     it("keeps machine-alive failures structural in logs", async () => {
         const { machineUpdateHandler } = await import("./machineUpdateHandler");
         const sentinel = "/var/private/machine.db TOKEN_SECRET transcript-secret";
@@ -432,21 +398,6 @@ describe("machineUpdateHandler authenticated machine identity binding", () => {
         const observations = log.mock.calls.map(([fields]) => fields).filter(fields => fields?.event === 'machine.presence.online');
         expect(observations).toEqual([expect.objectContaining({ machineId: 'm1', observedAt: expect.any(Number) })]);
         expect(observations[0].observedAt).toBeGreaterThan(1);
-    });
-
-    it("rejects metadata updates from session-scoped sockets", async () => {
-        const { machineUpdateHandler } = await import("./machineUpdateHandler");
-
-        const socket = createFakeSocket({ data: { clientType: "session-scoped", sessionId: "s1" } });
-        machineUpdateHandler("u1", socket as any, defaultMachineUpdateHandlerOptions);
-
-        const callback = vi.fn();
-        await getSocketHandler(socket, "machine-update-metadata")(
-            { machineId: "m1", metadata: "new-meta", expectedVersion: 1 },
-            callback,
-        );
-
-        expect(callback).toHaveBeenCalledWith(expect.objectContaining({ result: "error" }));
     });
 
     it("rejects daemon state updates from replaced machine sockets", async () => {

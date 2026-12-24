@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import { enrollMachineForSocket } from './testkit/machineSocketCredential.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { io as ioClient } from "socket.io-client";
 import { Server } from "socket.io";
@@ -112,10 +113,7 @@ describe("startSocket RPC activation", () => {
         if (typeof address !== "object" || !address) throw new Error("Failed to bind socket server");
         const options = { path: "/v1/updates", transports: ["websocket"], reconnection: false, autoConnect: false };
         const reader = ioClient(`http://127.0.0.1:${address.port}`, { ...options, auth: { token } });
-        const daemon = ioClient(`http://127.0.0.1:${address.port}`, { ...options, auth: {
-            token, clientType: "machine-scoped", machineId, runtimeId: "presence-runtime",
-            startupSource: "manual", serviceManaged: false,
-        } });
+        const daemon = ioClient(`http://127.0.0.1:${address.port}`, { ...options, auth: await enrollMachineForSocket(machineId) });
         const nextPresence = () => new Promise<Record<string, unknown>>(resolve => {
             const receive = (payload: Record<string, unknown>) => {
                 if (payload.type !== "machine-activity" || payload.id !== machineId) return;
@@ -211,14 +209,7 @@ describe("startSocket RPC activation", () => {
             transports: ["websocket"],
             reconnection: false,
             autoConnect: false,
-            auth: {
-                token,
-                clientType: "machine-scoped",
-                machineId,
-                runtimeId: "runtime-rpc-activation",
-                startupSource: "manual",
-                serviceManaged: false,
-            },
+            auth: await enrollMachineForSocket(machineId),
         });
         const callerSocket = ioClient(`http://127.0.0.1:${port}`, {
             path: "/v1/updates",
