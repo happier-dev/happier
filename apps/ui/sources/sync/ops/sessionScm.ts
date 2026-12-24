@@ -470,12 +470,14 @@ export async function sessionScmRemotePublish(
     sessionId: string,
     request: ScmRemotePublishRequest,
     serverId?: string | null,
+    options?: SessionScmWriteCall,
 ): Promise<ScmRemotePublishResponse | ScmRpcFailure> {
     return await callScmPreferMachine<ScmRemotePublishResponse, ScmRemotePublishRequest>(
         sessionId,
         RPC_METHODS.SCM_REMOTE_PUBLISH,
         request,
         serverId,
+        options,
     );
 }
 

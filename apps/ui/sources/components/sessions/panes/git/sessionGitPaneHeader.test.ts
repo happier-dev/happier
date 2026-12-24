@@ -41,6 +41,17 @@ describe('resolveSessionGitPaneActions', () => {
             .toEqual({ key: 'up-to-date', count: null, disabled: true, emphasis: 'quiet' });
     });
 
+    it('offers Push, once, for an untracked branch whose pull request is already open', () => {
+        const withPublish = [...available.filter((action) => action.key === 'fetch'), { key: 'publish', disabled: false }];
+        const actions = resolveSessionGitPaneActions({ ...base, upstream: null, prState: 'open', prNumber: 1, remoteActions: withPublish });
+        expect(actions.primary).toMatchObject({ key: 'publish', reason: 'already-published', emphasis: 'primary' });
+        expect(actions.menu.map((item) => item.key)).toEqual(['publish', 'pull', 'fetch', 'create-pr']);
+        // Without a pull request, or with one whose branch lives in a fork, this remote does not have the branch yet.
+        expect(resolveSessionGitPaneActions({ ...base, upstream: null, remoteActions: withPublish }).primary).not.toHaveProperty('reason');
+        expect(resolveSessionGitPaneActions({ ...base, upstream: null, prState: 'open', prNumber: 1, prFromFork: true, remoteActions: withPublish }).primary)
+            .not.toHaveProperty('reason');
+    });
+
     it('offers Create PR as the next step on a synchronized branch without a PR', () => {
         const actions = resolveSessionGitPaneActions(base);
         expect(actions.primary).toMatchObject({ key: 'create-pr', disabled: false, emphasis: 'primary' });

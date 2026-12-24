@@ -49,7 +49,7 @@ export const GitNextActionButton = React.memo(function GitNextActionButton(props
             testID: `session-git-action-menu:${action.key}`,
             title: menuTitle(action),
             subtitle: menuSubtitle(action, props.upstream, props.baseBranch),
-            icon: <Icon name={actionIcon(action.key)} size={14} color={iconColor} />,
+            icon: <Icon name={actionIcon(action)} size={14} color={iconColor} />,
             disabled: action.disabled,
         }));
         for (const extra of props.extras ?? []) {
@@ -85,7 +85,7 @@ export const GitNextActionButton = React.memo(function GitNextActionButton(props
                 disabled={primary.disabled || running || primary.key === 'up-to-date'}
                 busy={running}
                 labelColor={labelColor}
-                icon={running ? <ActivitySpinner size={14} color={iconColor} /> : <Icon name={actionIcon(primary.key)} size={14} color={iconColor} />}
+                icon={running ? <ActivitySpinner size={14} color={iconColor} /> : <Icon name={actionIcon(primary)} size={14} color={iconColor} />}
                 onPress={onPrimary}
                 joinedEdge="end"
                 style={[attention ? { backgroundColor: theme.colors.state.warning.background, borderColor: theme.colors.state.warning.border } : null, running || primary.emphasis === 'quiet' ? { borderWidth: 0, backgroundColor: 'transparent', opacity: 1 } : null]}
@@ -117,12 +117,12 @@ export const GitNextActionButton = React.memo(function GitNextActionButton(props
     );
 });
 
-function actionIcon(key: SessionGitPaneActionKey): IconName {
-    switch (key) {
+function actionIcon(action: SessionGitPaneAction): IconName {
+    switch (action.key) {
         case 'push': return 'arrow-up';
         case 'pull': return 'arrow-down';
         case 'fetch': return 'arrows-clockwise';
-        case 'publish': return 'cloud';
+        case 'publish': return action.reason === 'already-published' ? 'arrow-up' : 'cloud';
         case 'create-pr': return 'git-pull-request';
         case 'open-pr': return 'git-pull-request';
         case 'resolve': return 'warning';
@@ -139,7 +139,7 @@ function primaryLabel(action: SessionGitPaneAction): string {
         case 'push': return t('sessionGitPane.header.push', { count: count(action.count) });
         case 'pull': return t('sessionGitPane.header.pull', { count: count(action.count) });
         case 'fetch': return t('sessionGitPane.flow.action.fetch');
-        case 'publish': return t('sessionGitPane.flow.action.publish');
+        case 'publish': return action.reason === 'already-published' ? t('sessionGitPane.flow.menu.push') : t('sessionGitPane.flow.action.publish');
         case 'create-pr': return action.reason === 'missing-base' ? t('sessionGitPullRequest.form.chooseBase') : t('sessionGitPane.flow.action.createPr');
         case 'open-pr': return t('sessionGitPane.flow.action.openPr', { number: String(action.count ?? '') });
         case 'resolve': return t('sessionGitPane.flow.action.resolve', { count: count(action.count) });
@@ -152,7 +152,7 @@ function runningLabel(action: SessionGitPaneAction): string {
         case 'push': return t('sessionGitPane.flow.action.pushing', { count: count(action.count) });
         case 'pull': return t('sessionGitPane.flow.action.pulling', { count: count(action.count) });
         case 'fetch': return t('sessionGitPane.flow.action.fetching');
-        case 'publish': return t('sessionGitPane.flow.action.publishing');
+        case 'publish': return action.reason === 'already-published' ? t('sessionGitPane.flow.running.generic') : t('sessionGitPane.flow.action.publishing');
         case 'create-pr': return t('sessionGitPane.flow.action.creatingPr');
         default: return primaryLabel(action);
     }
@@ -174,7 +174,7 @@ function menuSubtitle(action: SessionGitPaneAction, upstream: string | null, bas
         case 'push': return action.count ? t('sessionGitPane.flow.menu.pushTo', { target }) : t('sessionGitPane.flow.menu.nothingToPush');
         case 'pull': return action.count ? t('sessionGitPane.flow.menu.pullFrom', { target }) : t('sessionGitPane.flow.menu.upToDate');
         case 'fetch': return t('sessionGitPane.flow.menu.fetchHint');
-        case 'publish': return t('sessionGitPane.flow.menu.publishHint');
+        case 'publish': return action.reason === 'already-published' ? t('sessionGitPane.flow.menu.pushTo', { target }) : t('sessionGitPane.flow.menu.publishHint');
         case 'create-pr': return baseBranch ? t('sessionGitPane.flow.menu.createPrInto', { base: baseBranch }) : undefined;
         default: return undefined;
     }

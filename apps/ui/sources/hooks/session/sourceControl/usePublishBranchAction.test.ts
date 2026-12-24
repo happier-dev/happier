@@ -35,6 +35,7 @@ describe('usePublishBranchAction', () => {
             return await publishResponses();
         });
         modalMock.spies.confirm.mockClear();
+        modalMock.spies.alert.mockClear();
     });
 
     afterEach(() => {
@@ -177,5 +178,25 @@ describe('usePublishBranchAction', () => {
         } });
         expect(publishRequests()).toHaveLength(2);
         expect(harness.network.requests.some(request => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT)).toBe(true);
+    });
+
+    it('reports a refused publish as the pane\'s push outcome, without Git\'s raw words in a dialog', async () => {
+        const raw = "To https://example.com/repo.git\n ! [rejected] main -> main (fetch first)\nerror: failed to push some refs";
+        publishResponses.mockResolvedValue({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_NON_FAST_FORWARD, error: raw, stderr: raw });
+        const { usePublishBranchAction } = await import('./usePublishBranchAction');
+        const hook = await renderHook(() => usePublishBranchAction({
+            sessionId: 's1', serverId: harness.serverId, writeEnabled: true, disabled: false,
+            snapshot: { ...scmNetworkSnapshot, branch: { ...scmNetworkSnapshot.branch, upstream: null } },
+        }));
+
+        await act(async () => {
+            await expect(hook.getCurrent().publishBranch()).resolves.toBe(false);
+        });
+
+        expect(modalMock.spies.alert).not.toHaveBeenCalled();
+        const [entry] = harness.storage.getState().getSessionProjectScmOperationLog('s1', harness.serverId);
+        expect(entry).toMatchObject({ operation: 'push', status: 'failed', errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_NON_FAST_FORWARD });
+        expect(entry?.detail).not.toContain('[rejected]');
+        expect(hook.getCurrent().publishBusy).toBe(false);
     });
 });

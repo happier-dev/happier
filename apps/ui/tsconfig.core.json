@@ -5606,7 +5606,6 @@
     "sources/hooks/session/useVisibleSessionListSourceState.ts",
     "sources/hooks/session/useVisibleSessionListSummaryState.ts",
     "sources/hooks/session/useVisibleSessionListViewState.ts",
-    "sources/hooks/sourceControl/useScmPublishBranchAction.ts",
     "sources/hooks/teams/homeTeamCredentialModelCatalog.ts",
     "sources/hooks/teams/useHomeTeamCredentialModelCatalog.ts",
     "sources/hooks/teams/useManagedSessionDefaults.ts",

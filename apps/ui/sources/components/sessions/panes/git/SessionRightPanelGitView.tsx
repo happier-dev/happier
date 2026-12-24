@@ -479,6 +479,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             conflictCount: conflictPaths.length,
             prState: openPullRequest ? 'open' : pullRequestModel.kind === 'create' ? 'none' : 'unknown',
             prNumber: openPullRequest?.number ?? null,
+            prFromFork: openPullRequest?.isCrossRepository === true,
             canCreatePr,
             choosePrBase: pullRequestModel.blockedReason === 'missing-base',
             commitReady,
@@ -549,11 +550,12 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         return null;
     }, [changedFileCount, effectiveScmSnapshot, headerBranchButton, headerMachineGlyph, isRepo, machineName, machineReachable, paneActions?.primary.key, workspaceFolderName]);
 
-    const runningKey: SessionGitPaneActionKey | null = writeOperation && (writeOperation.phase === 'queued' || writeOperation.phase === 'running')
+    // Publishing is logged as a push; the button that started it is the one that shows it.
+    const runningKey: SessionGitPaneActionKey | null = publishBusy ? 'publish' : writeOperation && (writeOperation.phase === 'queued' || writeOperation.phase === 'running')
         ? (writeOperation.action === 'push' || writeOperation.action === 'pull' || writeOperation.action === 'fetch'
             ? writeOperation.action
             : writeOperation.action === 'create_pr' ? 'create-pr' : null)
-        : publishBusy ? 'publish' : null;
+        : null;
 
     const openPullRequestUrl = openPullRequest?.url ?? null;
     const onRunHeaderAction = React.useCallback((key: SessionGitPaneActionKey) => {
@@ -615,11 +617,13 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         ...(scmWriteEnabled && effectiveScmSnapshot?.capabilities?.writeCommitUndoLast === true && !branchBusy ? { undoCommit: undoLastCommit } : {}),
         fetch: () => { void runRemoteOperation('fetch'); },
         retry: (action: string) => {
-            if (action === 'push' || action === 'pull' || action === 'fetch') void runRemoteOperation(action);
+            if (action === 'push' && canPublish) void publishBranch();
+            else if (action === 'push' || action === 'pull' || action === 'fetch') void runRemoteOperation(action);
         },
         refresh: () => { void refreshGitPane(); },
         publish: () => { void publishBranch(); },
-        ...(effectiveScmSnapshot?.capabilities?.writeRemotePolicies === true ? {
+        // Without a tracking branch there is nothing to pull from yet.
+        ...(effectiveScmSnapshot?.capabilities?.writeRemotePolicies === true && effectiveScmSnapshot.branch.upstream ? {
             pullThenPush: (policy: Readonly<{ reconcile: 'rebase' | 'merge' }>) => {
                 void runRemoteOperation('pull', { policy, pushAfterPull: true, skipConfirmation: true });
             },
@@ -630,7 +634,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         } : {}),
         preferRebase: Boolean(effectiveScmSnapshot?.branch.head)
             && effectiveScmSnapshot?.branch.head !== (effectiveScmSnapshot?.repo.defaultBranch ?? null),
-    }), [terminal, branchBusy, effectiveScmSnapshot?.branch.head, effectiveScmSnapshot?.capabilities?.writeCommitUndoLast, effectiveScmSnapshot?.capabilities?.writeRemotePolicies, effectiveScmSnapshot?.repo.defaultBranch, publishBranch, refreshGitPane, runRemoteOperation, scmWriteEnabled, undoLastCommit]);
+    }), [terminal, branchBusy, canPublish, effectiveScmSnapshot?.branch.head, effectiveScmSnapshot?.branch.upstream, effectiveScmSnapshot?.capabilities?.writeCommitUndoLast, effectiveScmSnapshot?.capabilities?.writeRemotePolicies, effectiveScmSnapshot?.repo.defaultBranch, publishBranch, refreshGitPane, runRemoteOperation, scmWriteEnabled, undoLastCommit]);
     const landedSha = (writeOperation?.phase === 'succeeded' || writeOperation?.phase === 'effect_applied_with_warning')
         && writeOperation.action === 'commit'
         ? writeOperation.result?.sha ?? null

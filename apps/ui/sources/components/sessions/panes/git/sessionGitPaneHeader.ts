@@ -44,6 +44,8 @@ export function resolveSessionGitPaneActions(input: Readonly<{
     conflictCount?: number;
     prState: 'none' | 'open' | 'unknown';
     prNumber?: number | null;
+    /** The open pull request's branch lives in another repository, so this remote does not have it. */
+    prFromFork?: boolean;
     canCreatePr: boolean;
     choosePrBase?: boolean;
     canOpenPrPage?: boolean;
@@ -62,13 +64,19 @@ export function resolveSessionGitPaneActions(input: Readonly<{
         key: 'create-pr', count: null, disabled: !canPr,
         ...(!canPr ? { reason: 'unavailable' } : input.choosePrBase ? { reason: 'missing-base' } : {}),
     };
+    // An open pull request proves the branch is already on its remote; only the local tracking link is missing.
+    // Publishing is still the step that pushes it and sets that link, but to the person it is a Push.
+    const alreadyPublished = !input.upstream && input.prState === 'open' && input.prFromFork !== true && Boolean(offered('publish'));
+    const publish: SessionGitPaneAction = {
+        ...remote('publish', null), ...(alreadyPublished ? { reason: 'already-published' } : {}),
+    };
     const menu: SessionGitPaneAction[] = [
-        remote('push', input.ahead),
+        ...(input.upstream ? [] : [publish]),
+        ...(alreadyPublished ? [] : [remote('push', input.ahead)]),
         remote('pull', input.behind),
         remote('fetch', null),
         createPr,
     ];
-    if (!input.upstream) menu.unshift(remote('publish', null));
 
     const step = (action: SessionGitPaneAction): SessionGitPaneHeaderAction => ({
         ...action,
@@ -78,7 +86,7 @@ export function resolveSessionGitPaneActions(input: Readonly<{
     if (input.hasConflicts) {
         primary = { key: 'resolve', count: input.conflictCount ?? 0, disabled: false, emphasis: 'primary' };
     } else if (!input.upstream && offered('publish')) {
-        primary = step(remote('publish', null));
+        primary = step(publish);
     } else if (input.behind > 0 && offered('pull')) {
         primary = step(remote('pull', input.behind));
         const operation = input.writeOperation;

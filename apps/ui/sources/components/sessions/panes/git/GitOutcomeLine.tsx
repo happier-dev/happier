@@ -125,7 +125,7 @@ export const GitOutcomeLine = React.memo(function GitOutcomeLine(props: Readonly
                     testID="session-git-outcome-running"
                     size="line"
                     kind="loading"
-                    title={operation.action === 'push' || operation.action === 'pull'
+                    title={(operation.action === 'push' && props.facts.ahead > 0) || operation.action === 'pull'
                         ? t(operation.action === 'push' ? 'sessionGitPane.fidelity.pushing' : 'sessionGitPane.fidelity.pulling', { count: operation.action === 'push' ? props.facts.ahead : props.facts.behind, target: props.facts.upstream ?? t('sessionGitPane.flow.failed.origin') })
                         : runningTitle(operation.action)}
                     reason={runningRemote ? [operation.progressText, t('sessionGitPane.fidelity.elapsed', { seconds: elapsedSeconds })].filter(Boolean).join(' · ') : operation.progressText || undefined}
