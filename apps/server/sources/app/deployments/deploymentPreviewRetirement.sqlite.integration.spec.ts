@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
@@ -144,7 +145,7 @@ it.each(['Source CAS', 'transaction helper'] as const)('%s retires only preview 
 
 it('admits preview cleanup on the selected preset Pool controller in the Source transaction', async () => {
     const { owner, repository, source, machine, artifact, placement, parent, link } = await createPreviewTemplateFixture();
-    await db.machine.update({ where: { id: machine.id }, data: { installationPublicKey: randomBytes(32) } });
+    await db.machine.update({ where: { id: machine.id }, data: { installationPublicKey: nacl.sign.keyPair().publicKey } });
     const poolId = crypto.randomUUID();
     await db.machinePool.create({ data: { id: poolId, accountId: owner.id, name: 'Preview pool',
         members: { create: { machineId: machine.id, priorityTier: 0 } } } });
