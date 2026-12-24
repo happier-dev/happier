@@ -297,6 +297,17 @@ describe('Claude JSONL projection', () => {
         expect(projected?.userProjection).toBeUndefined();
     });
 
+    it.each(['[Request interrupted by user]', '[Request interrupted by user for tool use]'])('does not show the mark "%s" as something the person wrote', (text) => {
+        const project = (value: string) => projectClaudeJsonlLineToDirectMessages({
+            fileRelPath: 'session.jsonl',
+            lineStartOffsetBytes: 42,
+            lineValue: { type: 'user', uuid: 'interrupted', message: { role: 'user', content: [{ type: 'text', text: value }] } },
+        });
+
+        expect(project(text)).toEqual([]);
+        expect(project(`What does ${text} mean?`)).toHaveLength(1);
+    });
+
     it('marks opaque rows without disclosing private source metadata through the transcript', () => {
         const projected = projectClaudeJsonlLineToDirectMessages({
             fileRelPath: 'private/projects/session.jsonl',

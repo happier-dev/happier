@@ -114,6 +114,11 @@ export function readClaudeVisibleCompactSummaryText(value: RawJSONLines): string
     return text ? stripClaudeAnsiControlSequences(text).replace(/\s+/gu, ' ').trim() || null : null;
 }
 
+/** Claude writes this user row itself when a turn is stopped; the turn already says so. */
+export function isClaudeInterruptionMark(text: string): boolean {
+    return text === '[Request interrupted by user]' || text === '[Request interrupted by user for tool use]';
+}
+
 export function isClaudeInternalTranscriptMessage(value: RawJSONLines): boolean {
     if (value.type === 'attachment' || value.type === 'result') {
         return true;

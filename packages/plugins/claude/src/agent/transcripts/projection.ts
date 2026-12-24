@@ -14,6 +14,7 @@ import {
 } from './nativeSemanticProjection.js';
 import { buildClaudeJsonlPartLocalId, buildClaudeJsonlProviderFactLocalId } from './providerFactIdentity.js';
 import type { RawJSONLines } from './rawJsonLines.js';
+import { isClaudeInterruptionMark } from './visibility.js';
 
 export function projectClaudeJsonlLineToRawMessage(lineValue: unknown): RawJSONLines | null {
     const classification = classifyClaudeNativeTranscriptRow(lineValue);
@@ -366,6 +367,10 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
             ],
             withheldEveryPart: false,
         };
+    }
+
+    if (classification.lifecycle.kind === 'text' && isClaudeInterruptionMark(classification.lifecycle.text)) {
+        return { items: [], withheldEveryPart: true };
     }
 
     const items: AgentExternalSessionTranscriptItem[] = [];

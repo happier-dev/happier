@@ -1,3 +1,5 @@
+import { isClaudeInterruptionMark } from '../../transcripts/visibility.js';
+
 export type ClaudeTerminalLifecycleObservation =
     | Readonly<{ type: 'prompt_submitted'; agentId: string; turnId: string | null; source: 'hook' | 'transcript'; promptText?: string; acceptanceEvidenceId?: string; observedAtMs?: number; providerEvidence?: 'queued_command' }>
     | Readonly<{ type: 'completion_candidate'; agentId: string; turnId: string | null; source: 'hook' | 'transcript' }>
@@ -208,8 +210,7 @@ export function mapClaudeTranscriptEventToTerminalLifecycleObservation(
         };
     }
 
-    if (event.text === '[Request interrupted by user]'
-        || event.text === '[Request interrupted by user for tool use]') {
+    if (isClaudeInterruptionMark(event.text)) {
         return {
             type: 'turn_aborted',
             agentId: event.agentId,
