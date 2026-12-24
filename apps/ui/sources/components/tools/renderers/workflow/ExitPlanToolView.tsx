@@ -46,7 +46,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     planContainer: {
         paddingHorizontal: theme.space.s8,
-        marginTop: -10,
     },
     planTasks: {
         gap: theme.space.s4,

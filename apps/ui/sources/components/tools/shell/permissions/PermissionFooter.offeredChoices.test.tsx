@@ -214,6 +214,15 @@ describe('PermissionFooter offered native choices', () => {
     expect(rowOrder(screen)).toEqual(['opaque:stop', 'opaque:reject', 'standing', 'opaque:once']);
   });
 
+  it('keeps a few plain answers on one row on a phone, so the request keeps its room', async () => {
+    const plain = { ...nativeChoices, choices: [...nativeChoices.choices.filter(choice => ['opaque:once', 'opaque:reject'].includes(choice.id)),
+      { id: 'opaque:stop', label: 'Stop', decision: 'abort' as const, scope: 'once' as const, response: { approved: false as const } }] };
+    const { screen } = await renderFooter({ nativeChoices: plain });
+    await layOut(screen, 304);
+    // Listed, the answers keep the agent's order, the primary first; the row ends on it.
+    expect(rowOrder(screen)).toEqual(['opaque:reject', 'opaque:stop', 'opaque:once']);
+  });
+
   it('says the refusal in its short word on a phone tray, where the composer takes the feedback', async () => {
     const feedbackChoices = { ...nativeChoices, choices: nativeChoices.choices.map(choice =>
       choice.id === 'opaque:reject' ? { ...choice, label: 'No, and provide feedback', allowsFeedback: true } : choice) };

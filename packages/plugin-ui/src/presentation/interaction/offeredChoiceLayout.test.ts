@@ -4,11 +4,11 @@ import { arrangeFoldedOfferedChoices, arrangeOfferedChoices, resolveOfferedChoic
 const choice = (id: string, refusal = false): OfferedChoice => ({ id, label: id, refusal, available: true });
 
 describe('offered choice presentation layout', () => {
-  it('shares a row while it fits and the primary leads, and lists in a narrow column', () => {
-    const wide = { narrow: false, primaryLeadsApprovals: true, rowNaturalWidthPx: 480, containerWidthPx: 900 };
+  it('shares a row at every width while it fits and the primary leads', () => {
+    const wide = { primaryLeadsApprovals: true, rowNaturalWidthPx: 480, containerWidthPx: 900 };
     expect(resolveOfferedChoiceLayout(wide)).toBe('row');
     expect(resolveOfferedChoiceLayout({ ...wide, rowNaturalWidthPx: 960 })).toBe('list');
-    expect(resolveOfferedChoiceLayout({ ...wide, narrow: true })).toBe('list');
+    expect(resolveOfferedChoiceLayout({ ...wide, rowNaturalWidthPx: 260, containerWidthPx: 304 })).toBe('row');
     expect(resolveOfferedChoiceLayout({ ...wide, primaryLeadsApprovals: false })).toBe('list');
     expect(resolveOfferedChoiceLayout({ ...wide, rowNaturalWidthPx: null, containerWidthPx: null })).toBe('row');
   });

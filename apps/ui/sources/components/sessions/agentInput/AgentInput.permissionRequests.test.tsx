@@ -4,11 +4,12 @@ import { renderScreen as renderPanelScreen, wrapWithSessionTranscriptSource } fr
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { installAgentInputCommonModuleMocks } from './agentInputTestHelpers';
 
+const windowSize = vi.hoisted(() => ({ width: 800, height: 600 }));
 installAgentInputCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeNativeMock({ platformOS: 'ios' }, {
-            useWindowDimensions: () => ({ width: 800, height: 600, scale: 1, fontScale: 1 }),
+            useWindowDimensions: () => ({ ...windowSize, scale: 1, fontScale: 1 }),
         });
     },
 });
@@ -16,6 +17,7 @@ const runtime = installSessionPaneRuntimeTestHarness();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { PermissionFooter } = await import('@/components/tools/shell/permissions/PermissionFooter');
 beforeEach(() => {
+    Object.assign(windowSize, { width: 800, height: 600 });
     storage.setState({ settings: { ...storage.getState().settings,
         agentInputEnterToSend: true, agentInputActionBarLayout: 'wrap', agentInputChipDensity: 'labels',
         sessionPermissionModeApplyTiming: 'immediate', permissionPromptSurface: 'composer' } });
@@ -78,6 +80,21 @@ describe('AgentInput (permission requests)', () => {
         const style = flattenStyle(scroll?.props.style);
         expect(style.maxHeight).toBeGreaterThan(0);
         expect(style.height).toBeUndefined();
+    });
+
+    it('gives a long request the same half of the room on a phone as on a wide layout', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const maxHeightAt = async (width: number) => {
+            Object.assign(windowSize, { width, height: 844 });
+            const screen = await renderScreen(React.createElement(AgentInput, {
+                value: '', placeholder: 'Type', onChangeText: () => {}, sessionId: 's1', onSend: () => {}, maxPanelHeight: 780,
+                autocompleteKinds: [], autocompleteSuggestions: async () => [],
+                permissionRequests: [{ id: 'req1', kind: 'permission', tool: 'Bash', arguments: { command: 'ls' }, createdAt: 123 }],
+            }));
+            return flattenStyle(screen.findByTestId('agentInput.permissionRequests.scroll')?.props.style).maxHeight;
+        };
+        expect(await maxHeightAt(390)).toBe(390);
+        expect(await maxHeightAt(1440)).toBe(390);
     });
 
     it('does not clamp permission requests above the visible keyboard-open area', async () => {

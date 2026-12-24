@@ -17,20 +17,19 @@ export type OfferedChoice = Readonly<{
 }>;
 
 /**
- * Row or list. A phone (a narrow column) always lists; otherwise the decisions share one line only when their
- * measured natural width fits the column. The row ends on the primary only when the primary is the agent's
+ * Row or list, at every width by one rule: the decisions share one line when their measured natural width fits the
+ * column, so a phone keeps its room for what is asked. The row ends on the primary only when the primary is the agent's
  * first or last approval: otherwise it lists, since the agent's order is never rearranged. Before both
  * widths are known the row is the first paint, like every other page row.
  */
 export function resolveOfferedChoiceLayout(
   input: Readonly<{
-    narrow: boolean;
     primaryLeadsApprovals: boolean;
     rowNaturalWidthPx: number | null;
     containerWidthPx: number | null;
   }>,
 ): 'row' | 'list' {
-  if (input.narrow || !input.primaryLeadsApprovals) return 'list';
+  if (!input.primaryLeadsApprovals) return 'list';
   if (input.rowNaturalWidthPx === null || input.containerWidthPx === null)
     return 'row';
   return input.rowNaturalWidthPx > input.containerWidthPx ? 'list' : 'row';

@@ -113,7 +113,7 @@ function ChoiceButton(props: OfferedChoiceButtonProps & Readonly<{
 }
 
 /**
- * Offered decisions: every caller-supplied choice, its words verbatim and in its order. One footer, two layouts: a row while they all fit on one line, otherwise (and always on a phone) a
+ * Offered decisions: every caller-supplied choice, its words verbatim and in its order. One footer, two layouts: a row while they all fit on one line, otherwise a
  * list whose rows show the caller's descriptions. The caller chooses the primary.
  */
 export const OfferedChoices = React.memo(
@@ -151,16 +151,14 @@ export const OfferedChoices = React.memo(
           current === width ? current : width,
         );
     }, []);
-    // The shared narrow-row rule on this view's own column: a phone always lists.
+    // A narrow column takes the shorter words the caller has.
     const narrow = isHappierPageRowNarrow(containerWidthPx);
     const arranged = arrangeOfferedChoices(props.choices, props.primaryId);
     const endEdge = arranged.rowEnd[arranged.rowEnd.length - 1];
-    // Folded, the row is short enough for a phone: it lists only when even it does not fit the column.
     const standingHost = props.standing;
     const folded = standingHost && props.choices.some(choice => choice.placement === 'standing')
       ? arrangeFoldedOfferedChoices(props.choices, props.primaryId) : null;
     const layout = resolveOfferedChoiceLayout({
-      narrow: folded ? false : narrow,
       primaryLeadsApprovals: folded !== null || props.primaryId === null || endEdge?.id === props.primaryId,
       rowNaturalWidthPx,
       containerWidthPx,
@@ -362,19 +360,17 @@ export const OfferedChoices = React.memo(
     return (
       <View onLayout={onContainerLayout} style={styles.container}>
         {/* The row's natural one-line width, measured out of flow and never seen. */}
-        {narrow && !folded ? null : (
-          <View
-            style={styles.measure}
-            onLayout={onRowMeasure}
-            aria-hidden
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-          >
-            {folded ? renderFoldedRow(true) : [...arranged.rowStart, ...arranged.rowEnd].map((choice) =>
-              renderRowChoice(choice, true),
-            )}
-          </View>
-        )}
+        <View
+          style={styles.measure}
+          onLayout={onRowMeasure}
+          aria-hidden
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
+          {folded ? renderFoldedRow(true) : [...arranged.rowStart, ...arranged.rowEnd].map((choice) =>
+            renderRowChoice(choice, true),
+          )}
+        </View>
         {feedbackChoice ? (
           <View style={styles.feedback}>
             <OfferedChoiceFeedbackInput
