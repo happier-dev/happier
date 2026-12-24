@@ -56,8 +56,10 @@ it.each([
     } finally { await homes.dispose(); }
 });
 
-it.each(['execute', 'prepare'] as const)('deletes a computer that somebody else\'s machine manages from its list row, whose details name no way to that machine ($0)', async entry => {
-    const homeId = `srv_member_delete_${entry}`;
+it.each([
+    ['execute', 'answers'], ['prepare', 'answers'], ['execute', 'fails'], ['prepare', 'fails'],
+] as const)('deletes a computer that somebody else\'s machine manages from its list row, whose details name no way to that machine (%s, the read %s)', async (entry, read) => {
+    const homeId = `srv_member_delete_${entry}_${read}`;
     const installationPublicKey = Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey).toString('base64url');
     let gets = 0;
     const admitted: unknown[] = [];
@@ -69,10 +71,11 @@ it.each(['execute', 'prepare'] as const)('deletes a computer that somebody else\
         allocation: 'may-exist', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 4,
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
     }, presetContent: { content: { t: 'plain', v: { v: 1, name: 'Unavailable private launch' } }, recipientEnvelope: null } };
-    const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: `https://member-delete-${entry}.test`,
+    const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: `https://member-delete-${entry}-${read}.test`,
         serverIdentityId: homeId, accountId: 'member', currentAccount: true }], route: request => {
         if (request.path === '/v1/machines/managed/actions/get') {
             gets++;
+            if (read === 'fails') throw new TypeError('Managed row temporarily unavailable');
             return Response.json({ ...listed, machine: { ...listed.machine, controllerAccess: {
                 custodian: { accountId: 'owner' }, installationPublicKey } } });
         }
@@ -96,8 +99,14 @@ it.each(['execute', 'prepare'] as const)('deletes a computer that somebody else\
         const result = entry === 'execute' ? await executor.execute('machines.managed.delete', input, context)
             : await executor.prepare('machines.managed.delete', input, context).then(prepared =>
                 prepared.kind === 'ready' ? prepared.invocation.run() : prepared.result);
-        expect(result).toMatchObject({ ok: false, errorCode: 'present_user_required' });
         expect(gets).toBe(1);
+        if (read === 'fails') {
+            // The reviewed row goes on; what stops it is that this person has no way to the managing machine.
+            expect(result).toMatchObject({ ok: false, errorCode: 'controller_unavailable' });
+            expect(admitted).toEqual([]);
+            return;
+        }
+        expect(result).toMatchObject({ ok: false, errorCode: 'present_user_required' });
         // The Home still checks the revision the person reviewed.
         expect(admitted).toHaveLength(1);
         expect(JSON.stringify(admitted[0])).toContain('"expectedRevision":4');

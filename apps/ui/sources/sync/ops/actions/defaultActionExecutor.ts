@@ -7473,11 +7473,16 @@ async function resolveNativeManagedAction(actionId: ActionId, input: unknown, ac
       const reviewedRow = reviewed?.read && unwrapManagedMachineReadV1(reviewed.read);
       // A list row never says how to reach somebody else's managing machine; the full read does.
       const lacksControllerAccess = reviewedRow && reviewedRow.custodianAccountId !== account.accountId && !reviewedRow.controllerAccess;
-      const retainedMachine = reviewed && !lacksControllerAccess ? reviewed.read
-        : await createManagedMachineActionClient({ request: account.request }).execute('machines.managed.get', {
+      const readMachine = () => createManagedMachineActionClient({ request: account.request }).execute('machines.managed.get', {
         homeId: parsed.data.homeId,
         managedId: 'managedMachineId' in parsed.data ? parsed.data.managedMachineId : parsed.data.managedId,
       }, { signal: account.invocationSignal });
+      const retainedMachine = !reviewed ? await readMachine() : !lacksControllerAccess ? reviewed.read
+        : await readMachine().catch((error: unknown) => {
+          // Someone who reaches the managing machine from their own list needs only the reviewed row.
+          if (account.invocationSignal?.aborted) throw error;
+          return reviewed.read;
+        });
       account.assertCurrent();
       if (!retainedMachine) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
       const structural = unwrapManagedMachineReadV1(retainedMachine);
