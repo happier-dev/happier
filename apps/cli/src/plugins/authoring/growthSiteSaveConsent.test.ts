@@ -100,7 +100,7 @@ it.each([
         storage: { account: { collection: () => ({ async put(value: { id: string }) { return { rowId: value.id, revision: 1, value }; } }) } },
         growthPlacement: { read: async () => null },
         actions: {
-            execute: async (...args: Parameters<typeof actions.execute>) => args[0] !== 'workflow.events.list' ? await actions.execute(...args)
+            execute: async (...args: Parameters<typeof actions.execute>) => (args as readonly unknown[])[0] !== 'workflow.events.list' ? await actions.execute(...args)
                 : { machineId, events: [{ event: { identity: eventRef }, setupAction: { identity: { ...eventRef, localId: 'deployment-succeeded/setup' } },
                     observationBinding: { executionOrigin: {}, materializationRef: { ...materialization, pluginId: eventRef.pluginId } } }] },
             executeWithExecutionOrigin: async () => ({ result: { v: 1, sourceContractVersion: 1, sourceInstanceId: 'environment:production',
@@ -114,6 +114,7 @@ it.each([
     expect(site).toMatchObject({ crawlAfterDeploy: true, workflowTriggers: { deploy: { automationId: row?.id } } });
     const recipe = row?.executionRecipe;
     if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the saved crawl');
-    expect(recipe.workflow.v.actionApprovals ?? []).toMatchObject(asks ? [] : [{ operation: { approvedBy: { accountId: owner },
+    const { actionApprovals = [] } = recipe.workflow.v as { actionApprovals?: unknown[] };
+    expect(actionApprovals).toMatchObject(asks ? [] : [{ operation: { approvedBy: { accountId: owner },
         steps: [{ actionId: seoActionId(SEO_ACTION_IDS.crawlRun) }, { actionId: seoActionId(SEO_ACTION_IDS.indexNowSubmit) }] } }]);
 });
