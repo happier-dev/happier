@@ -1026,7 +1026,7 @@ describe('createStopSession', () => {
   });
 
   it.each([
-    { resumed: true, leftover: true, expected: { status: 'stopped' } },
+    { resumed: true, leftover: true, expected: { status: 'incomplete', reason: 'runner_signal_incomplete' } },
     { resumed: true, leftover: false, expected: { status: 'stopped' } },
     { resumed: false, leftover: true, expected: { status: 'incomplete', reason: 'runner_signal_incomplete' } },
   ])('settles a Stop whose Session was resumed meanwhile (resumed=$resumed, leftover=$leftover)', async ({ resumed, leftover, expected }) => {

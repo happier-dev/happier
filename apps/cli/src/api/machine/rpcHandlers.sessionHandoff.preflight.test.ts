@@ -116,6 +116,7 @@ describe('installed source handoff preflight', () => {
   it.each([
     ['source', 'prepare'],
     ['target', 'prepare'],
+    ['target', 'resumed-during-stop'],
     ['target', 'native-refusal'],
     ['target', 'requester-refusal'],
     ['target', 'peer-refusal'],
@@ -236,7 +237,7 @@ describe('installed source handoff preflight', () => {
     registerMachineRpcHandlers({ rpcHandlerManager: manager,
       handlers: { spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: 'Unexpected launch' }),
         stopSession: async () => { events.push('stop'); return { status: 'stopped' }; },
-        isSessionActive: async () => true, requestShutdown: () => undefined,
+        isSessionActive: async () => outcome === 'resumed-during-stop' || !events.includes('stop'), requestShutdown: () => undefined,
         loadLocalSessionMetadata: async () => ({ exportMetadata: metadata }), },
       deps: {
         currentMachineId: 'source',
@@ -261,6 +262,7 @@ describe('installed source handoff preflight', () => {
     });
     expect(result).toMatchObject({ ok: false, errorCode: {
       prepare: 'target_state_disappeared_after_stop',
+      'resumed-during-stop': 'source_stop_failed',
       'native-refusal': 'existing_session_state_unavailable',
       'requester-refusal': 'existing_session_state_unavailable',
       'peer-refusal': 'source_peer_refused',
@@ -268,6 +270,11 @@ describe('installed source handoff preflight', () => {
       'missing-target-method': 'handoff_existing_state_update_required',
       cancelled: 'cancelled',
     }[outcome] });
+    if (outcome === 'resumed-during-stop') {
+      expect(events).toContain('stop');
+      expect(events).not.toContain('prepare');
+      return;
+    }
     const skipsNative = outcome === 'peer-refusal' || outcome === 'unsupported-peer';
     expect(events).toEqual(['capability:source', ...(targetMachineId === 'target' ? ['capability:target'] : []),
       ...(skipsNative ? [] : [`native:${targetMachineId}`]),

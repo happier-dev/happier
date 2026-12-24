@@ -1123,9 +1123,9 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       if (!isActive) {
         return 'already_inactive';
       }
-      return normalizeMachineStopSessionResult(await stopSession(sessionId)).status === 'stopped'
-        ? 'stopped'
-        : 'failed';
+      if (normalizeMachineStopSessionResult(await stopSession(sessionId)).status !== 'stopped') return 'failed';
+      // Resumed while it stopped: the Session runs here again, so it can't move now.
+      return await handlers.isSessionActive?.(sessionId) ? 'failed' : 'stopped';
     },
     ...(handlers.loadLocalSessionMetadata ? { loadLocalSessionMetadata: handlers.loadLocalSessionMetadata } : {}),
     ...(handlers.clearHandoffExport ? { clearHandoffExport: handlers.clearHandoffExport } : {}),

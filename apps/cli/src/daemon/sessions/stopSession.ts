@@ -990,7 +990,7 @@ export function createStopSession(params: Readonly<{
       const incompleteRemainder = remainders.find((remainder) => remainder.status !== 'complete');
       if (incompleteRemainder) {
         logWarning(`[DAEMON RUN] Session remainder cleanup was incomplete for ${normalizedSessionId}`, incompleteRemainder);
-        if (!wasResumedMeanwhile()) return incompleteStopSession(incompleteRemainder.processFailure
+        return incompleteStopSession(incompleteRemainder.processFailure
           ? 'process_owner_observation_unavailable' : 'runner_signal_incomplete', incompleteRemainder.processFailure);
       }
     }
