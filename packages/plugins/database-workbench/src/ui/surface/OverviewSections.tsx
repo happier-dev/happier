@@ -13,23 +13,25 @@ export function OverviewSource(props: Readonly<{ descriptor: DatabaseDescriptorV
   const { target, origin } = props.descriptor;
   if (target.kind !== 'worktree') return null;
   const { source } = target;
-  const title = source.kind === 'sqlite_file'
-    ? source.path
-    : t('plugins.database.overview.foundIn', '{variable} in {place}', {
-        variable: source.variable, place: source.kind === 'env_file' ? source.path : origin.label,
-      });
-  const subtitle = source.kind === 'sqlite_file'
-    ? source.readOnly
+  // The person chose this file, so nothing was found for them.
+  if (source.kind === 'sqlite_file') return (
+    <ItemGroup title={source.readOnly
       ? t('plugins.database.overview.sqliteReadOnly', 'SQLite file, opened read-only')
-      : t('plugins.database.overview.sqlite', 'SQLite file')
-    : props.endpointLabel;
+      : t('plugins.database.overview.sqlite', 'SQLite file')}
+    >
+      <Item title={source.path} />
+    </ItemGroup>
+  );
+  const title = t('plugins.database.overview.foundIn', '{variable} in {place}', {
+    variable: source.variable, place: source.kind === 'env_file' ? source.path : origin.label,
+  });
   return (
     <ItemGroup
       title={t('plugins.database.overview.found', 'Where Happier found it')}
       description={t('plugins.database.overview.foundDescription',
         'Found automatically; nothing was saved. If the address changes, the database follows it.')}
     >
-      <Item title={title} {...(subtitle ? { subtitle, identifier: 'subtitle' as const } : {})} />
+      <Item title={title} {...(props.endpointLabel ? { subtitle: props.endpointLabel, identifier: 'subtitle' as const } : {})} />
     </ItemGroup>
   );
 }
