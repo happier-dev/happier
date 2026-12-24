@@ -115,6 +115,8 @@ async function mutate(params: Readonly<{
     scope: ServerAccountScope;
     actionId: HomeGovernanceActionIdV1;
     input: unknown;
+    /** Answer only when this Home was read again: for a page that drops its draft on the answer. */
+    awaitReread?: boolean;
 }>): Promise<HomeGovernanceAcknowledgedOutcome> {
     const outcome = await executeHomeAction(params);
     if (outcome.kind === 'failed') {
@@ -123,7 +125,9 @@ async function mutate(params: Readonly<{
     if (outcome.kind === 'approval_pending') return outcome;
     // Only an accepted change can have moved this Home. Refreshing after a
     // refusal would spend a request to observe state that did not change.
-    fireAndForget(invalidateHomeGovernance(params.scope), { tag: 'homeGovernanceOperations.revalidate' });
+    const reread = invalidateHomeGovernance(params.scope);
+    fireAndForget(reread, { tag: 'homeGovernanceOperations.revalidate' });
+    if (params.awaitReread) await reread.catch(() => undefined);
     return SUCCEEDED;
 }
 
@@ -339,7 +343,7 @@ export async function setHomeAuthenticationPolicies(params: Readonly<{
             ? { identityNetworkPolicy: params.identityNetworkPolicy }
             : {}),
     };
-    const outcome = await mutate({ scope: params.scope, actionId: 'home.policy.set', input });
+    const outcome = await mutate({ scope: params.scope, actionId: 'home.policy.set', input, awaitReread: true });
     if (
         outcome.kind !== 'failed'
         || outcome.failure.code !== 'home_policy_widening_unconfirmed'
@@ -352,6 +356,7 @@ export async function setHomeAuthenticationPolicies(params: Readonly<{
         scope: params.scope,
         actionId: 'home.policy.set',
         input: { ...input, confirmWidening: true },
+        awaitReread: true,
     });
 }
 

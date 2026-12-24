@@ -389,6 +389,35 @@ describe('home governance mutations', () => {
         expect(harness.requestsFor('/v1/home/policy/set')).toHaveLength(2);
     });
 
+    it('answers a saved sign-in policy once the Home was read again, so the page never shows the old value in between', async () => {
+        const home = await addHome();
+        const reread = createDeferred<void>();
+        harness.answer(home, '/v1/home/policy/set', { body: homeGovernancePolicyProjectionFixture() });
+        harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture(), respondAfter: reread.promise });
+        const { setHomeAuthenticationPolicies } = await operations();
+        const reads = harness.requestsFor(GOVERNANCE_PATH).length;
+        let answered = false;
+        const saving = setHomeAuthenticationPolicies({
+            scope: { serverId: home, accountId: 'account-admin' },
+            expectedRevision: 3, authenticationPolicy: { v: 1, admission: 'closed' },
+        }).then((outcome) => { answered = true; return outcome; });
+        await vi.waitFor(() => expect(harness.requestsFor(GOVERNANCE_PATH).length).toBeGreaterThan(reads));
+        expect(answered).toBe(false);
+        reread.resolve();
+        await expect(saving).resolves.toEqual({ kind: 'succeeded' });
+    });
+
+    it('answers a saved sign-in policy as saved when reading the Home again fails', async () => {
+        const home = await addHome();
+        harness.answer(home, '/v1/home/policy/set', { body: homeGovernancePolicyProjectionFixture() });
+        harness.answer(home, GOVERNANCE_PATH, { status: 503, body: { error: 'unavailable' } });
+        const { setHomeAuthenticationPolicies } = await operations();
+        await expect(setHomeAuthenticationPolicies({
+            scope: { serverId: home, accountId: 'account-admin' },
+            expectedRevision: 3, authenticationPolicy: { v: 1, admission: 'closed' },
+        })).resolves.toEqual({ kind: 'succeeded' });
+    });
+
     it('claims an ownerless Home with its code and re-reads the Home only once it was accepted', async () => {
         const home = await addHome();
         // An administered Home: its eligibility admits the governance re-read.
