@@ -406,7 +406,18 @@ it.each(['approve', 'reject'] as const)('asks once before a trigger writes into 
   const execution = productionExecution({ enqueue: async request => { sent.push(request.text);
     return { status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }; },
   observe: async ({ sessionId, localId }) => ({ ok: true, sessionId, localId, result: { kind: 'final_text', text: 'done' } }) });
-  const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'automation', automationId: 'automation-1' } });
+  const triggerId = AutomationTriggerIdSchema.parse('trigger-private-pr');
+  const evidence = buildAutomationConversationOccurrenceEvidenceV1({ accountMode: 'plain', bindingId: 'github-pr-notices',
+    occurrenceId: 'review-comment-1', occurredAt: 1, caller: { pluginId: 'happier.github', contributionLocalId: 'conversation/run', machineId },
+    sender: { principalId: 'github:user:7' }, text: 'Please fix this', resultDelivery: { kind: 'none' },
+    hostEvidence: { bindingId: 'github-pr-notices', triggerId, triggerRevision: 0, triggerKind: 'prComment', sessionId: 'session-1',
+      pullRequest: { repository: 'owner/repo', number: 42 }, observationActorPrincipalId: 'github:user:7',
+      actor: { principalId: 'github:user:7', repositoryWriteAccess: true } } });
+  const automationCause = AutomationRunCauseSchema.parse({ kind: 'conversation', triggerId,
+    occurrenceKey: deriveAutomationOccurrenceKeyV1(evidence), occurredAt: 1 });
+  // The Server records what started the Run and answers it with every later read.
+  const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
+    origin: { kind: 'automation', automationId: 'automation-1', cause: automationCause } });
   const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
   // Each call is a new daemon process: only the sealed Run survives.
   const coordinate = () => createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
@@ -422,16 +433,8 @@ it.each(['approve', 'reject'] as const)('asks once before a trigger writes into 
         serverIdentityId: 'srv_home', runtimeAccountId: accountId }),
       observeRun: async () => { throw new Error('No execution Run'); } } },
   });
-  const triggerId = AutomationTriggerIdSchema.parse('trigger-private-pr');
-  const evidence = buildAutomationConversationOccurrenceEvidenceV1({ accountMode: 'plain', bindingId: 'github-pr-notices',
-    occurrenceId: 'review-comment-1', occurredAt: 1, caller: { pluginId: 'happier.github', contributionLocalId: 'conversation/run', machineId },
-    sender: { principalId: 'github:user:7' }, text: 'Please fix this', resultDelivery: { kind: 'none' },
-    hostEvidence: { bindingId: 'github-pr-notices', triggerId, triggerRevision: 0, triggerKind: 'prComment', sessionId: 'session-1',
-      pullRequest: { repository: 'owner/repo', number: 42 }, observationActorPrincipalId: 'github:user:7',
-      actor: { principalId: 'github:user:7', repositoryWriteAccess: true } } });
   expect(await coordinate()({ runId, attempt: 0, expectedRevision: 0, automationId: 'automation-1', scopeSessionId: 'session-1',
-    accountCurrentness: witness, causeWorkDepth: 0, automationCause: AutomationRunCauseSchema.parse({ kind: 'conversation', triggerId,
-      occurrenceKey: deriveAutomationOccurrenceKeyV1(evidence), occurredAt: 1 }),
+    accountCurrentness: witness, causeWorkDepth: 0, automationCause,
     automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
     triggerDefinitionEnvelope: JSON.stringify({ t: 'plain', v: { v: 1,
       binding: { v: 1, automationId: 'automation-1', triggerId, triggerRevision: 0, triggerKind: 'prComment' },

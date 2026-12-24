@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -32,11 +33,13 @@ type Case = Readonly<{
   createdBy?: string;
   /** The stepped text changes between the question and the send. */
   roleInstructions?: () => string | undefined;
+  /** A person pressed start, with the same choice to be asked. */
+  startedByPerson?: boolean;
 }>;
 
 /** A Run a trigger started, whose one step writes into a Session the person already had. */
 async function startedByTrigger({ mode, conversation = 'existing_session', profileId = EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
-  source = 'trigger', stepProfileId, permissionMode, opener, createdBy, roleInstructions }: Case) {
+  source = 'trigger', stepProfileId, permissionMode, opener, createdBy, roleInstructions, startedByPerson }: Case) {
   const settings = ActionsSettingsV1Schema.parse({ v: 1 });
   const toSession = conversation === 'existing_session'
     ? { kind: 'existing_session' as const, sessionId: 'session-1', machineId: 'machine-1' } : { kind: 'origin_session' as const };
@@ -126,6 +129,7 @@ async function startedByTrigger({ mode, conversation = 'existing_session', profi
       } });
   };
   const run = (signal: AbortSignal) => createCoordinator().run({ ...accepted.snapshot, runId: 'run-1', signal,
+    ...(startedByPerson ? {} : { automationCause: AutomationRunCauseSchema.parse({ kind: 'conversation', occurredAt: 1, occurrenceKey: 'A'.repeat(43) }) }),
     ...(conversation === 'origin_session' ? { originSessionId: 'session-1' } : {}) });
   return { run, sent, offered, actionSends, questions: () => questions, stored: () => stored,
     row: () => store.list().find(row => row.blockId === 'fix'),
@@ -184,12 +188,16 @@ describe('a step that writes strangers’ text into a Session that runs changes 
     expect(world.questions()).toBe(2); expect(world.sent).toHaveLength(2);
   });
 
-  it('ends the step with its refused outcome after a no', async () => {
-    const world = await startedByTrigger({ mode: 'yolo' });
+  it.each([
+    { startedByPerson: false, ends: 'failed' },
+    // The person can retry the step in the Run they started.
+    { startedByPerson: true, ends: 'interrupted' },
+  ])('ends the step with its refused outcome after a no (started by a person: $startedByPerson)', async ({ startedByPerson, ends }) => {
+    const world = await startedByTrigger({ mode: 'yolo', startedByPerson });
     const running = world.run(new AbortController().signal);
     await world.waits();
     await world.decide('reject');
-    expect(await running).toMatchObject({ state: 'failed', reason: 'approval_rejected' });
+    expect(await running).toMatchObject({ state: ends, reason: 'approval_rejected' });
     expect(world.row()).toMatchObject({ lifecycle: 'failed', reason: 'approval_rejected' });
     expect(world.sent).toEqual([]); expect(world.actionSends).toEqual([]);
   });

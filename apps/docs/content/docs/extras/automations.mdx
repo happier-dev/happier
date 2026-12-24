@@ -512,8 +512,8 @@ mismatch.
 In current 0.3 development source, a trigger set to **Ask me before it changes
 something** also covers such a step. If the Session makes changes without asking,
 you see the whole message of each step first, with the names of attached files, mentions and
-reviews. After you allow it, it is sent once. If you reject it, the run ends and the
-trigger stays on. A Session that asks by itself gets the message straight away.
+reviews. After you allow it, it is sent once. If you reject it, a run the trigger
+started ends and the trigger stays on. A Session that asks by itself gets the message straight away.
 
 For example, a Workflow for new issues in a public repository, set to **Ask me before
 it changes something**, asks in Runs before its Agent pushes a branch and opens the
@@ -851,7 +851,9 @@ A repeating schedule keeps one Run open at a time. If the previous Run is still
 open when the next time comes, that time is skipped and its Run history says so.
 An interrupted Run stays open: the schedule starts nothing new until you continue
 or stop it. The trigger shows which Run it waits for, and that Run's page says
-that it holds the schedule.
+that it holds the schedule. Rejecting a step's approval doesn't hold the
+schedule: the Run ends as **Failed** and the next one starts at its usual time.
+In a Run you started yourself, you can retry the step you rejected.
 
 In the 0.3 development source, Cloud Learning checks the Account’s plan when
 each occurrence is admitted. If the plan no longer includes Cloud Learning,

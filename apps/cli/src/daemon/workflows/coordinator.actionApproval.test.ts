@@ -24,7 +24,13 @@ import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalPro
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 
 describe('workflow built-in Action approval holds', () => {
-  it.each(['reject', 'approve'] as const)('links the native approval while a Workflow source change waits, then settles its %s decision', async choice => {
+  it.each([
+    { choice: 'reject', cause: undefined, ends: 'interrupted' },
+    { choice: 'reject', cause: 'manual', ends: 'interrupted' },
+    // Nobody waits for a Run a trigger started. Kept open, it would hold back the next one.
+    { choice: 'reject', cause: 'trigger', ends: 'failed' },
+    { choice: 'approve', cause: undefined, ends: 'succeeded' },
+  ] as const)('links the native approval while a Workflow source change waits, then settles its $choice decision (cause: $cause)', async ({ choice, cause, ends }) => {
     const actionId = ActionIdSchema.parse('usage.sources.root.set');
     const artifactId = 'source-root-approval';
     const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
@@ -87,6 +93,10 @@ describe('workflow built-in Action approval holds', () => {
     const runId = 'source-root-run';
     const running = coordinator.run({
       runId,
+      ...(cause === undefined ? {} : { automationCause: AutomationRunCauseSchema.parse(cause === 'manual'
+        ? { kind: 'manual', invokedAt: 1 }
+        : { kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-1', triggerRevision: 1, occurredAt: 1,
+          evidence: { scheduledFor: 1 }, occurrenceKey: 'A'.repeat(43) }) }),
       definition: {
         version: 1, inputs: [], defaults: {},
         blocks: [{
@@ -134,7 +144,7 @@ describe('workflow built-in Action approval holds', () => {
       });
       expect(decision).toMatchObject({ ok: true });
       if (choice === 'reject') {
-        expect(await running).toMatchObject({ state: 'interrupted', reason: 'approval_rejected' });
+        expect(await running).toMatchObject({ state: ends, reason: 'approval_rejected' });
         expect(readInvocation()).toMatchObject({ lifecycle: 'failed', reason: 'approval_rejected' });
         expect(storedApproval).toMatchObject({ status: 'rejected' });
         expect(effects).toBe(0);

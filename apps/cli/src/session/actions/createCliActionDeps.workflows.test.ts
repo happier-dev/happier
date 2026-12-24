@@ -66,6 +66,7 @@ import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/ac
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRecordV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, readAccountRoleOverridesFromSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import { createCliApprovalsArtifactStore } from './approvals/artifactStore';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -3134,7 +3135,8 @@ describe('createCliActionDeps workflow boundary', () => {
     expect(authenticatedReads).toContain('get');
   });
 
-  it.each(['detached_run', 'session'] as const)('offers %s recovery from the exact current native turn and capability, never a recorded recovery choice', async (targetKind) => {
+  it.each(['detached_run', 'session', 'declined'] as const)('offers %s recovery from the exact current native turn and capability, never a recorded recovery choice', async (recovered) => {
+    const targetKind = recovered === 'declined' ? 'session' : recovered;
     const runId = '11111111-1111-4111-8111-111111111111';
     const recordId = '33333333-3333-4333-8333-333333333333';
     const rootId = '44444444-4444-4444-8444-444444444444';
@@ -3165,7 +3167,9 @@ describe('createCliActionDeps workflow boundary', () => {
       progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: definition.blocks[0]!.id, scope: [] },
         attempt: '0', logicalInvocationRecordId: recordId,
         workspace: { descriptor: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
-        execution: targetKind === 'detached_run' ? { kind: 'detached_run', runId: 'native-run', localInputId: 'input-1', runtimeSelection: {} }
+        execution: recovered === 'declined' ? { kind: 'action', actionId: 'session.message.send', actionRequestId: 'question-1', localInputId: 'input-1',
+          input: { sessionId, message: 'Work' }, output: { kind: 'approval_request_created', artifactId: 'question', actionId: 'session.message.send' } }
+          : targetKind === 'detached_run' ? { kind: 'detached_run', runId: 'native-run', localInputId: 'input-1', runtimeSelection: {} }
           : { kind: 'session', sessionId, localInputId: 'input-1' },
         recovery: { conversation: 'same_conversation', input: { kind: 'original' } } },
     }));
@@ -3240,9 +3244,24 @@ describe('createCliActionDeps workflow boundary', () => {
       interaction: { kind: 'retained_agent_session.v1', capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
       lifecycle: { v: 1, state: 'current' } } };
     });
-    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
+    const credentials = { token: 'token', encryption: null };
+    // The Machine reads the stored question, which holds more than a public read shows.
+    const declined = ApprovalRequestV2Schema.parse({ v: 2, status: 'rejected', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent' },
+      requestedSurface: 'agent', summary: 'Send a message', actionId: 'session.message.send', actionArgs: { sessionId, message: 'Work' },
+      approval: { flow: 'deferred', result: 'optional' }, decision: { kind: 'reject', decidedAtMs: 2, authority: 'present_user' },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home', serverIdentityId: 'srv_home',
+        accountId: 'account-1', machineId: 'machine-1', sessionId, actionId: 'session.message.send', requestId: 'question-1',
+        workflowInvocationRecordId: recordId,
+        caller: { kind: 'workflowRun', runId, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } } });
+    const deps = createCliActionDeps({ token: 'token', credentials,
+      ...(recovered === 'declined' ? { decisionApprovalStore: { ...createCliApprovalsArtifactStore({ credentials }), approvalsGet: async () => declined } } : {}),
       sessionId: 'cli-global', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot: () => enabledFeatures as never });
     const inspected = await deps.workflowAction!({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: recordId }, context: {} });
+    if (recovered === 'declined') {
+      expect(inspected).toMatchObject({ invocation: { recoveryAvailability: {
+        retry: { kind: 'available', causalInvocationIds: expect.arrayContaining([recordId]) } } } });
+      return;
+    }
     expect(inspected, JSON.stringify({ inspected, reads: http.get.mock.calls.map(([url]) => url) }))
       .toMatchObject({ invocation: { recoveryAvailability: { retry: { kind: 'available' }, continueSameConversation: { kind: 'available' } } } });
     if (targetKind === 'session') {

@@ -941,9 +941,11 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
         // The Run's admitted Machine reach is frozen in its accepted authorization: no recovery of this Run can pass it.
         return new WorkflowLeafFailure('failed', code, true);
       }
-      if ((code === 'approval_rejected' || code === 'approval_unavailable') && record.blockKind === 'step' && record.execution?.kind === 'action'
-        && record.execution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-        // The person said no to this message, or it is no longer the one they allowed. A Run kept open for it would hold back the trigger's next Runs.
+      if (automationCause !== undefined && automationCause.kind !== 'manual' && (code === 'approval_rejected'
+        || (code === 'approval_unavailable' && record.blockKind === 'step' && record.execution?.kind === 'action'
+          && record.execution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1))) {
+        // A person said no, or the message is no longer the one they allowed. A Run kept open for it would hold back the
+        // trigger's next Runs. A Run a person started stays open, so they can retry the step.
         return new WorkflowLeafFailure('failed', code, true);
       }
       // A persisted definitive leaf failure remains collectable after process

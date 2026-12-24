@@ -8,7 +8,7 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { describe, expect, it, vi } from 'vitest';
-import { ActionsSettingsV1Schema, buildBackendTargetKeyV2, createActionExecutor, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, AutomationRunCauseSchema, buildBackendTargetKeyV2, createActionExecutor, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservationSink } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
@@ -246,9 +246,10 @@ describe('workflow detached Execution Run step executor', () => {
     { approvalProfileId: 'builtin:full-trust', decision: 'approve', fallback: false },
     { approvalProfileId: null, decision: 'approve', fallback: false },
     { approvalProfileId: null, decision: 'reject', fallback: false },
+    { approvalProfileId: null, decision: 'reject', fallback: false, byTrigger: true },
     { approvalProfileId: 'builtin:full-trust', decision: 'approve', fallback: true },
     { approvalProfileId: null, decision: 'unknown', fallback: false },
-  ] as const)('retains native start approval and its returned Run identity ($approvalProfileId, $decision, fallback=$fallback)', async ({ approvalProfileId, decision, fallback }) => {
+  ])('retains native start approval and its returned Run identity ($approvalProfileId, $decision, fallback=$fallback, byTrigger=$byTrigger)', async ({ approvalProfileId, decision, fallback, byTrigger }) => {
     let approvals = 0;
     let starts = 0;
     let approval: ApprovalRequestV2 | undefined;
@@ -294,7 +295,9 @@ describe('workflow detached Execution Run step executor', () => {
     const makeCoordinator = () => createWorkflowCoordinator({ store, executeStep: execute,
       resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
     const input = { runId: params.runId, definition: { version: 1 as const, inputs: [], defaults: params.execution, blocks: [params.step] },
-      inputs: {}, executionTarget: params.executionTarget, origin, originSessionId: 'origin', authorization: params.authorization };
+      inputs: {}, executionTarget: params.executionTarget, origin, originSessionId: 'origin', authorization: params.authorization,
+      ...(byTrigger ? { automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-1',
+        triggerRevision: 1, occurredAt: 1, evidence: { scheduledFor: 1 }, occurrenceKey: 'A'.repeat(43) }) } : {}) };
     expect(await makeCoordinator().run(input)).toMatchObject({ state: 'paused', reason: 'approval_required' });
     expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({ lifecycle: 'waiting_for_approval',
       execution: { kind: 'action', actionId: 'execution.run.start', output: { kind: 'approval_request_created' } } });
@@ -324,7 +327,7 @@ describe('workflow detached Execution Run step executor', () => {
         actionCaller: { kind: 'host' }, actionRequestId: 'decision' })).toMatchObject({ ok: true });
     expect(approval).toMatchObject(decision === 'approve' ? { status: 'executed', execution: { ok: true } } : { status: 'rejected' });
     expect(await makeCoordinator().run(input)).toMatchObject(decision === 'approve'
-      ? { state: 'succeeded' } : { state: 'interrupted', reason: 'approval_rejected' });
+      ? { state: 'succeeded' } : { state: byTrigger ? 'failed' : 'interrupted', reason: 'approval_rejected' });
     expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject(decision === 'approve'
       ? { lifecycle: 'completed', result: { done: true } } : { lifecycle: 'failed', reason: 'approval_rejected' });
     expect(starts).toBe(decision === 'approve' ? 1 : 0);

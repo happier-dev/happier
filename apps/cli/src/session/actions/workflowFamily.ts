@@ -37,6 +37,7 @@ import type { doesWorkflowImmediateEligibleStepTargetSession } from '@/daemon/wo
 import { configuration } from '@/configuration';
 import { resolveCliFeatureDecisionEnvironment } from '@/features/featureDecisionInputs';
 import type { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createWorkflowDefinitionActions } from './workflowDefinitions';
 import { createCliWorkflowTriggerActions } from './workflowTriggers';
@@ -179,6 +180,12 @@ export function createCliWorkflowFamily(
   runStorage: CliWorkflowRunStorage,
 ): CliWorkflowFamily {
   const { roleArtifactStore, readRoleSources, projectHomeId, actionHomeId, callMachineAction, sessionList, sessionRead, approvalsStore, readCurrentSessionMetadata, resolveAgentStartContext, isSameActionHomeId, resolveServerRequestHeaders, resolveCurrentSessionValue, resolveProjectHomeIdentity, readServerFeaturesSnapshot, resolveActionCallerSession, resolveSessionAgentIdentity, invokeSessionPullRequestBinding, resolveTransportForSession, readTransportSessionOwnerMetadata, callSessionRpcForTransport, callDetachedExecutionRunRpc, accountCallerContext, callerSessionResolution, normalizeStringValue, readExecutionRunTransportMachineId } = host;
+
+  /** The stored approval carries private origin fields that the settlement's strict public read refuses. */
+  const readApprovalForObservation = async (artifactId: string): Promise<unknown> => {
+    const stored = await approvalsStore?.approvalsGet({ artifactId, serverId: null });
+    return stored ? projectApprovalRequestForPublicRead(stored) : null;
+  };
   const { workflowRunServerHttpBaseUrl, createWorkflowRunStorage, workflowRunStorage } = runStorage;
 
   const resolveWorkflowSessionAgentTarget = async (
@@ -853,7 +860,7 @@ export function createCliWorkflowFamily(
             return await observeWorkflowInvocationRecoveryEvidence({
             runId: run.id, credentials: params.credentials!, machineId: run.machineId, progress,
             getApproval: async artifactId => ({ artifactId,
-              request: await approvalsStore?.approvalsGet({ artifactId, serverId: null }) }),
+              request: await readApprovalForObservation(artifactId) }),
             getOperation: async (operation) => await callMachineAction({ serverId: operation.serverId,
               machineId: operation.machineId, method: ACTION_OPERATION_RPC_METHODS_V2.get,
               request: { operationId: operation.operationId }, exactMachine: true, ...(signal ? { signal } : {}) }),
@@ -915,7 +922,7 @@ export function createCliWorkflowFamily(
                 // cannot reach the stop/send/start/resume effects.
                 if (actionId === 'approval.request.get' && 'artifactId' in request) return { ok: true,
                   result: { artifactId: request.artifactId,
-                    request: await approvalsStore?.approvalsGet({ artifactId: request.artifactId, serverId: null }) } };
+                    request: await readApprovalForObservation(request.artifactId) } };
                 if (actionId !== 'execution.run.get' || !('runId' in request)) return { ok: false, errorCode: 'workflow_observation_only' };
                 const native = await callDetachedExecutionRunRpc(null, SESSION_RPC_METHODS.EXECUTION_RUN_GET,
                   { runId: request.runId, includeStructured: false }, {
