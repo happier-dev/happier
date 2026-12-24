@@ -202,19 +202,13 @@ describe('MachineDefaultsView', () => {
       expect(stored).toBe('restricted');
       expect(screen.findByTestId(`${selectId}.trigger`)?.props.accessibilityLabel).toContain('Restricted');
     });
-    expect(state.confirm).not.toHaveBeenCalled();
 
-    state.confirm.mockResolvedValueOnce(false);
-    await selectAccess('full');
-    expect(state.confirm).toHaveBeenCalledTimes(1);
-    expect(stored).toBe('restricted');
-
-    state.confirm.mockResolvedValueOnce(true);
     await selectAccess('full');
     await waitForHomeGovernance(() => {
       expect(stored).toBe('full');
       expect(screen.findByTestId(`${selectId}.trigger`)?.props.accessibilityLabel).toContain('Full');
     });
+    expect(state.confirm).not.toHaveBeenCalled();
   });
 
   it('names declared provisioner kinds without a controller or a live catalog answer', async () => {

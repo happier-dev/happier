@@ -12,7 +12,6 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { Modal } from '@/modal';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverFetch } from '@/sync/http/client';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -51,7 +50,7 @@ export function CloudMachineDefaultAccessSection() {
         subtitle: id === 'full' ? fullDescription : restrictedDescription,
     })), [fullDefaultLabel, fullDescription, restrictedLabel, restrictedDescription, restrictedChoiceEnabled]);
 
-    const update = React.useCallback(async (selection?: Readonly<{ next: MachineAccessClassV1; previous: View }>) => {
+    const update = React.useCallback(async (next?: MachineAccessClassV1) => {
         if (!presented || !account?.isCurrent() || request.current) return;
         const controller = new AbortController();
         request.current = controller;
@@ -60,31 +59,18 @@ export function CloudMachineDefaultAccessSection() {
         setView(previous => ({ account, value: valueForAccount(previous), status: 'pending' }));
 
         try {
-            if (selection?.next === 'full') {
-                const confirmed = await Modal.confirm(
-                    t('settingsMachines.cloudAccessFullConfirmTitle'),
-                    t('settingsMachines.cloudAccessFullConfirmBody'),
-                    { cancelText: t('common.cancel'), confirmText: t('settingsMachines.cloudAccessFullConfirmAction'), signal },
-                );
-                if (signal.aborted || !account.isCurrent()) return;
-                if (!confirmed) {
-                    setView(selection.previous);
-                    return;
-                }
-            }
-
             const value = await runWithServerRequestAuthorityForServerAccountScope({
                 scope: account.scope, signal, activeRequest: serverFetch,
             }, async authority => {
                 if (signal.aborted || !account.isCurrent()) return null;
                 const response = await authority.request(ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1,
-                    selection === undefined ? { method: 'GET', signal } : {
+                    next === undefined ? { method: 'GET', signal } : {
                         method: 'PUT',
                         signal,
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ cloudMachineDefaultAccess: selection.next }),
+                        body: JSON.stringify({ cloudMachineDefaultAccess: next }),
                     }, { retry: 'none' });
-                if (selection === undefined && (response.status === 404 || response.status === 403)) return null;
+                if (next === undefined && (response.status === 404 || response.status === 403)) return null;
                 if (!response.ok) throw new Error('Cloud Machine default request failed');
                 return CloudMachineDefaultAccessV1Schema.parse(await response.json()).cloudMachineDefaultAccess;
             });
@@ -118,7 +104,7 @@ export function CloudMachineDefaultAccessSection() {
         if (!view || view.account !== account) return;
         const choice = MachineAccessClassV1Schema.safeParse(id);
         if (choice.success && choice.data !== view.value) {
-            void update({ next: choice.data, previous: view });
+            void update(choice.data);
         }
     });
     const retry = useEventCallback(() => { void update(); });
