@@ -473,7 +473,8 @@ export function createCliSourceProjectionResolver({ projectionRoot }) {
 // Such a package is bundled, as the native CLI artifact already bundles it.
 const STAR_REEXPORT = /export\s*\*\s*from\s*(['"])([^'"]+)\1/g;
 function readStarReexports(importer, cache) {
-  if (!importer || !isAbsolute(importer)) return Promise.resolve(new Set());
+  // An entry passed as text has a name but no file.
+  if (!importer || !isAbsolute(importer) || !existsSync(importer)) return Promise.resolve(new Set());
   let specifiers = cache.get(importer);
   if (!specifiers) {
     specifiers = readFile(importer, 'utf8').then(source => new Set([...source.matchAll(STAR_REEXPORT)].map(match => match[2])));

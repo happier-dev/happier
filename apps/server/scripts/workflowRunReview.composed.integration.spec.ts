@@ -22,6 +22,7 @@ import { auth } from '../sources/app/auth/auth';
 import { enableAuthentication } from '../sources/app/api/utils/enableAuthentication';
 import { automationRoutes } from '../sources/app/api/routes/automations/automationRoutes';
 import { registerAccountEncryptionRoutes } from '../sources/app/api/routes/account/registerAccountEncryptionRoutes';
+import { sessionPendingRoutes } from '../sources/app/api/routes/session/pendingRoutes';
 import { sessionRoutes } from '../sources/app/api/routes/session/sessionRoutes';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../sources/testkit/lightSqliteHarness';
 import { createTrustedMachineInstallation } from '../sources/testkit/pluginInstallationPublisherTestkit';
@@ -128,6 +129,7 @@ describe('review across the real worker, coordinator, opaque store and SQLite ow
         automationRoutes(app);
         registerAccountEncryptionRoutes(app);
         sessionRoutes(app);
+        sessionPendingRoutes(app);
         app.addHook('onSend', async (request, reply, payload) => {
             if (!capacityOne || (!request.url.includes('/assignments') && !request.url.endsWith('/runs/claim'))) return payload;
             const projected: (typeof capacityTransport)[number] = { path: request.url, status: reply.statusCode };

@@ -8,7 +8,9 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { symlink } from 'node:fs/promises';
-import { createWorkspaceSourceResolver, readWorkspacePackages, SOURCE_CONDITION } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import {
+    createWorkspaceSourceResolver, readWorkspacePackages, SOURCE_CONDITION, SOURCE_RUNTIME_COMMONJS_BANNER, SOURCE_RUNTIME_COMMONJS_DEFINE,
+} from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 
 import { registerApiRoutes } from './api';
 import type { Fastify } from './types';
@@ -53,6 +55,7 @@ describe('API startup', () => {
             absWorkingDir: projectDir, outdir, bundle: true, splitting: true,
             platform: 'node', format: 'esm', target: 'node20',
             outExtension: { '.js': '.mjs' }, conditions: [SOURCE_CONDITION],
+            banner: { js: SOURCE_RUNTIME_COMMONJS_BANNER }, define: { ...SOURCE_RUNTIME_COMMONJS_DEFINE },
             tsconfig: join(projectDir, 'tsconfig.json'), logLevel: 'silent',
             // Match the source runtime's generated-client boundary: Prisma's
             // native support stays at its existing package-owned location.

@@ -56,7 +56,7 @@ describe.each([
             expect(issued.status).toBe(200);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.data);
             const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
-            const body = { v: 1 };
+            const body = { v: 1, admittedMachineRole: authorization.binding.admittedMachineRole };
             const proof = (overrides: Readonly<{ target?: typeof authorization.binding.target; installationId?: string; privateKey?: Uint8Array }> = {}) => {
                 const target = overrides.target ?? authorization.binding.target;
                 return {

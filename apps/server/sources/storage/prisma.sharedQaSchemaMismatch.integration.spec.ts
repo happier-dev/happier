@@ -7,6 +7,7 @@ import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { auth } from '@/app/auth/auth';
 import { startSocket } from '@/app/api/socket';
+import { enrollMachineForSocket } from '@/app/api/testkit/machineSocketCredential.testkit';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { logger } from '@/utils/logging/log';
@@ -95,10 +96,11 @@ describe('shared QA schema errors at the Prisma and socket boundaries', () => {
     it.each([
         { code: 'P2021', change: 'ALTER TABLE "Machine" RENAME TO "MissingMachine"', restore: 'ALTER TABLE "MissingMachine" RENAME TO "Machine"' },
         { code: 'P2022', change: 'ALTER TABLE "Machine" RENAME COLUMN "installationPublicKey" TO "missingInstallationPublicKey"', restore: 'ALTER TABLE "Machine" RENAME COLUMN "missingInstallationPublicKey" TO "installationPublicKey"' },
-    ])('preserves $code while making query, transaction and handshake errors actionable', async ({ code, change, restore }) => {
+    ])('preserves $code while making query and transaction errors actionable, and refuses the handshake as unavailable', async ({ code, change, restore }) => {
         harness.resetEnv({ HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'dev-test', AUTH_REQUIRED_LOGIN_PROVIDERS: undefined });
         const account = await db.account.create({ data: { publicKey: `schema-${code}` } });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const machine = await db.machine.create({ data: { id: `schema-machine-${code}`, accountId: account.id, metadata: '{}' } });
+        const machineAuth = await enrollMachineForSocket(machine.id);
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -111,7 +113,7 @@ describe('shared QA schema errors at the Prisma and socket boundaries', () => {
             path: '/v1/updates',
             transports: ['websocket'],
             reconnection: false,
-            auth: { token, clientType: 'machine-scoped', machineId: 'fixture-machine' },
+            auth: machineAuth,
         });
         try {
             for (const execute of [
@@ -159,8 +161,13 @@ describe('shared QA schema errors at the Prisma and socket boundaries', () => {
             });
             socket.connect();
             const error = await rejected;
-            expect(error.data).toMatchObject({ error: 'shared_qa_schema_mismatch', statusCode: 503 });
-            expect(error.message).toMatch(/QA snapshot.*current shared dev schema.*reload a newer snapshot/i);
+            if (code === 'P2021') {
+                // A computer's own sign-in reads the Machine table first; without it the check itself is unavailable.
+                expect(error.data).toMatchObject({ error: 'upstream_error', statusCode: 503 });
+            } else {
+                expect(error.data).toMatchObject({ error: 'shared_qa_schema_mismatch', statusCode: 503 });
+                expect(error.message).toMatch(/QA snapshot.*current shared dev schema.*reload a newer snapshot/i);
+            }
         } finally {
             socket.close();
             await db.$executeRawUnsafe(restore);
@@ -202,7 +209,7 @@ describe('shared QA schema errors at the Prisma and socket boundaries', () => {
             // Client connect precedes asynchronous server admission. Observe
             // the real transport's installed handler before sending the query.
             await vi.waitFor(() => expect(io.sockets.sockets.get(socket.id!)?.listeners('access-key-get').length).toBe(1));
-            await db.$executeRawUnsafe('ALTER TABLE "Machine" RENAME TO "EventMissingMachine"');
+            await db.$executeRawUnsafe('ALTER TABLE "AccessKey" RENAME TO "EventMissingAccessKey"');
             changedSchema = true;
             const response = await socket.timeout(5_000).emitWithAck('access-key-get', {
                 sessionId: 'fixture-session', machineId: 'fixture-machine',
@@ -212,7 +219,7 @@ describe('shared QA schema errors at the Prisma and socket boundaries', () => {
         } finally {
             output.mockRestore();
             socket.close();
-            if (changedSchema) await db.$executeRawUnsafe('ALTER TABLE "EventMissingMachine" RENAME TO "Machine"');
+            if (changedSchema) await db.$executeRawUnsafe('ALTER TABLE "EventMissingAccessKey" RENAME TO "AccessKey"');
             await app.close();
         }
     });
