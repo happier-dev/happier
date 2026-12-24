@@ -1,0 +1,91 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Duplex } from 'node:stream';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
+
+import { openSessionHolderWorkspaceClient, spawnSessionHolderChild, type SessionHolderChild, type SessionHolderTarget } from './sessionHolder';
+
+const holderExecutable = process.env.HAPPIER_SESSION_HOLDER_TEST_EXECUTABLE ?? resolveSessionHolderExecutablePath();
+
+/** Runs one workspace command and answers with what it printed once it has ended. */
+function run(client: SessionHolderChild, argv: readonly string[]): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const command = client.spawnStream({ argv });
+        let output = '';
+        command.stdout.on('data', (bytes: Buffer) => { output += bytes.toString(); });
+        command.once('error', reject);
+        command.once('close', () => resolve(output));
+    });
+}
+
+/** The Session's Git and file commands run beside its Agent, over a connection of their own (`<socket>.ops`). */
+describe.skipIf(process.platform === 'win32' || !holderExecutable)('workspace commands in a target after their connection was lost', () => {
+    let directory: string;
+    let socketPath: string;
+    let target: SessionHolderTarget;
+    let agent: SessionHolderChild;
+    let client: SessionHolderChild | undefined;
+    let channels: ChildProcess[];
+
+    const startAgent = async () => {
+        agent = spawnSessionHolderChild({ executablePath: holderExecutable!, socketPath, command: 'sleep', args: ['600'], cwd: directory, target });
+        await new Promise<void>((resolve, reject) => { agent.once('spawn', () => resolve()); agent.once('error', reject); });
+    };
+
+    beforeEach(async () => {
+        directory = await mkdtemp(join(tmpdir(), 'holder-ops-'));
+        socketPath = join(directory, 'h.sock');
+        channels = [];
+        target = {
+            id: 'local-test-target', holderPath: holderExecutable!, socketDirectory: directory,
+            exec: command => new Promise((resolve, reject) => {
+                const child = spawn('sh', ['-c', command], { stdio: ['ignore', 'pipe', 'pipe'] });
+                let stdout = '';
+                child.stdout.on('data', (bytes: Buffer) => { stdout += bytes.toString(); });
+                child.once('error', reject);
+                child.once('close', status => resolve({ status: status ?? 1, stdout, stderr: '' }));
+            }),
+            openChannel: argv => {
+                const child = spawn(argv[0]!, argv.slice(1), { stdio: ['pipe', 'pipe', 'ignore'] });
+                if (argv.includes(`${socketPath}.ops`)) channels.push(child);
+                const channel = Duplex.from({ readable: child.stdout!, writable: child.stdin! });
+                child.once('close', () => channel.destroy());
+                return channel;
+            },
+        };
+        await startAgent();
+        client = openSessionHolderWorkspaceClient(socketPath, target);
+        expect(await run(client, ['/bin/echo', 'first'])).toBe('first\n');
+    });
+    afterEach(async () => {
+        client?.detach();
+        await agent.terminateGroup({ graceMs: 100 });
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    it('answers over a new connection to the same Agent', async () => {
+        channels[0]!.kill('SIGKILL');
+        await expect.poll(() => channels.length).toBe(2);
+        expect(await run(client!, ['/bin/echo', 'second'])).toBe('second\n');
+    }, 15_000);
+
+    it('answers beside the Agent that replaced the first one', async () => {
+        const lost = new Promise<void>(resolve => client!.once('holderDisconnected', () => resolve()));
+        await agent.terminateGroup({ graceMs: 100 });
+        await lost;
+        await startAgent();
+        expect(await run(client!, ['/bin/echo', 'second'])).toBe('second\n');
+    }, 15_000);
+
+    it('ends a command that was running when the connection was lost', async () => {
+        const ended = run(client!, ['/bin/sleep', '600']);
+        await expect.poll(async () => await run(client!, ['/bin/echo', 'ready'])).toBe('ready\n');
+        channels[0]!.kill('SIGKILL');
+        await expect(ended).rejects.toMatchObject({ code: 'agent_cli_target_unavailable' });
+    }, 15_000);
+});

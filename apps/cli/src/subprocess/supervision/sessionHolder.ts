@@ -585,6 +585,11 @@ abstract class HolderProcess extends EventEmitter {
     readonly killed = false;
 }
 
+function workspaceHolderUnavailable(cause?: Error): PluginError {
+    return new PluginError({ code: 'agent_cli_target_unavailable', retryable: false,
+        message: 'The Session target workspace holder is unavailable' }, cause ? { cause } : undefined);
+}
+
 export class SessionHolderStreamProcess extends HolderProcess {
     readonly [SESSION_HOLDER_STREAM_PROCESS_TAG] = true as const;
     readonly stdin: Writable;
@@ -873,8 +878,7 @@ export class SessionHolderChild extends HolderProcess {
                     const code = typeof reply.code === 'string' ? reply.code : typeof reply.error === 'string' ? reply.error : 'spawn_failed';
                     const rpcErrorCode = readRpcErrorCode(reply);
                     refuseStart(this.target && code === 'holder_disconnected'
-                        ? new PluginError({ code: 'agent_cli_target_unavailable', retryable: false,
-                            message: 'The Session target workspace holder is unavailable' })
+                        ? workspaceHolderUnavailable()
                         : Object.assign(new Error(`Session holder could not start ${label}`), { code, syscall: 'spawn',
                             ...(rpcErrorCode ? { rpcErrorCode } : {}) }));
                     return;
@@ -1034,6 +1038,7 @@ export class SessionHolderChild extends HolderProcess {
             for (const [id, resolve] of this.pendingReplies) resolve({ id, ...failure });
             this.pendingReplies.clear();
             if (this.closed) return;
+            if (this.socketPath.endsWith('.ops')) this.endWorkspaceConnection();
             if (this.exitSeen) {
                 if (!this.streamsEnded) this.emit('holderDisconnected');
                 return;
@@ -1067,6 +1072,21 @@ export class SessionHolderChild extends HolderProcess {
             }
             this.emit('holderDisconnected');
         });
+    }
+
+    /**
+     * The holder ends a workspace client's commands with its connection and numbers the output of
+     * the next one from 1 again. Kept numbers would skip that output, and its command would never end.
+     */
+    private endWorkspaceConnection(): void {
+        this.deliveredSeq = 0;
+        this.acknowledgedSeq = 0;
+        this.unclaimedStreamFrames.clear();
+        for (const stream of this.streams.values()) {
+            // Not every stream has an error listener (a loopback connection); its exit still tells the owner.
+            if (stream.listenerCount('error') > 0) stream.emit('error', workspaceHolderUnavailable());
+            stream.observeExit(null, null);
+        }
     }
 
     /** A finite workspace-only process has no socket to reconnect to. */
@@ -1664,8 +1684,7 @@ export function openSessionHolderWorkspaceClient(socketPath: string, target?: Se
     const client = new SessionHolderChild(`${socketPath}.ops`, 'auxiliary', target);
     connectHolder(client, (hello) => { client.holderPid = hello.holderPid; }, (error) => {
         client.holderConnectionFailed = true;
-        client.abandonPendingInput(target ? new PluginError({ code: 'agent_cli_target_unavailable', retryable: false,
-            message: 'The Session target workspace holder is unavailable' }, { cause: error }) : error);
+        client.abandonPendingInput(target ? workspaceHolderUnavailable(error) : error);
     });
     return client;
 }
