@@ -96,13 +96,11 @@ const SELECT_WORKSPACE_PLUGIN_PANELS_ROUTE = (pathname: string | null): boolean 
     pathname === null ? null : isPluginPanelsRoute(pathname)
 );
 
-function useOnPluginPanelsRoute(hasWorkspace: boolean): boolean {
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- workspace host presence is stable for mounted callers.
-    const workspaceOnPluginPanelsRoute = hasWorkspace
-        ? useWorkspaceFocusedPathnameSelector(SELECT_WORKSPACE_PLUGIN_PANELS_ROUTE)
-        : null;
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- workspace route ownership is stable for mounted callers.
-    return workspaceOnPluginPanelsRoute ?? useCurrentRoutePathnameSelector(isPluginPanelsRoute);
+/** The workspace names no route until it hosts one, so both owners are read on every render. */
+function useOnPluginPanelsRoute(): boolean {
+    const workspaceOnPluginPanelsRoute = useWorkspaceFocusedPathnameSelector(SELECT_WORKSPACE_PLUGIN_PANELS_ROUTE);
+    const currentOnPluginPanelsRoute = useCurrentRoutePathnameSelector(isPluginPanelsRoute);
+    return workspaceOnPluginPanelsRoute ?? currentOnPluginPanelsRoute;
 }
 
 const selectAppPaneNavigationActions = (value: AppPaneContextValue) => ({
@@ -114,7 +112,7 @@ const selectAppPaneNavigationActions = (value: AppPaneContextValue) => ({
 export function useOpenAppRightSidebarTab(): (destination: PluginUiDestinationReferenceV1) => void {
     const router = useRouter();
     const workspaceFacts = useWorkspaceRouterFacts();
-    const onPluginPanelsRoute = useOnPluginPanelsRoute(workspaceFacts !== null);
+    const onPluginPanelsRoute = useOnPluginPanelsRoute();
     const pane = useOptionalAppPaneContext(selectAppPaneNavigationActions);
     const openWindow = useOpenPaneDestinationWindow();
     const openAppPage = useOpenAppPanelPage(workspaceFacts);
@@ -187,7 +185,7 @@ export function createAppScopeRightSidebarDestinationHandler(input: Readonly<{
 export function useAppScopeRightSidebarDestinationHandler(window = false): PluginSurfaceDestinationContainerHandler {
     const router = useRouter();
     const workspaceFacts = useWorkspaceRouterFacts();
-    const onPluginPanelsRoute = useOnPluginPanelsRoute(workspaceFacts !== null);
+    const onPluginPanelsRoute = useOnPluginPanelsRoute();
     const paneContext = useOptionalAppPaneContext(selectAppPaneNavigationActions);
     const openWindow = useOpenPaneDestinationWindow();
     const openAppPage = useOpenAppPanelPage(workspaceFacts);
