@@ -74,13 +74,16 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
         }));
     };
     /** Starts the conversation with one message and waits until the vendor runs it. */
-    const scenario = (name: string, act: (engine: SimulatedEngine, conversation: EngineConversation, notApplicable: (why: string) => never) => Promise<void>) => check(name, async (engine, notApplicable) => {
+    const scenario = (name: string, act: (engine: SimulatedEngine, conversation: EngineConversation) => Promise<void>,
+      whyNot: (engine: SimulatedEngine) => string | false = () => false) => check(name, async (engine, notApplicable) => {
+      const reason = whyNot(engine);
+      if (reason) return notApplicable(reason);
       const conversation = await start(engine, 'First message');
       try {
         await vi.waitFor(async () => {
           if (!engine.vendor.prompts.length) throw new Error('The vendor got no message');
         }, { timeout: 5_000 });
-        await act(engine, conversation, notApplicable);
+        await act(engine, conversation);
         expect(conversation.openAsks, 'questions nobody can answer any more').toBe(0);
       } finally {
         await conversation.dispose();
@@ -137,9 +140,9 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       expect(await conversation.outcome()).toEqual(COMPLETED);
     });
 
-    scenario('asks only once for a tool the person allows for the whole conversation', async ({ vendor, grantableTool = TOOL }, conversation, notApplicable) => {
-      if (!grantableTool) return notApplicable('this Agent offers no lasting answer');
-      const [first] = await Promise.all([vendor.askForTool(grantableTool), conversation.answer('approved_for_session')]);
+    scenario('asks only once for a tool the person allows for the whole conversation', async ({ vendor, grantableTool }, conversation) => {
+      const tool = grantableTool ?? TOOL;
+      const [first] = await Promise.all([vendor.askForTool(tool), conversation.answer('approved_for_session')]);
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
       if (first === 'allowed from now on') return;
@@ -148,13 +151,13 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       const { asked } = conversation;
       await conversation.send('Use the same tool again');
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
-      const again = vendor.askForTool(grantableTool);
+      const again = vendor.askForTool(tool);
       await vi.waitFor(async () => expect(await Promise.race([again, conversation.asked > asked ? 'asked again' : 'no answer yet'])).not.toBe('no answer yet'));
       expect(conversation.asked).toBe(asked);
       expect(await again).toBe('allowed');
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
-    });
+    }, engine => engine.grantableTool === null && 'this Agent offers no lasting answer');
 
     // While the Agent works, what the vendor received decides, never only that the message came through somehow.
     const joinsTurn = async ({ vendor }: SimulatedEngine, conversation: EngineConversation, choice: BusyChoice) => {
@@ -180,15 +183,11 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       expect({ steers: vendor.steers, stops: vendor.stops }).toEqual({ steers: [], stops: 0 });
     };
 
-    scenario('adds a message to the running turn', async (engine, conversation, notApplicable) => {
-      if (!canSteer(engine)) return notApplicable('this Agent takes nothing into a running turn');
-      await joinsTurn(engine, conversation, 'add to turn');
-    });
+    scenario('adds a message to the running turn', (engine, conversation) => joinsTurn(engine, conversation, 'add to turn'),
+      engine => !canSteer(engine) && 'this Agent takes nothing into a running turn');
 
-    scenario('lets a message wait for the end of the turn when the Agent takes nothing into it', async (engine, conversation, notApplicable) => {
-      if (canSteer(engine)) return notApplicable('this Agent takes messages into a running turn');
-      await waitsForTurn(engine, conversation, 'add to turn');
-    });
+    scenario('lets a message wait for the end of the turn when the Agent takes nothing into it', (engine, conversation) => waitsForTurn(engine, conversation, 'add to turn'),
+      engine => canSteer(engine) && 'this Agent takes messages into a running turn');
 
     scenario('lets a message wait when the person chose "Wait for turn"', (engine, conversation) => waitsForTurn(engine, conversation, 'wait for turn'));
 
@@ -275,14 +274,12 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       });
     }
 
-    scenario('tells the sender of a waiting message why the turn before it failed', async (engine, conversation, notApplicable) => {
-      if (start === openSession) return notApplicable('a Session keeps the message in its queue');
-      if (canSteer(engine)) return notApplicable('the message joins the running turn');
+    scenario('tells the sender of a waiting message why the turn before it failed', async (engine, conversation) => {
       const sent = conversation.sendWhileBusy('Also this', 'add to turn');
       void sent.catch(() => undefined);
       await engine.vendor.hitUsageLimit();
       await expect(sent).rejects.toThrow(/limit/i);
-    });
+    }, engine => (start === openSession && 'a Session keeps the message in its queue') || (canSteer(engine) && 'the message joins the running turn'));
 
     for (const reason of ['Your plan does not include this model.', 'Requests for this workspace are under review.']) {
       check(`says why the vendor refused to start (${reason})`, async engine => {
