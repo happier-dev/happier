@@ -60,7 +60,6 @@ const VALID_OUTPUT = {
         publicUrl: 'https://preview.example.test/s/public-preview-1',
         issuedAt: 1_000,
         expiresAt: 601_000,
-        auditEventIds: [],
         rateLimitProfileId: 'default',
     },
 } as const;

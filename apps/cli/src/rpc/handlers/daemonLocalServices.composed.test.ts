@@ -95,15 +95,6 @@ const actionResult: LocalServiceActionResultV1 = {
     requestId: 'request_1',
     action: 'copy_url',
     status: 'succeeded',
-    auditEvents: [{
-        v: 1,
-        eventId: 'request_1:0:succeeded',
-        requestId: 'request_1',
-        machineId: 'machine_1',
-        action: 'copy_url',
-        result: 'succeeded',
-        recordedAt: 3_000,
-    }],
 };
 
 const launcherStartResponse: DaemonLocalServiceLauncherStartResponseV1 = {
@@ -125,7 +116,6 @@ const publicExposure: LocalServicePublicExposureV1 = {
     publicUrl: 'https://preview.example.test/s/public_preview_1',
     issuedAt: 1_000,
     expiresAt: 601_000,
-    auditEventIds: ['audit_1'],
     rateLimitProfileId: 'default',
 };
 
@@ -782,7 +772,6 @@ describe('daemon local services machine rpc handlers', () => {
         });
 
         expect([...handlers.keys()].sort()).toEqual([
-            RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE,
             RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH,
             RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT,
             RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
@@ -822,17 +811,6 @@ describe('daemon local services machine rpc handlers', () => {
         // A raw effect route without the receiving host's policy executor cannot become Start authority.
         expect(handlers.has(RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START)).toBe(false);
         expect(launcherRoutes.startTarget).not.toHaveBeenCalled();
-
-        const request = {
-            requestId: 'request_1',
-            target: { kind: 'inventory_entry' as const, inventoryEntryId: 'entry_1', machineId: 'machine_1' },
-            action: 'copy_url' as const,
-            force: false,
-        };
-        await expect(handlers.get(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE)?.(request)).resolves.toMatchObject({
-            ok: false,
-            errorCode: 'local_service_action_executor_unavailable',
-        });
     });
 
     it('serves the LSV-1 launcher leaf routes (openPreview/registerPreview/history.clear) when leaf routes are available', async () => {

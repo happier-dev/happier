@@ -31,8 +31,6 @@ type PublicAccessFailureReason =
     | "exposure_not_found"
     | "preview_not_found"
     | "preview_mismatch"
-    | "expired"
-    | "revoked"
     | "rate_limited"
     | "admission_required"
     | "public_token_missing"
@@ -112,8 +110,6 @@ type PublicExchangeFailureReason =
     | "exposure_not_found"
     | "preview_not_found"
     | "preview_mismatch"
-    | "expired"
-    | "revoked"
     | "rate_limited"
     | "public_token_missing"
     | "public_token_mismatch"
@@ -189,7 +185,6 @@ export type CreateLocalServicePublicRuntimeInput = Readonly<{
         nowMs: number;
     }>) => boolean;
     resolvePreview?: (previewId: string) => LocalServicePreviewResourceV1 | null | undefined;
-    maxExposureAuditEventIds?: number;
     peopleAdmission?: LocalServicePublicPeopleAdmissionDeps;
 }>;
 
@@ -209,7 +204,7 @@ type ExposureEntry = Readonly<{
 }>;
 
 type AppendAuditEventResult =
-    | Readonly<{ ok: true; exposure: LocalServicePublicExposureV1 }>
+    | Readonly<{ ok: true }>
     | Readonly<{ ok: false; reasonCode: "audit_sink_unavailable" }>;
 
 function defaultSecretToken(): string {
@@ -256,11 +251,6 @@ function hashesMatch(left: string, right: string): boolean {
     return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
 }
 
-function normalizeMaxAuditEventIds(value: number | null | undefined): number {
-    if (typeof value !== "number" || !Number.isFinite(value)) return 256;
-    return Math.max(1, Math.floor(value));
-}
-
 function defaultPublicPolicy(): LocalServicePublicPolicyV1 {
     return LocalServicePublicPolicyV1Schema.parse({});
 }
@@ -295,7 +285,6 @@ export function createLocalServicePublicRuntime(
     const generateExposureId = input.generateExposureId ?? randomUUID;
     const generateSecretToken = input.generateSecretToken ?? defaultSecretToken;
     const generateAuditEventId = input.generateAuditEventId ?? randomUUID;
-    const maxExposureAuditEventIds = normalizeMaxAuditEventIds(input.maxExposureAuditEventIds);
     const parsedRuntimePolicy = LocalServicePublicPolicyV1Schema.safeParse(input.policy);
     const snapshotPolicy = parsedRuntimePolicy.success ? parsedRuntimePolicy.data : defaultPublicPolicy();
 
@@ -308,7 +297,6 @@ export function createLocalServicePublicRuntime(
     }
 
     function appendAuditEvent(
-        exposure: LocalServicePublicExposureV1,
         event: Omit<LocalServicePublicAuditEventV1, "eventId" | "occurredAt">,
     ): AppendAuditEventResult {
         if (!hasRequiredAuditSink()) {
@@ -324,41 +312,14 @@ export function createLocalServicePublicRuntime(
         } catch {
             return { ok: false, reasonCode: "audit_sink_unavailable" };
         }
-        const start = Math.max(0, exposure.auditEventIds.length + 1 - maxExposureAuditEventIds);
-        const auditEventIds = exposure.auditEventIds.slice(start);
-        auditEventIds.push(auditEvent.eventId);
-        return {
-            ok: true,
-            exposure: {
-                ...exposure,
-                auditEventIds,
-            },
-        };
-    }
-
-    function updateExposureEntry(
-        entry: ExposureEntry,
-        exposure: LocalServicePublicExposureV1,
-    ): ExposureEntry {
-        const updated = { ...entry, exposure };
-        entries.set(exposure.exposureId, updated);
-        return updated;
-    }
-
-    function appendAuditEventToEntry(
-        entry: ExposureEntry,
-        event: Omit<LocalServicePublicAuditEventV1, "eventId" | "occurredAt">,
-    ): Readonly<{ ok: true; entry: ExposureEntry } | { ok: false; reasonCode: "audit_sink_unavailable" }> {
-        const result = appendAuditEvent(entry.exposure, event);
-        if (!result.ok) return result;
-        return { ok: true, entry: updateExposureEntry(entry, result.exposure) };
+        return { ok: true };
     }
 
     function retireExposure(
         entry: ExposureEntry,
         exposure: LocalServicePublicExposureV1,
         event: Omit<LocalServicePublicAuditEventV1, "eventId" | "occurredAt">,
-    ): AppendAuditEventResult {
+    ): ReturnType<LocalServicePublicRuntime["revokeExposure"]> {
         // Withdrawal closes disclosure before attempting the external audit boundary.
         entries.delete(exposure.exposureId);
         exposureIdByHostname.delete(new URL(entry.exposureOrigin).hostname);
@@ -371,13 +332,13 @@ export function createLocalServicePublicRuntime(
         entry.connections.clear();
         entry.admissionTokenHashes.clear();
         entry.viewerTokenHashes.clear();
-        const audit = appendAuditEvent(exposure, event);
+        const audit = appendAuditEvent(event);
         if (!audit.ok) {
             log({ module: 'local-service-public-preview', level: 'warn', exposureId: exposure.exposureId,
                 action: event.action, reasonCode: audit.reasonCode }, 'Exposure withdrawal audit failed');
         }
         publishExposureChange(entry);
-        return audit;
+        return audit.ok ? { ok: true, exposure } : audit;
     }
 
     function publishExposureChange(entry: ExposureEntry): void {
@@ -417,12 +378,14 @@ export function createLocalServicePublicRuntime(
         for (const entry of entries.values()) {
             expireExposureIfNeeded(entry, decisionNowMs);
         }
+        if (!parsedRuntimePolicy.success) {
+            return { ok: false, reasonCode: "invalid_policy" };
+        }
         const decision = resolveLocalServicePublicExposureDecision({
-            policy: input.policy,
+            policy: parsedRuntimePolicy.data,
             requestedMode: createInput.requestedMode,
             requestedTtlMs: createInput.requestedTtlMs,
             nowMs: decisionNowMs,
-            previewEligible: true,
             sessionAuthorized: createInput.sessionAuthorized,
             // The quick tunnel terminates TLS at Cloudflare for its own host.
             dnsTlsValid: relayed ? true : createInput.dnsTlsValid,
@@ -431,9 +394,6 @@ export function createLocalServicePublicRuntime(
         });
         if (!decision.ok) {
             return decision;
-        }
-        if (!parsedRuntimePolicy.success) {
-            return { ok: false, reasonCode: "invalid_policy" };
         }
         if (!hasRequiredAuditSink()) {
             return { ok: false, reasonCode: "audit_sink_unavailable" };
@@ -515,14 +475,13 @@ export function createLocalServicePublicRuntime(
             }),
             issuedAt,
             expiresAt: decision.expiresAt,
-            auditEventIds: [],
             rateLimitProfileId: decision.rateLimitProfileId,
         });
         if (!parsed.success) {
             return { ok: false, reasonCode: "invalid_policy" };
         }
-        let exposure = parsed.data;
-        const auditResult = appendAuditEvent(exposure, {
+        const exposure = parsed.data;
+        const auditResult = appendAuditEvent({
             exposureId,
             action: "create",
             actorId: createInput.actorId,
@@ -530,7 +489,6 @@ export function createLocalServicePublicRuntime(
         if (!auditResult.ok) {
             return auditResult;
         }
-        exposure = auditResult.exposure;
 
         const entry: ExposureEntry = {
             preview: createInput.preview,
@@ -657,10 +615,8 @@ export function createLocalServicePublicRuntime(
         }
 
         if (!rateLimitAllowed) {
-            // S-5: rate limiting is a property of THIS request, not of the exposure. Persisting
-            // `state:'rate_limited'` made `isLocalServicePublicExposureAccessible` treat the link
-            // as permanently dead, so one visitor bricked it for everyone. The next request in
-            // the next window succeeds.
+            // S-5: rate limiting is a property of THIS request, not of the exposure: one visitor
+            // over the window must not end the link for everyone. The next window succeeds.
             return { ok: false, reasonCode: "rate_limited" };
         }
 
@@ -702,7 +658,7 @@ export function createLocalServicePublicRuntime(
         }
 
         // The opening is what the audit keeps: one page load is hundreds of requests.
-        const auditResult = appendAuditEventToEntry(entry, {
+        const auditResult = appendAuditEvent({
             exposureId: entry.exposure.exposureId,
             action: "access",
         });
@@ -749,12 +705,12 @@ export function createLocalServicePublicRuntime(
         // The awaits above may have raced a revoke or expiry.
         const entry = entries.get(admitInput.exposureId);
         if (!entry || expireExposureIfNeeded(entry, nowMs())) return { ok: false, reasonCode: "exposure_not_found" };
-        const audit = appendAuditEventToEntry(entry, {
+        const audit = appendAuditEvent({
             exposureId: entry.exposure.exposureId, action: "access", actorId: admitInput.viewerAccountId,
         });
         if (!audit.ok) return audit;
         const admissionToken = generateSecretToken();
-        audit.entry.admissionTokenHashes.add(hashToken(tokenSecret, admissionToken));
+        entry.admissionTokenHashes.add(hashToken(tokenSecret, admissionToken));
         return {
             ok: true,
             admissionUrl: publicExposureUrl({ exposureOrigin: entry.exposureOrigin, exposureId: entry.exposure.exposureId,

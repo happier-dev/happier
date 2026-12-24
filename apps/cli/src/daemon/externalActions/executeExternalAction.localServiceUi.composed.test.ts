@@ -3,6 +3,7 @@ import axios from 'axios';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DaemonLocalServicePreviewOpenOrCreateResponseV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
 import { createLocalServiceActionConfirmationNonceV1 } from '@happier-dev/protocol/local/services/actions/v1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { IModal } from '../../../../ui/sources/modal/types';
@@ -26,7 +27,6 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 await loadSyncSingletonForTests();
 const { createDefaultActionExecutor } = await import('../../../../ui/sources/sync/ops/actions/defaultActionExecutor');
-const { executeLocalServiceActionViaMachineRpc } = await import('../../../../ui/sources/sync/domains/local/services/actions/machineRpc');
 
 beforeEach(async () => {
   await homes.reset();
@@ -36,24 +36,17 @@ beforeEach(async () => {
 });
 afterEach(() => { vi.restoreAllMocks(); resetFilesystemApprovalSocketBoundary(); withdrawActiveProjectAccountRowsSnapshot(); });
 
-it('preserves the real WORKER handler refusal at the UI control decoder', async () => {
+it('refuses a raw Stop from somebody who does not own the Worker', async () => {
   const h = await createHarness('localServices.actions.stopManaged', 'default', false, 'srv_n2', undefined, false, false,
     { authentication: 'account', machineCustodianAccountId: 'host', machineRole: 'manage' });
   try {
     const seeded = await h.seedMoveService();
     seeded.finishStop();
-    let raw: unknown;
-    machineTransport.mockImplementation(async ({ method, payload }: { method: string; payload: unknown }) => {
-      raw = await h.deliverMachineRpc(method, payload);
-      return raw;
-    });
     const request = { requestId: 'raw-ui-stop-on-worker', action: 'stop_managed' as const,
       target: seeded.request.currentTarget, force: false };
-    const decoded = await executeLocalServiceActionViaMachineRpc({ serverId: 'srv_n2', request: {
+    expect(await h.deliverMachineRpc(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_STOP_MANAGED, {
       ...request, confirmationNonce: createLocalServiceActionConfirmationNonceV1(request),
-    } });
-    expect(raw).toMatchObject({ errorCode: 'requester_credentials_unavailable' });
-    expect(decoded).toMatchObject({ ok: false, reason: 'refused', failure: { errorCode: 'requester_credentials_unavailable' } });
+    })).toMatchObject({ ok: false, errorCode: 'custodian_only' });
     expect(seeded.stopCalls()).toBe(0);
   } finally {
     await Promise.all(h.serviceInstances().map(service => service.stop()));

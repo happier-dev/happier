@@ -9,7 +9,6 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 import * as launcher from './launch/machineRpc';
 import * as preview from './preview/machineRpc';
 import * as inventory from './inventory/machineRpc';
-import { executeLocalServiceActionViaMachineRpc } from './actions/machineRpc';
 
 const target = { machineId: 'machine_1', targetId: 'target_1' };
 const operations = [
@@ -72,14 +71,4 @@ describe('Services transport failure projection', () => {
             await expect(run()).resolves.toMatchObject({ ok: false, reason: 'refused:preview_target_unresolved', failure: { errorCode, failureCause } });
         },
     );
-    it('keeps Action refusal metadata through the existing failure envelope', async () => {
-        const failureCause = { phase: 'rpc.discovery', errorClass: 'RpcError',
-            errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, httpStatus: null };
-        const request = { requestId: 'request_1', target: { kind: 'inventory_entry' as const,
-            inventoryEntryId: 'entry_1', machineId: target.machineId }, action: 'copy_url' as const, force: false };
-        rpc.mockRejectedValueOnce(new RpcError('private request details', RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, failureCause));
-        await expect(executeLocalServiceActionViaMachineRpc({ request })).resolves.toMatchObject({
-            ok: false, reason: 'refused', failure: { errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, failureCause },
-        });
-    });
 });

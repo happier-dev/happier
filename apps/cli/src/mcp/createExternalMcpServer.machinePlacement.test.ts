@@ -144,7 +144,7 @@ describe('standalone MCP machine placement', () => {
       reviewedEffect: { command: 'current remote declaration' }, reviewedEffectDigest: 'a'.repeat(64),
       snapshot: { v: 1, machineId: 'addressed-machine', updatedAt: 1, targets: [] } });
     const stopped = LocalServiceActionResultV1Schema.parse({ v: 1, requestId: 'stop-selected', action: 'stop_managed',
-      status: 'denied', reasonCode: 'managed_service_stop_unavailable', auditEvents: [] });
+      status: 'denied', reasonCode: 'managed_service_stop_unavailable' });
     const targetsOutputSchema = getActionSpec('computer.targets.list').outputSchema;
     if (!targetsOutputSchema) throw new Error('Computer targets must declare their public output');
     const receipt = actionId === 'computer.targets.list'

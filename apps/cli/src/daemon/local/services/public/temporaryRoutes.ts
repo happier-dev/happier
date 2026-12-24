@@ -115,7 +115,7 @@ export function createTemporaryPreviewRoutes(input: TemporaryPreviewInput, custo
                 }
                 const issuedAt = now();
                 const exposure: TemporaryExposure = { ...binding, exposureId: randomUUID(), mode: 'tailnet', state: 'active', publicUrl: url,
-                    issuedAt, expiresAt: Math.min(Number.MAX_SAFE_INTEGER, issuedAt + (origin.ttlMs ?? request.ttlMs)), auditEventIds: [],
+                    issuedAt, expiresAt: Math.min(Number.MAX_SAFE_INTEGER, issuedAt + (origin.ttlMs ?? request.ttlMs)),
                     temporaryRoute: { provider, audience, testOnly } };
                 const entry = { actor: actor(context), exposure, handle: opened.handle, origin };
                 entries.set(exposure.exposureId, entry);

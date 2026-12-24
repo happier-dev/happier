@@ -63,15 +63,6 @@ const actionResult: LocalServiceActionResultV1 = {
     requestId: 'request_1',
     action: 'copy_url',
     status: 'succeeded',
-    auditEvents: [{
-        v: 1,
-        eventId: 'request_1:0:succeeded',
-        requestId: 'request_1',
-        machineId: 'machine_1',
-        action: 'copy_url',
-        result: 'succeeded',
-        recordedAt: 2_000,
-    }],
 };
 
 const launcherStartResponse = {
@@ -92,7 +83,6 @@ const publicExposure = {
     publicUrl: 'https://preview.example.test/s/public_preview_1',
     issuedAt: 1_000,
     expiresAt: 601_000,
-    auditEventIds: ['audit_1'],
     rateLimitProfileId: 'default',
 } satisfies LocalServicePublicExposureV1;
 

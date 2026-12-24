@@ -40,13 +40,12 @@ const exposure = {
     publicUrl: 'https://preview.example.test/s/public_preview_1',
     issuedAt: 1_000,
     expiresAt: 601_000,
-    auditEventIds: ['audit_1'],
     rateLimitProfileId: 'default',
 } satisfies LocalServicePublicExposureV1;
 
 const { rateLimitProfileId: _homePolicy, ...binding } = exposure;
 const nativeExposure = { ...binding, exposureId: 'native_share', mode: 'tailnet',
-    publicUrl: 'https://machine.fixture.ts.net/', issuedAt: 3_000, auditEventIds: [],
+    publicUrl: 'https://machine.fixture.ts.net/', issuedAt: 3_000,
     temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false },
 } satisfies LocalServicePublicExposureV1;
 

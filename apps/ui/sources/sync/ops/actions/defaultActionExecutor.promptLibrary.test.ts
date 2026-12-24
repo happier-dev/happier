@@ -2125,7 +2125,6 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             publicUrl: 'https://preview.example.test/s/public_preview_1',
             issuedAt: 1_000,
             expiresAt: 601_000,
-            auditEventIds: ['audit_1'],
             rateLimitProfileId: 'default',
         };
         const publicPreviewSnapshot = {
@@ -2165,15 +2164,6 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             requestId: 'request_1',
             action: 'copy_url' as const,
             status: 'succeeded' as const,
-            auditEvents: [{
-                v: 1 as const,
-                eventId: 'request_1:0:succeeded',
-                requestId: 'request_1',
-                machineId: 'machine_1',
-                action: 'copy_url' as const,
-                result: 'succeeded' as const,
-                recordedAt: 5_000,
-            }],
         };
         const responses = new Map<string, unknown>([
             ['daemon.devices.simulator.preview.snapshot', { protocolVersion: 1, snapshot }],

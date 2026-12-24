@@ -37,7 +37,7 @@ describe('compiled Services command presentation', () => {
     if (!command) return;
     const presentation = await loadActionCliPresentation(command.actionId);
     const input = {};
-    const result = { v: 1, requestId: 'copy-1', action: 'copy_url', status: 'succeeded', auditEvents: [],
+    const result = { v: 1, requestId: 'copy-1', action: 'copy_url', status: 'succeeded',
       destinationUrl: 'https://app.example/preview-service/machine-a/stable-web?serverId=home-a' };
     const output = captureConsoleText();
     try {
@@ -187,7 +187,7 @@ describe('compiled Services command presentation', () => {
       expect(composed).toMatchObject({ ok: true, input: { requestId: 'reviewed-control', action, target, confirmationNonce } });
       const presentation = await loadActionCliPresentation(command.actionId);
       expect(presentation?.classifyResult?.({ v: 1, requestId: 'reviewed-control', action, status: 'denied',
-        reasonCode: 'service_unavailable', auditEvents: [] }, { actionId: command.actionId }))
+        reasonCode: 'service_unavailable' }, { actionId: command.actionId }))
         .toMatchObject({ errorCode: 'service_unavailable', details: { status: 'denied' } });
     },
   );

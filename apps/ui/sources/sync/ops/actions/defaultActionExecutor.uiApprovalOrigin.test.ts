@@ -610,7 +610,7 @@ describe('present-user UI approval origin at the Action host', () => {
             execute: (received_, context) => {
                 const confirmed = context.invocation?.presentUserConfirmation?.reviewDigest === REVIEW_DIGEST;
                 received.push(confirmed);
-                return confirmed ? { v: 1, requestId: input.requestId, action: 'restart_managed', status: 'succeeded', auditEvents: [] }
+                return confirmed ? { v: 1, requestId: input.requestId, action: 'restart_managed', status: 'succeeded' }
                     : { [refusedWithReview]: { input: received_, preview: restartPreview } };
             } });
         vi.mocked(Modal.confirm).mockReset();

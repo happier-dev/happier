@@ -458,7 +458,7 @@ describe('DetectedLocalServicesPane', () => {
         const exposure = { exposureId: 'same-exposure', previewId: 'same-preview', machineId: 'worker',
             sessionId: 'worker-session', mode: 'secret_link' as const, state: 'active' as const,
             publicUrl: 'https://worker.test/share', issuedAt: Date.now(), expiresAt: Date.now() + 600_000,
-            auditEventIds: [], rateLimitProfileId: 'default' };
+            rateLimitProfileId: 'default' };
         const workerSnapshot = { v: 1 as const, machineId: 'worker', sessionId: 'worker-session', generatedAt: Date.now(),
             refreshState: 'idle' as const, policy: { enabled: true, allowedModes: ['secret_link' as const], maxTtlMs: 600_000,
                 maxConcurrentExposures: 1, dnsTlsRequired: true, auditRequired: true, rateLimitProfileIds: ['default'] },
@@ -1119,7 +1119,6 @@ describe('DetectedLocalServicesPane', () => {
             publicUrl: 'https://preview.example.test/s/public_preview_1',
             issuedAt: Date.now(),
             expiresAt: Date.now() + 600_000,
-            auditEventIds: ['audit_1'],
             rateLimitProfileId: 'default',
         };
         const publicPreviewState = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {

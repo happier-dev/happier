@@ -5,7 +5,7 @@ import type { MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/pr
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { DaemonMachineLiveStreamSourceAdmitResponseV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/relayStartRpcV1';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
-import { DaemonLocalServiceActionExecuteResponseV1Schema, LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
+import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 
 import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
@@ -14,7 +14,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
-import { parseLocalServiceDomainActionRpcRequest, readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
+import { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS, parseLocalServiceDomainActionRpcRequest, readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
 import {
   createHomeGovernanceHarness,
   createAccountTokenForTests,
@@ -242,11 +242,10 @@ async function mount(
           if (!request) throw new Error('Invalid Local services HTTP fixture input');
           const method = actionId === 'localServices.preview.openOrCreate'
             ? RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_OPEN_OR_CREATE
-            : RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE;
+            : LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS[actionId];
           const response = options.reply?.({ method, payload: request }, serverId);
           if (response === undefined) throw new Error('Missing Local services HTTP fixture response');
-          return actionId === 'localServices.preview.openOrCreate' || actionId === 'localServices.actions.copyUrl'
-            ? response : DaemonLocalServiceActionExecuteResponseV1Schema.parse(response).result;
+          return response;
         },
       });
     }
@@ -1703,16 +1702,11 @@ function localServicesReply(executed: Record<string, unknown>[]) {
         },
       };
     }
-    if (rpc.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE) {
+    if (rpc.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_COPY_URL
+      || rpc.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED) {
       const request = LocalServiceActionRequestV1Schema.parse(rpc.payload);
       executed.push(request);
-      return DaemonLocalServiceActionExecuteResponseV1Schema.parse({
-        protocolVersion: 1,
-        result: { v: 1, requestId: request.requestId, action: request.action, status: 'succeeded', auditEvents: [{
-          v: 1, eventId: `event:${request.requestId}`, requestId: request.requestId,
-          machineId: request.target.machineId, action: request.action, result: 'succeeded', recordedAt: 3_000,
-        }] },
-      });
+      return { v: 1, requestId: request.requestId, action: request.action, status: 'succeeded' };
     }
     return undefined;
   };

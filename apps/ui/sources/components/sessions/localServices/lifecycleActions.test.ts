@@ -87,7 +87,7 @@ describe('local service lifecycle action helpers', () => {
                     throw new Error('Expected the exact Session program termination target');
                 }
                 stopped.push(request.target.inventoryEntryId);
-                return { v: 1, requestId: request.requestId, action: request.action, status: 'succeeded', auditEvents: [] };
+                return { v: 1, requestId: request.requestId, action: request.action, status: 'succeeded' };
             } });
         const runtimeActionExecute = createFrontDoorRuntimeActionExecutor();
         const hook = await renderHook(() => useDetectedLocalServiceTerminateAction({ runtimeActionExecute, machineId: 'machine-a',
@@ -137,7 +137,7 @@ describe('local service lifecycle action helpers', () => {
         const runtimeActionExecute: RuntimeActionExecute = async request => {
             requests.push(request);
             const parsed = LocalServiceActionRequestV1Schema.parse(request.input);
-            return { v: 1, requestId: parsed.requestId, action: 'restart_managed', auditEvents: [],
+            return { v: 1, requestId: parsed.requestId, action: 'restart_managed',
                 ...(requests.length === 1
                     ? { status: 'denied', reasonCode: 'project_setup_consent_required', reviewedEffect: setupEffect, reviewedEffectDigest: setupDigest }
                     : requests.length === 2
@@ -180,8 +180,8 @@ describe('local service lifecycle action helpers', () => {
             const parsed = LocalServiceActionRequestV1Schema.parse(request.input);
             return requests.length === 1
                 ? { v: 1, requestId: parsed.requestId, action: 'restart_managed', status: 'denied',
-                    reasonCode: 'project_service_effect_review_required', reviewedEffect, reviewedEffectDigest: digest, auditEvents: [] }
-                : { v: 1, requestId: parsed.requestId, action: 'restart_managed', status: 'succeeded', auditEvents: [] };
+                    reasonCode: 'project_service_effect_review_required', reviewedEffect, reviewedEffectDigest: digest }
+                : { v: 1, requestId: parsed.requestId, action: 'restart_managed', status: 'succeeded' };
         };
         const reviewEffect = vi.fn(async (_review: unknown) => true);
         const context = { runtimeActionExecute, serverId: 'home-a', expectedAccountId: 'initiating-account', reviewEffect };
@@ -232,7 +232,7 @@ describe('local service lifecycle action helpers', () => {
         const destinationUrl = 'https://home.test/browser/local-service?targetId=project-web';
         const runtimeActionExecute: RuntimeActionExecute = async request => ({
             v: 1, requestId: LocalServiceActionRequestV1Schema.parse(request.input).requestId,
-            action: 'copy_url', status: 'succeeded', auditEvents: [], destinationUrl,
+            action: 'copy_url', status: 'succeeded', destinationUrl,
         });
         const clipboard = vi.fn(async () => true);
         const hook = await renderHook(() => useLocalServiceCopyUrlAction({
@@ -246,7 +246,7 @@ describe('local service lifecycle action helpers', () => {
     it('leaves the clipboard untouched when an older Machine omits the declaration destination', async () => {
         const runtimeActionExecute: RuntimeActionExecute = async request => ({
             v: 1, requestId: LocalServiceActionRequestV1Schema.parse(request.input).requestId,
-            action: 'copy_url', status: 'succeeded', auditEvents: [],
+            action: 'copy_url', status: 'succeeded',
         });
         const clipboard = vi.fn(async () => true);
         const hook = await renderHook(() => useLocalServiceCopyUrlAction({
@@ -261,7 +261,7 @@ describe('local service lifecycle action helpers', () => {
         const requests: Parameters<RuntimeActionExecute>[0][] = [];
         const runtimeActionExecute: RuntimeActionExecute = async request => {
             requests.push(request);
-            return { v: 1, requestId: 'hidden', action: 'forget', status: 'succeeded', auditEvents: [] };
+            return { v: 1, requestId: 'hidden', action: 'forget', status: 'succeeded' };
         };
         const hook = await renderHook(() => useDetectedLocalServiceForgetAction({ runtimeActionExecute,
             machineId: 'other-context-machine', sessionId: 'invoking-session', serverId: 'home-a' }));
@@ -308,7 +308,7 @@ describe('local service lifecycle action helpers', () => {
             const runtimeActionExecute: RuntimeActionExecute = async request => {
                 requests.push(request);
                 const parsed = LocalServiceActionRequestV1Schema.parse(request.input);
-                return { v: 1, requestId: parsed.requestId, action: parsed.action, status: 'succeeded', auditEvents: [],
+                return { v: 1, requestId: parsed.requestId, action: parsed.action, status: 'succeeded',
                     ...(parsed.action === 'copy_url' ? { destinationUrl: 'https://managed-service-alias.test/browser/local-service?targetId=web' } : {}) };
             };
             const clipboard = vi.fn(async () => true);
@@ -333,7 +333,7 @@ describe('local service lifecycle action helpers', () => {
         const runtimeActionExecute: RuntimeActionExecute = async request => {
             requests.push(request);
             return { v: 1, requestId: 'unconfirmed', action: LocalServiceActionRequestV1Schema.parse(request.input).action,
-                status: 'failed', reasonCode: 'native_stop_unconfirmed', auditEvents: [] };
+                status: 'failed', reasonCode: 'native_stop_unconfirmed' };
         };
         const hook = await renderHook(() => useManagedLocalServiceControlAction({ runtimeActionExecute,
             machineId: 'ambient-machine', sessionId: 'invoking-session', serverId: 'home-a' }));
@@ -374,7 +374,7 @@ describe('local service lifecycle action helpers', () => {
         // Remote daemon Action receipts are the system boundary; the hook and notice owner stay real.
         const runtimeActionExecute: RuntimeActionExecute = async (request) => {
             requests.push(request);
-            return { v: 1, requestId: 'receipt', action: 'forget', status: 'succeeded', auditEvents: [],
+            return { v: 1, requestId: 'receipt', action: 'forget', status: 'succeeded',
                 ...(requests.length === 1 ? { undoKey: 'machine-a:tcp:loopback:127.0.0.1:5173' } : {}) };
         };
         let forget: ReturnType<typeof useDetectedLocalServiceForgetAction>;
@@ -418,9 +418,7 @@ describe('local service lifecycle action helpers', () => {
                 requests.push(request);
                 const refused = decision === 'refused' && request.undoKey !== undefined;
                 return { v: 1, requestId: request.requestId, action: request.action,
-                    status: refused ? 'denied' : 'succeeded', ...(refused ? { reasonCode: 'wrong_machine' } : { undoKey: 'suppression' }),
-                    auditEvents: [{ v: 1, eventId: `event:${request.requestId}`, requestId: request.requestId,
-                        machineId: request.target.machineId, action: request.action, result: refused ? 'denied' : 'succeeded', recordedAt: 1 }] };
+                    status: refused ? 'denied' : 'succeeded', ...(refused ? { reasonCode: 'wrong_machine' } : { undoKey: 'suppression' }) };
             } });
         const runtimeActionExecute = createFrontDoorRuntimeActionExecutor();
         let forget: ReturnType<typeof useDetectedLocalServiceForgetAction>;

@@ -731,7 +731,6 @@ describe('ServiceRowView', () => {
         publicUrl: 'https://preview.example.test/s/public_preview_1',
         issuedAt: 1_000,
         expiresAt: Date.now() + 42 * 60_000,
-        auditEventIds: ['audit_1'],
         rateLimitProfileId: 'default',
     };
 

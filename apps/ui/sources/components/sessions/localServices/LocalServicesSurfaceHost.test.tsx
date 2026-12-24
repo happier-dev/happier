@@ -577,7 +577,7 @@ describe('LocalServicesSurfaceHost', () => {
     const requests: Parameters<RuntimeActionExecute>[0][] = [];
     const runtimeActionExecute: RuntimeActionExecute = async request => {
       requests.push(request);
-      return { v: 1, requestId: (request.input as { requestId: string }).requestId, action: 'restart_managed', status: 'succeeded', auditEvents: [] };
+      return { v: 1, requestId: (request.input as { requestId: string }).requestId, action: 'restart_managed', status: 'succeeded' };
     };
     const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
     // The Machine's capture is the boundary: off until it is configured on, with nothing captured yet.
@@ -693,7 +693,6 @@ describe('LocalServicesSurfaceHost', () => {
               reviewedEffectDigest: 'reviewed-service-effect',
             }
           : {}),
-        auditEvents: [],
       };
     };
     const managed: LocalServiceLaunchTarget = {

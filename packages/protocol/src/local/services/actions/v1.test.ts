@@ -239,14 +239,12 @@ describe('LocalServiceActionDecisionV1Schema', () => {
       kind: 'terminate_detected',
       enabled: false,
       requiresConfirmation: true,
-      auditRequired: true,
     })).toThrow();
 
     expect(LocalServiceActionDecisionV1Schema.parse({
       kind: 'terminate_detected',
       enabled: false,
       requiresConfirmation: true,
-      auditRequired: true,
       reasonCode: 'low_signal_process',
     }).reasonCode).toBe('low_signal_process');
   });
@@ -259,7 +257,6 @@ describe('LocalServiceActionResultV1Schema', () => {
       requestId: 'request-a',
       action: 'stop_managed',
       status: 'denied',
-      auditEvents: [],
     })).toThrow();
 
     expect(LocalServiceActionResultV1Schema.parse({
@@ -268,7 +265,6 @@ describe('LocalServiceActionResultV1Schema', () => {
       action: 'stop_managed',
       status: 'denied',
       reasonCode: 'managed_stop_unavailable',
-      auditEvents: [],
     })).toMatchObject({
       status: 'denied',
       reasonCode: 'managed_stop_unavailable',

@@ -33,6 +33,7 @@ import {
 } from '../../../cli-common/src/firstPartyRuntime/personalHomeSignupPolicy';
 import { resolveLocalServicePublicExposureDecision } from '../../../../apps/server/sources/app/local/services/public/policy';
 import type { LocalServicePublicExposureModeV1 } from '@happier-dev/protocol';
+import { LocalServicePublicPolicyV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 
 function require(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -161,14 +162,13 @@ export async function assertPersonalHomeSignupClosureContract(): Promise<void> {
  * capability-aware: a policy that grants the mode still succeeds.
  */
 export async function assertPersonalHomeNoIngressContract(): Promise<void> {
-  const modes: readonly LocalServicePublicExposureModeV1[] = ['authenticated', 'secret_link', 'public'];
+  const modes: readonly LocalServicePublicExposureModeV1[] = ['people', 'secret_link'];
   for (const requestedMode of modes) {
     const decision = resolveLocalServicePublicExposureDecision({
-      policy: { enabled: false },
+      policy: LocalServicePublicPolicyV1Schema.parse({ enabled: false }),
       requestedMode,
       requestedTtlMs: 3_600_000,
       nowMs: 1_700_000_000_000,
-      previewEligible: true,
       sessionAuthorized: true,
       dnsTlsValid: true,
       rateLimitProfileId: 'profile_personal_home',
@@ -177,11 +177,10 @@ export async function assertPersonalHomeNoIngressContract(): Promise<void> {
   }
 
   const capabilityMismatch = resolveLocalServicePublicExposureDecision({
-    policy: { enabled: true, allowedModes: [], maxTtlMs: 3_600_000 },
-    requestedMode: 'public',
+    policy: LocalServicePublicPolicyV1Schema.parse({ enabled: true, allowedModes: [], maxTtlMs: 3_600_000 }),
+    requestedMode: 'secret_link',
     requestedTtlMs: 3_600_000,
     nowMs: 1_700_000_000_000,
-    previewEligible: true,
     sessionAuthorized: true,
     dnsTlsValid: true,
     rateLimitProfileId: 'profile_personal_home',
@@ -189,11 +188,10 @@ export async function assertPersonalHomeNoIngressContract(): Promise<void> {
   require(!capabilityMismatch.ok && capabilityMismatch.reasonCode === 'mode_not_allowed', 'A capability-mismatched exposure request was not typed-rejected');
 
   const publicIngress = resolveLocalServicePublicExposureDecision({
-    policy: { enabled: true, allowedModes: ['public'], maxTtlMs: 3_600_000, dnsTlsRequired: false, auditRequired: false, rateLimitProfileIds: [] },
-    requestedMode: 'public',
+    policy: LocalServicePublicPolicyV1Schema.parse({ enabled: true, allowedModes: ['secret_link'], maxTtlMs: 3_600_000, dnsTlsRequired: false, auditRequired: false, rateLimitProfileIds: [] }),
+    requestedMode: 'secret_link',
     requestedTtlMs: 3_600_000,
     nowMs: 1_700_000_000_000,
-    previewEligible: true,
     sessionAuthorized: true,
     dnsTlsValid: true,
     rateLimitProfileId: 'profile_personal_home',

@@ -25,7 +25,6 @@ const exposures: LocalServicePublicExposureV1[] = Array.from(
     issuedAt: 1,
     expiresAt: 2,
     revokedAt: 2,
-    auditEventIds: [`audit-${index}`],
     rateLimitProfileId: 'default',
   }),
 );

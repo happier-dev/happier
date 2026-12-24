@@ -157,7 +157,6 @@ const activeDifferentPreviewExposure = {
     publicUrl: 'https://preview.example.test/s/public_preview_2',
     issuedAt: Date.now(),
     expiresAt: Date.now() + 600_000,
-    auditEventIds: ['audit_2'],
     rateLimitProfileId: 'default',
 } satisfies LocalServicePublicExposureV1;
 
@@ -372,7 +371,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         const now = Date.now();
         const created = { exposureId: 'exposure_c41', previewId: resource.previewId, machineId: 'machine_1', serviceTarget,
             mode: 'secret_link' as const, state: 'active' as const, publicUrl: 'https://preview.happier.test/v1/local-services/public/exposure_c41',
-            issuedAt: now, expiresAt: now + 600_000, auditEventIds: [], rateLimitProfileId: 'default' };
+            issuedAt: now, expiresAt: now + 600_000, rateLimitProfileId: 'default' };
         // Registration runs through the real Action executor down to the Machine RPC boundary.
         executeOnMachine.mockResolvedValue({ protocolVersion: 1, status: 'created', preview,
             snapshot: { v: 1, machineId: 'machine_1', generatedAt: 1_000, refreshState: 'idle', resources: [resource], previews: [preview], diagnostics: [] } });

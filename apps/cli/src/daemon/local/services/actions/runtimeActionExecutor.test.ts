@@ -147,15 +147,6 @@ const actionResult: LocalServiceActionResultV1 = {
     requestId: 'request_1',
     action: 'copy_url',
     status: 'succeeded',
-    auditEvents: [{
-        v: 1,
-        eventId: 'request_1:0:succeeded',
-        requestId: 'request_1',
-        machineId: 'machine_1',
-        action: 'copy_url',
-        result: 'succeeded',
-        recordedAt: 2_000,
-    }],
 };
 
 function createObservedActionRoutes() {
@@ -194,7 +185,6 @@ const publicExposure: LocalServicePublicExposureV1 = {
     publicUrl: 'https://preview.example.test/s/public_preview_1',
     issuedAt: 1_000,
     expiresAt: 601_000,
-    auditEventIds: ['audit_1'],
     rateLimitProfileId: 'default',
 };
 
@@ -403,10 +393,6 @@ describe('daemon local-services runtime action executor', () => {
         expect(reopened).toMatchObject({ ok: true, result: { status: 'existing',
             preview: { previewId: parsedReuse.preview.previewId, resource: { sessionId: 'session_1', owner: { kind: 'session', id: 'session_1' } } },
             snapshot: { resources: snapshot.resources } } });
-        const aggregate = handlers.get(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE);
-        await expect(aggregate!({ requestId: 'aggregate-open', action: 'open_preview',
-            target: { kind: 'inventory_entry', inventoryEntryId: 'entry_1', machineId: 'machine_1', sessionId: 'session_1' } })).rejects.toThrow();
-        expect((await previewRoutes.getSnapshot()).resources).toHaveLength(1);
         expect(await execute(runtimeArgs({
             actionId: 'localServices.preview.openOrCreate',
             input: { machineId: 'machine_1', sessionId: 'session_1', targetId: 'nope' },

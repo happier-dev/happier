@@ -251,7 +251,6 @@ export const RPC_METHODS = {
   DAEMON_LOCAL_SERVICES_LAUNCHER_OPEN_PREVIEW: 'daemon.localServices.launcher.openPreview',
   DAEMON_LOCAL_SERVICES_LAUNCHER_REGISTER_PREVIEW: 'daemon.localServices.launcher.registerPreview',
   DAEMON_LOCAL_SERVICES_LAUNCHER_HISTORY_CLEAR: 'daemon.localServices.launcher.history.clear',
-  DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE: 'daemon.localServices.actions.execute',
   DAEMON_LOCAL_SERVICES_ACTIONS_COPY_URL: 'daemon.localServices.actions.copyUrl',
   DAEMON_LOCAL_SERVICES_ACTIONS_OPEN_PREVIEW: 'daemon.localServices.actions.openPreview',
   DAEMON_LOCAL_SERVICES_ACTIONS_FORGET: 'daemon.localServices.actions.forget',

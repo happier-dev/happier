@@ -212,7 +212,7 @@ describe('SessionServicesSurfaceScreen', () => {
     it('creates the confirmed public preview through real mobile Services Action admission', async () => {
         const exposure = { exposureId: 'public-preview-1', previewId: 'preview-mobile', sessionId: 'session-a',
             machineId: 'machine-a', mode: 'secret_link', state: 'active', publicUrl: 'https://preview.example.test/public-preview-1',
-            issuedAt: 4_000, expiresAt: 604_000, auditEventIds: ['audit-1'], rateLimitProfileId: 'default' };
+            issuedAt: 4_000, expiresAt: 604_000, rateLimitProfileId: 'default' };
         responses.set(RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_CREATE, DaemonLocalServicePublicPreviewCreateResponseV1Schema.parse({
             protocolVersion: 1, exposure,
             snapshot: { ...buildPublicPreviewSnapshot(), exposures: [exposure] },

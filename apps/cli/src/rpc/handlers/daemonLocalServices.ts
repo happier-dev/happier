@@ -2,15 +2,12 @@ import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { LocalServiceInventoryCountResponseV1Schema, type LocalServiceInventoryCountResponseV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema, type DaemonLocalServiceSessionProgramSummaryWatchResponseV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { DaemonLocalServiceInventoryLauncherWatchResponseV1Schema, type DaemonLocalServiceInventoryLauncherWatchResponseV1 } from '@happier-dev/protocol/local/services/inventory/v1';
-import { DaemonLocalServiceActionExecuteRequestV1Schema, DaemonLocalServiceActionExecuteResponseV1Schema, LocalServiceCopyUrlResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { DaemonLocalServiceInventoryRefreshRequestV1Schema, DaemonLocalServiceInventoryRefreshResponseV1Schema, DaemonLocalServiceInventorySnapshotRequestV1Schema, DaemonLocalServiceInventorySnapshotResponseV1Schema, DaemonLocalServiceInventoryWatchRequestV1Schema, DaemonLocalServiceInventoryWatchResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { DaemonLocalServiceLauncherHistoryClearResponseV1Schema, DaemonLocalServiceLauncherLeafRequestV1Schema, DaemonLocalServiceLauncherOpenPreviewResponseV1Schema, DaemonLocalServiceLauncherRegisterPreviewResponseV1Schema, DaemonLocalServiceLauncherSnapshotRequestV1Schema, DaemonLocalServiceLauncherSnapshotResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema, DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema, DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeRequestV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema, DaemonLocalServicePublicPreviewStatusRequestV1Schema, DaemonLocalServicePublicPreviewStatusResponseV1Schema, isLocalServicePublicPreviewCreateConfirmed } from '@happier-dev/protocol/local/services/public/v1';
 import type { DaemonLocalServiceInventoryRefreshResponseV1, DaemonLocalServiceInventorySnapshotResponseV1, DaemonLocalServiceInventoryWatchResponseV1, DaemonLocalServiceLauncherHistoryClearResponseV1, DaemonLocalServiceLauncherOpenPreviewResponseV1, DaemonLocalServiceLauncherRegisterPreviewResponseV1, DaemonLocalServiceLauncherSnapshotResponseV1, DaemonLocalServicePublicPreviewCopyUrlResponseV1, DaemonLocalServicePublicPreviewCreateResponseV1, DaemonLocalServicePublicPreviewRevokeResponseV1, DaemonLocalServicePublicPreviewStatusResponseV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
-import type { RuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS } from '@happier-dev/protocol/actions/specs/localServices';
 import type { RpcHandler } from '@/api/rpc/types';
 
 import type { LocalServiceActionRoutes } from '@/daemon/local/services/actions/routes';
@@ -358,47 +355,17 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
         });
     }
 
-    if (options.localServicesActions) {
-        // The legacy aggregate is only a shape adapter to the same policy-admitted
-        // handlers. It must not become a second, unapproved control executor.
-        const controlHandlers = new Map<string, RpcHandler<unknown, unknown>>();
-        if (options.resolveLauncherActionExecutor) registerActionSpecRpcHandlers({
+    if (options.localServicesActions && options.resolveLauncherActionExecutor) {
+        registerActionSpecRpcHandlers({
             rpcHandlerManager: {
                 registerHandler(method, handler) {
-                    const admitted: typeof handler = (raw, context) => withGuestSession(options.sessionAccounts, raw, context, handler);
-                    controlHandlers.set(method, admitted);
-                    rpc.registerHandler(method, admitted);
+                    rpc.registerHandler(method, (raw, context) => withGuestSession(options.sessionAccounts, raw, context, handler));
                 },
             },
             actionIds: Object.keys(LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS),
             resolveActionExecutor: options.resolveLauncherActionExecutor,
             ...(options.machineId ? { targetMachineId: options.machineId, defaultMachineTarget: true } : {}),
         });
-        rpc.registerHandler(
-            RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE,
-            async (raw: unknown, context) => {
-                const request = DaemonLocalServiceActionExecuteRequestV1Schema.parse(raw);
-                const binding = Object.entries(LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS).find(
-                    ([actionId]) => resolveLocalServiceActionKindForRuntimeActionId(actionId as RuntimeActionIdV1) === request.action,
-                );
-                const handler = binding ? controlHandlers.get(binding[1]) : undefined;
-                if (!handler) return { ok: false, errorCode: 'local_service_action_executor_unavailable',
-                    error: 'Local service Action policy executor is unavailable' };
-                const result = await handler(request, context);
-                if (result && typeof result === 'object' && 'ok' in result && result.ok === false) return result;
-                const deferredApproval = ActionApprovalRequestCreatedResultSchema.safeParse(result);
-                if (deferredApproval.success) return deferredApproval.data;
-                if (request.action === 'copy_url') {
-                    // The aggregate's original receipt predates presentation destinations.
-                    const { destinationUrl: _destination, ...receipt } = LocalServiceCopyUrlResultV1Schema.parse(result);
-                    return DaemonLocalServiceActionExecuteResponseV1Schema.parse({ protocolVersion: 1, result: receipt });
-                }
-                return DaemonLocalServiceActionExecuteResponseV1Schema.parse({
-                    protocolVersion: 1,
-                    result,
-                });
-            },
-        );
     }
 
     if (options.localServicesPublicPreview) {

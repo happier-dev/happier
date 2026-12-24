@@ -144,7 +144,7 @@ async function serviceCase(actionId: RuntimeActionIdV1): Promise<ContractCase> {
 async function publicPreviewCase(actionId: RuntimeActionIdV1): Promise<ContractCase> {
     const exposure: LocalServicePublicExposureV1 = { exposureId: 'exposure', previewId: 'preview', sessionId, machineId,
         mode: 'secret_link', state: 'active', publicUrl: 'https://public.example.test/', issuedAt: 1_000, expiresAt: 61_000,
-        auditEventIds: ['audit'], rateLimitProfileId: 'default' };
+        rateLimitProfileId: 'default' };
     const snapshot: LocalServicePublicPreviewSnapshotV1 = { v: 1, machineId, sessionId, previewId: 'preview', generatedAt: 2_000,
         refreshState: 'idle', policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: 60_000, dnsTlsRequired: false,
             auditRequired: true, rateLimitProfileIds: [] }, exposures: [exposure], diagnostics: [] };

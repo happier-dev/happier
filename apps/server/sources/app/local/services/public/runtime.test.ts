@@ -287,7 +287,6 @@ describe("local service public exposure runtime", () => {
                 publicUrl: "https://public-preview-1.preview.other.test/v1/local-services/public/public_preview_1?publicToken=secret_token_1",
                 issuedAt: 1_000,
                 expiresAt: 61_000,
-                auditEventIds: ["audit_create_1"],
                 rateLimitProfileId: "default",
             },
         });
@@ -673,9 +672,6 @@ describe("local service public exposure runtime", () => {
             exposureId: "public_preview_1",
             rawToken: "secret_token_1",
         })).toEqual({ ok: false, reasonCode: "audit_sink_unavailable" });
-        expect(runtime.resolveExposure("public_preview_1")).toEqual(expect.objectContaining({
-            auditEventIds: ["audit_create_1"],
-        }));
     });
 
     it("revokes retained access and records failure when the durable audit sink rejects the revoke audit write", async () => {
@@ -1068,7 +1064,7 @@ describe("local service public exposure runtime", () => {
         now = 2_000;
         expect(runtime.revokeExposure("public_preview_1", { actorId: "user_1" })).toMatchObject({
             ok: true,
-            exposure: { state: "revoked", revokedAt: 2_000, auditEventIds: ["audit_create_1", "audit_revoke_1"] },
+            exposure: { state: "revoked", revokedAt: 2_000 },
         });
         expect(runtime.validateAccess({
             exposureId: "public_preview_1",
@@ -1138,9 +1134,6 @@ describe("local service public exposure runtime", () => {
             expect.objectContaining({ eventId: "audit_create_1", action: "create" }),
             expect.objectContaining({ eventId: "audit_access_1", action: "access" }),
         ]);
-        expect(runtime.resolveExposure("public_preview_1")).toEqual(expect.objectContaining({
-            auditEventIds: ["audit_create_1", "audit_access_1"],
-        }));
         expect(JSON.stringify(auditEvents)).not.toContain("secret_token_1");
         expect(JSON.stringify(auditEvents)).not.toContain("wrong_token");
     });
@@ -1321,9 +1314,8 @@ describe("local service public exposure runtime", () => {
             clientKey: "client_a",
         })).toEqual({ ok: false, reasonCode: "rate_limited" });
 
-        // S-5: a refusal belongs to its request; the exposure itself stays ACTIVE. Persisting `state:'rate_limited'` made
-        // `isLocalServicePublicExposureAccessible` treat the link as permanently dead, so a single
-        // visitor exceeding the window bricked it for everyone holding it.
+        // S-5: a refusal belongs to its request; the exposure itself stays ACTIVE. Persisting the limit
+        // on the exposure once ended the link for everyone holding it.
         expect(runtime.resolveExposure("public_preview_1")).toEqual(expect.objectContaining({
             state: "active",
         }));
@@ -1333,59 +1325,6 @@ describe("local service public exposure runtime", () => {
             rawToken: "secret_token_1",
             clientKey: "client_a",
         })).toEqual({ ok: true, preview });
-    });
-
-    it("bounds exposure audit event ids while recording every audit event", async () => {
-        const mod = await loadPublicRuntimeModule();
-        expect(mod?.createLocalServicePublicRuntime).toBeTypeOf("function");
-        if (!mod?.createLocalServicePublicRuntime) return;
-
-        let auditIndex = 0;
-        const auditEvents: unknown[] = [];
-        const runtime = mod.createLocalServicePublicRuntime({
-            publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.other.test",
-            tokenSecret: "public-secret",
-            policy: {
-                enabled: true,
-                allowedModes: ["secret_link"],
-                maxTtlMs: 60_000,
-                dnsTlsRequired: false,
-                auditRequired: true,
-            },
-            nowMs: () => 1_000,
-            generateExposureId: () => "public_preview_1",
-            generateSecretToken: () => "secret_token_1",
-            generateAuditEventId: () => {
-                auditIndex += 1;
-                return `audit_${auditIndex}`;
-            },
-            allowTestDevAuditSink: true,
-            recordAuditEvent: (event) => auditEvents.push(event),
-            maxExposureAuditEventIds: 2,
-            checkRateLimit: () => true,
-        });
-
-        expect(runtime.createExposure({
-            preview,
-            requestedMode: "secret_link",
-            requestedTtlMs: 60_000,
-            actorId: "user_1",
-            sessionAuthorized: true,
-            dnsTlsValid: true,
-            rateLimitProfileId: "default",
-        }).ok).toBe(true);
-        for (let index = 0; index < 3; index += 1) {
-            expect(runtime.exchangeAccessToken({
-                exposureId: "public_preview_1",
-                rawToken: "secret_token_1",
-            }).ok).toBe(true);
-        }
-
-        expect(auditEvents).toHaveLength(4);
-        expect(runtime.resolveExposure("public_preview_1")).toEqual(expect.objectContaining({
-            auditEventIds: ["audit_3", "audit_4"],
-        }));
     });
 
     function createPublicModeRuntime(

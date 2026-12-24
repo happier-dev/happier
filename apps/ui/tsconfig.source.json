@@ -4004,7 +4004,6 @@
     "sources/sync/domains/connectedServices/countConnectedAccountsNeedingSignIn.ts",
     "sources/sync/domains/connectedServices/deriveAccountCapacityPct.ts",
     "sources/sync/domains/input/subagents/resolveSubagentStructuredSend.ts",
-    "sources/sync/domains/local/services/actions/machineRpc.ts",
     "sources/sync/domains/local/services/noPollingTestHelpers.ts",
     "sources/sync/domains/local/services/publicPreview/admission.ts",
     "sources/sync/domains/machines/administration/useExecutionTargetBinding.ts",

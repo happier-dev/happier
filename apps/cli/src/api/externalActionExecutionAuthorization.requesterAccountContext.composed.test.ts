@@ -4379,7 +4379,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     registerAccountArtifactRoutes(artifacts, 'bob', { encryptionMode: mode });
     await artifacts.ready();
     const stopped = LocalServiceActionResultV1Schema.parse({ v: 1, requestId: 'stop-request',
-      action: 'stop_managed', status: 'succeeded', auditEvents: [] });
+      action: 'stop_managed', status: 'succeeded' });
     const credentials: StoredCredentials = { token: token(), encryption: mode === 'plain' ? null
       : { type: 'legacy', secret: new Uint8Array(32).fill(23) }, credentialProvenance: 'stored_session' };
     const target = await home(mode, events, { originalOwnAction: actionId, artifacts,

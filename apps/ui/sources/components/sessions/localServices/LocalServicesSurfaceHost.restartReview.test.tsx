@@ -57,7 +57,7 @@ it.each(['approve', 'reject'] as const)('reviews native Restart from the mounted
             if (!confirmed) return { reviewOf: received };
             running = 'replacement';
             return { v: 1, requestId: getActionSpec(actionId).inputSchema.parse(received).requestId,
-                action: 'restart_managed', status: 'succeeded', auditEvents: [] };
+                action: 'restart_managed', status: 'succeeded' };
         } });
     const target: LocalServiceLaunchTarget = { id: 'web', source: 'managed_service',
         sourceClass: { kind: 'managed_service', managedServiceId: 'original' }, machineId, title: 'web',

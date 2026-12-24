@@ -2985,20 +2985,6 @@ exports[`preserves every declared method and complete effective policy through d
   },
   {
     "agentMachineReach": "drive",
-    "method": "daemon.localServices.actions.execute",
-    "ownerPacket": "PMS-5",
-    "rationale": "Daemon-local local-services action dispatch can stop/restart/terminate local services.",
-    "routeClass": "direct_ephemeral",
-    "rpcClassification": "internal_only",
-    "scope": {
-      "accountRequired": true,
-      "machineRequired": true,
-      "serverRequired": false,
-    },
-    "sharedMachineAccess": "manage",
-  },
-  {
-    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "manageAccess",
     "method": "daemon.localServices.publicPreview.create",
     "ownerPacket": "PMS-5",

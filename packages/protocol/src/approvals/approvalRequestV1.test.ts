@@ -739,7 +739,7 @@ describe('ApprovalRequestV1Schema', () => {
     ['browser.sandbox.install', { status: 'failed', code: 'os_authorization_required' }, 'os_authorization_required'],
     ['computer.permissions.openSettings', { status: 'failed', code: 'permission_denied' }, 'permission_denied'],
     ['localServices.actions.forget', { v: 1, requestId: 'forget', action: 'forget', status: 'denied',
-      reasonCode: 'permission_denied', auditEvents: [] }, 'permission_denied'],
+      reasonCode: 'permission_denied' }, 'permission_denied'],
     ['plugins.account.release.select', { kind: 'conflict', code: 'intent_revision_conflict' }, 'intent_revision_conflict'],
   ] as const)('projects catalog-validated nested failure from executed %s history', (actionId, result, errorCode) => {
     const output = getActionSpec(actionId).outputSchema!.parse(result);

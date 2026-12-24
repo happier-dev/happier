@@ -72,7 +72,6 @@ describe('resolveLocalServiceActionEligibility', () => {
         })).toMatchObject({
             kind: 'copy_url',
             enabled: true,
-            auditRequired: false,
         });
     });
 
@@ -161,7 +160,6 @@ describe('resolveLocalServiceActionEligibility', () => {
             enabled: true,
             requiresConfirmation: true,
             requiresSecondConfirmation: true,
-            auditRequired: true,
         });
     });
 

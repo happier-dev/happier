@@ -1646,8 +1646,6 @@
     "sources/sync/domains/input/suggestionFile.accountScope.test.ts",
     "sources/sync/domains/input/suggestionFile.test.ts",
     "sources/sync/domains/input/suggestionSession.test.ts",
-    "sources/sync/domains/local/services/actions/api.test.ts",
-    "sources/sync/domains/local/services/actions/machineRpc.test.ts",
     "sources/sync/domains/local/services/actions/runtimeActionExecutor.relocation.test.ts",
     "sources/sync/domains/local/services/actions/runtimeActionExecutor.test.ts",
     "sources/sync/domains/local/services/inventory/machineRpc.test.ts",

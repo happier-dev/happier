@@ -21,7 +21,6 @@ const exposure: LocalServicePublicExposureV1 = {
     publicUrl: 'https://preview.happier.test/v1/local-services/public/public_preview_1?publicToken=token_1',
     issuedAt: 1_000,
     expiresAt: 61_000,
-    auditEventIds: ['audit_create_1'],
     rateLimitProfileId: 'default',
 };
 
@@ -337,7 +336,6 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
             ...exposure,
             state: 'revoked',
             revokedAt: 3_000,
-            auditEventIds: ['audit_create_1', 'audit_revoke_1'],
         };
         const post = vi.fn(async (url: string) => {
             if (url.endsWith('/status')) {

@@ -9186,7 +9186,7 @@ describe('Project Local Services control composition', () => {
                     rpc.onSocketConnect(socketBoundary as unknown as Socket);
                     const transportRequestId = 'relay-native-stop-cancellation';
                     const pending = rpc.handleRequest({
-                        method: `${input.workspace.machineId}:${RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE}`,
+                        method: `${input.workspace.machineId}:${RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_STOP_MANAGED}`,
                         params: confirmed,
                         requestId: transportRequestId,
                         callerAuthority: 'present_user',
@@ -9202,7 +9202,7 @@ describe('Project Local Services control composition', () => {
                 } else {
                     // Local admission rejects an already-aborted caller before
                     // entering its handler; transported cancellation has a reply.
-                    await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE, confirmed,
+                    await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_STOP_MANAGED, confirmed,
                         { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
                 }
                 if (entry === 'machineTransport') expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });

@@ -732,7 +732,7 @@ describe('ProjectRightPanelServicesView', () => {
         const exposure = LocalServicePublicExposureV1Schema.parse({
             exposureId: 'services-revoke', previewId: publicPreviewId, sessionId: 'session-a', machineId: 'machine-a',
             mode: 'secret_link', state: 'active', publicUrl: 'https://preview.example.test/services-revoke',
-            issuedAt, expiresAt: issuedAt + 600_000, auditEventIds: ['audit-issued'], rateLimitProfileId: 'default',
+            issuedAt, expiresAt: issuedAt + 600_000, rateLimitProfileId: 'default',
         });
         const snapshot = LocalServicePublicPreviewSnapshotV1Schema.parse({
             v: 1, machineId: exposure.machineId, sessionId: exposure.sessionId, generatedAt: issuedAt,
@@ -815,7 +815,7 @@ describe('ProjectRightPanelServicesView', () => {
             LocalServicePublicExposureV1Schema.parse({
                 exposureId, previewId, sessionId, machineId: scope.machineId, mode: 'secret_link', state,
                 publicUrl: `https://preview.example.test/${exposureId}`,
-                issuedAt, expiresAt: issuedAt + 600_000, auditEventIds: ['audit-issued'], rateLimitProfileId: 'default',
+                issuedAt, expiresAt: issuedAt + 600_000, rateLimitProfileId: 'default',
             });
         const older = exposure('feed-older', publicPreviewId, now - 20);
         const feed = exposure('feed-revoked', publicPreviewId, now - 10);
@@ -895,7 +895,6 @@ describe('ProjectRightPanelServicesView', () => {
                 publicUrl: 'https://preview.example.test/public-preview-1',
                 issuedAt: 4_000,
                 expiresAt: 604_000,
-                auditEventIds: ['audit-1'],
                 rateLimitProfileId: 'default',
             },
             snapshot: {

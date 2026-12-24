@@ -185,7 +185,6 @@ export const LocalServicePublicExposureV1Schema = lazyZodSchema(() => z.strictOb
     issuedAt: z.number().check(z.int(), z.nonnegative()),
     expiresAt: z.number().check(z.int(), z.nonnegative()),
     revokedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
-    auditEventIds: z._default(z.array(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))), []),
     rateLimitProfileId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
     temporaryRoute: z.optional(LocalServiceTemporaryRouteV1Schema),
     stopReason: z.optional(z.enum(['connector_exited', 'origin_stopped', 'stopped_by_request'])),

@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  DaemonLocalServiceActionExecuteRequestV1Schema,
-  DaemonLocalServiceActionExecuteResponseV1Schema,
 } from '../local/services/actions/v1.js';
 import {
   DaemonLocalServiceInventoryRefreshRequestV1Schema,
@@ -101,9 +99,6 @@ describe('rpc wire compatibility', () => {
     );
     expect(RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START).toBe(
       'daemon.localServices.launcher.start',
-    );
-    expect(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE).toBe(
-      'daemon.localServices.actions.execute',
     );
     expect(RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_SNAPSHOT).toBe('daemon.localServices.preview.snapshot');
     expect(RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_STATUS).toBe(
@@ -364,59 +359,6 @@ describe('rpc wire compatibility', () => {
         targets: [],
       },
     }).targetId).toBe('managed:web');
-
-    const actionRequest = DaemonLocalServiceActionExecuteRequestV1Schema.parse({
-      requestId: 'request-a',
-      target: {
-        kind: 'inventory_entry',
-        inventoryEntryId: 'inventory-a',
-        machineId: 'machine-a',
-      },
-      action: 'forget',
-    });
-    expect(actionRequest.action).toBe('forget');
-
-    expect(DaemonLocalServiceActionExecuteResponseV1Schema.parse({
-      protocolVersion: 1,
-      result: {
-        v: 1,
-        requestId: 'request-a',
-        action: 'forget',
-        status: 'succeeded',
-        auditEvents: [{
-          v: 1,
-          eventId: 'event-a',
-          requestId: 'request-a',
-          machineId: 'machine-a',
-          action: 'forget',
-          result: 'succeeded',
-          recordedAt: 4_100,
-        }],
-      },
-    }).result.status).toBe('succeeded');
-
-    expect(DaemonLocalServiceActionExecuteResponseV1Schema.parse({
-      protocolVersion: 1,
-      result: {
-        v: 1,
-        requestId: 'request-b',
-        action: 'terminate_detected',
-        status: 'failed',
-        reasonCode: 'process_not_found',
-        auditEvents: [],
-      },
-    }).result.reasonCode).toBe('process_not_found');
-
-    expect(DaemonLocalServiceActionExecuteResponseV1Schema.safeParse({
-      protocolVersion: 1,
-      result: {
-        v: 1,
-        requestId: 'request-b',
-        action: 'terminate_detected',
-        status: 'failed',
-        auditEvents: [],
-      },
-    }).success).toBe(false);
   });
 
 

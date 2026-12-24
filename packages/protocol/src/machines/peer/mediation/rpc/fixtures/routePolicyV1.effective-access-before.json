@@ -202,7 +202,6 @@
   ["daemon.localServices.launcher.openPreview","use"],
   ["daemon.localServices.launcher.registerPreview","use"],
   ["daemon.localServices.launcher.history.clear","use"],
-  ["daemon.localServices.actions.execute","manage"],
   ["daemon.localServices.publicPreview.create","use"],
   ["daemon.localServices.publicPreview.revoke","use"],
   ["daemon.browser.context.dispatch","use"],

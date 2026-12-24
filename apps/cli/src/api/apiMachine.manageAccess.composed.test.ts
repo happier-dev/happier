@@ -9,7 +9,7 @@ import {
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DaemonAgentInstallStartRequestSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { DaemonLocalServiceActionExecuteRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
+import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -107,8 +107,8 @@ it('refuses Can-use Machine administration through real Home before installed ef
   const remove = MachineSetupRemoveInputV1Schema.parse({ ...target, sources: plan.sources,
     desiredRevision: plan.desiredRevision, removeItemKeys: [], removalPlans: [] });
   const machine = { serverId: f.serverId, machineId: f.machineId };
-  const legacyControl = DaemonLocalServiceActionExecuteRequestV1Schema.parse({ requestId: 'manage-access-control',
-    target: { kind: 'managed_service', machineId: f.machineId, managedServiceId: 'missing-managed-service' }, action: 'stop_managed' });
+  const serviceStop = LocalServiceActionRequestV1Schema.parse({ requestId: 'manage-access-control',
+    target: { kind: 'inventory_entry', machineId: f.machineId, inventoryEntryId: 'missing-listener' }, action: 'terminate_detected' });
   const requests: Readonly<{ name: string; method: string; request: unknown }>[] = [
     { name: 'raw Machine shell argv', method: RPC_METHODS.BASH, request: { argv: [process.execPath, '-e', ''], cwd: f.directory } },
     { name: 'raw Machine shell script', method: RPC_METHODS.BASH, request: { command: 'echo manage-access-fixture', cwd: f.directory } },
@@ -121,7 +121,7 @@ it('refuses Can-use Machine administration through real Home before installed ef
     { name: 'semantic service control', method: RPC_METHODS.MACHINES_SERVICE_CONTROL,
       request: MachineServiceControlInputV1Schema.parse({ ...machine, serviceId: 'missing-service',
         expectedGeneration: 'missing-generation', operation: 'stop' }) },
-    { name: 'raw aggregate service control', method: RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE, request: legacyControl },
+    { name: 'detected service stop', method: RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED, request: serviceStop },
     { name: 'Machine reboot', method: RPC_METHODS.MACHINES_REBOOT,
       request: MachineRebootInputV1Schema.parse({ ...machine, expectedInstallationId: f.installation.installationId }) },
     { name: 'administrator elevation policy', method: RPC_METHODS.MACHINE_ADMIN_ACCESS_SET,

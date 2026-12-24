@@ -497,10 +497,10 @@ describe('composed UI Action front-door adapters', () => {
         }
         const features = createRootLayoutFeaturesResponse();
         expect(tryWriteServerEnabledBitInPlace(features, 'localServices.publicPreview', true)).toBe(true);
-        homes.answer(serverId, '/v1/features', { body: features });
+        await answerFeatures(serverId, features);
         const exposure = { exposureId: 'exposure-1', previewId: 'preview-1', machineId: 'machine-1', sessionId: 'session-1',
             mode: 'secret_link' as const, state: 'active' as const, publicUrl: 'https://preview.test/s/exposure-1',
-            issuedAt: Date.now(), expiresAt: Date.now() + 600_000, auditEventIds: ['audit-1'], rateLimitProfileId: 'default' };
+            issuedAt: Date.now(), expiresAt: Date.now() + 600_000, rateLimitProfileId: 'default' };
         const snapshot = LocalServicePublicPreviewSnapshotV1Schema.parse({ v: 1, machineId: 'machine-1', sessionId: 'session-1',
             previewId: 'preview-1', generatedAt: Date.now(), refreshState: 'idle',
             policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: 600_000, maxConcurrentExposures: 1,

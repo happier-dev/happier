@@ -188,7 +188,6 @@ describe("server heap retention & canonical lifecycle contracts", () => {
       tokenSecret: "s3-test-secret-0123456789abcdef",
       nowMs: () => clock,
       auditSinkDurable: true,
-      maxExposureAuditEventIds: 16,
       recordAuditEvent: () => {},
       checkRateLimit: () => true,
       policy: {

@@ -2835,7 +2835,6 @@
     "sources/sync/domains/input/sortDirectoryEntries.ts",
     "sources/sync/domains/input/suggestionFileCacheInvalidation.ts",
     "sources/sync/domains/input/warmInFlight.ts",
-    "sources/sync/domains/local/services/actions/api.ts",
     "sources/sync/domains/local/services/inventory/api.ts",
     "sources/sync/domains/local/services/inventory/store.ts",
     "sources/sync/domains/local/services/inventory/useLocalServiceInventory.ts",

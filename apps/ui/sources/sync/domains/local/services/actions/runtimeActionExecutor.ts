@@ -19,9 +19,6 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 
 import {
-    type LocalServiceActionExecuteRequest,
-} from './api';
-import {
     fetchLocalServiceInventorySnapshot,
     type LocalServiceInventorySnapshotClientInput,
     type LocalServiceInventorySnapshotClientResult,
@@ -81,8 +78,7 @@ export type CreateLocalServicesRuntimeActionExecutorInput = Readonly<{
     resolveMachineId?: (args: RuntimeActionExecuteArgs) => string | null | undefined;
     readWorkspaceRefs?: () => Readonly<{ serverId: string; accountId: string; refs: readonly WorkspaceRefV1[] }> | null;
     request?: LocalServiceInventorySnapshotRequest
-        | LocalServiceLauncherSnapshotRequest
-        | LocalServiceActionExecuteRequest;
+        | LocalServiceLauncherSnapshotRequest;
     fetchInventorySnapshot?: (
         input: LocalServiceInventorySnapshotClientInput,
     ) => Promise<LocalServiceInventorySnapshotClientResult>;

@@ -185,7 +185,6 @@ describe('createLocalServiceActionRoutes', () => {
                 expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
                     errorClass: 'Error', errorCode: reasonCode,
                 }));
-                expect(result.auditEvents.at(-1)).toMatchObject({ result: 'failed', reasonCode });
                 expect(nativeStopped).toBe(false);
                 expect(handle.snapshot()).toMatchObject({ mode: 'native', state: 'running', nativePhase: 'running' });
                 expect(owner.resolveProjectService(target)).toMatchObject({ status: 'found', handle });
@@ -268,10 +267,6 @@ describe('createLocalServiceActionRoutes', () => {
             action: 'forget',
             status: 'succeeded',
         });
-        expect(result.auditEvents.map((event: (typeof result.auditEvents)[number]) => event.result)).toEqual([
-            'requested',
-            'succeeded',
-        ]);
         expect(inventoryRegistry.getSnapshot().entries).toEqual([]);
 
         inventoryRegistry.replaceSnapshot({
@@ -335,10 +330,6 @@ describe('createLocalServiceActionRoutes', () => {
                 status: 'denied',
                 reasonCode: 'unknown_managed_service',
             });
-            expect(result.auditEvents.map((event: (typeof result.auditEvents)[number]) => [event.result, event.reasonCode])).toEqual([
-                ['requested', undefined],
-                ['denied', 'unknown_managed_service'],
-            ]);
         },
     );
 
@@ -365,10 +356,6 @@ describe('createLocalServiceActionRoutes', () => {
             status: 'denied',
             reasonCode: 'wrong_machine',
         });
-        expect(result.auditEvents.map((event: (typeof result.auditEvents)[number]) => [event.result, event.reasonCode])).toEqual([
-            ['requested', undefined],
-            ['denied', 'wrong_machine'],
-        ]);
         // The entry is still visible: a wrong-machine request must not mutate local state.
         expect(inventoryRegistry.getSnapshot().entries).toHaveLength(1);
     });

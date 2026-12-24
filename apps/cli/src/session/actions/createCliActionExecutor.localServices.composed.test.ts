@@ -265,7 +265,7 @@ describe('credentialed CLI Local Services runtime dispatch', () => {
     it.each(['cli', 'agent', 'mcp'] as const)('returns public exposure state to %s with the canonical URL disclosure policy', async surface => {
         const exposure = { exposureId: 'exposure-a', previewId: 'preview-a', sessionId: 'session-a', machineId: 'machine-a',
             mode: 'secret_link', state: 'active', publicUrl: 'https://share.example.test/secret', issuedAt: 1, expiresAt: 60001,
-            rateLimitProfileId: 'default', auditEventIds: [] };
+            rateLimitProfileId: 'default' };
         const snapshot = { v: 1, machineId: 'machine-a', generatedAt: 1, refreshState: 'idle',
             policy: { enabled: true, allowedModes: ['secret_link'], dnsTlsRequired: true, auditRequired: true, rateLimitProfileIds: [] }, exposures: [exposure], diagnostics: [] };
         const { executor, requests, context } = receivingMachineBoundary({ protocolVersion: 1, snapshot }, 'localServices.publicPreview.status', false, surface);
@@ -395,7 +395,7 @@ describe('credentialed CLI Local Services runtime dispatch', () => {
     });
     it('sends Stop for the exact owned occurrence through its canonical Action RPC and preserves its typed refusal', async () => {
         const response = LocalServiceActionResultV1Schema.parse({ v: 1, requestId: 'stop-current', action: 'stop_managed',
-            status: 'denied', reasonCode: 'managed_service_stop_unavailable', auditEvents: [] });
+            status: 'denied', reasonCode: 'managed_service_stop_unavailable' });
         const { executor, requests, context, credentials, installation } = receivingMachineBoundary(response, 'localServices.actions.stopManaged');
         // Stop requires the original Account's Home admission, then reaches the
         // same native RPC boundary through the registered receiving daemon.
@@ -451,7 +451,7 @@ describe('credentialed CLI Local Services runtime dispatch', () => {
     });
     it('preserves a denied Copy receipt without reading or copying a destination', async () => {
         const denied = LocalServiceActionResultV1Schema.parse({ v: 1, requestId: 'copy-denied', action: 'copy_url',
-            status: 'denied', reasonCode: 'managed_service_not_current', auditEvents: [] });
+            status: 'denied', reasonCode: 'managed_service_not_current' });
         const { executor, requests, context } = receivingMachineBoundary(denied, 'localServices.actions.copyUrl');
         expect(await executor.execute('localServices.actions.copyUrl', { requestId: 'copy-denied', action: 'copy_url',
             target: { kind: 'managed_service', managedServiceId: 'old-instance', machineId: 'machine-a' } }, context))

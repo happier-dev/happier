@@ -49,7 +49,6 @@ describe('local service public exposure v1 protocol', () => {
       publicUrl: 'https://preview.example.test/s/public_preview_123',
       issuedAt: 1_000,
       expiresAt: 61_000,
-      auditEventIds: ['audit_1'],
       rateLimitProfileId: 'default',
     });
 
@@ -69,7 +68,6 @@ describe('local service public exposure v1 protocol', () => {
       publicUrl: 'javascript:alert(1)',
       issuedAt: 1_000,
       expiresAt: 61_000,
-      auditEventIds: [],
       rateLimitProfileId: 'default',
     });
 
@@ -89,7 +87,6 @@ describe('local service public exposure v1 protocol', () => {
       publicUrl: 'https://preview.example.test/s/public_preview_123',
       issuedAt: 61_000,
       expiresAt: 61_000,
-      auditEventIds: [],
       rateLimitProfileId: 'default',
     });
 
@@ -109,7 +106,6 @@ describe('local service public exposure v1 protocol', () => {
       publicUrl: 'https://preview.example.test/s/public_preview_123',
       issuedAt: 1_000,
       expiresAt: 61_000,
-      auditEventIds: [],
       rateLimitProfileId: 'default',
     });
 
@@ -129,7 +125,6 @@ describe('local service public exposure v1 protocol', () => {
       publicUrl: 'https://preview.example.test/s/public_preview_123',
       issuedAt: 1_000,
       expiresAt: 61_000,
-      auditEventIds: [],
       rateLimitProfileId: 'default',
       policyDiagnostics: {
         reasonCode: 'policy_denied',
@@ -204,7 +199,6 @@ describe('local service public exposure v1 protocol', () => {
           publicUrl: 'https://preview.example.test/s/public_preview_123',
           issuedAt: 1_000,
           expiresAt: 601_000,
-          auditEventIds: ['audit_1'],
           rateLimitProfileId: 'default',
         }],
         diagnostics: [{
@@ -246,7 +240,6 @@ describe('local service public exposure v1 protocol', () => {
         publicUrl: 'https://preview.example.test/s/public_preview_123',
         issuedAt: 1_000,
         expiresAt: 601_000,
-        auditEventIds: [],
         rateLimitProfileId: 'default',
       }],
       diagnostics: [],
@@ -286,7 +279,6 @@ describe('local service public exposure v1 protocol', () => {
         publicUrl: 'https://preview.example.test/s/public_preview_123',
         issuedAt: 1_000,
         expiresAt: 601_000,
-        auditEventIds: [],
         rateLimitProfileId: 'default',
       }],
       diagnostics: [],
@@ -333,7 +325,6 @@ describe('local service public exposure v1 protocol', () => {
         publicUrl: 'https://preview.example.test/s/public_preview_123',
         issuedAt: 1_000,
         expiresAt: 601_000,
-        auditEventIds: [],
         rateLimitProfileId: 'default',
       }],
       diagnostics: [],

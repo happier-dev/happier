@@ -1,15 +1,12 @@
 import {
     DEFAULT_LOCAL_SERVICE_TAILNET_SHARE_MAX_TTL_MS_V1,
-    LocalServicePublicPolicyV1Schema,
     type LocalServiceHomeExposureModeV1,
     type LocalServicePublicExposureModeV1,
-    type LocalServicePublicExposureV1,
     type LocalServicePublicPolicyV1,
 } from "@happier-dev/protocol/local/services/public/v1";
 
 export type LocalServicePublicExposureRejectionReason =
     | "public_preview_disabled"
-    | "preview_not_eligible"
     | "session_not_authorized"
     | "mode_not_allowed"
     | "dns_tls_unavailable"
@@ -31,11 +28,10 @@ export type LocalServicePublicExposureDecision =
       }>;
 
 export type ResolveLocalServicePublicExposureDecisionInput = Readonly<{
-    policy: unknown;
+    policy: LocalServicePublicPolicyV1;
     requestedMode: LocalServicePublicExposureModeV1;
     requestedTtlMs: number;
     nowMs: number;
-    previewEligible: boolean;
     sessionAuthorized: boolean;
     dnsTlsValid: boolean;
     rateLimitProfileId: string;
@@ -62,17 +58,9 @@ function isRateLimitProfileAllowed(policy: LocalServicePublicPolicyV1, rateLimit
 export function resolveLocalServicePublicExposureDecision(
     input: ResolveLocalServicePublicExposureDecisionInput,
 ): LocalServicePublicExposureDecision {
-    const parsedPolicy = LocalServicePublicPolicyV1Schema.safeParse(input.policy);
-    if (!parsedPolicy.success) {
-        return { ok: false, reasonCode: "invalid_policy" };
-    }
-
-    const policy = parsedPolicy.data;
+    const { policy } = input;
     if (!policy.enabled) {
         return { ok: false, reasonCode: "public_preview_disabled" };
-    }
-    if (!input.previewEligible) {
-        return { ok: false, reasonCode: "preview_not_eligible" };
     }
     if (!input.sessionAuthorized) {
         return { ok: false, reasonCode: "session_not_authorized" };
@@ -107,17 +95,4 @@ export function resolveLocalServicePublicExposureDecision(
         expiresAt: input.nowMs + ttlMs,
         rateLimitProfileId: input.rateLimitProfileId,
     };
-}
-
-export function isLocalServicePublicExposureAccessible(input: Readonly<{
-    exposure: LocalServicePublicExposureV1;
-    nowMs: number;
-}>): boolean {
-    if (input.exposure.state !== "active") {
-        return false;
-    }
-    if (typeof input.exposure.revokedAt === "number" && input.exposure.revokedAt <= input.nowMs) {
-        return false;
-    }
-    return input.nowMs < input.exposure.expiresAt;
 }

@@ -1082,7 +1082,7 @@ describe('BrowserShell', () => {
     installBrowserClipboardBoundary(clipboard);
     const copy = vi.fn((input: unknown) => {
       expect(input).toMatchObject({ target: serviceTarget, action: 'copy_url' });
-      return { v: 1, requestId: 'copy_1', action: 'copy_url', status: 'succeeded', auditEvents: [], destinationUrl };
+      return { v: 1, requestId: 'copy_1', action: 'copy_url', status: 'succeeded', destinationUrl };
     });
     previewBoundaries.set(serverUrl, await createExternalActionAccountHttpBoundary({
       serverUrl, serverIdentityId, accountId: 'viewer-account',

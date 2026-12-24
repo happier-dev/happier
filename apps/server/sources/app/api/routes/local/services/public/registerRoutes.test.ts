@@ -68,7 +68,6 @@ const exposure: LocalServicePublicExposureV1 = {
     publicUrl: "https://preview.happier.test/v1/local-services/public/public_preview_1?publicToken=token_1",
     issuedAt: 1_000,
     expiresAt: 61_000,
-    auditEventIds: ["audit_create_1"],
     rateLimitProfileId: "default",
 };
 

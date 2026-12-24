@@ -1905,7 +1905,7 @@ describe('accepted Project Service declaration starter', () => {
             if (outcome === 'unsupported') return { status: 200, data: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1,
                 actionId, requestId: envelope.requestId, execution: { ok: true, result: {
                     v: 1, requestId: stop.requestId, action: 'stop_managed', status: 'denied',
-                    reasonCode: 'service_control_unsupported', auditEvents: [],
+                    reasonCode: 'service_control_unsupported',
                 } } }) };
             const signal = options?.signal instanceof AbortSignal ? options.signal : f.ingress.signal;
             const response = await executeExternalAction({ actionId, envelope, executionAuthorization: request.executionAuthorization!,
@@ -3902,7 +3902,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         const request = { requestId: 'legacy-stop', action: 'stop_managed' as const, force: false,
             target: { kind: 'managed_service' as const, machineId: 'machine', managedServiceId: handle.instanceId,
                 workspaceId: h.workspace.id, declaration: h.request.declaration, cwd: h.root } };
-        expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE,
+        expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_STOP_MANAGED,
             { ...request, confirmationNonce: createLocalServiceActionConfirmationNonceV1(request) },
             { localActionContext: { surface: 'agent', authority: 'account_automation', actionRequestId: request.requestId } }))
             .toMatchObject({ kind: 'approval_request_created', artifactId: 'stop-review', actionId: 'localServices.actions.stopManaged' });

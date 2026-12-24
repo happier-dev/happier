@@ -199,7 +199,6 @@ describe('daemon control server quiescing producer routes', () => {
         requestId: 'local-action-1',
         action: 'copy_url' as const,
         status: 'succeeded' as const,
-        auditEvents: [],
       })),
       // The control server never restarts a service in this fixture.
       prepareRestart: vi.fn(async () => { throw new Error('Unexpected local service restart'); }),

@@ -57,7 +57,7 @@ async function network(refs = [sourceRef]) {
     actions.push({ actionId, ...envelope });
     response.end(JSON.stringify({ v: 1, actionId, requestId: envelope.requestId,
       execution: { ok: true, result: actionId === 'localServices.actions.stopManaged'
-        ? { v: 1, requestId: 'exact-native-stop', action: 'stop_managed', status: 'denied', reasonCode: 'unknown_managed_service', auditEvents: [] }
+        ? { v: 1, requestId: 'exact-native-stop', action: 'stop_managed', status: 'denied', reasonCode: 'unknown_managed_service' }
         : actionId === 'deployments.prepare' ? { kind: 'handedOff', sessionRef: { serverId: sourceRef.serverId, sessionId: 'prepared-session' } }
           : { status: 'unchanged', currentTarget: input.currentTarget } } }));
   });

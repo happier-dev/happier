@@ -672,9 +672,7 @@ describe('shared local-service launcher store', () => {
             running = false;
             generation = 2_000;
             return LocalServiceActionResultV1Schema.parse({ v: 1,
-                requestId: request.requestId, action: request.action, status: 'succeeded', auditEvents: [{ v: 1,
-                    eventId: 'stopped', requestId: request.requestId, action: request.action, machineId: request.target.machineId,
-                    result: 'succeeded', recordedAt: generation }] });
+                requestId: request.requestId, action: request.action, status: 'succeeded' });
         } });
         const result = await execute({ actionId: 'localServices.actions.stopManaged', context: { serverId: 'server-a', surface: 'ui' },
             input: { requestId: 'stop-preview', action: 'stop_managed', target: { kind: 'managed_service', machineId: 'machine-a',

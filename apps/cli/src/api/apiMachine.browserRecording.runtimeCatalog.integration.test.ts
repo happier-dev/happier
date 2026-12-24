@@ -73,11 +73,11 @@ describe('ApiMachineClient local service routes', () => {
       await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START,
         { machineId, targetId: 'unavailable-declaration' }, invocation))
         .resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
-      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE, {
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_COPY_URL, {
         requestId: 'request_1', target: { kind: 'inventory_entry', inventoryEntryId: 'entry_1', machineId },
         action: 'copy_url', force: false,
-      }, invocation)).resolves.toMatchObject({ protocolVersion: 1,
-        result: { requestId: 'request_1', status: 'denied', reasonCode: 'unknown_inventory_entry' } });
+      }, invocation)).resolves.toMatchObject({
+        requestId: 'request_1', status: 'denied', reasonCode: 'unknown_inventory_entry' });
       expect((await runtime.launcherRoutes.getSnapshot()).targets).toEqual([]);
     } finally { await runtime.stop(); }
   });

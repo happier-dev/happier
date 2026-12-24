@@ -486,7 +486,7 @@ describe('restricted Runner ordinary Machine services', () => {
     })).resolves.toMatchObject({ snapshot: { sessionId: 'runner-session' } });
 
     expect(handlers.has(RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START)).toBe(false);
-    expect(handlers.has(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE)).toBe(false);
+    expect(handlers.has(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_STOP_MANAGED)).toBe(false);
     await registration.dispose();
   });
 });

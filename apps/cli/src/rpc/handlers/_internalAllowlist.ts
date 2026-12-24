@@ -247,11 +247,6 @@ export const INTERNAL_ONLY_RPC_METHODS = Object.freeze([
         ownerPacket: 'LSV-1',
     },
     {
-        method: RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE,
-        rationale: 'LSV-5 daemon-owned local-service action bridge; validates typed runtime input before local-service route dispatch.',
-        ownerPacket: 'LSV-5',
-    },
-    {
         method: RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_SNAPSHOT,
         rationale: 'LSV-3/RU-IMPL-021 daemon-owned local preview registry read projection; remains internal transport, not a public action surface.',
         ownerPacket: 'LSV-3',

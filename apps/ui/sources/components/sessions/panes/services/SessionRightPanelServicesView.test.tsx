@@ -16,6 +16,7 @@ import {
     standardCleanup,
 } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -75,6 +76,7 @@ const { resetLocalServiceLauncherStoreForTests } = await import('@/sync/domains/
 const { resetLocalServiceInventoryStoreForTests } = await import('@/sync/domains/local/services/inventory/sharedStore');
 const { resetLocalServicePublicPreviewStoreForTests } = await import('@/sync/domains/local/services/publicPreview/sharedStore');
 let serverId: string;
+const homeIdentityId = 'srv_session_services';
 
 async function publishFeatures(publicPreviewEnabled = true) {
     const features = createRootLayoutFeaturesResponse({ features: { localServices: {
@@ -220,7 +222,7 @@ describe('SessionRightPanelServicesView', () => {
         daemonRpc.mockReset();
         daemonRpc.mockImplementation(defaultDaemonResponse);
         serverId = await homes.addHome({ name: 'Session Services', serverUrl: 'https://session-services.test',
-            accountId: 'account-services', currentAccount: true });
+            serverIdentityId: homeIdentityId, accountId: 'account-services', currentAccount: true });
         homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 0 } });
         await publishFeatures();
         modalConfirmMock.mockClear();
@@ -256,12 +258,14 @@ describe('SessionRightPanelServicesView', () => {
 
 
     it('builds a terminate-detected runtime action request for eligible detected rows', async () => {
-        daemonRpc.mockImplementation(async request => {
-            if (request.method !== RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE) return defaultDaemonResponse(request);
-            const input = LocalServiceActionRequestV1Schema.parse(request.payload);
-            return { protocolVersion: 1, result: { v: 1, requestId: input.requestId,
-                action: input.action, status: 'succeeded', auditEvents: [] } };
-        });
+        // The receiving Machine is an HTTP boundary; admission and request construction stay real.
+        const stopped: unknown[] = [];
+        await answerExternalActionAccountForHome(homes, serverId, { machineId: 'machine-a', installationId: 'installation-a',
+            actionId: 'localServices.actions.terminateDetected', tokenEpoch: 0, execute: input => {
+                stopped.push(input);
+                const request = LocalServiceActionRequestV1Schema.parse(input);
+                return { v: 1, requestId: request.requestId, action: request.action, status: 'succeeded' };
+            } });
         const launcherState = applyLocalServiceLauncherSnapshot(createLocalServiceLauncherState(), {
             v: 1,
             machineId: 'machine-a',
@@ -317,23 +321,18 @@ describe('SessionRightPanelServicesView', () => {
             for (let i = 0; i < 8; i += 1) await Promise.resolve();
         });
 
-        await waitForHomeGovernance(() => expect(daemonRequests(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE)).toEqual([{
-            serverId,
-            machineId: 'machine-a',
-            payload: {
-                requestId: expect.any(String),
-                target: {
-                    kind: 'inventory_entry',
-                    inventoryEntryId: 'inventory-entry-1',
-                    machineId: 'machine-a',
-                    sessionId: 'session-a',
-                },
-                action: 'terminate_detected',
-                force: false,
-                confirmationNonce: expect.any(String),
+        await waitForHomeGovernance(() => expect(stopped).toEqual([{
+            requestId: expect.any(String),
+            target: {
+                kind: 'inventory_entry',
+                inventoryEntryId: 'inventory-entry-1',
+                machineId: 'machine-a',
+                sessionId: 'session-a',
             },
+            action: 'terminate_detected',
+            force: false,
+            confirmationNonce: expect.any(String),
         }]));
-        expect(modalConfirmMock).toHaveBeenCalledOnce();
     });
 
 
@@ -437,7 +436,7 @@ describe('SessionRightPanelServicesView', () => {
                 launcherSnapshotClient={launcherSnapshotClient}
             />);
             expect(launcherSnapshotClient).toHaveBeenCalledWith(expect.objectContaining({
-                machineId: 'machine-a', serverId, sessionId: 'session-a',
+                machineId: 'machine-a', serverId: homeIdentityId, sessionId: 'session-a',
             }));
             await screen.unmount();
         } finally {
@@ -464,7 +463,6 @@ describe('SessionRightPanelServicesView', () => {
                     publicUrl: 'https://preview.example.test/public-preview-1',
                     issuedAt: 4_000,
                     expiresAt: 604_000,
-                    auditEventIds: ['audit-1'],
                     rateLimitProfileId: 'default',
                 },
                 snapshot: publicPreviewSnapshot(),

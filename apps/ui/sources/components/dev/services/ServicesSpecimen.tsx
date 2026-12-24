@@ -170,7 +170,6 @@ const PUBLIC_PREVIEW_SNAPSHOT = {
         publicUrl: 'https://p-7f3a9c.preview.happier.dev',
         issuedAt: PREVIEW_NOW_MS,
         expiresAt: PREVIEW_NOW_MS + 42 * 60 * 1000,
-        auditEventIds: [],
         rateLimitProfileId: 'default',
     }],
     diagnostics: [],
@@ -206,7 +205,6 @@ function temporaryPreviewState(variant: ServicesSpecimenTemporaryState) {
             publicUrl: 'https://web.tailnet.example.test',
             issuedAt: PREVIEW_NOW_MS,
             expiresAt: PREVIEW_NOW_MS + 42 * 60 * 1000,
-            auditEventIds: [],
         }, {
             exposureId: 'exposure-storybook',
             previewId: 'preview-storybook',
@@ -218,7 +216,6 @@ function temporaryPreviewState(variant: ServicesSpecimenTemporaryState) {
             publicUrl: 'https://storybook.tailnet.example.test',
             issuedAt: PREVIEW_NOW_MS,
             expiresAt: PREVIEW_NOW_MS + 42 * 60 * 1000,
-            auditEventIds: [],
         }] : [],
         diagnostics: [],
     });

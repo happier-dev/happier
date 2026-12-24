@@ -18,21 +18,18 @@ export type ResolveLocalServiceActionEligibilityInput = Readonly<{
 function enabledDecision(kind: LocalServiceActionKindV1, input?: Readonly<{
     requiresConfirmation?: boolean;
     requiresSecondConfirmation?: boolean;
-    auditRequired?: boolean;
 }>): LocalServiceActionDecisionV1 {
     return {
         kind,
         enabled: true,
         requiresConfirmation: input?.requiresConfirmation ?? false,
         requiresSecondConfirmation: input?.requiresSecondConfirmation ?? false,
-        auditRequired: input?.auditRequired ?? false,
     };
 }
 
 function deniedDecision(kind: LocalServiceActionKindV1, reasonCode: string, input?: Readonly<{
     requiresConfirmation?: boolean;
     requiresSecondConfirmation?: boolean;
-    auditRequired?: boolean;
 }>): LocalServiceActionDecisionV1 {
     return {
         kind,
@@ -40,7 +37,6 @@ function deniedDecision(kind: LocalServiceActionKindV1, reasonCode: string, inpu
         requiresConfirmation: input?.requiresConfirmation ?? false,
         requiresSecondConfirmation: input?.requiresSecondConfirmation ?? false,
         reasonCode,
-        auditRequired: input?.auditRequired ?? false,
     };
 }
 
@@ -57,7 +53,6 @@ function resolveTerminateDetectedDecision(
     const confirmation = {
         requiresConfirmation: true,
         requiresSecondConfirmation: true,
-        auditRequired: true,
     };
     if (!terminateEnabled) {
         return deniedDecision('terminate_detected', 'terminate_feature_disabled', confirmation);
@@ -81,7 +76,7 @@ export function resolveLocalServiceActionEligibility(
         if (input.action !== 'terminate_detected') {
             return deniedDecision(input.action, 'wrong_target_kind');
         }
-        return enabledDecision('terminate_detected', { auditRequired: true });
+        return enabledDecision('terminate_detected');
     }
     if (input.target.kind === 'managed_service') {
         if (input.target.handle.kind === 'environment'
@@ -91,12 +86,12 @@ export function resolveLocalServiceActionEligibility(
         const snapshot = input.target.handle.snapshot();
         if (input.action === 'stop_managed') return snapshot.state === 'stopped'
             ? enabledDecision(input.action)
-            : enabledDecision(input.action, { requiresConfirmation: true, auditRequired: true });
+            : enabledDecision(input.action, { requiresConfirmation: true });
         // Exact retained resource cleanup is independent of serving/new-effect authority.
         if (!input.target.handle.isCurrent()) return deniedDecision(input.action, 'managed_service_not_current');
-        if (input.action === 'forget') return enabledDecision(input.action, { auditRequired: true });
+        if (input.action === 'forget') return enabledDecision(input.action);
         if (input.action === 'restart_managed') return input.restartAdmitted
-            ? enabledDecision(input.action, { requiresConfirmation: true, auditRequired: true })
+            ? enabledDecision(input.action, { requiresConfirmation: true })
             : deniedDecision(input.action, 'managed_service_restart_admission_required');
         if (input.action === 'copy_url' || input.action === 'open_preview') return snapshot.baseUrl
             ? enabledDecision(input.action) : deniedDecision(input.action, 'managed_service_no_endpoint');
@@ -107,12 +102,11 @@ export function resolveLocalServiceActionEligibility(
         case 'open_preview':
             return enabledDecision(input.action);
         case 'forget':
-            return enabledDecision('forget', { auditRequired: true });
+            return enabledDecision('forget');
         case 'stop_managed':
         case 'restart_managed':
             return deniedDecision(input.action, 'wrong_target_kind', {
                 requiresConfirmation: true,
-                auditRequired: true,
             });
         case 'terminate_detected':
             return resolveTerminateDetectedDecision(input.target.entry, input.terminateEnabled);

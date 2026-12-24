@@ -1000,7 +1000,7 @@ describe('MachineRpcRoutePolicyV1', () => {
   it('requires Manage for Machine execution and control without upgrading Project execution or private Account access', async () => {
     const { resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
     for (const method of [RPC_METHODS.BASH, 'machines.command.run', RPC_METHODS.MACHINES_SERVICE_EXEC, RPC_METHODS.MACHINES_SERVICE_CONTROL,
-      RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE, RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED,
+      RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED,
       RPC_METHODS.MACHINES_REBOOT, RPC_METHODS.MACHINE_ADMIN_ACCESS_SET, RPC_METHODS.MACHINES_REACHABILITY_CONFIGURE,
       RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO, RPC_METHODS.MACHINES_GUARD_SESSION_CEILING_SET,
       RPC_METHODS.MACHINES_RESOURCES_POLICY_SET, 'machines.setup.plan', 'machines.setup.apply', 'machines.setup.remove',
@@ -1984,7 +1984,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     });
   });
 
-  it('keeps Local Services reads and launcher/action execution direct', async () => {
+  it('keeps Local Services reads and launcher execution direct', async () => {
     const protocol = await importRpcPolicy();
     expect(protocol).toHaveProperty('resolveMachineRpcRoutePolicy');
     if ('importError' in protocol) throw protocol.importError;
@@ -2003,18 +2003,6 @@ describe('MachineRpcRoutePolicyV1', () => {
         rpcClassification: 'internal_only',
       });
     }
-
-    expect(protocol.resolveMachineRpcRoutePolicy(
-      RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE,
-    )).toMatchObject({
-      routeClass: 'direct_ephemeral',
-      rpcClassification: 'internal_only',
-      scope: expect.objectContaining({
-        accountRequired: true,
-        machineRequired: true,
-        serverRequired: false,
-      }),
-    });
 
     for (const method of [
       RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START,

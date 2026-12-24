@@ -14,7 +14,6 @@ it.each([
   ['machines.guard.idleStop.keepRunning', 'use'],
   ['machines.guard.sessionCeiling.set', 'manage'],
   ['machines.resources.policy.set', 'manage'],
-  ['daemon.localServices.actions.execute', 'manage'],
   ['daemon.machines.liveStream.relay.start', 'manage'],
   // O-MACH SEC 1108F O1: the no-op receipt shares openPreview's Use admission.
   ['daemon.localServices.actions.copyUrl', 'use'],

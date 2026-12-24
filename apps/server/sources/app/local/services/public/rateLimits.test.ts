@@ -16,7 +16,6 @@ const exposure: LocalServicePublicExposureV1 = {
     publicUrl: "https://public-preview-1.preview.example.test/v1/local-services/public/public_preview_1",
     issuedAt: 1_000,
     expiresAt: 61_000,
-    auditEventIds: [],
     rateLimitProfileId: "default",
 };
 

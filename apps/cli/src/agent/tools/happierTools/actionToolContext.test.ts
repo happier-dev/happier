@@ -134,7 +134,7 @@ describe('session-bound Action tool context', () => {
       const exposure = { exposureId: 'actual-public', previewId: resource.previewId, machineId: resource.machineId,
         serviceTarget, mode: 'secret_link' as const, state: 'active' as const,
         publicUrl: 'https://public.example.test/?publicToken=own', issuedAt: 1_000, expiresAt: 61_000,
-        auditEventIds: [], rateLimitProfileId: 'default' };
+        rateLimitProfileId: 'default' };
       const snapshot = LocalServicePublicPreviewSnapshotV1Schema.parse({ v: 1, machineId: resource.machineId,
         previewId: resource.previewId, generatedAt: 2_000, refreshState: 'idle', policy: { enabled: true,
           allowedModes: ['secret_link'], maxTtlMs: 60_000, dnsTlsRequired: false, auditRequired: false, rateLimitProfileIds: [] },

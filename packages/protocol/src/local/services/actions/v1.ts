@@ -75,7 +75,6 @@ export const LocalServiceActionDecisionV1Schema = lazyZodSchema(() => z.strictOb
     requiresConfirmation: z.boolean(),
     requiresSecondConfirmation: z._default(z.optional(z.boolean()), false),
     reasonCode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
-    auditRequired: z.boolean(),
   }).check(z.superRefine((decision, ctx) => {
     if (!decision.enabled && !decision.reasonCode) {
       ctx.addIssue({
@@ -182,18 +181,6 @@ export function isLocalServiceActionConfirmationNonceV1(
   return request.confirmationNonce === createLocalServiceActionConfirmationNonceV1(request);
 }
 
-export const LocalServiceActionAuditEventV1Schema = lazyZodSchema(() => z.strictObject({
-    v: z.literal(1),
-    eventId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    requestId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    action: LocalServiceActionKindV1Schema,
-    result: z.enum(['requested', 'denied', 'confirmed', 'succeeded', 'failed']),
-    reasonCode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
-    recordedAt: z.number().check(z.int(), z.nonnegative()),
-  }));
-export type LocalServiceActionAuditEventV1 = z.infer<typeof LocalServiceActionAuditEventV1Schema>;
-
 export const LocalServiceActionResultV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     requestId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
@@ -201,7 +188,6 @@ export const LocalServiceActionResultV1Schema = lazyZodSchema(() => z.strictObje
     status: z.enum(['succeeded', 'denied', 'failed']),
     undoKey: z.optional(z.string().check(z.trim(), z.minLength(1))),
     reasonCode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
-    auditEvents: z.array(LocalServiceActionAuditEventV1Schema),
     reviewedEffect: z.optional(StrictJsonValueSchema),
     reviewedEffectDigest: z.optional(z.string().check(z.minLength(1))),
   }).check(z.superRefine((result, ctx) => {
@@ -220,21 +206,3 @@ export const LocalServiceCopyUrlResultV1Schema = lazyZodSchema(() => z.extend(Lo
   destinationUrl: z.optional(BrowserHttpUrlV1Schema),
 }));
 export type LocalServiceCopyUrlResultV1 = z.infer<typeof LocalServiceCopyUrlResultV1Schema>;
-
-// Preview Open uses its Machine Action RPC and the canonical preview lifecycle DTO.
-// This retained aggregate accepts only controls with the audited result envelope below.
-export const DaemonLocalServiceActionExecuteRequestV1Schema = lazyZodSchema(() => LocalServiceActionRequestV1Schema.check(z.refine(
-  request => request.action !== 'open_preview',
-  { path: ['action'], message: 'Preview Open requires its dedicated Machine Action RPC.' },
-)));
-export type DaemonLocalServiceActionExecuteRequestV1 = z.infer<
-  typeof DaemonLocalServiceActionExecuteRequestV1Schema
->;
-
-export const DaemonLocalServiceActionExecuteResponseV1Schema = lazyZodSchema(() => z.strictObject({
-    protocolVersion: z.literal(1),
-    result: LocalServiceActionResultV1Schema,
-  }));
-export type DaemonLocalServiceActionExecuteResponseV1 = z.infer<
-  typeof DaemonLocalServiceActionExecuteResponseV1Schema
->;

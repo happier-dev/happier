@@ -1,5 +1,4 @@
 import type {
-    LocalServiceActionAuditEventV1,
     LocalServiceActionRequestV1,
     LocalServiceActionResultV1,
 } from '@happier-dev/protocol';
@@ -29,78 +28,31 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 
 type ManagedServicesOwner = ReturnType<typeof createManagedServicesOwner>;
 type AdmittedLocalServiceAction = Readonly<{ request: LocalServiceActionRequestV1; requestedAt: number;
-    target: ResolvedLocalServiceActionTarget; requiresConfirmation: boolean }>;
+    target: ResolvedLocalServiceActionTarget }>;
 
 export type LocalServiceActionRoutes = Readonly<{
     execute(request: LocalServiceActionRequestV1, execution?: LocalServiceActionExecutionContext): Promise<LocalServiceActionResultV1>;
     prepareRestart(request: LocalServiceActionRequestV1, execution: LocalServiceActionExecutionContext): Promise<HostReviewedChildrenPreparationV1 | ActionExecuteResult>;
 }>;
 
-function createAuditEvent(input: Readonly<{
-    eventIndex: number;
-    request: LocalServiceActionRequestV1;
-    result: LocalServiceActionAuditEventV1['result'];
-    reasonCode?: string;
-    recordedAt: number;
-}>): LocalServiceActionAuditEventV1 {
-    return {
-        v: 1,
-        eventId: `${input.request.requestId}:${input.eventIndex}:${input.result}`,
-        requestId: input.request.requestId,
-        machineId: input.request.target.machineId,
-        action: input.request.action,
-        result: input.result,
-        ...(input.reasonCode ? { reasonCode: input.reasonCode } : {}),
-        recordedAt: input.recordedAt,
-    };
-}
-
 function deniedResult(input: Readonly<{
     request: LocalServiceActionRequestV1;
     reasonCode: string;
-    requestedAt: number;
 }>): LocalServiceActionResultV1 {
     return executionResult({
         request: input.request,
         status: 'denied',
         reasonCode: input.reasonCode,
-        requestedAt: input.requestedAt,
-        confirmed: false,
     });
 }
 
 function executionResult(input: Readonly<{
     request: LocalServiceActionRequestV1;
     status: LocalServiceActionResultV1['status'];
-    requestedAt: number;
     reasonCode?: string;
     undoKey?: string;
-    confirmed: boolean;
     review?: Extract<LocalServiceActionExecutionOutcome, { reasonCode: string }>;
 }>): LocalServiceActionResultV1 {
-    const auditEvents = [
-        createAuditEvent({
-            eventIndex: 0,
-            request: input.request,
-            result: 'requested',
-            recordedAt: input.requestedAt,
-        }),
-    ];
-    if (input.confirmed) {
-        auditEvents.push(createAuditEvent({
-            eventIndex: auditEvents.length,
-            request: input.request,
-            result: 'confirmed',
-            recordedAt: input.requestedAt,
-        }));
-    }
-    auditEvents.push(createAuditEvent({
-        eventIndex: auditEvents.length,
-        request: input.request,
-        result: input.status,
-        ...(input.reasonCode ? { reasonCode: input.reasonCode } : {}),
-        recordedAt: input.requestedAt,
-    }));
     return {
         v: 1,
         requestId: input.request.requestId,
@@ -108,7 +60,6 @@ function executionResult(input: Readonly<{
         status: input.status,
         ...(input.undoKey ? { undoKey: input.undoKey } : {}),
         ...(input.reasonCode ? { reasonCode: input.reasonCode } : {}),
-        auditEvents,
         ...(input.review?.reviewedEffect !== undefined ? { reviewedEffect: input.review.reviewedEffect } : {}),
         ...(input.review?.reviewedEffectDigest ? { reviewedEffectDigest: input.review.reviewedEffectDigest } : {}),
     };
@@ -200,14 +151,12 @@ export function createLocalServiceActionRoutes(input: Readonly<{
             execution,
         });
         if ('reasonCode' in target) {
-            return { result: deniedResult({ request, requestedAt, reasonCode: target.reasonCode }) };
+            return { result: deniedResult({ request, reasonCode: target.reasonCode }) };
         }
         if (target.kind === 'undo_forget') {
             const restored = input.inventoryRegistry.undoForget(target.undoKey);
             return { result: executionResult({
                 request,
-                requestedAt,
-                confirmed: false,
                 status: restored.ok ? 'succeeded' : 'denied',
                 ...(!restored.ok ? { reasonCode: restored.reason } : {}),
             }) };
@@ -222,7 +171,6 @@ export function createLocalServiceActionRoutes(input: Readonly<{
         if (!decision.enabled) {
             return { result: deniedResult({
                 request,
-                requestedAt,
                 reasonCode: decision.reasonCode ?? 'action_not_allowed',
             }) };
         }
@@ -230,18 +178,16 @@ export function createLocalServiceActionRoutes(input: Readonly<{
         if (decision.requiresConfirmation && !request.confirmationNonce && confirmation === 'transport') {
             return { result: deniedResult({
                 request,
-                requestedAt,
                 reasonCode: 'confirmation_required',
             }) };
         }
         if (decision.requiresConfirmation && request.confirmationNonce && input.verifyConfirmationNonce?.(request) !== true) {
             return { result: deniedResult({
                 request,
-                requestedAt,
                 reasonCode: 'confirmation_nonce_invalid',
             }) };
         }
-        return { request, requestedAt, target, requiresConfirmation: decision.requiresConfirmation };
+        return { request, requestedAt, target };
     }
     async function executeAdmitted(admitted: AdmittedLocalServiceAction, execution?: LocalServiceActionExecutionContext) {
         const { request, requestedAt, target } = admitted;
@@ -261,8 +207,6 @@ export function createLocalServiceActionRoutes(input: Readonly<{
             status: outcome.status,
             ...(outcome.status === 'succeeded' ? {} : { reasonCode: outcome.reasonCode, review: outcome }),
             ...(outcome.status === 'succeeded' && outcome.undoKey ? { undoKey: outcome.undoKey } : {}),
-            requestedAt,
-            confirmed: admitted.requiresConfirmation,
         });
         if (request.action !== 'copy_url' || outcome.status !== 'succeeded' || !execution) {
             return receipt;
@@ -286,7 +230,7 @@ export function createLocalServiceActionRoutes(input: Readonly<{
         if (destinationUrl) return LocalServiceCopyUrlResultV1Schema.parse({ ...receipt, destinationUrl });
         // Rows without a private destination can still copy their displayed listener in the app.
         return destination || context.surface === 'cli'
-            ? deniedResult({ request, requestedAt, reasonCode: 'local_service_destination_unavailable' })
+            ? deniedResult({ request, reasonCode: 'local_service_destination_unavailable' })
             : receipt;
     }
     return {
@@ -302,10 +246,9 @@ export function createLocalServiceActionRoutes(input: Readonly<{
             if ('result' in admitted) return settled(admitted.result);
             if (request.action !== 'restart_managed' || admitted.target.kind !== 'managed_service'
                 || admitted.target.handle.kind !== 'workspace' || !input.prepareRestartManagedService)
-                return settled(deniedResult({ request, requestedAt: admitted.requestedAt, reasonCode: 'managed_service_restart_admission_required' }));
+                return settled(deniedResult({ request, reasonCode: 'managed_service_restart_admission_required' }));
             const prepared = await input.prepareRestartManagedService(request, admitted.target.handle, execution);
-            if ('status' in prepared) return settled(executionResult({ request, requestedAt: admitted.requestedAt,
-                confirmed: admitted.requiresConfirmation, status: prepared.status,
+            if ('status' in prepared) return settled(executionResult({ request, status: prepared.status,
                 ...(prepared.status === 'succeeded' ? {} : { reasonCode: prepared.reasonCode, review: prepared }) }));
             return { ...prepared, executeAdmittedAction: async ({ context }) => ({ ok: true,
                 result: await executeAdmitted(admitted, { ...execution, actionContext: context }) }) };
