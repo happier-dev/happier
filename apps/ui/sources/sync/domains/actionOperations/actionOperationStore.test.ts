@@ -1204,4 +1204,35 @@ describe('Inbox work items', () => {
         expect(selectors.selectFailedAttempts(store.getSnapshot(), operationAddress('first')).map(attempt => attempt.snapshot.operationId))
             .toEqual(['third', 'second', 'first']);
     });
+
+    it('keeps one row per deployed Environment, until a later deploy of that Environment succeeds', () => {
+        const store = createActionOperationStore();
+        const selectors = createActionOperationSelectors();
+        const scope = { accountId: 'account-a', machineId: 'machine-a' };
+        const deploy = (operationId: string, environmentId: string, settledAt: number, state: 'failed' | 'succeeded' = 'failed') => operation({
+            operationId, actionId: 'deployments.deploy', scope, state, startedAt: settledAt - 5, settledAt,
+            domainRef: { kind: 'deployment', serverId: SERVER_ID, environmentId, deploymentId: operationId },
+            ...(state === 'failed' ? { error: { errorCode: 'failed', error: 'Failed' } } : {}),
+        });
+        const rows = () => selectors.selectInbox(store.getSnapshot())
+            .map(entry => [entry.operation.snapshot.operationId, entry.attempts?.length]);
+        const count = () => selectors.selectInboxSummary(store.getSnapshot()).count;
+
+        merge(store, [deploy('shop-1', 'shop', 200), deploy('blog-1', 'blog', 300)]);
+        expect(rows()).toEqual([['blog-1', 1], ['shop-1', 1]]);
+        expect(count()).toBe(2);
+
+        merge(store, [deploy('shop-2', 'shop', 400, 'succeeded')]);
+        expect(rows()).toEqual([['blog-1', 1]]);
+        expect(count()).toBe(1);
+
+        // Clearing the successful one from Activity does not bring the old failure back.
+        store.dismissOperation(operationAddress('shop-2'));
+        expect(rows()).toEqual([['blog-1', 1]]);
+        expect(count()).toBe(1);
+
+        merge(store, [deploy('shop-3', 'shop', 500)]);
+        expect(rows()).toEqual([['shop-3', 1], ['blog-1', 1]]);
+        expect(count()).toBe(2);
+    });
 });
