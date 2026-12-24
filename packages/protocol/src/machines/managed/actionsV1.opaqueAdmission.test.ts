@@ -204,6 +204,16 @@ describe('managed acquire opaque admission', () => {
     expect(ManagedListOutputV1Schema.safeParse({ machines: [row] }).success).toBe(false);
   });
 
+  it('still lists every computer when one was kept with lifecycle dates that have since been removed', () => {
+    const stored = { state: 'stopped', stoppedAt: 1, archiveAt: null, deleteAt: 2 };
+    const listed = ManagedListOutputV1Schema.parse({ machines: [
+      { machine: { ...row, hostedLifecycle: stored }, presetContent: readerProjection },
+      { machine: row, presetContent: readerProjection },
+    ] });
+    expect(listed.machines).toHaveLength(2);
+    expect(listed.machines[0]).toHaveProperty('machine.hostedLifecycle', { state: 'stopped', stoppedAt: 1, deleteAt: 2 });
+  });
+
   it('admits only a structural opaque controller report', () => {
     const report = {
       homeId: 'home', managedId: 'managed', expectedIntentRevision: 0,

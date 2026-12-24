@@ -139,8 +139,11 @@ export function createRetainedManagedLaunchSnapshotV1Schema<T extends z.core.$Zo
 export const RetainedManagedLaunchSnapshotV1Schema = lazyDefinition(() => createRetainedManagedLaunchSnapshotV1Schema(PluginJsonValueV2Schema));
 export const HOSTED_SANDBOX_DELETE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** Persisted hosted Cloud sandbox lifecycle dates (distinct from terminal ManagedMachine.archivedAt). */
-export const ManagedHostedLifecycleV1Schema = lazyDefinition(() => z.strictObject({
+/**
+ * Persisted hosted Cloud sandbox lifecycle dates (distinct from terminal ManagedMachine.archivedAt).
+ * Fields it doesn't know are dropped: a row keeps the ones an earlier version wrote, and one such row must not hide the whole list.
+ */
+export const ManagedHostedLifecycleV1Schema = lazyDefinition(() => z.object({
   state: z.enum(['running', 'stopped']),
   stoppedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   deleteAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
