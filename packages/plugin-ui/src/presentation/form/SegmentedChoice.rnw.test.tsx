@@ -76,6 +76,29 @@ describe('segmented choice value source', () => {
   });
 });
 
+describe('a filled segmented choice', () => {
+  it('shares its width equally without cutting a long label, and starts another line when the labels do not fit', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierSegmentedChoice
+        accessibilityLabel="Verdict"
+        fill
+        segments={['Approve', 'Request changes', 'Comment'].map((label, index) => ({
+          key: label, label, selected: index === 0, disabled: false, testID: `verdict:${index}`,
+        }))}
+        onSelect={() => undefined}
+        colors={COLORS}
+      />,
+    );
+    const segments = [0, 1, 2].map((index) => view.container.querySelector<HTMLElement>(`[data-testid="verdict:${index}"]`)!);
+    for (const segment of segments) {
+      expect(segment.style.minWidth, 'a segment is never narrower than its label').toBe('max-content');
+      expect(segment.style.flexBasis).toMatch(/^0(px|%)?$/);
+    }
+    expect(getComputedStyle(segments[0]!.parentElement!).flexWrap).toBe('wrap');
+    view.unmount();
+  });
+});
+
 describe('a scrollable segmented choice', () => {
   const COLUMNS = ['needs', 'agent', 'review', 'rest'].map((key, index) => ({
     key,

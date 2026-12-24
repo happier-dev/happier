@@ -175,9 +175,16 @@ export function HappierSegmentedChoice(props: HappierSegmentedChoiceProps) {
   // A filled track spreads its segments over the width it is given, so it never needs the roomy padding.
   const stretch = tight || fill;
   const segmentPadding = stretch ? HAPPIER_SEGMENTED_METRICS.segmentPaddingTightPx : horizontalPadding;
+  // A filled track's equal shares never cut a label: a longer one takes its own width, and labels that do not
+  // fit side by side start another line. Native has no content-width floor, so its shares start from the label.
+  const fillShare: HappierPortableStyle = Platform.OS === 'web'
+    // `max-content` is CSS only, so the portable size vocabulary does not carry it.
+    ? { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 'max-content' } as unknown as HappierPortableStyle
+    : { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0 };
   const fitRow = (segments: ReactNode) => fitsContainer ? (
     <View
-      style={stretch ? { flexDirection: 'row', flexGrow: 1, minWidth: 0 } : { flexDirection: 'row', flexShrink: 0, alignSelf: 'flex-start' }}
+      style={fill ? { flexDirection: 'row', flexWrap: 'wrap', flexGrow: 1, flexShrink: 1, minWidth: 0 }
+        : stretch ? { flexDirection: 'row', flexGrow: 1, minWidth: 0 } : { flexDirection: 'row', flexShrink: 0, alignSelf: 'flex-start' }}
       onLayout={(event) => {
         if (!stretch) fit.current.natural = event.nativeEvent.layout.width;
         refit();
@@ -250,7 +257,7 @@ export function HappierSegmentedChoice(props: HappierSegmentedChoiceProps) {
               justifyContent: 'center',
               paddingVertical: verticalPadding,
               paddingHorizontal: segmentPadding,
-              ...(fill ? { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 }
+              ...(fill ? fillShare
                 : tight ? { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0 } : undefined),
               borderRadius: HAPPIER_SEGMENTED_METRICS.segmentRadiusPx[size],
               ...happierFocusRingStyle({ visible: state.focused, color: props.colors.focusRing }),
