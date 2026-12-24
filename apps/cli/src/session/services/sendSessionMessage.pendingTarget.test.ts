@@ -8,8 +8,75 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { deriveSessionGitIdentityKeyV1, openSessionGitIdentityV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { sendSessionMessage } from './sendSessionMessage';
+import nacl from 'tweetnacl';
+import { encodeBase64 } from '@/api/encryption';
+import { admitOwnEncryptedPendingWake } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
+import { decryptSessionPayload, encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
+import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
+import { buildPendingSessionWakeBindingV1, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { sealSessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 
 describe('ordinary Session Send selected pending target', () => {
+  it('a paired terminal\u2019s message can start a stopped Session whose key is from 0.2', async () => {
+    const app = fastify();
+    const sessionId = 'c123456789012345678901237';
+    const origin = 'http://paired-send.test';
+    const machineKey = new Uint8Array(32).fill(5);
+    const dek = new Uint8Array(32).fill(19);
+    const ctx = { encryptionKey: dek, encryptionVariant: 'dataKey' as const };
+    const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const encryption = { type: 'dataKey' as const, publicKey, machineKey };
+    // Anyone holding the public key could have sealed this key, so only the sender can show that the wake is wanted.
+    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: dek,
+      recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(11) }));
+    const openedOwner = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { machineId: 'machine-a', path: '/workspace' } });
+    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      material: { type: 'dataKey', machineKey }, ownerMetadata: openedOwner, randomBytes: length => new Uint8Array(length).fill(24) });
+    app.get('/v1/account/encryption/currentness', async () => ({ mode: 'e2ee', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({
+      id: sessionId, active: false, share: null, encryptionMode: 'e2ee', dataEncryptionKey,
+      metadata: encryptSessionPayload({ ctx, payload: { v: 1 } }), metadataLayoutVersion: 1, ownerMetadata }) }));
+    app.get('/v1/machines/machine-a', async () => ({ machine: { id: 'machine-a', kind: 'persistent', active: true, installationId: 'installation',
+        managedMachineRef: null, revokedAt: null, replacedByMachineId: null,
+        access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage',
+          resourceMode: 'e2ee', accessState: 'ready' } } }));
+    const stored: string[] = [];
+    app.post(`/v2/sessions/${sessionId}/pending`, async request => {
+      const body = request.body as { localId: string; ciphertext: string; requestedAction: unknown };
+      stored.push(body.ciphertext);
+      return { didWrite: true, pending: { localId: body.localId }, requestedAction: body.requestedAction };
+    });
+    await app.ready();
+    const restore = installAxiosFastifyAdapter({ app, origin });
+    const credentials = { token: `x.${Buffer.from(JSON.stringify({ sub: 'owner', session: 'terminal', tokenEpoch: 1,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.y`,
+      encryption, credentialProvenance: 'stored_session' as const };
+    try {
+      await runWithServerHttpBaseUrl(origin, () => sendSessionMessage({ credentials, idOrPrefix: sessionId, message: 'go on',
+        localId: 'paired-input', explicitMessageSend: true, executionAuthority: 'present_user', wait: false, timeoutMs: 1000,
+        inputAdmission: buildTrustedHostSessionInputAdmissionV1('cli'),
+        serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
+          capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } }) },
+      }));
+      expect(stored).toHaveLength(1);
+      const started = await admitOwnEncryptedPendingWake({ installed: credentials, accountMadeSessionKey: false,
+        message: decryptSessionPayload({ ctx, ciphertextBase64: stored[0]! }),
+        binding: buildPendingSessionWakeBindingV1({
+          target: { homeId: 'srv_home', accountId: 'owner', sessionId, machineId: 'machine-a', installationId: 'installation' },
+          localId: 'paired-input', sessionKey: dek,
+          launch: projectSessionWakeLaunchFromMetadata(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: openedOwner })),
+        }) });
+      expect(started).not.toBeNull();
+    } finally {
+      restore();
+      await app.close();
+    }
+  });
+
   it('derives the exact Machine from requester-owned metadata and freezes it into ordinary admission', async () => {
     const app = fastify();
     const sessionId = 'c123456789012345678901234';

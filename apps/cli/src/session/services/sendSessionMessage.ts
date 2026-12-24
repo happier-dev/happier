@@ -1592,6 +1592,19 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
   }
 }
 
+/** The own computer a sender's proof names. Without it the message still goes out, unproven, as in the App. */
+async function resolveOwnAccountPendingWakeTarget(params: Readonly<{
+  credentials: StoredCredentials; accountId: string; sessionId: string; machineId: unknown; homeId: string | null; signal?: AbortSignal;
+}>): Promise<Parameters<typeof buildPendingSessionWakeBindingV1>[0]['target'] | null> {
+  const { accountId, sessionId, machineId, homeId } = params;
+  if (!homeId || typeof machineId !== 'string' || !machineId) return null;
+  const { listCurrentAccountMachines } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
+  const [machine] = await listCurrentAccountMachines({ token: params.credentials.token, credentials: params.credentials,
+    projection: 'hostFacts', machineIds: [machineId], ...(params.signal ? { signal: params.signal } : {}) }).catch(() => []);
+  return machine?.installationId && machine.access?.custodian.accountId === accountId
+    ? { homeId, accountId, sessionId, machineId, installationId: machine.installationId } : null;
+}
+
 export function sendSessionMessage(
   params: SendProtectedSessionMessageParams,
 ): Promise<SendProtectedSessionMessageResult>;
@@ -1999,14 +2012,23 @@ export async function sendSessionMessage(
     : gitIdentityKey && gitIdentity && credentialAccountId
       ? sealSessionGitIdentityV1({ key: gitIdentityKey, sessionId, accountId: credentialAccountId, messageId: localId, identity: gitIdentity,
           randomBytes: getRandomBytes }) : null;
-  const payload = sentByOwnAccount && decryptedMetadata && accountEncryptionCurrentness?.mode === 'e2ee'
+  const mayProveSender = decryptedMetadata && accountEncryptionCurrentness?.mode === 'e2ee'
     && !executionRunRecipient && !nextTurnNote && sessionRole === 'owner'
-    && sessionTarget.rawSession.runtimePlacement?.kind !== 'home'
-    && binding.accountId === credentialAccountId && binding.accountId === binding.custodianAccountId
-    && decryptedMetadata.machineId === binding.machineId
+    && sessionTarget.rawSession.runtimePlacement?.kind !== 'home';
+  const wakeTarget = !mayProveSender ? null
+    : sentByOwnAccount && binding.accountId === credentialAccountId && binding.accountId === binding.custodianAccountId
+      && decryptedMetadata.machineId === binding.machineId
+      ? { homeId: binding.serverIdentityId, accountId: binding.accountId, sessionId,
+          machineId: binding.machineId, installationId: binding.installationId }
+    // This process holds the person's own keys and sends straight to Home, so no signed Action names the computer.
+    : usesAccountPending && params.executionAuthority === 'present_user' && credentialAccountId
+      ? await resolveOwnAccountPendingWakeTarget({ credentials: params.credentials, accountId: credentialAccountId, sessionId,
+          machineId: decryptedMetadata.machineId, ...(params.signal ? { signal: params.signal } : {}),
+          homeId: params.serverIdentityId ?? readServerIdentityIdFromFeaturesSnapshot(await readServerFeatures()) })
+      : null;
+  const payload = wakeTarget && decryptedMetadata
     ? withPendingSessionWakeProofV1(record, buildPendingSessionWakeBindingV1({
-        target: { homeId: binding.serverIdentityId, accountId: binding.accountId, sessionId,
-          machineId: binding.machineId, installationId: binding.installationId },
+        target: wakeTarget,
         localId,
         sessionKey: sessionTarget.ctx?.encryptionKey ?? null,
         launch: projectSessionWakeLaunchFromMetadata(decryptedMetadata),
