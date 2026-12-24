@@ -5706,6 +5706,7 @@
     "sources/realtime/realtimeClientTools.ts",
     "sources/registries/RegistrySourceSelect.tsx",
     "sources/registries/RegistrySourcesView.tsx",
+    "sources/registries/accountUpdateCheck.ts",
     "sources/registries/pluginRegistrySources.ts",
     "sources/registries/registryActionFailure.ts",
     "sources/registries/registryBrandMark.ts",

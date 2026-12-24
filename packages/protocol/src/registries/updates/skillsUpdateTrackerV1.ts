@@ -1,12 +1,13 @@
-import { deriveRegistrySourceIdV1, readGitHubRepositoryV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
-import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
-import type { createSkillActionExecuteV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
-import type { RegistryProvenanceV1 } from '@happier-dev/protocol/registries';
-import type { RegistryUpdateTrackerV1 } from '../registryUpdateTracker';
+import { deriveRegistrySourceIdV1, readGitHubRepositoryV1, type RegistrySourceDescriptorV1 } from '../index.js';
+import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '../../prompts/library/skills/skillActionSchemasV1.js';
+import type { createSkillActionExecuteV1 } from '../../prompts/library/skills/skillActionOperations.js';
+import type { RegistryProvenanceV1 } from '../index.js';
+import type { RegistryUpdateTrackerV1 } from './registryUpdateCheckV1.js';
 
 /** The library owner remains the sole content/provenance/CAS writer. */
 export function createSkillsUpdateTracker(input: Readonly<{
   execute: ReturnType<typeof createSkillActionExecuteV1>;
+  surface: 'cli' | 'ui';
   signal?: AbortSignal;
 }>): RegistryUpdateTrackerV1 {
   const record: RegistryUpdateTrackerV1['record'] = async changes => {
@@ -15,7 +16,7 @@ export function createSkillsUpdateTracker(input: Readonly<{
       const current = await input.execute.recordRegistryUpstream(change.key, change.upstream, input.signal, change.provenance);
       if (!current || current.updatePolicy !== 'auto' || current.modified || current.upstream?.state !== 'update_available') continue;
       const result = await input.execute('skills.updates.apply', { skillId: current.skillId, expectedRevision: current.revision },
-        { surface: 'cli' }, input.signal);
+        { surface: input.surface }, input.signal);
       SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.updates.apply'].parse(result);
     }
   };

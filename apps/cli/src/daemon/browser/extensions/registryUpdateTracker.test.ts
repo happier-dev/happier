@@ -6,7 +6,7 @@ import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { createBrowserProfileStore } from '../profiles/store';
 import { createBrowserExtensionService } from './service';
 import { createBrowserExtensionRegistryUpdateTracker } from './registryUpdateTracker';
-import { createRegistryUpdateCheck } from '../../../registries/updates/registryUpdateTracker';
+import { createRegistryUpdateCheck } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
 import { createCliRegistryUpdateCheck } from '../../../registries/updates/createCliRegistryUpdateCheck';
 import { createConfiguredBrowserProfileStore } from '../profiles/configuredStore';
 import { reloadConfiguration } from '@/configuration';

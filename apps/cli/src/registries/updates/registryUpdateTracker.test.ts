@@ -9,7 +9,7 @@ import { normalizeComposeTemplateV1 } from '../../../../../packages/protocol/src
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createRegistryHttpV1 } from '../registryHttp';
-import { createRegistryUpdateCheck, type RegistryUpdateTrackerV1 } from './registryUpdateTracker';
+import { createRegistryUpdateCheck, type RegistryUpdateTrackerV1 } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
 import { startBackgroundRuntimeInstallableUpdate } from '@/packagedRuntime/installables/startBackgroundUpdate';
 import { readRuntimeInstallableLastCheckAtMs } from '@/packagedRuntime/installables/updateState';
 import { configuration } from '@/configuration';

@@ -6,8 +6,8 @@ import type { PromptLibraryArtifactStore, PromptLibraryStoredArtifact } from '@h
 import { readSkillLockV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { createSkillsUpdateTracker } from './updates/trackers/skillsUpdateTracker';
-import { createRegistryUpdateCheck } from './updates/registryUpdateTracker';
+import { createSkillsUpdateTracker } from '@happier-dev/protocol/registries/updates/skillsUpdateTrackerV1';
+import { createRegistryUpdateCheck } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
 import { installSkills, previewSkillInstall } from '../../../ui/sources/components/settings/skills/add/skillInstall';
 import type { MountedAuthoringActionExecute } from '../../../ui/sources/sync/ops/actions/sessionAuthoringActions';
 
@@ -98,7 +98,7 @@ describe('well-known Link → skills.install', () => {
     ]);
     f.bodies.set(f.primary.fileUrl, markdown('primary', 'New upstream instructions'));
     if (shape === 'discovery') f.primary.entry.digest = digest(f.bodies.get(f.primary.fileUrl)!);
-    const checker = createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ execute: f.action })], ctx: { http: f.http }, readSources: async () => [] });
+    const checker = createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ surface: 'cli', execute: f.action })], ctx: { http: f.http }, readSources: async () => [] });
     const updates = await checker.checkNow({ kind: 'skill' });
     expect(updates.results).toEqual(expect.arrayContaining([{ kind: 'skill', key: 'skill-1', upstream: { state: 'update_available', latest: expect.objectContaining({ kind: 'wellKnown', name: 'primary' }) } }]));
     const listed = await f.action('skills.list', {}, { surface: 'ui' });

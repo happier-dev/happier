@@ -8,8 +8,8 @@ import { computeGitBlobShaV1, computeGitTreeShaV1, createRegistryHostV1, deriveR
 import { PromptBundleBodyV1Schema, PromptBundleArtifactHeaderV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import type { PromptLibraryArtifactStore, PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import type { RegistryHttpV1 } from '@happier-dev/protocol/registries';
-import { createSkillsUpdateTracker } from './skillsUpdateTracker';
-import { createRegistryUpdateCheck } from '../registryUpdateTracker';
+import { createSkillsUpdateTracker } from '@happier-dev/protocol/registries/updates/skillsUpdateTrackerV1';
+import { createRegistryUpdateCheck } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
 
 const markdown = '---\nname: sample\n---\nInstructions';
 const initial = '1'.repeat(40), latest = '2'.repeat(40);
@@ -75,7 +75,7 @@ function fixture(linkUrl?: string, written = false, provenance?: ReturnType<type
 describe('skill update observations through the existing operation owner', () => {
   it('acquires only selected headers and bodies, with full enumeration reserved for full checks', async () => {
     const h = fixture(undefined, false, undefined, ['sample', 'unrelated']);
-    const tracker = createSkillsUpdateTracker({ execute: h.execute });
+    const tracker = createSkillsUpdateTracker({ surface: 'cli', execute: h.execute });
     const check = createRegistryUpdateCheck({ trackers: [tracker], ctx: { http: h.http }, readSources: async () => [{ id: 'repo',
       format: 'git', title: 'Repo', url: 'https://github.com/a/b', kinds: ['skill'], enabled: true, addedAt: 1,
       origin: { kind: 'user' }, removable: true }] });
@@ -97,7 +97,7 @@ describe('skill update observations through the existing operation owner', () =>
       kind: 'wellKnown', indexUrl: sourceUrl, name: 'sample', digest: `sha256:${'a'.repeat(64)}`,
     });
     const http: RegistryHttpV1 = { ...h.http, getJson: async () => ({ ok: false, status: { state: 'rate_limited' } }) };
-    const check = createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ execute: h.execute })],
+    const check = createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ surface: 'cli', execute: h.execute })],
       ctx: { http }, readSources: async () => [] });
     const result = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(await check.checkNow());
     expect(result.results).toEqual([{ kind: 'skill', key: 'sample', sourceId: `link:${deriveRegistrySourceIdV1(sourceUrl)}`,
@@ -107,20 +107,20 @@ describe('skill update observations through the existing operation owner', () =>
 
   it('completes a written-only library check without display-catalog or upstream admission', async () => {
     const h = fixture(undefined, true);
-    const check = createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ execute: h.execute })], ctx: { http: h.http },
+    const check = createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ surface: 'cli', execute: h.execute })], ctx: { http: h.http },
       readSources: async () => { throw new Error('No installed upstream requires source admission'); } });
     expect(await check.checkNow({ kind: 'skill' })).toMatchObject({ results: [] });
     expect(h.writes()).toBe(0);
   });
   it('checks a linked GitHub skill against its admitted branch rather than repository HEAD', async () => {
-    const h = fixture('https://github.com/a/b/tree/develop'), tracker = createSkillsUpdateTracker({ execute: h.execute });
+    const h = fixture('https://github.com/a/b/tree/develop'), tracker = createSkillsUpdateTracker({ surface: 'cli', execute: h.execute });
     const check = createRegistryUpdateCheck({ trackers: [tracker], ctx: { http: h.http }, readSources: async () => [] });
     const result = await check.checkNow();
     expect(result.results).toMatchObject([{ key: 'sample', upstream: { state: 'update_available', latest: { commit: latest } } }]);
     expect(readSkillLockV1(h.artifact.header).upstream).toEqual(h.observation);
   });
   it('applies an already observed update after the user opts into auto without rewriting its observation', async () => {
-    const h = fixture(), tracker = createSkillsUpdateTracker({ execute: h.execute });
+    const h = fixture(), tracker = createSkillsUpdateTracker({ surface: 'cli', execute: h.execute });
     const check = createRegistryUpdateCheck({ trackers: [tracker], ctx: { http: h.http }, readSources: async () => [{
       id: 'repo', format: 'git', title: 'Repo', url: 'https://github.com/a/b', kinds: ['skill'], enabled: true,
       addedAt: 1, origin: { kind: 'user' }, removable: true,
@@ -136,7 +136,7 @@ describe('skill update observations through the existing operation owner', () =>
     expect(readSkillLockV1(h.artifact.header).upstream?.state).toBe('current');
   });
   it('absorbs concurrent duplicate observations and refuses a check from an already advanced baseline', async () => {
-    const h = fixture(), tracker = createSkillsUpdateTracker({ execute: h.execute });
+    const h = fixture(), tracker = createSkillsUpdateTracker({ surface: 'cli', execute: h.execute });
     const baseline = (await tracker.list())[0]!;
     await Promise.all([h.execute.recordRegistryUpstream('sample', h.observation), h.execute.recordRegistryUpstream('sample', h.observation)]);
     expect(h.writes()).toBe(1);
@@ -154,7 +154,7 @@ describe('skill update observations through the existing operation owner', () =>
       await h.execute('skills.update', { skillId: 'sample', expectedRevision: '1:1', updatePolicy: 'auto',
         ...(modified ? { files: [{ kind: 'upsert', file: { path: 'SKILL.md', contentKind: 'utf8',
           contentBase64: Buffer.from(markdown + '\nMy change').toString('base64'), unixMode: 0o644 } }] } : {}) }, { surface: 'ui' });
-      const tracker = createSkillsUpdateTracker({ execute: h.execute });
+      const tracker = createSkillsUpdateTracker({ surface: 'cli', execute: h.execute });
       const before = await tracker.list();
       expect(before).toHaveLength(1);
       await tracker.record([{ key: 'sample', provenance: before[0]!.provenance, upstream: h.observation }]);

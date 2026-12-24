@@ -10,8 +10,8 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import type { ActionCliExecutionDeps } from './executeCommand';
 import { tryHandleSkillsCliCommand } from './skillsNameArgAdapter';
 import { createRegistryHostV1, RegistryProvenanceV1Schema, type RegistryHttpV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
-import { createRegistryUpdateCheck } from '@/registries/updates/registryUpdateTracker';
-import { createSkillsUpdateTracker } from '@/registries/updates/trackers/skillsUpdateTracker';
+import { createRegistryUpdateCheck } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
+import { createSkillsUpdateTracker } from '@happier-dev/protocol/registries/updates/skillsUpdateTrackerV1';
 
 afterEach(() => { vi.restoreAllMocks(); process.exitCode = 0; });
 
@@ -76,7 +76,7 @@ async function fixture(options: Readonly<{ names?: readonly string[]; unavailabl
       importedAt: 1, ref: { kind: 'gitTree', repo: source.url, path: id, commit: '1'.repeat(40), treeSha: 'tree' } }) } } } });
   const http: RegistryHttpV1 = { getJson: async () => ({ ok: false, status: { state: 'rate_limited' } }),
     getText: async () => { throw new Error('Rate-limited source cannot read bytes'); }, getBytes: async () => { throw new Error('Rate-limited source cannot read bytes'); } };
-  const checker = createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ execute: library })], ctx: { http }, readSources: async () => [source] });
+  const checker = createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ surface: 'cli', execute: library })], ctx: { http }, readSources: async () => [source] });
   const registry = createRegistryHostV1({ host: 'node', http, readSources: async () => [source], updates: checker.checkNow });
   const ports = {
     registryActionExecute: ({ actionId, input }: Parameters<NonNullable<ActionExecutorDeps['registryActionExecute']>>[0]) => registry.execute(actionId, input),

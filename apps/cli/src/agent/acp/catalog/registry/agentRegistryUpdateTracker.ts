@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { registryUpstreamEqualV1 } from '@happier-dev/protocol/registries';
 import type { CliAcpCatalogStore } from '../acpCatalogStore';
 import { requireReadyAcpCatalog } from '../configured/resolveBackend';
-import type { RegistryUpdateTrackerV1 } from '@/registries/updates/registryUpdateTracker';
+import type { RegistryUpdateTrackerV1 } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
 import { AcpCatalogRecordV1Schema, type AcpCatalogRecordV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
 /** Observations use the existing Account catalog CAS and never advance a launch pin. */

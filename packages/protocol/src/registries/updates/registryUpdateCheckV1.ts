@@ -1,6 +1,6 @@
 import { checkRegistryAppUpdatesV1, checkRegistryUpstreamV1, registryUpstreamEqualV1, RegistryFetchErrorV1, resolveLegacyRegistrySourceRefV1,
   type RegistryAppUpdateEnvironmentV1, type RegistryHostDepsV1, type RegistryInstalledUpdateCheckInputV1, type RegistryFetchContextV1, type RegistryProvenanceV1,
-  type RegistrySourceDescriptorV1, type RegistryUpstreamV1, type RegistryUpstreamCheckV1, type RegistryUpdateCheckResultV1 } from '@happier-dev/protocol/registries';
+  type RegistrySourceDescriptorV1, type RegistryUpstreamV1, type RegistryUpstreamCheckV1, type RegistryUpdateCheckResultV1 } from '../index.js';
 
 type RegistryTrackedItemV1 = Readonly<{
   key: string; provenance?: RegistryProvenanceV1; upstream?: RegistryUpstreamV1;
@@ -34,6 +34,8 @@ export function createRegistryUpdateCheck(params: Readonly<{
   readSources: () => Promise<readonly RegistrySourceDescriptorV1[]>;
   admitSource?: RegistryHostDepsV1['admitSource'];
   readEnvironment?: (environmentId: string) => Promise<RegistryAppUpdateEnvironmentV1>;
+  /** A host that cannot read every source itself refuses the placement here. */
+  readLatest?: Parameters<typeof checkRegistryUpstreamV1>[1]['readLatest'];
 }>): Readonly<{
   checkNow: (filter?: RegistryUpdateCheckFilterV1) => Promise<RegistryUpdateCheckResultV1>;
   runBackgroundAutoUpdateCheck: () => Promise<void>;
@@ -88,7 +90,7 @@ export function createRegistryUpdateCheck(params: Readonly<{
         }
         // Run-local keys preserve independent tracked kinds that share an item key.
         const catalog = await checkRegistryUpstreamV1(params.ctx, { sources: [...projectedById.values()], admitSource: params.admitSource,
-          items: catalogItems });
+          readLatest: params.readLatest, items: catalogItems });
         for (const [key, observation] of catalog) observations.set(key, observation);
       } catch (error) {
         params.ctx.signal?.throwIfAborted();

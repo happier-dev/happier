@@ -14,7 +14,7 @@ import { checkRegistryAppUpdatesV1, createAppCatalogIndexReadsV1, createRegistry
     RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_FORMAT_ADAPTERS_V1,
     isUserGitHubRegistrySourceV1, registrySourceSupportsKindV1, resolveRegistryFetchPlanV1,
     type RegistrySourceDescriptorV1, type RegistryFetchRequestV1, type RegistryActionIdV1,
-    type RegistryFormatAdapterV1, type RegistryListPageV1,
+    type RegistryFormatAdapterV1, type RegistryHostDepsV1, type RegistryListPageV1,
 } from '@happier-dev/protocol/registries';
 import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1,
     type PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -202,6 +202,15 @@ function waitForRegistrySearch(signal: AbortSignal | undefined): Promise<void> {
     });
 }
 
+/** Reads what this App can reach itself; every other source names the missing computer. */
+const readLatestInApp: NonNullable<Parameters<typeof checkRegistryAppUpdatesV1>[1]['readLatest']> = async (source, _items, readDirect) => {
+    const adapter = (REGISTRY_FORMAT_ADAPTERS_V1 as Partial<Record<typeof source.format, RegistryFormatAdapterV1>>)[source.format];
+    if (!adapter) throw new RegistryFetchErrorV1({ state: 'newer_format', found: source.format });
+    const placements = resolveRegistryFetchPlanV1({ host: Platform.OS === 'web' ? 'web' : 'native', adapter, source, op: 'read' });
+    if (placements[0] !== 'direct') throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+    return readDirect();
+};
+
 /** Compose the protocol registry owner with the captured Account's existing row CAS and Machine transport. */
 async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: PromptLibraryStackActionPortV1,
     context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; retrySourceIds?: readonly string[];
@@ -255,15 +264,16 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
             return executeOnMachine(machineId, actionId, input);
         };
         const http = createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil, jsonScope);
+        const admitSource: NonNullable<RegistryHostDepsV1['admitSource']> = async source => ({
+            http: isUserGitHubRegistrySourceV1(source) && 'url' in source
+                ? createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil, jsonScope, source.url) : http,
+            signal: readSignal, withAppCatalog: memo.appCatalogIndexes,
+        });
         const innerHost = createRegistryHostV1({ host: Platform.OS === 'web' ? 'web' : 'native', signal: readSignal,
             sha256Bytes: bytes => digest('SHA-256', bytes),
             withAppCatalog: memo.appCatalogIndexes,
             http, readSources, githubSkillAction: options?.githubSkillAction,
-            admitSource: async source => ({
-                http: isUserGitHubRegistrySourceV1(source) && 'url' in source
-                    ? createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil, jsonScope, source.url) : http,
-                signal: readSignal, withAppCatalog: memo.appCatalogIndexes,
-            }),
+            admitSource,
             readThemeUpdateItems: async () => {
                 const { sync } = await import('@/sync/sync');
                 return sync.withThemeProfileLibrary(async library => (await library.list()).flatMap(entry =>
@@ -317,8 +327,17 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                     }
                 }
                 if (!first) {
-                    if (!attempted) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
-                    throw firstFailure;
+                    if (attempted) throw firstFailure;
+                    // Plugins and browser extensions live on a computer; the rest is the Account's own.
+                    if (context.externalActionTarget || filter?.kind === 'plugin' || filter?.kind === 'browserExtension') {
+                        throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+                    }
+                    const { checkAccountHeldUpdates } = await import('./accountUpdateCheck');
+                    return checkAccountHeldUpdates(account, { filter, readSources, admitSource, readLatest: readLatestInApp,
+                        ctx: { http, signal: readSignal, sha256Bytes: bytes => digest('SHA-256', bytes), withAppCatalog: memo.appCatalogIndexes },
+                        registry: { readRegistryItem: innerHost.readRegistryItem, readRegistrySource: innerHost.readRegistrySource,
+                            fetchRegistrySkillFiles: innerHost.filesForPointer, readLinkSkills: innerHost.readLinkSkills,
+                            fetchLinkSkillFiles: innerHost.fetchLinkSkillFiles } });
                 }
                 // Native plugins and browser profiles are local to each Machine.
                 const includeExtensions = filter?.kind === undefined || filter.kind === 'browserExtension';
@@ -497,7 +516,6 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                     import('@happier-dev/protocol/deployments/deploymentActionsV1'),
                     import('@happier-dev/deployments'),
                 ]);
-                const uiHost = Platform.OS === 'web' ? 'web' : 'native';
                 const uiHttp = createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil);
                 result = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(
                     await checkRegistryAppUpdatesV1(
@@ -527,13 +545,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                                 if (!opened.ok) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
                                 return { environment: detail.environment, content: opened.content };
                             },
-                            readLatest: async (source, _items, readDirect) => {
-                                const adapter = (REGISTRY_FORMAT_ADAPTERS_V1 as Partial<Record<typeof source.format, RegistryFormatAdapterV1>>)[source.format];
-                                if (!adapter) throw new RegistryFetchErrorV1({ state: 'newer_format', found: source.format });
-                                const placements = resolveRegistryFetchPlanV1({ host: uiHost, adapter, source, op: 'read' });
-                                if (placements[0] !== 'direct') throw new RegistryFetchErrorV1({ state: 'needs_machine' });
-                                return readDirect();
-                            },
+                            readLatest: readLatestInApp,
                         },
                     ),
                 );

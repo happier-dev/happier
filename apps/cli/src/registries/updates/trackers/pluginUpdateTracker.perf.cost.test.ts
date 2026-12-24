@@ -8,7 +8,7 @@ import { readPluginRegistryCommitRecord, replacePluginRegistryCommitRecord } fro
 import type { PluginStateFileV1, PluginStateRecord } from '@/plugins/store/state';
 import * as currentStateMod from '@/plugins/store/registry/currentState';
 import { createPluginRegistryUpdateTracker } from './pluginUpdateTracker';
-import { createRegistryUpdateCheck } from '../registryUpdateTracker';
+import { createRegistryUpdateCheck } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
 
 const roots: string[] = [];
 afterEach(async () => {

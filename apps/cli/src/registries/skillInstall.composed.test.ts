@@ -13,8 +13,8 @@ import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/li
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { tryHandleSkillsCliCommand } from '@/cli/actions/skillsNameArgAdapter';
-import { createSkillsUpdateTracker } from './updates/trackers/skillsUpdateTracker';
-import { createRegistryUpdateCheck } from './updates/registryUpdateTracker';
+import { createSkillsUpdateTracker } from '@happier-dev/protocol/registries/updates/skillsUpdateTrackerV1';
+import { createRegistryUpdateCheck } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
 import * as scm from '@/scm/runtime';
 import { createRegistryGitProtocolV1 } from './gitProtocol';
 import { installSkills, previewSkillInstall } from '../../../ui/sources/components/settings/skills/add/skillInstall';
@@ -140,7 +140,7 @@ describe('reviewed skill installation through the Add and Git owners', () => {
           expect(cliPreview).toMatchObject({ items: preview.items.map(item => ({ path: item.path, provenance: item.provenance })) });
         } finally { output.restore(); process.exitCode = 0; }
       }
-      const checker = createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ execute: action })],
+      const checker = createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ surface: 'cli', execute: action })],
         ctx: { git: createRegistryGitProtocolV1({}), http }, readSources: async () => [descriptor] });
       const updates = await checker.checkNow({ kind: 'skill' });
       expect(updates.results).toHaveLength(2);

@@ -1,5 +1,5 @@
 import type { CliMcpServerStore } from '@/settings/mcp/mcpServerStore';
-import type { RegistryUpdateTrackerV1 } from '@/registries/updates/registryUpdateTracker';
+import type { RegistryUpdateTrackerV1 } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
 import { McpServerCatalogUnavailableError } from './readMcpServersSettingsFromAccountSettings';
 
 /** Upstream observations share the catalog's existing admission and row CAS. */

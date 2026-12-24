@@ -2,7 +2,7 @@ import type { RegistryUpstreamCheckV1 } from '@happier-dev/protocol/registries';
 import type { PluginStateFileV1 } from '@/plugins/store/state';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { readInstalledPluginUpdateCandidate } from '@/plugins/daemon/updateCandidate';
-import type { RegistryUpdateTrackerV1 } from '../registryUpdateTracker';
+import type { RegistryUpdateTrackerV1 } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
 
 /** Native plugin channels share the existing finite registry check and plugin review. */
 export function createPluginRegistryUpdateTracker(input: Omit<Parameters<typeof readInstalledPluginUpdateCandidate>[0], 'pluginId' | 'installed'> = {}): RegistryUpdateTrackerV1 {

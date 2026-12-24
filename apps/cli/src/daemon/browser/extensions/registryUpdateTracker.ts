@@ -1,7 +1,7 @@
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { RegistryUpstreamCheckV1 } from '@happier-dev/protocol/registries';
-import type { RegistryUpdateTrackerV1 } from '../../../registries/updates/registryUpdateTracker';
+import type { RegistryUpdateTrackerV1 } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
 import type { BrowserProfileStore } from '../profiles/store';
 import { createConfiguredBrowserProfileStore } from '../profiles/configuredStore';
 import { acquireBrowserExtension } from './acquisition';

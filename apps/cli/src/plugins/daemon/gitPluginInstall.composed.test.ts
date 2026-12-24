@@ -12,7 +12,7 @@ import { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
 import { readInstalledPluginCatalog } from '@/plugins/projection/catalog/installed';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { createMarketplaceIndexService } from '@/plugins/store/marketplace/service';
-import { createRegistryUpdateCheck } from '@/registries/updates/registryUpdateTracker';
+import { createRegistryUpdateCheck } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
 import { createPluginRegistryUpdateTracker } from '@/registries/updates/trackers/pluginUpdateTracker';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createDaemonPluginChangeService } from './changeService';

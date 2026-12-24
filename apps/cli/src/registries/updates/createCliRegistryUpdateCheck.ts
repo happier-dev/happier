@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import type { createRegistryUpdateCheck } from './registryUpdateTracker';
+import type { createRegistryUpdateCheck } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
 import type { RegistryAppUpdateEnvironmentV1 } from '@happier-dev/protocol/registries';
 
 type RegistryUpdateChecker = ReturnType<typeof createRegistryUpdateCheck>;
@@ -28,9 +28,9 @@ export function createCliRegistryUpdateCheck(input: Readonly<{
       import('@/daemon/browser/extensions/registryUpdateTracker'),
       import('@/plugins/store/marketplace/service'),
       import('../createCliRegistryHost'),
-      import('./registryUpdateTracker'),
+      import('@happier-dev/protocol/registries/updates/registryUpdateCheckV1'),
       import('./trackers/pluginUpdateTracker'),
-      import('./trackers/skillsUpdateTracker'),
+      import('@happier-dev/protocol/registries/updates/skillsUpdateTrackerV1'),
     ]).then(([
       { createSkillActionExecuteV1 },
       { createCliApprovalsArtifactStore },
@@ -57,7 +57,7 @@ export function createCliRegistryUpdateCheck(input: Readonly<{
       const mcpStore = input.operationContext
         ? createCliMcpServerStoreForOperation({ operationContext: input.operationContext, serverId: input.serverId, signal: input.signal })
         : createCliMcpServerStore({ credentials: input.credentials, serverId: input.serverId, signal: input.signal });
-      return createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ execute: skills, signal: input.signal }),
+      return createRegistryUpdateCheck({ trackers: [createSkillsUpdateTracker({ surface: 'cli', execute: skills, signal: input.signal }),
         createMcpRegistryUpdateTracker({ store: mcpStore }),
         createAgentRegistryUpdateTracker({ store: createCliAcpCatalogStore(input) }),
         createBrowserExtensionRegistryUpdateTracker({ signal: input.signal }),
