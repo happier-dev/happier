@@ -91,6 +91,7 @@ import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } fro
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { preparePlainAccountApiTokenLabel, prepareCurrentE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { reportManagedIntent } from './managedMutations';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 describe('finite managed wake original Action authority (real storage)', () => {
     let harness: LightSqliteHarness | undefined;
@@ -1290,6 +1291,72 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect(staleAdmission.json()).toMatchObject({ code: 'permission_denied' });
             expect(await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).toEqual(beforeAdmission);
         } finally { await app.close(); }
+    });
+
+    it("delivers a member's message to the running computer a Team Preset made, and lets it wait at Home while that computer sleeps", async () => {
+        const test = await setup();
+        // The computer runs under the member's Account. The Preset owner's controller made it and isn't shared with the member.
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: test.guest.id }, data: { accountId: member.id, active: true, lastActiveAt: new Date(),
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
+                requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] } } } });
+        await db.managedMachine.update({ where: { id: test.row.id }, data: { desired: 'start', admittedInput: { enrollmentAccountId: member.id },
+            observation: { observedAt: 2, availability: 'present', power: 'running', storage: 'retained' } } });
+        const session = await db.session.create({ data: { accountId: member.id, tag: randomUUID(), metadata: '{}',
+            encryptionMode: 'plain', active: true, lastActiveAt: new Date() } });
+        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: member.id, sessionId: session.id,
+            machineId: test.guest.id, data: 'private-session-key' }))).toMatchObject({ ok: true });
+        const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+        const localId = randomUUID();
+        const deliveries: Array<Readonly<{ method: string; targetUserId: string; accountId?: string }>> = [];
+        const dispatch = createExternalActionDaemonDispatcher({ io: new Server(), forwardRpc: async request => {
+            const packet = ExternalActionDaemonDispatchRequestSchema.safeParse(request.callParams);
+            deliveries.push({ method: request.method, targetUserId: request.targetUserId,
+                accountId: packet.data?.executionAuthorization?.binding.accountId });
+            return { ok: true, result: createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId, requestId: test.requestId, execution: { ok: true, result: { status: 'accepted', localId } } })) };
+        } });
+        const envBefore = snapshotEnv();
+        applyEnvValues({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as ServerFastify;
+        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app); registerExternalActionRoutes(app, { dispatch });
+        await app.ready();
+        const send = async (accountId: string, path: string, payload: object) => app.inject({ method: 'POST', url: path, payload,
+            headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${await auth.createToken(accountId, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` } });
+        const input = { sessionId: session.id, message: 'And now the second step', localId,
+            requestedAction: { v: 1, kind: 'send_now' }, reply: 'none' } as const;
+        const request = { v: 1 as const, machineId: test.guest.id, envelope: { v: 1 as const, requestId: test.requestId,
+            target: { kind: 'machine' as const, machineId: test.guest.id }, input } };
+        const mint = (accountId: string) => send(accountId, `/v1/actions/${actionId}/execution-authorization`, request);
+        try {
+            const minted = await mint(member.id);
+            expect(minted.statusCode, minted.body).toBe(200);
+            // Nothing has to be started, so the owner's controller is not offered the member's sign-in.
+            expect(minted.json()).not.toHaveProperty('managedFiniteWake');
+            const delivered = await send(member.id, `/v1/actions/${actionId}`, { ...request, executionAuthorization: minted.json() });
+            expect(delivered.statusCode, delivered.body).toBe(200);
+            expect(deliveries).toEqual([{ method: `${test.guest.id}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+                targetUserId: member.id, accountId: member.id }]);
+            // The Preset's owner manages the computer, and his request stays his: it never becomes the member's.
+            expect((await mint(test.account.id)).json()).toMatchObject({ binding: { accountId: test.account.id, custodianAccountId: member.id } });
+
+            await db.machine.update({ where: { id: test.guest.id }, data: { active: false, lastActiveAt: new Date(0) } });
+            await db.managedMachine.update({ where: { id: test.row.id }, data: { desired: 'stop',
+                observation: { observedAt: 3, availability: 'present', power: 'stopped', storage: 'retained' } } });
+            const asleep = await mint(member.id);
+            expect(asleep.statusCode, asleep.body).toBe(409);
+            // The app reads this cause and leaves the message at the Home.
+            expect(asleep.json()).toMatchObject({ code: 'requester_account_material_unavailable',
+                failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+            expect(await enqueuePendingMessage({ actorUserId: member.id, authentication: createPresentUserSessionAccessAuthentication(),
+                sessionId: session.id, localId: randomUUID(), targetMachineId: test.guest.id, resumeWhenAvailable: true,
+                requestedAction: { v: 1, kind: 'enqueue' },
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Wake up' } } } })).toMatchObject({ ok: true });
+            expect((await readManagedWakeTargets({ actorAccountId: test.account.id, request: { homeId,
+                controller: test.target.controller } })).targets).toHaveLength(1);
+        } finally { await app.close(); restoreEnv(envBefore); }
     });
 
     it('keeps a Use-only member Send pending while the admitted Start is bringing up its guest', async () => {

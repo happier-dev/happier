@@ -1454,7 +1454,9 @@ export function registerExternalActionRoutes(
                 const managedFiniteWake = isExternalActionManagedWakeRootV1(authorization.binding)
                     ? await inReadSnapshot(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, { actionOrigin: authorization })) : null;
                 if (managedFiniteWake?.requesterAccountRefusal) {
-                    return sendExternalActionHttpError(reply, managedFiniteWake.requesterAccountRefusal.errorCode, body.data.envelope.requestId);
+                    // The typed cause lets the caller leave a message at Home, which starts the computer by itself.
+                    return sendExternalActionHttpError(reply, managedFiniteWake.requesterAccountRefusal.errorCode, body.data.envelope.requestId,
+                        undefined, undefined, undefined, undefined, managedFiniteWake.requesterAccountRefusal.failureCause);
                 }
                 const readScope = authorization.binding.deploymentReadAdmission;
                 const deploymentReadCarrier = readScope && (
