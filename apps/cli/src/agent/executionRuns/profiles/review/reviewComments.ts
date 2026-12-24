@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { createReviewRecordPortV1, ReviewRoundBindingV1Schema, type ReviewRoundBindingV1, type ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { prepareReviewRoundV1, projectPreparedReviewComparisonV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
+import { prepareReviewRoundV1, projectPreparedReviewComparisonV1, readReviewPullRequestCaptureV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { ScmComparisonSourceSchema, type ScmComparison } from '@happier-dev/protocol/scm/comparison';
@@ -29,7 +29,7 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import type { StoredCredentials } from '@/persistence';
 import { createReviewCommentSnapshotResolver, resolveDeferredHostedPatchSide } from '@/agent/reviews/comments/snapshots';
 import type { ExecutionRunActionResult, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
-import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { captureScmComparison, readCapturedScmComparison, readCapturedScmComparisonPage } from '@/scm/comparisons/captureScmComparison';
 import { projectCapturedComparison } from '@/scm/comparisons/projectCapturedComparison';
 import { readPullRequestComparisonHead, type ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
@@ -143,6 +143,15 @@ export function createReviewRunCommentService(deps: Readonly<{
     if (run?.requesterReviewPorts) return run.requesterReviewPorts;
     if (run?.installedReviewCustody === 'refused') throw createReviewRunCustodyRefusal();
     return deps;
+  };
+  /** A "new commits" round compares a range; its pull request is the one an earlier round of the same Review saved. */
+  const readRangePullRequestUrl = async (run: ExecutionRunState, reviewId: string): Promise<string | undefined> => {
+    const capture = readReviewPullRequestCaptureV1(await readPorts(run).reviewRecords?.read?.(reviewId));
+    if (!capture?.comparisonId) return undefined;
+    const { cwd, sessionId, comparisonId } = capture;
+    const page = await runWithScmExecutionRunAccountScope(run, () => readCapturedScmComparisonPage({ cwd, comparisonId,
+      ...(sessionId ? { sessionId } : {}), projection: { kind: 'index', limit: 1 } }));
+    return page.success ? page.comparison.pullRequest?.url : undefined;
   };
   return {
     async prepareNewRound(run: ExecutionRunState, captureOptions?: Readonly<{
@@ -269,6 +278,10 @@ export function createReviewRunCommentService(deps: Readonly<{
         ? await readCapturedScmComparison({ cwd, comparisonId: input.comparisonId,
           ...(producingSessionId ? { sessionId: producingSessionId } : {}) }).then(captured => captured.comparison, () => null)
         : undefined);
+      const pullRequestUrl = comparison?.source.kind === 'pullRequest' ? comparison.pullRequest?.url
+        : comparison?.source.kind === 'revisionRange' && params.run && review && params.findings.length > 0
+          // A missing link never costs the finding.
+          ? await readRangePullRequestUrl(params.run, review.reviewId).catch(() => undefined) : undefined;
       const resolveSnapshot = createReviewCommentSnapshotResolver();
       const prepared = await Promise.all(params.findings.map(async finding => {
         try {
@@ -316,8 +329,7 @@ export function createReviewRunCommentService(deps: Readonly<{
               ...(producingSessionId ? { sessionId: producingSessionId } : {}) } } : {}),
             anchor, snapshot, body: [finding.title, finding.summary, finding.whyItMatters, finding.evidence, finding.suggestion].filter(Boolean).join('\n\n'),
             authorIntent: record(intentInput)?.reviewCommentAuthorIntent === 'open' ? 'open' : 'propose', fingerprint,
-            linkedRefs: [...(comparison?.source.kind === 'pullRequest' && comparison.pullRequest?.url
-              ? [{ kind: 'pullRequest' as const, url: comparison.pullRequest.url }] : []), ...(params.run ? [{ kind: 'executionRun' as const, id: producingRunId }] : []), ...(producingSessionId ? [{ kind: 'session' as const, id: producingSessionId }] : [])],
+            linkedRefs: [...(pullRequestUrl ? [{ kind: 'pullRequest' as const, url: pullRequestUrl }] : []), ...(params.run ? [{ kind: 'executionRun' as const, id: producingRunId }] : []), ...(producingSessionId ? [{ kind: 'session' as const, id: producingSessionId }] : [])],
             clientMutationId: `review-finding:${createHash('sha256').update(mutationSource).digest('hex')}`,
           };
           return { pending: { findingId: finding.id, input,

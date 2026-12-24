@@ -53,10 +53,11 @@ type CaptureRoundRange = (input: ScmComparisonCaptureInput & {
   source: Extract<ScmComparisonSource, { kind: 'revisionRange' }>;
 }) => Promise<RangeCapture>;
 
-function lastReviewPullRequest(review: ReviewArtifactV1 | null | undefined) {
+/** The saved comparison of the Review's latest round that compared its whole pull request. */
+export function readReviewPullRequestCaptureV1(review: ReviewArtifactV1 | null | undefined) {
   for (let index = (review?.rounds.length ?? 0) - 1; index >= 0; index--) {
-    const source = review?.rounds[index]?.comparisonCapture?.input.source;
-    if (source?.kind === 'pullRequest') return source;
+    const input = review?.rounds[index]?.comparisonCapture?.input;
+    if (input?.source?.kind === 'pullRequest') return { ...input, source: input.source };
   }
 }
 
@@ -139,7 +140,7 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
   const previous = review.rounds.at(-1);
   if (!previous || !isPersonOnlyReviewRoundV1(previous)) throw new RpcError('invalid_parameters', 'invalid_parameters');
   const retained = previous.comparisonCapture;
-  const pullRequest = lastReviewPullRequest(review);
+  const pullRequest = readReviewPullRequestCaptureV1(review)?.source;
   const newCommits = deps.scope === 'new_commits';
   if (newCommits && !retained) refuseNewCommits('baseline_unavailable');
   if (previous.comparisonId && !retained) throw new RpcError('invalid_parameters', 'invalid_parameters');
@@ -273,7 +274,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     if (!cwd) throw new RpcError('workspace_unavailable', 'workspace_unavailable');
     const boundSource = ScmComparisonSourceSchema.safeParse(input.reviewInput.source);
     const boundPullRequest = boundSource.success && boundSource.data.kind === 'pullRequest' ? boundSource.data : undefined;
-    const pullRequest = lastReviewPullRequest(review) ?? (source?.kind === 'pullRequest' ? source : boundPullRequest);
+    const pullRequest = readReviewPullRequestCaptureV1(review)?.source ?? (source?.kind === 'pullRequest' ? source : boundPullRequest);
     if (newCommits && deps.workflowRunId) {
       pinnedRound = review?.rounds.find(round => readReviewRoundRangeV1(round) && round.runs
         .some(run => run.kind === 'workflow' && run.runId === deps.workflowRunId));

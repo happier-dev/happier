@@ -531,6 +531,7 @@ describe('canonical review Run comments', () => {
       const sessionId = 'range-session';
       const selectedPath = 'z-selected.txt';
       const locator = { providerId: 'github', repository: 'owner/repo', number: 17 } as const;
+      const url = 'https://github.com/owner/repo/pull/17';
       const source = { kind: 'pullRequest', locator: { ...locator,
         sourceAction: { action: { pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-changed-files' }, input: {} },
       } } as const;
@@ -554,6 +555,7 @@ describe('canonical review Run comments', () => {
         : { kind: 'changedFiles', rows: [{ path: selectedPath, status: 'added', diffAvailable: true,
           evidence: { state: 'available', patch: '@@ -0,0 +1 @@\n+first\n' } }],
           omittedRowCount: 0, projectionTruncated: false, comparison: { locator,
+            url,
             beforeOid: fixture.headCommit, baseOid: fixture.headCommit, headOid, totalFileCount: 1, enumeratedFileCount: 1,
             freshness: 'current', inventory: 'complete', content: 'complete', reasons: [] },
         };
@@ -561,7 +563,9 @@ describe('canonical review Run comments', () => {
       const { comparison } = await captureScmComparison(capture);
       const reviewInput = ReviewStartInputSchema.parse({ sessionId, comparisonId: comparison.id, instructions: 'Review the PR.',
         selectedPaths: [selectedPath], reviewers: [{ kind: 'engine', engineId: 'claude' }] });
-      const reviewRecords = createInMemoryReviewRecordPortV1();
+      const boundary = createPlainAccountArtifactHttpBoundary('native-range-restart');
+      const reviewRecords = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+        createAccountArtifactStore({ credentials: boundary.credentials, getAccountEncryptionMode: async () => 'plain' })));
       const reviewerIds = reviewReviewerIdsForStartV1(reviewInput);
       const initial = await prepareReviewRoundV1({ reviewInput, comparison, reviewStart: { reviewId: 'native-range-review',
         subjectKind: 'comparison', sourceKind: 'direct', reviewerIds, comparisonId: comparison.id,
@@ -627,6 +631,44 @@ describe('canonical review Run comments', () => {
       expect((await reviewRecords.read(initial.reviewRound.reviewId))?.rounds[1]).toMatchObject({
         ordinal: 2, reviewedHead: b, comparisonId: next.id,
       });
+
+      // The new commits are compared as a range; the round's findings still belong to the Review's pull request.
+      const postArtifact = boundary.writes.getMockImplementation()!;
+      const save = async (changes: Partial<ExecutionRunState>) => {
+        const envelopes: unknown[] = [];
+        let prepared: ReviewCommentPreparedRecordV1[] = [];
+        vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+          if (String(url).endsWith('/prepare')) {
+            const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+            if (request.mutation.actionId !== 'reviews.comments.create') throw new Error('Expected a new finding');
+            prepared = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'account-1',
+              actor: { kind: 'agent', agentId: 'claude', sessionId }, current: [],
+              runtime: { now: () => 100, createId: kind => `${kind}-1` } }).records;
+            return { status: 200, data: { v: 1, receipt: 'receipt', request, records: prepared, replayed: false, failed: [] } };
+          }
+          if (!String(url).endsWith('/commit')) return postArtifact(url, body, config);
+          const request = ReviewCommentCommitMutationRequestV1Schema.parse(body);
+          envelopes.push(...request.records.map(record => record.sensitiveEnvelope));
+          return { status: 200, data: { v: 1, comments: request.records.map(record => ({ v: 1,
+            structural: prepared.find(item => item.structural.id === record.commentId)!.structural,
+            sensitiveEnvelope: record.sensitiveEnvelope })), replayed: false, failed: [] } };
+        });
+        const saved = await comments.materialize({ run: { ...prior, runId: 'next-run', callId: 'next-call',
+          intentInput: starts[0]!.intentInput, ...changes }, findings: [findings[0]!], reviewedFingerprint: null });
+        expect(saved).toMatchObject({ status: 'materialized', failures: [] });
+        expect(envelopes).toMatchObject([{ t: 'plain', v: { content: { linkedRefs: expect.arrayContaining([{ kind: 'session', id: sessionId }]) } } }]);
+        return (envelopes[0] as { v: { content: { linkedRefs: unknown[] } } }).v.content.linkedRefs;
+      };
+      const link = { kind: 'pullRequest', url };
+      expect(await save({})).toContainEqual(link);
+      // Another Review of the same commits never saw a pull request.
+      const range = await reviewRecords.start({ reviewId: 'range-only-review', title: 'Range', subjectKind: 'comparison',
+        sourceKind: 'direct', reviewerIds, startedAt: 4, comparisonId: next.id,
+        comparisonCapture: { input: { cwd, sessionId, source: next.source, comparisonId: next.id }, target } });
+      expect(await save({ intentInput: { ...starts[0]!.intentInput as object, reviewRound: range.reviewRound } })).not.toContainEqual(link);
+      // Someone else's Run can't read this Account's saved comparisons; its finding is saved without the link.
+      expect(await save({ requesterWorkAttributionV1: { ...prior.requesterWorkAttributionV1!, accountId: 'stranger' } }))
+        .not.toContainEqual(link);
     })));
 
   it('links a new round to its Run in the requester\'s own review record', async () => runWithScmAccountScope('requester', async () => {
