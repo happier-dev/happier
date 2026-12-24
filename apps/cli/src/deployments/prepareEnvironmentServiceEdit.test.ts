@@ -158,7 +158,7 @@ describe('Environment update single-service definition edit', () => {
     const { detail, created, updates, deps } = await createServiceEditHarness('e2ee', 4);
     const get = vi.mocked(axios.get).getMockImplementation()!;
     vi.mocked(axios.get).mockImplementation(async (url, config) => {
-      const response = await get(url, config);
+      const response = await get(url, config) as { data: Record<string, unknown> };
       if (!String(url).endsWith(`/${detail.environment.contentArtifactId}`)) return response;
       return { ...response, data: { ...response.data, encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name }),
