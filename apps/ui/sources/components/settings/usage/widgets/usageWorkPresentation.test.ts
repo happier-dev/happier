@@ -274,6 +274,34 @@ describe('Work display grouping of the canonical allocation', () => {
     expect(autopsy.costTimeline.map(row => row.amount)).toEqual([null, 0.12]);
     expect(autopsy.turns.map(row => row.amount)).toEqual([null, null]);
   });
+  it('splits the same records by Agent, Project and outcome at once, and the parts are the total in tokens and money', () => {
+    const rows: UsageWorkContribution[] = [contribution('a', 's1', 't1'), { ...contribution('b', 's2', 't2', 'p2'), agentId: 'codex' },
+      contribution('c', 's3', 't3', null), { ...contribution('d', 's4', null, null), agentId: null },
+      { ...contribution('e', 's1', 't1'), cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD', costSource: 'none' } }];
+    const work = allocate({ contributions: rows, evidence: [evidence('s1', 't1', 7), evidence('s2', 't2', 8, 'open')] });
+    const parts = (metric: 'tokens' | 'cost') => {
+      const summary = summarize(work, { metric, costBasis: 'reported' });
+      return { summary, rows: summary.flow.map(row => [row.agentId, row.projectKey, row.state, row.amount, row.missingCount]) };
+    };
+    const used = parts('tokens');
+    expect(used.rows).toHaveLength(4);
+    expect(used.rows).toEqual(expect.arrayContaining([['claude', 'p1', 'merged', 28, 0], ['codex', 'p2', 'open', 14, 0],
+      ['claude', null, null, 14, 0], [null, null, null, 14, 0]]));
+    expect(used.summary.total).toBe(70);
+    const spent = parts('cost');
+    expect(spent.rows).toContainEqual(['claude', 'p1', 'merged', 3, 1]);
+    expect(spent.summary.flow.reduce((sum, row) => sum + known(row.amount), 0)).toBe(spent.summary.total);
+    expect(spent.summary.missingMoneyCount).toBe(1);
+  });
+  it('counts a report over several records once across the split, where each part alone could not place it', () => {
+    const earlier: UsageWorkContribution = { ...contribution('earlier', 's1', 't1'), observedAtMs: 10,
+      cost: { reportedUsd: 0, estimatedUsd: 1, currency: 'USD', costSource: 'pricing_estimate', reportedTotalId: 'final' } };
+    const final: UsageWorkContribution = { ...contribution('final', 's1', null), observedAtMs: 20,
+      cost: { reportedUsd: 0.12, estimatedUsd: 0, currency: 'USD', costSource: 'provider_reported', reportedTotalContributionIds: ['earlier'] } };
+    const summary = summarize(allocate({ contributions: [earlier, final], evidence: [evidence('s1', 't1', 7)] }), { metric: 'cost', costBasis: 'auto' });
+    expect(summary.flow).toHaveLength(2);
+    expect(summary.flow.reduce((sum, row) => sum + (row.amount ?? 0), 0)).toBeCloseTo(known(summary.total), 10);
+  });
   it("reads one row per turn: a turn's model calls add up, and a no-turn row with no usage is left out", () => {
     const none = { ...contribution('empty', 's1', null), tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
     const autopsy = summarizeSession(allocate({

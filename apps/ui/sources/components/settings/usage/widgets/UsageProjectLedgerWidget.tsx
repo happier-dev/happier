@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
@@ -9,7 +8,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { t } from '@/text';
 import { usageMeterFill, usageSignatureAccent } from '../usageAccent';
 import { useUsageDrill, type UsageDrill } from '../usageDrill';
@@ -19,7 +18,6 @@ import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import {
   UsageBodyInsufficient,
-  UsageBodyPageLine,
   UsageCoverageLine,
   UsageShowAllRows,
   leadingUsageRows,
@@ -28,6 +26,8 @@ import {
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { useUsageWork } from './useUsageWork';
+import { UsageWorkFlowBody } from './UsageWorkFlowBody';
+import { USAGE_WORK_FLOW_STYLE_NAME } from './usageRhythmStyle';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { usageWorkProviderIdentities, usageWorkProviderNames } from './UsageWorkProviderMark';
 import type {
@@ -39,10 +39,11 @@ import {
   USAGE_WORK_UNALLOCATED_REASONS,
   UsageWorkDisclosure,
   UsageWorkMarks,
-  UsageWorkReading,
   UsageWorkRowLead,
   UsageWorkSectionTitle,
   UsageWorkSessionRows,
+  UsageWorkUnpriced,
+  UsageWorkUnread,
   usageWorkAllocationReasonLabel,
   usageWorkBranchName,
   usageWorkPullRequestState,
@@ -55,11 +56,24 @@ import {
   useUsageWorkDisclosures,
 } from './UsageWorkParts';
 
+/** A card too narrow for columns: a compact footprint, or a measured width under a phone's. */
+const isCompactFootprint = (presentation: ReturnType<typeof useWidgetPresentation>) => presentation?.footprint.width === 'half'
+  || presentation?.footprint.width === 'compact' || (presentation?.geometry?.width ?? Number.POSITIVE_INFINITY) < 420;
+
+/** One body per widget: its Style own-input picks the encoding of the same sums. A phone or a narrow card keeps the rows. */
+export function UsageProjectLedgerWidget(props: UsageBodyProps) {
+  const flow = props.presentation?.style === 'workFlow';
+  const presentation = useWidgetPresentation();
+  const phone = useDeviceType() === 'phone';
+  useWidgetFrameBodyIdentity(React.useMemo(() => flow ? { title: t(USAGE_WORK_FLOW_STYLE_NAME) } : null, [flow]));
+  return flow && !phone && !isCompactFootprint(presentation) ? <UsageWorkFlowBody {...props} /> : <UsageProjectLedgerRows {...props} />;
+}
+
 /**
  * Projects by what their spend bought. A project opens in place into its linked PRs, its witnessed
  * branches and every Session; the closing lines state that linked plus not linked is the total.
  */
-export function UsageProjectLedgerWidget(props: UsageBodyProps) {
+function UsageProjectLedgerRows(props: UsageBodyProps) {
   const theme = useUsagePluginTheme();
   const { theme: appTheme } = useUnistyles();
   const presentation = useWidgetPresentation();
@@ -94,33 +108,13 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
   ]);
   const { period } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(period, t('usage.board.work.ledgerCaption')));
-  const compact =
-    presentation?.footprint.width === 'half' ||
-    presentation?.footprint.width === 'compact' ||
-    (presentation?.geometry?.width ?? Number.POSITIVE_INFINITY) < 420;
+  const compact = isCompactFootprint(presentation);
   // Work links not read whole: still reading, settled with some Sessions unread, or failed (one decision, one wording).
   const linksNotice = usageWorkLinksNotice(props.slice, pageHasDetail);
   const linksReadAt = usageWorkLinksReadAt(props.slice);
   const pageState = pageHasDetail && (linksNotice.state === 'partial' || linksNotice.state === 'unavailable')
     ? usageWorkPageReadLabel(summary ? 'partial' : linksNotice.state) : null;
-  if (!summary) {
-    if (linksNotice.state === 'reading') return <UsageWorkReading slice={props.slice} testID={props.testID} />;
-    return pageState ? <UsageBodyPageLine testID={`${props.testID}.workUnavailable`} title={pageState} /> : (
-      <View style={styles.body}>
-        <UsageBodyInsufficient
-          testID={`${props.testID}.workUnavailable`}
-          title={linksNotice.title}
-          reason={linksNotice.cause ?? t('usage.board.work.workUnavailableReason')}
-        />
-        <UsageCoverageLine
-          slice={props.slice}
-          sources={['work', 'accounting']}
-          onRetry={props.model.refresh}
-          testID={`${props.testID}.coverage`}
-        />
-      </View>
-    );
-  }
+  if (!summary) return <UsageWorkUnread {...props} />;
   if (summary.projects.length === 0)
     return (
       <UsageBodyInsufficient
@@ -638,12 +632,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
           />
         </View>
       ) : null}
-      {summary.missingMoneyCount > 0 ? (
-        <Text style={[styles.reasonLabel, caption]} testID={`${props.testID}.unpriced`}>
-          {t('usage.board.page.factUnpriced')} · {t('usage.board.page.unpricedRecords', { count: formatWithCachedNumberFormatter(summary.missingMoneyCount) })} ·{' '}
-          {t('usage.board.page.unpricedCaption')}
-        </Text>
-      ) : null}
+      {summary.missingMoneyCount > 0 ? <UsageWorkUnpriced count={summary.missingMoneyCount} testID={`${props.testID}.unpriced`} /> : null}
       <UsageCoverageLine
         slice={props.slice}
         sources={['work', 'accounting']}

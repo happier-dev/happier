@@ -59,6 +59,8 @@ const BUILTIN_LABEL_KEYS = {
   Crew: 'usage.board.charts.inputCrew',
   'Agent river': 'usage.board.charts.inputRiver',
   Shipped: 'usage.board.charts.inputShipped',
+  'Project ledger': 'usage.widgets.usage_project_ledger',
+  'Agent → project → outcome': 'usage.board.work.flowTitle',
   'Personal records': 'usage.board.charts.inputPersonalRecords',
   'Steering by Agent': 'usage.board.charts.inputSteering',
   'Planets of the period': 'usage.board.charts.inputPlanets',

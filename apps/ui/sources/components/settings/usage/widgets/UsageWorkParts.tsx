@@ -12,12 +12,13 @@ import { Typography } from '@/constants/Typography';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { t } from '@/text';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
-import { UsageAgentMark, UsageBodyReading, UsageShowAllRows, leadingUsageRows, readUsageWorkReadAsOfMs, useUsagePluginTheme } from './usageBodyKit';
+import { UsageAgentMark, UsageBodyInsufficient, UsageBodyPageLine, UsageBodyReading, UsageCoverageLine, UsageShowAllRows, leadingUsageRows, readUsageWorkReadAsOfMs, useUsagePluginTheme, type UsageBodyProps } from './usageBodyKit';
 import { UsageWorkProviderMark, usageWorkProviderIdentities, usageWorkProviderNames } from './UsageWorkProviderMark';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { usageWorkLinksNotice } from './usageWorkPresentation';
+import { readUsageWorkPullRequestState, usageWorkLinksNotice, usageWorkPageReadLabel } from './usageWorkPresentation';
 import { useUsageWorkSessionCommands } from './useUsageWork';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
 import type {
   UsageWorkIdentities,
@@ -70,6 +71,33 @@ export function UsageWorkReading(props: Readonly<{ slice: UsageQueryResultSlice;
   </>;
 }
 
+/** A Work card before it has sums: still reading, or why there are none, in the page's words where the page says it. */
+export function UsageWorkUnread(props: Pick<UsageBodyProps, 'slice' | 'model' | 'testID'>) {
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
+  const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
+  if (notice.state === 'reading') return <UsageWorkReading slice={props.slice} testID={props.testID} />;
+  if (pageHasDetail && (notice.state === 'partial' || notice.state === 'unavailable'))
+    return <UsageBodyPageLine testID={`${props.testID}.workUnavailable`} title={usageWorkPageReadLabel(notice.state)} />;
+  return (
+    <View style={styles.unread}>
+      <UsageBodyInsufficient testID={`${props.testID}.workUnavailable`} title={notice.title}
+        reason={notice.cause ?? t('usage.board.work.workUnavailableReason')} />
+      <UsageCoverageLine slice={props.slice} sources={['work', 'accounting']} onRetry={props.model.refresh} testID={`${props.testID}.coverage`} />
+    </View>
+  );
+}
+
+/** Usage without an API price is said under the sums it is missing from, never counted as $0. */
+export function UsageWorkUnpriced(props: Readonly<{ count: number; testID: string }>) {
+  const { fontSize, lineHeight } = usePageRowMetrics('list').subtitle;
+  return (
+    <Text style={[styles.unpriced, { fontSize, lineHeight }]} testID={props.testID}>
+      {t('usage.board.page.factUnpriced')} · {t('usage.board.page.unpricedRecords', { count: formatWithCachedNumberFormatter(props.count) })} ·{' '}
+      {t('usage.board.page.unpricedCaption')}
+    </Text>
+  );
+}
+
 /**
  * When the Work answer on screen was read: its own as-of, never accounting's. A usage event does not reread Work, so
  * the links can be older than the figures beside them; said always while a read Work answer is shown (J-A35).
@@ -83,13 +111,8 @@ export function usageWorkBranchName(ref: string): string {
   return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref;
 }
 
-/** Native state only: a closed PR is "closed", never "abandoned". */
 export function usageWorkPullRequestState(pullRequest: ScmPullRequestSummary): string {
-  if (pullRequest.state === 'merged') return t('usage.board.work.state_merged');
-  if (pullRequest.state === 'draft') return t('usage.board.work.state_draft');
-  if (pullRequest.state === 'open')
-    return pullRequest.isDraft ? t('usage.board.work.state_draft') : t('usage.board.work.state_open');
-  return t('usage.board.work.state_closed');
+  return t(`usage.board.work.state_${readUsageWorkPullRequestState(pullRequest)}`);
 }
 
 export function usageWorkPullRequestTitle(pullRequest: ScmPullRequestSummary): string {
@@ -352,6 +375,8 @@ export function UsageWorkSessionRows(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  unread: { gap: 14, minWidth: 0 },
+  unpriced: { ...Typography.default(), color: theme.colors.text.tertiary, flexShrink: 1 },
   marks: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s4 },
   marksLine: { flexGrow: 1, alignSelf: 'stretch', minWidth: 0 },
   marksFit: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, flexDirection: 'row', flexWrap: 'nowrap', overflow: 'hidden',

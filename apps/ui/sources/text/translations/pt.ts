@@ -19717,6 +19717,7 @@ settingsSession: {
       phases: "Trabalho e espera",
       branches: "Branches",
       provider: "Provedor",
+            flowTitle: "Agente → projeto → resultado",
             ledgerCaption: "o que rendeu",
             ledgerLabel: "Projetos por trabalho vinculado",
             projectColumn: "Projeto",

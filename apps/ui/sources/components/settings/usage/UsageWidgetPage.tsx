@@ -46,7 +46,7 @@ import { t } from '@/text';
 import { usageCostBasisLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { UsageFilterBar, usageTokensCostMetricOptions } from './UsageFilterBar';
 import { useNoPlanConnected } from './widgets/usageBodyHeightMemory';
-import { omitUsagePlanDependentPlacements, readUsagePagePlansFold, readUsageOutcomesPlacementAbsence, readUsagePlanFitPlacementAbsence, usagePagePlacementAbsenceReason, type UsagePageCardRef, type UsagePagePlacementAbsence } from './widgets/plans/usagePlansPagePlacements';
+import { omitUsagePlanDependentPlacements, readUsagePagePlansFold, readUsageOutcomesPlacementAbsence, readUsagePlanFitPlacementAbsence, readUsageWorkFlowPlacementAbsence, usagePagePlacementAbsenceReason, type UsagePageCardRef, type UsagePagePlacementAbsence } from './widgets/plans/usagePlansPagePlacements';
 import { readUsagePlansClockBoundaries, useUsagePlansNowMs } from './widgets/plans/useUsagePlans';
 import { readUsageChartAgentIds, UsageAgentColorProvider, useUsageAgentSeriesColor } from './usageAccent';
 import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, USAGE_SESSION_CLEAR_COMMAND, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
@@ -358,6 +358,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const noPlanConnected = useNoPlanConnected(props.authority?.scope.accountId ?? null)
     && props.sessionId === undefined && page.scope.session === null;
   const plansFold = settledPlansFold ?? (noPlanConnected ? 'noPlans' : 'keep');
+  const phone = useDeviceType() === 'phone';
   const selectPlacementDetails = React.useCallback((read: UsageWidgetPlacementRead) => {
     const absent: UsagePagePlacementAbsence[] = [];
     const allocations = new Map<UsageWorkUnallocatedReason, UsagePageDetailReason>();
@@ -372,12 +373,14 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       if (instance.definition.kind !== 'builtin') continue;
       const reason = instance.definition.id === 'usage_outcomes'
         ? readUsageOutcomesPlacementAbsence(admitted.slice, admitted.style === 'shipped')
+        : instance.definition.id === 'usage_project_ledger' && admitted.style === 'workFlow'
+          ? readUsageWorkFlowPlacementAbsence(admitted.slice, phone)
         : instance.definition.id === 'usage_plan_fit' && costsView && admitted.slice
           ? readUsagePlanFitPlacementAbsence(admitted.slice, plansNowMs) : null;
       if (reason) absent.push({ card: instance, reason });
     }
     return { absent, allocationDetails: [...allocations.values()] };
-  }, [rows, costsView, plansNowMs]);
+  }, [rows, costsView, plansNowMs, phone]);
   const { absent, allocationDetails } = useUsageWidgetPlacementSelection(selectPlacementDetails, sameStrictJsonValue);
   const shownLayout = React.useMemo(() => {
     if (layout.state.status !== 'ready' || (absent.length === 0 && (plansFold === 'keep' || !holdsLimits))) return layout;
@@ -560,7 +563,6 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const selected = tabs.find((tab) => tab.id === selectedLayoutId) ?? null;
   // Drawn on first paint from the view list's local edited fact, so the line never arrives late and pushes the widgets.
   const presetLine = resolveUsagePresetLine(ready ? { preset: ready.preset ?? null, surface: ready.surface } : null, selected, props.port.surface);
-  const phone = useDeviceType() === 'phone';
   const viewName = selected?.name ?? null;
   // The area's items take every area prop; an unchanged view keeps the same dashboard copy.
   const dashboard = React.useMemo(() => ({

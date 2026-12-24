@@ -1,4 +1,4 @@
-import { addUsageMeasuredTokens, aggregateUsageContributionCosts, compareUsageMeasurementsDescending, createEmptyUsageCost, createEmptyUsageTokens, createUsageCostPartitionAccumulator, selectResolvedUsageCost, type UsageSelectedCostAccumulator } from '@happier-dev/protocol/usage/usageAggregation';
+import { addUsageMeasuredTokens, aggregateUsageContributionCosts, compareUsageMeasurementsDescending, createEmptyUsageCost, createEmptyUsageTokens, createUsageCostPartitionAccumulator, resolveUsageContributionCosts, selectResolvedUsageCost, type UsageSelectedCostAccumulator } from '@happier-dev/protocol/usage/usageAggregation';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { UsageAnalyticsTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
@@ -329,6 +329,21 @@ export function readUsageWorkOutcomesPresentation(slice: UsageQueryResultSlice):
     sessions: [...sessions].map(([id, identity]) => sessionIdentity(id, identity)), machineIds: [...machineIds] };
 }
 
+export type UsageWorkPullRequestState = 'merged' | 'open' | 'draft' | 'closed';
+/** Native state only: a closed PR is "closed", never "abandoned". */
+export function readUsageWorkPullRequestState(pullRequest: ScmPullRequestSummary): UsageWorkPullRequestState {
+  if (pullRequest.state === 'open') return pullRequest.isDraft ? 'draft' : 'open';
+  return pullRequest.state;
+}
+
+/** One Agent's usage in one Project with one outcome: null is what the records do not say (no Agent, no Project, no linked PR). */
+export type UsageWorkFlowSum = MoneyDisplay & Readonly<{
+  agentId: string | null; projectKey: string | null; state: UsageWorkPullRequestState | null;
+  amount: number | null;
+  /** Records in this sum without an amount: with them the amount is a least. */
+  missingCount: number;
+}>;
+
 export type UsageWorkSummary = MoneyDisplay & Readonly<{
   total: number | null;
   allocated: number | null;
@@ -342,6 +357,8 @@ export type UsageWorkSummary = MoneyDisplay & Readonly<{
   branches: readonly UsageWorkBranchRow[];
   projects: readonly UsageWorkProjectRow[];
   sessions: readonly UsageWorkSessionRow[];
+  /** The same records split by Agent, Project and outcome at once; together they are the total. */
+  flow: readonly UsageWorkFlowSum[];
   /** Agents by their exact amount, largest first (the scatter's identity slots). */
   agents: readonly (MoneyDisplay & Readonly<{ agentId: string; amount: number | null }>)[];
   funnel: Readonly<{
@@ -605,10 +622,14 @@ export function summarizeUsageWork(
     }
   >();
   const agentAmounts = new Map<string, AmountAccumulator>();
+  const flowRows = new Map<string, Pick<UsageWorkFlowSum, 'agentId' | 'projectKey' | 'state'> & { amount: AmountAccumulator; missingCount: number }>();
+  // A report over several records counts once in the total. The flow's parts add up to that total, so the report is
+  // admitted over all records, never again within one part.
+  const admittedCosts = basis.metric === 'cost' && hasReportedTotalScope ? resolveUsageContributionCosts(contributions, basis.costBasis) : undefined;
   const outcomeByContribution = new Map<string, UsageWorkProjection['allocations'][number]>();
   const selectionByContribution = basis.metric === 'cost' && !hasReportedTotalScope
     ? new Map<string, UsageSelectedCostAccumulator>() : undefined;
-  for (const row of work.allocations) {
+  for (const [index, row] of work.allocations.entries()) {
     const { contribution } = row;
     const admittedSelection = selectionByContribution
       ? selectResolvedUsageCost(contribution.cost, basis.costBasis) : undefined;
@@ -621,6 +642,12 @@ export function summarizeUsageWork(
     addPart(agentAmounts, contribution.agentId, row, basis, hasReportedTotalScope, admittedSelection);
     if (basis.metric === 'cost' && amount === null) missingMoneyCount += 1;
     const projectKey = displayProjectKey(contribution.projectKey);
+    const state = row.reason === 'allocated' && row.outcome ? readUsageWorkPullRequestState(row.outcome.pullRequest) : null;
+    const flowKey = JSON.stringify([contribution.agentId, projectKey, state]);
+    const flow = flowRows.get(flowKey) ?? { agentId: contribution.agentId, projectKey, state, amount: newAmount(), missingCount: 0 };
+    accumulate(flow.amount, admittedCosts ? { contribution: { ...contribution, cost: admittedCosts[index]! } } : row, basis, false, admittedSelection);
+    if (amount === null) flow.missingCount += 1;
+    flowRows.set(flowKey, flow);
     const project = projectRows.get(projectKey) ?? {
       amount: newAmount(),
       allocated: newAmount(),
@@ -686,6 +713,7 @@ export function summarizeUsageWork(
     outcomeRows.set(row.outcome.key, outcome);
   }
   finishAmounts([total, allocated, unallocated, ...Object.values(unallocatedAmounts), ...agentAmounts.values()], basis);
+  for (const row of flowRows.values()) finishAmounts([row.amount], basis);
   for (const row of outcomeRows.values()) finishAmounts([row.amount, ...row.parts.values()], basis);
   for (const row of projectRows.values()) finishAmounts([row.amount, row.allocated, row.unallocated, ...row.parts.values()], basis);
   for (const row of sessionRows.values()) finishAmounts([row.amount], basis);
@@ -764,6 +792,8 @@ export function summarizeUsageWork(
     branches: groupBranches(work.branchAllocations, basis, outcomeByContribution, hasReportedTotalScope, selectionByContribution, anchor),
     projects,
     sessions,
+    flow: [...flowRows.values()].map(({ amount, ...row }): UsageWorkFlowSum => ({ ...row, amount: amount.amount,
+      moneyBasis: amount.moneyBasis, tokensFromParts: amount.tokensFromParts })).sort(byAmount),
     agents: sessionParts(agentAmounts).map((row) => ({ agentId: row.sessionId, amount: row.amount,
       moneyBasis: row.moneyBasis, tokensFromParts: row.tokensFromParts })),
     funnel: {

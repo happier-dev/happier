@@ -19613,6 +19613,7 @@ settingsSession: {
       phases: "Trabajo y espera",
       branches: "Ramas",
       provider: "Proveedor",
+            flowTitle: "Agente → proyecto → resultado",
             ledgerCaption: "qué compró",
             ledgerLabel: "Proyectos por trabajo vinculado",
             projectColumn: "Proyecto",

@@ -20,11 +20,11 @@ export type UsagePageCardRef = Pick<WidgetInstanceV1, 'id' | 'definition' | 'dis
 
 export type UsagePagePlacementAbsence = Readonly<{
   card: UsagePageCardRef;
-  reason: 'workAwaitingEvidence' | 'workUnavailable' | 'planPricesMissing' | NonNullable<ReturnType<typeof readUsageWorkUnreachableCause>>;
+  reason: 'workAwaitingEvidence' | 'ledgerRowsOnPhone' | 'workUnavailable' | 'planPricesMissing' | NonNullable<ReturnType<typeof readUsageWorkUnreachableCause>>;
 }>;
 
 export function usagePagePlacementAbsenceReason(reason: UsagePagePlacementAbsence['reason']): string | null {
-  if (reason === 'workAwaitingEvidence') return null;
+  if (reason === 'workAwaitingEvidence' || reason === 'ledgerRowsOnPhone') return null;
   if (typeof reason !== 'string') return usageWorkCauseLabel(reason);
   return reason === 'planPricesMissing' ? t('usage.board.plans.planNoPriceShort') : usageWorkPageEmptyLine(false);
 }
@@ -72,6 +72,12 @@ export function readUsageOutcomesPlacementAbsence(slice: UsageQueryResultSlice |
   const source = slice.sources.find(entry => entry.source === 'work');
   if ((!source?.errorCode && !source?.unreadSessions) || readUsageSourceNeedsNewerServer(slice, 'work')) return 'workAwaitingEvidence';
   return readUsageWorkUnreachableCause(source) ?? 'workUnavailable';
+}
+
+/** The Work flow draws the Project ledger's sums. A phone has no room for three columns: the ledger's own rows say them there. */
+export function readUsageWorkFlowPlacementAbsence(slice: UsageQueryResultSlice | undefined, phone: boolean): UsagePagePlacementAbsence['reason'] | null {
+  if (phone) return 'ledgerRowsOnPhone';
+  return slice?.work && slice.accounting?.contributions?.length ? null : 'workAwaitingEvidence';
 }
 
 /**

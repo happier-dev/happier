@@ -15863,6 +15863,7 @@ settingsSession: {
             activeBasis_steering: "有引導的日子",
             activeBasis_peakParallel: "有代理程式工作的日子",
         }, work: {
+            flowTitle: "代理程式 → 專案 → 成果",
             funnelMerged: "連結到已合併的 PR",
             noPrsReason: "Work 會將目前簽出的 HEAD 所對應的拉取請求與工作階段的檢查點進行比對。",
             workUnreadOtherSome: "部分工作階段無法讀取",

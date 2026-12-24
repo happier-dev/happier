@@ -19900,6 +19900,7 @@ settingsSession: {
       phases: "作業と待機",
       branches: "ブランチ",
       provider: "プロバイダー",
+            flowTitle: "エージェント → プロジェクト → 成果",
             ledgerCaption: "得られたもの",
             ledgerLabel: "リンクされた作業ごとのプロジェクト",
             projectColumn: "プロジェクト",

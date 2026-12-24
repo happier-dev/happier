@@ -101,7 +101,10 @@ const arrangements: Readonly<Record<UsageWidgetPresetId, readonly Arrangement[]>
     costs: [{ width: 'full', widgets: [w('usage_cost_facts', 'full', { metric: 'cost' }), w('usage_daily', 'tall', { metric: 'cost' }),
         w('usage_breakdowns', 'tall', { metric: 'cost', breakdown: ['agent'] }), w('usage_efficiency', 'wide', { metric: 'cost' }),
         w('usage_plan_fit', 'full', { metric: 'cost' }), w('usage_outcomes', 'full', { metric: 'cost' })] }],
-    work: [{ width: 'full', widgets: [w('usage_project_ledger', 'large'), w('usage_session_value', 'tall'), w('usage_outcomes', 'tall')] }],
+    // The flow closes the view with the ledger's own sums drawn from Agent to Project to outcome (lab `d2work` A); a phone
+    // keeps the ledger's rows and leaves it out.
+    work: [{ width: 'full', widgets: [w('usage_project_ledger', 'large'), w('usage_session_value', 'tall'), w('usage_outcomes', 'tall'),
+        w('usage_project_ledger', 'full', { style: 'workFlow' })] }],
     // Daily beside the model breakdown; Efficiency is one compact band, so a period without a basis
     // costs a line, never a tall empty cell beside the chart.
     usage: [{ width: 'full', widgets: [w('usage_daily', 'tall'), w('usage_breakdowns', 'tall', { breakdown: ['model'] }),

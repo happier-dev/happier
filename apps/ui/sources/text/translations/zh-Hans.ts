@@ -19266,6 +19266,7 @@ settingsSession: {
       phases: "工作与等待",
       branches: "分支",
       provider: "提供方",
+            flowTitle: "智能体 → 项目 → 成果",
             ledgerCaption: "换来了什么",
             ledgerLabel: "按关联工作的项目",
             projectColumn: "项目",

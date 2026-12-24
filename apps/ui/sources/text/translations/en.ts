@@ -22153,6 +22153,7 @@ const enUsage = {
       phases: "Working and waiting",
       branches: "Branches",
       provider: "Provider",
+      flowTitle: "Agent → project → outcome",
       ledgerCaption: "what it bought",
       ledgerLabel: "Projects by linked work",
       projectColumn: "Project",

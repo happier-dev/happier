@@ -8,7 +8,7 @@ import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/proto
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { ConnectedServiceQuotaGetResultV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 
-import { omitUsagePlanDependentPlacements, readUsageOutcomesPlacementAbsence, readUsagePagePlansFold } from './usagePlansPagePlacements';
+import { omitUsagePlanDependentPlacements, readUsageOutcomesPlacementAbsence, readUsagePagePlansFold, readUsageWorkFlowPlacementAbsence, usagePagePlacementAbsenceReason } from './usagePlansPagePlacements';
 
 const query = normalizeUsageQuery({});
 const readFold = (slices: Parameters<typeof readUsagePagePlansFold>[0], nowMs = Date.now()) => readUsagePagePlansFold(slices, nowMs);
@@ -108,6 +108,16 @@ describe('Plans placements on the Usage page (82 follow-up: one connect scene, n
       mergeWeeks: [{ bucketStartMs: 0, bucketEndMs: 1_000, count: 1 }],
       outcomes: [{ key: 'repo#1', mergedAtMs: 500, attribution: 'unknown', agentContributions: [], leadingAgentIds: [] }],
     } }, true)).toBeNull();
+  });
+
+  it('leaves the Work flow off a phone, and off any page before there is work to draw, without a reason to explain', () => {
+    const slice = sliceWithQuota({ status: 'pending' });
+    const read = { ...slice, work: {}, accounting: { contributions: [{}] } } as unknown as typeof slice;
+    expect(readUsageWorkFlowPlacementAbsence(read, false)).toBeNull();
+    for (const absence of [readUsageWorkFlowPlacementAbsence(read, true), readUsageWorkFlowPlacementAbsence(slice, false)]) {
+      expect(absence).not.toBeNull();
+      expect(usagePagePlacementAbsenceReason(absence!)).toBeNull();
+    }
   });
 
   it('leaves Projections, Plan fit and Resets out of the placements and keeps Limits and every other card', () => {

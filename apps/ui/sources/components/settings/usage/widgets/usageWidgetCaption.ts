@@ -32,7 +32,7 @@ const USAGE_WIDGET_CAPTION: Readonly<Record<UsageBuiltinWidgetIdV1, UsageWidgetC
   usage_projections: 'own',
   usage_resets: 'own',
   usage_plan_fit: 'own',
-  usage_project_ledger: 'own',
+  usage_project_ledger: { kind: 'own', styles: { workFlow: 'scope' } },
   usage_session_value: 'own',
   usage_outcomes: { kind: 'scope', styles: { shipped: 'own' } },
   usage_coach: 'own',

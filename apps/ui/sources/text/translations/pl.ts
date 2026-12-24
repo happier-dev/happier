@@ -19963,6 +19963,7 @@ settingsSession: {
         phases: "Praca i oczekiwanie",
         branches: "Gałęzie",
         provider: "Dostawca",
+        flowTitle: "Agent → projekt → wynik",
         ledgerCaption: "uzyskane efekty",
         ledgerLabel: "Projekty według powiązanej pracy",
         projectColumn: "Projekt",

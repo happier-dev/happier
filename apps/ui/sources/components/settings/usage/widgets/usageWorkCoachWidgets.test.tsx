@@ -22,9 +22,10 @@ import { resolveUsagePageInitialFilters } from '../usageRouteParams';
 import { resolveUsageWidgetPageInitialQuery } from '../usageWidgetPageContext';
 import { UsageAgentMark, UsagePageCaptionHost, usagePeriodPhrase } from './usageBodyKit';
 import { usageCostKindPhrase } from '../usageCostPresentation';
+import { Dimensions } from 'react-native';
 import { router } from 'expo-router';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
-import { ChartDatum, HappierDataTable, HappierDataMetric, HappierDataRows, HappierProgress, IntervalTimeline, OutcomeFunnel, OutcomeScatter, RankedRows, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, HappierDataTable, HappierDataMetric, HappierDataRows, HappierProgress, IntervalTimeline, OutcomeFunnel, OutcomeScatter, RankedRows, StackedSeriesChart, UsageWorkFlow } from '@happier-dev/plugin-ui/presentation';
 import { DEFAULT_USAGE_COACH_PREFERENCES_V1 } from '@happier-dev/protocol/account/settings/usageCoachPreferencesV1';
 import {
   getUsageQueryKey,
@@ -1408,6 +1409,39 @@ describe('Work and Coach widget bodies', () => {
     await screen.update(<UsageCoachWidget {...props} slice={{ ...slice, accounting: undefined }} id="usage_coach" testID="coverage-coach" />);
     expect(checksFacts()).not.toContain(t('usage.board.coach.summarySessions'));
     expect(screen.findHostByTestId('coverage-coach.summary.sessions')).toBeNull();
+  });
+  it('draws the ledger’s sums as a flow at full width, and keeps the ledger’s rows on a phone and in a narrow card', async () => {
+    const wide = { size: 'full', footprint: { columns: 4, columnSpan: 4, rowSpan: 2, width: 'full', height: 'regular' }, geometry: { width: 1000, height: 400 } } as const;
+    const narrow = { ...wide, footprint: { ...wide.footprint, width: 'half' } } as const;
+    const window = vi.spyOn(Dimensions, 'get');
+    const at = async (windowWidth: number, presentation: typeof wide | typeof narrow, unread = false) => {
+      window.mockReturnValue({ width: windowWidth, height: 900, scale: 1, fontScale: 1 });
+      const shown: UsageQueryResultSlice = unread ? { ...slice, workSummary: projectUsageWorkSummary(work.outcomes, false, { work, contributions: fixtureContributions(work) }),
+        sources: [{ source: 'accounting', status: 'available' }, { source: 'work', status: 'partial', unreadSessions: { failed: 1 } }] } : slice;
+      return renderScreen(<WidgetPresentationProvider value={presentation}>
+        <UsageProjectLedgerWidget {...props} slice={shown} query={normalizeUsageQuery({ ...query, metric: 'tokens' })} presentation={{ style: 'workFlow' }}
+          id="usage_project_ledger" testID="flow" />
+      </WidgetPresentationProvider>);
+    };
+    try {
+      const desktop = await at(1440, wide);
+      expect(desktop.findAllByType(UsageWorkFlow)).toHaveLength(1);
+      expect(desktop.findByTestId('flow.projects')).toBeNull();
+      const { model: drawn } = desktop.findAllByType(UsageWorkFlow)[0]!.props;
+      expect(drawn.outcomes.map((row: { label: string }) => row.label)).toEqual(['Merged', t('usage.board.work.notLinked')]);
+      expect(drawn.cells.reduce((sum: number, cell: { value: number | null }) => sum + (cell.value ?? 0), 0)).toBe(42);
+      await desktop.unmount();
+      // Usage whose pull requests were not all read is never called unlinked.
+      const unread = await at(1440, wide, true);
+      expect(unread.findAllByType(UsageWorkFlow)[0]!.props.model.outcomes.map((row: { label: string }) => row.label)).not.toContain(t('usage.board.work.notLinked'));
+      await unread.unmount();
+      for (const [windowWidth, presentation] of [[390, wide], [1440, narrow]] as const) {
+        const rows = await at(windowWidth, presentation);
+        expect(rows.findAllByType(UsageWorkFlow)).toHaveLength(0);
+        expect(rows.findByTestId('flow.projects')).toBeTruthy();
+        await rows.unmount();
+      }
+    } finally { window.mockRestore(); }
   });
   it('does not reserve a second cold-read room inside the Coach widget', async () => {
     const pendingSlice = resolveUsagePageAggregation({ queries: [query],

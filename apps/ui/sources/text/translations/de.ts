@@ -19803,6 +19803,7 @@ settingsSession: {
       phases: "Arbeiten und Warten",
       branches: "Branches",
       provider: "Provider",
+            flowTitle: "Agent → Projekt → Ergebnis",
             ledgerCaption: "was es gebracht hat",
             ledgerLabel: "Projekte nach verknüpfter Arbeit",
             projectColumn: "Projekt",

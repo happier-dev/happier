@@ -23,6 +23,9 @@ export { resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappie
 // Host-only: core list rows draw their tree guides with the map's stroke, ink and corner.
 export { resolveHappierTreeConnector } from './collection/treeConnector.js';
 export * from './index.public.js';
+// Host-only: the Work view's Agent → Project → outcome bands, drawn from the Project ledger's own sums.
+export { UsageWorkFlow, type UsageWorkFlowLabels } from './usage/charts/UsageWorkFlow.js';
+export type { UsageWorkFlowCell, UsageWorkFlowEntry, UsageWorkFlowModel } from './usage/charts/usageWorkFlowLayout.js';
 // Host-only: the one Store listing card the Publish preview and a creator's "Published in Store" draw.
 export { HappierStoreListingCard, type HappierStoreListingCardProps } from './capabilities/StoreListingCard.js';
 export {

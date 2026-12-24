@@ -1,8 +1,11 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { Text } from '@/components/ui/text/Text';
 import { createUsageChartHarnessSlice } from '@/dev/usage/usageChartHarnessSlice';
+import { createUsageWorkFlowHarnessSlice } from '@/dev/usage/usageWorkFlowHarnessSlice';
+import { UsageProjectLedgerWidget } from '@/components/settings/usage/widgets/UsageProjectLedgerWidget';
 import type { UsageBodyProps } from '@/components/settings/usage/widgets/usageBodyKit';
 import {
   UsageDayStyleBody, UsageDaylightStyleBody, UsagePlanetBody, UsageRecordsStyleBody, UsageRunLengthBody, UsageScoreBody,
@@ -12,6 +15,8 @@ import {
   UsageAtmosphereBody, UsageCalendarArtStyleBody, UsageMachinesBody, UsageMoonsBody, UsageProjectsBody,
 } from '@/components/settings/usage/widgets/UsagePlanetFamilyBodies';
 
+const FULL_WIDTH = { size: 'full', footprint: { columns: 4, columnSpan: 4, rowSpan: 2, width: 'full', height: 'regular' }, geometry: { width: 1000, height: 400 } } as const;
+
 /**
  * Development harness: the real chart Style bodies fed by synthetic work facts pushed through the real How-you-work owner,
  * arranged as the How you work preset (lab u3how). For side-by-side judgement against the design lab only.
@@ -19,12 +24,16 @@ import {
 export default function UsageChartsHarness() {
   const { slice, query } = React.useMemo(() => createUsageChartHarnessSlice(), []);
   const quietWeek = React.useMemo(() => createUsageChartHarnessSlice(28, [4, 5]), []);
+  const workFlow = React.useMemo(() => createUsageWorkFlowHarnessSlice(), []);
   const model = React.useMemo(() => ({ refresh: async () => {} }), []);
   const props = (id: UsageBodyProps['id'], testID: string, presentation?: UsageBodyProps['presentation']): UsageBodyProps => ({
     id, model, slice, query, serverId: 'harness', testID, ...(presentation ? { presentation } : {}) });
   const card = (title: string, body: React.ReactNode, inRow = false) => <View style={[styles.card, inRow ? styles.rowItem : null]}><Text style={styles.title}>{title}</Text>{body}</View>;
   return <ScrollView contentContainerStyle={styles.page}>
     <Text style={styles.note}>Development harness · synthetic facts through the real How-you-work owner · not product data</Text>
+    <View testID="h.work-flow">{card('Work · Agent → project → outcome', <WidgetPresentationProvider value={FULL_WIDTH}>
+      <UsageProjectLedgerWidget {...props('usage_project_ledger', 'h.flow', { style: 'workFlow' })} {...workFlow} />
+    </WidgetPresentationProvider>)}</View>
     {card('Sky of days', <UsageSkyStyleBody {...props('usage_rhythm', 'h.sky', { style: 'sky', colourBy: 'leadingAgent' })} />)}
     {card('Steering by Agent', <UsageSteeringStyleBody {...props('usage_human_loop', 'h.steer', { style: 'tide' })} />)}
     <View style={styles.row}>

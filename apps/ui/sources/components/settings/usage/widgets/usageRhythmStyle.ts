@@ -28,9 +28,13 @@ export const CALENDAR_STYLE_NAME = {
 /** A Recap Style that names its own card: Personal records is not "Recap", before or after its body reads (VISUAL-344 D4). */
 export const USAGE_RECORDS_STYLE_NAME = 'usage.board.charts.inputPersonalRecords';
 
+/** The Project ledger's drawn Style is not a ledger: it names its three columns. */
+export const USAGE_WORK_FLOW_STYLE_NAME = 'usage.board.work.flowTitle';
+
 /** The card name a widget's Style gives it, decided before the body reads, so the frame title never changes on arrival. */
 export function usageStyleCardName(widgetId: string, style: string | undefined) {
   if (widgetId === 'usage_rhythm') return usageRhythmStyleName(style);
+  if (widgetId === 'usage_project_ledger') return style === 'workFlow' ? USAGE_WORK_FLOW_STYLE_NAME : null;
   return widgetId === 'usage_recap' && style === 'personalRecords' ? USAGE_RECORDS_STYLE_NAME : null;
 }
 

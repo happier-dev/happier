@@ -19496,6 +19496,7 @@ settingsSession: {
       phases: "Travail et attente",
       branches: "Branches",
       provider: "Fournisseur",
+            flowTitle: "Agent → projet → résultat",
             ledgerCaption: "ce que cela a apporté",
             ledgerLabel: "Projets par travail lié",
             projectColumn: "Projet",

@@ -19559,6 +19559,7 @@ settingsSession: {
       phases: "Работа и ожидание",
       branches: "Ветки",
       provider: "Провайдер",
+            flowTitle: "Агент → проект → результат",
             ledgerCaption: "что это дало",
             ledgerLabel: "Проекты по связанной работе",
             projectColumn: "Проект",

@@ -239,6 +239,7 @@ function usageInputs(id: UsageBuiltinWidgetIdV1): WidgetInputDescriptorV1 {
     const styles = id === 'usage_breakdowns' ? ['breakdowns', 'crew'] as const
         : id === 'usage_flow' ? ['flow', 'agentRiver'] as const
         : id === 'usage_outcomes' ? ['outcomes', 'shipped'] as const
+        : id === 'usage_project_ledger' ? ['ledger', 'workFlow'] as const
         : id === 'usage_rhythm' ? ['heatmap', 'weekdayHour', 'sky', 'weekTide', 'daylight',
             'ninetyPlanets', 'streakThread', 'weeksSkyline', 'daysOnSurface', 'ringedStreaks', 'aroundPeriod'] as const
         : id === 'usage_orbit' ? ['orbit', 'moons'] as const
@@ -248,7 +249,7 @@ function usageInputs(id: UsageBuiltinWidgetIdV1): WidgetInputDescriptorV1 {
         : id === 'usage_recap' ? ['recap', 'personalRecords'] as const
         : id === 'usage_human_loop' ? ['humanLoop', 'tide'] as const : null;
     const labels: Readonly<Record<string, string>> = { breakdowns: 'Breakdowns', crew: 'Crew', flow: 'Flow', agentRiver: 'Agent river',
-        outcomes: 'Outcomes', shipped: 'Shipped', heatmap: 'Calendar', weekdayHour: 'Weekday / hour', sky: 'Sky of days',
+        outcomes: 'Outcomes', shipped: 'Shipped', ledger: 'Project ledger', workFlow: 'Agent → project → outcome', heatmap: 'Calendar', weekdayHour: 'Weekday / hour', sky: 'Sky of days',
         weekTide: 'Week tide', daylight: 'Daylight', lanes: 'Lanes', dial: 'Dial', timeline: 'Machine timeline', recap: 'Recap',
         personalRecords: 'Personal records', humanLoop: 'Human loop', tide: 'Steering by Agent',
         ninetyPlanets: 'Planets of the period', streakThread: 'Streak thread', weeksSkyline: 'Weeks skyline',
