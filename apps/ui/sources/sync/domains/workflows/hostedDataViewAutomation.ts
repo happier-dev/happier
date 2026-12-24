@@ -101,10 +101,9 @@ async function readViewArtifact(artifactId: string, operation: ViewOperation) {
     return artifact;
 }
 
-export async function readHostedDataViewBacktestInput(artifactId: string, condition: WorkflowHostedSeriesCondition,
-    operation: ViewOperation) {
-    const view = openAnalyticsViewArtifact(await readViewArtifact(artifactId, operation));
-    const { source, presentation, revision } = view;
+/** The exact View version and period length an alert reads its numbers from; refuses a View without numbers over time. */
+export async function readDataViewSeriesSource(artifactId: string, operation: ViewOperation) {
+    const { source, presentation, revision } = openAnalyticsViewArtifact(await readViewArtifact(artifactId, operation));
     let granularity: WorkflowAnomalyBacktestInputV1['granularity'];
     if (source.kind === 'database-query') {
         if (!('series' in presentation) || !presentation.series) brokerRefusal('period_measure_mapping_required');
@@ -113,6 +112,12 @@ export async function readHostedDataViewBacktestInput(artifactId: string, condit
         if (source.query.operation === 'breakdown' || source.query.input.bucketMs === undefined) brokerRefusal('series_unavailable');
         granularity = source.query.input.bucketMs;
     }
+    return { viewRef: { artifactId, revision }, granularity };
+}
+
+export async function readHostedDataViewBacktestInput(artifactId: string, condition: WorkflowHostedSeriesCondition,
+    operation: ViewOperation) {
+    const { viewRef, granularity } = await readDataViewSeriesSource(artifactId, operation);
     const machineId = viewAuthoringContext(operation.accountLifetime, {
         pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.readSeries,
     }).externalActionTarget?.machineId;
@@ -121,7 +126,7 @@ export async function readHostedDataViewBacktestInput(artifactId: string, condit
         seasonality: policy.seasonality, robustScoreThreshold: policy.robustScoreThreshold,
         minAbsoluteChange: policy.minAbsoluteChange, minPercentChange: policy.minPercentChange,
     } : policy;
-    return { ...rule, granularity, viewRef: { artifactId, revision }, ...(machineId ? { machineId } : {}) };
+    return { ...rule, granularity, viewRef, ...(machineId ? { machineId } : {}) };
 }
 
 async function requestViewConsent(

@@ -10,7 +10,10 @@ import { normalizePluginActionInputHintsV2, overlayPluginActionAuthoredInputHint
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { REVIEW_START_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -570,6 +573,77 @@ describe('workflow editor declared bindings', () => {
         expect(screen.findByTestId('editor-action-plugin-field-oldField')).not.toBeNull();
         expect(changed).toHaveBeenCalledTimes(1);
     });
+    it('chooses the Data View of a series step by name and fills in what the step reads', async () => {
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        const { pluginId, localId } = WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1;
+        const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
+            new URL('../../../../../cli/assets/bundled-plugin-manifests/analytics-views.json', import.meta.url)));
+        const action = manifest.contributes.actions.find(candidate => candidate.id === localId)!;
+        machineRpc.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Data Views', version: manifest.version,
+                enabled: true, source: { kind: 'path', locator: '/plugins/analytics-views' } } },
+            actionsById: { [`${pluginId}/${localId}`]: { id: localId, pluginId, occurrenceId: 'occurrence-a',
+                title: 'Read Data View series', scopes: action.scopes, surfaces: action.surfaces, execution: { target: 'daemon' },
+                dangerLevel: action.dangerLevel, available: true,
+                inputHints: normalizePluginActionInputHintsV2(action.inputHints, action.inputSchema) } } }) });
+        const savedQuery = { ownerAccountId: 'account-a', rowId: 'query-revenue', revision: 1 };
+        for (const [id, title, presentation] of [
+            ['view-revenue', 'Revenue per day', { kind: 'chart', series: { periodColumn: 'day', measureColumn: 'revenue', granularity: 'day' } }],
+            ['view-orders', 'Open orders', { kind: 'table' }],
+        ] as const) {
+            const { header, body } = encodeAnalyticsViewArtifact({ title, source: { kind: 'database-query', savedQuery }, presentation });
+            await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id,
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, kind: deriveArtifactStoredKindV1(header),
+                header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }) }) });
+        }
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'series',
+            actionId: formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1), input: {} };
+        let saved = initial;
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'series', name: 'Metric alert',
+            definition: createWorkflowDefinitionFixture({ blocks: [initial] }) });
+        function Editor() {
+            const [block, setBlock] = React.useState(saved);
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} composerScope={{ kind: 'machine', machineId: 'machine-a' }}
+                selected ordinal={1} total={1} actions={[]} onSelect={() => {}} testIDPrefix="editor"
+                onChangeBlock={next => { saved = next; setBlock(next); }} />;
+        }
+        const field = 'editor-action-series-data-view';
+        const screen = await renderScreen(<Editor />);
+        await vi.waitFor(() => expect(screen.findByTestId(field)).not.toBeNull());
+        // The two stored values behind the choice are not fields of their own.
+        expect(screen.findByTestId('editor-action-series-field-viewRef')).toBeNull();
+        expect(screen.findByTestId('editor-action-series-field-range')).toBeNull();
+        const views = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === field)!;
+        await act(async () => views().props.onOpenChange(true));
+        await waitForHomeGovernance(() => expect(views().props.items.map((item: { title: string }) => item.title))
+            .toEqual(expect.arrayContaining(['Revenue per day', 'Open orders'])));
+
+        // A View without numbers over time says so and leaves the step as it was.
+        await chooseDropdownMenuItem(screen, field, 'view:view-orders');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.bi.seriesViewNoPeriod'));
+        expect(saved.input).toEqual({});
+
+        await chooseDropdownMenuItem(screen, field, 'view:view-revenue');
+        await waitForHomeGovernance(() => expect(saved.input).toEqual({
+            viewRef: { kind: 'literal', value: { artifactId: 'view-revenue', revision: { headerVersion: 1, bodyVersion: 1 } } },
+            range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 },
+        }));
+        expect(screen.getTextContent()).not.toContain('workflows.bi.seriesViewNoPeriod');
+        await screen.unmount();
+
+        // Reopened, the step names the View from the Account's opened documents; a View bound to an earlier result keeps its own fields.
+        await act(async () => getStorage().getState().applyArtifacts([{ id: 'view-revenue', title: 'Revenue per day',
+            header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Revenue per day' }, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true }]));
+        const reopened = await renderScreen(<Editor />);
+        await waitForHomeGovernance(() => expect(reopened.findAllByType(DropdownMenu).find(node => node.props.testID === field)?.props.items)
+            .toContainEqual(expect.objectContaining({ id: 'view:view-revenue', title: 'Revenue per day' })));
+        await reopened.unmount();
+        saved = { ...initial, input: { ...saved.input, viewRef: { kind: 'input', name: 'view' } } };
+        const bound = await renderScreen(<Editor />);
+        await vi.waitFor(() => expect(bound.findByTestId('editor-action-series-field-viewRef')).not.toBeNull());
+        expect(bound.findByTestId(field)).toBeNull();
+        await bound.unmount();
+    });
     it('sets, clears and reopens the review options the real Prepare Action declares', async () => {
         const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
         // The shipped declaration, completed as the daemon completes it, so the test fails if the Action stops declaring them.
@@ -579,10 +653,10 @@ describe('workflow editor declared bindings', () => {
         const action = manifest.contributes.actions.find(candidate => candidate.id === localId)!;
         const completed = normalizePluginActionInputHintsV2(action.inputHints, action.inputSchema)!;
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
-            installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: manifest.displayName, version: manifest.version,
+            installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: 'Reviews', version: manifest.version,
                 enabled: true, source: { kind: 'path', locator: '/plugins/triage' } } },
             actionsById: { [`${manifest.id}/${localId}`]: { id: localId, pluginId: manifest.id, occurrenceId: 'occurrence-a',
-                title: action.title, scopes: action.scopes, surfaces: action.surfaces, execution: { target: 'daemon' },
+                title: 'Prepare review', scopes: action.scopes, surfaces: action.surfaces, execution: { target: 'daemon' },
                 dangerLevel: action.dangerLevel, available: true,
                 confirmation: action.confirmation, confirmationWhen: action.confirmationWhen,
                 inputHints: overlayPluginActionAuthoredInputHintsV2(completed, action.inputHints) } } });

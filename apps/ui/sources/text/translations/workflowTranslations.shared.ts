@@ -105,6 +105,7 @@ const biCopy = {
     scheduledValue: 'Value',
     scheduledDestination: 'Tell',
     scheduledChooseDestination: 'Choose a destination',
+    seriesViewNoPeriod: 'This Data View has no numbers over time. Choose one with a period and a number.',
     scheduledDestinationUnavailable: 'Open a connected Machine to choose a destination.',
     scheduledCredential: 'Delivery credential',
     scheduledDigestDisclosure: 'Send only the fields displayed in this View.',

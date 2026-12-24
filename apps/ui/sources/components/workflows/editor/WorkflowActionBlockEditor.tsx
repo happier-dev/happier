@@ -33,6 +33,7 @@ import { WorkflowKindCard } from './WorkflowKindCard';
 import { formatWorkflowExecutionLiteral, formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
 import { WorkflowActionFieldTextValue, WorkflowBindingRow, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
 import { WorkflowActionTextFieldEditor } from './WorkflowActionTextFieldEditor';
+import { choosesWorkflowSeriesView, WORKFLOW_SERIES_VIEW_FIELDS, WorkflowSeriesViewField } from './WorkflowSeriesViewField';
 
 const NO_ROWS: readonly ActionFieldRow[] = Object.freeze([]);
 const NO_OPEN_GROUPS: ReadonlySet<string> = new Set();
@@ -174,9 +175,11 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const [openGroups, setOpenGroups] = React.useState<ReadonlySet<string>>(NO_OPEN_GROUPS);
     const shownInput = React.useMemo<WorkflowActionLeafV1['input']>(() => !props.selected || openGroups.size === 0 ? block.input
         : { ...Object.fromEntries([...openGroups].map(key => [key, EMPTY_GROUP])), ...block.input }, [block.input, openGroups, props.selected]);
+    const choosesSeriesView = choosesWorkflowSeriesView(block);
     const { requests, rows } = React.useMemo(() => {
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
-        const rows = resolveActionFieldRows(fields.map(({ field }) => field), block.input);
+        const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input);
+        const rows = choosesSeriesView ? allRows.filter(row => !WORKFLOW_SERIES_VIEW_FIELDS.includes(row.key)) : allRows;
         const offeredOptions = new Set(rows.flatMap(row => {
             if (!row.nestedFields) return [row.key];
             if (!props.selected || shownInput[row.key]?.kind !== 'literal') return [];
@@ -184,7 +187,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 .map(field => field.path);
         }));
         return { requests: fields.filter(({ field }) => offeredOptions.has(field.path)), rows };
-    }, [block, spec, props.selected, shownInput]);
+    }, [block, choosesSeriesView, spec, props.selected, shownInput]);
     const fieldOptions = useInputFieldOptions({ machineId: catalogScope.machineId, sessionId: catalogScope.sessionId, serverId: catalogScope.serverId,
         enabled: editable && spec !== null && spec.projectionError === undefined,
         requests });
@@ -262,8 +265,11 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                     <WorkflowStepOptionsMore onOpen={props.onOpenOptions} blockLabel={displayName} testID={`${rowPrefix}-options`} />
                 )}
             >
+            {choosesSeriesView ? <WorkflowSeriesViewField testID={`${rowPrefix}-data-view`} input={block.input} editable={editable}
+                issue={WORKFLOW_SERIES_VIEW_FIELDS.map(key => props.fieldIssues?.[key]).find(issue => issue !== undefined)}
+                onChange={bindings => props.onChangeBlock({ ...block, input: { ...block.input, ...bindings } })} /> : null}
             {spec?.projectionError ? <Text testID={`${rowPrefix}-projection-error`} accessibilityRole="alert"
-                style={workflowEditorStyles.groupSummary}>{t('workflows.page.blocks.actionUnavailable', { action: displayName })}</Text> : rows.length === 0 ? spec === null ? null : (
+                style={workflowEditorStyles.groupSummary}>{t('workflows.page.blocks.actionUnavailable', { action: displayName })}</Text> : rows.length === 0 ? spec === null || choosesSeriesView ? null : (
                 <Text style={workflowEditorStyles.groupSummary}>{t('workflows.page.blocks.noFields')}</Text>
             ) : <>{shownRows.map((row) => {
                 const binding = shownInput[row.key];

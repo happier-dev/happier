@@ -608,10 +608,11 @@ earlier Agent step's whole text result; other authored conditions are kept. It
 cannot be turned on for a literal message, a JSON result, or a result that is not
 reachable from that Action.
 
-To alert on a metric, add a Data View period-series step and then a **Notify me**
-step. In the notification's **Step options → Only run when**, choose
-**Outside its recent normal range**. Select the earlier period series and enter
-an anomaly score. You can also set minimum absolute and percentage changes,
+To alert on a metric, add a **Read Data View series** step and choose a Data View
+that has a period and a number. If you change that View later, choose it again in
+the step. Then add a **Notify me** step. In the notification's **Step options → Only run when**, choose
+**Outside its recent normal range**. Select the **Read Data View series** step's
+result and enter an anomaly score. You can also set minimum absolute and percentage changes,
 compare periods by weekday or hour, and set a cooldown. Deleting or expiring
 Run history resets the cooldown. Overlapping Runs can send duplicate notices.
 
