@@ -17,4 +17,15 @@ describe('resolveGroupRequiredModelIds', () => {
       } }, session(2, 'other-pool-model'), session(3, 'historical-model')],
     })).toEqual(['launched', 'next-model']);
   });
+
+  it('knows no model of a Session that was set back to the default of its Agent', () => {
+    const ref = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'launched' };
+    expect(resolveGroupRequiredModelIds({ serviceId: 'happier.agent.codex/codex', groupId: 'pool',
+      targets: [{ pid: 1, sessionId: null, activeBindings: [{ serviceId: 'happier.agent.codex/codex', groupId: 'pool',
+        profileId: 'primary', groupGeneration: 1, credentialRevision: null }] }],
+      trackedSessions: [{ pid: 1, spawnOptions: { directory: '/repo', backendTarget: { kind: 'backend' as const, backendId: 'codex' },
+        modelSelection: { v: 1 as const, updatedAt: 1, ref } },
+        happySessionMetadataFromLocalWebhook: { modelSelectionIntentV1: { v: 1, updatedAt: 2, selection: null } } }],
+    })).toEqual([]);
+  });
 });

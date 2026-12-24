@@ -743,7 +743,14 @@ automatic-reset feature and the account pool's explicit opt-in.
 
 The host selects an available, unexpired credit from the inventory, or uses
 the available aggregate count when the service exposes no individual credit
-IDs. Consumption receives a host-owned idempotency key and the selected credit
+IDs. For a reset it spends without asking, the host passes `providerLimitIds` to
+both methods: the id of the limit that stopped the work and the ids of the models
+in use, as far as it knows them. Without a limit, judge by every limit that is
+used up. Count the limit of one model only when the list names that limit or its
+model. If your service has more than one limit,
+return from `read` only the credits that let the account work earlier, and
+answer `consume` for any other credit with `not_available`. Without
+`providerLimitIds`, a person chooses: return every credit. Consumption receives a host-owned idempotency key and the selected credit
 ID, if any. Both methods use the exact established account context and its
 credential revision; network requests still require the plugin's existing
 HostAccess authority. A successful reset must be followed by a fresh quota

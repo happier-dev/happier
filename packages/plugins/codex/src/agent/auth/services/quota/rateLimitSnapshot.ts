@@ -404,6 +404,9 @@ export function readCodexUsageLimitRecoveryResult(rawSnapshot: unknown, nowMs: n
   return readCodexUsageLimitRecoveryEvidence(rawSnapshot, nowMs)?.result ?? { status: 'ready' };
 }
 
+/** A saved reset clears these windows only. */
+const isOrdinaryWindow = ({ meterId }: AgentAccountUsageMeter) => meterId === ORDINARY_SESSION.id || meterId === ORDINARY_WEEKLY.id;
+
 /** The live decision and the provider's absolute window identity for a native reset. */
 export function readCodexUsageLimitRecoveryEvidence(rawSnapshot: unknown, nowMs: number): Readonly<{
   result: ReturnType<typeof readCodexUsageLimitRecoveryResult>;
@@ -419,11 +422,33 @@ export function readCodexUsageLimitRecoveryEvidence(rawSnapshot: unknown, nowMs:
     return exhaustion.some(({ exhausted }) => exhausted === false)
       ? { result: { status: 'ready' }, resetAtMs: null, exhaustedWindowsExpired: false } : null;
   }
-  // All exhausted windows must report an absolute reset time to identify the latest one.
-  const resetAtMs = blockers.reduce<number | null>((latest, { resetsAt }) =>
-    latest === null || resetsAt === null ? null : Math.max(latest, resetsAt), blockers[0]?.resetsAt ?? null);
+  // A reset is named after the ordinary windows it clears; each of them must report an absolute reset time.
+  const cleared = blockers.some(isOrdinaryWindow) ? blockers.filter(isOrdinaryWindow) : blockers;
+  const resetAtMs = cleared.reduce<number | null>((latest, { resetsAt }) =>
+    latest === null || resetsAt === null ? null : Math.max(latest, resetsAt), cleared[0]?.resetsAt ?? null);
   const exhaustedWindowsExpired = blockers.length > 0 && blockers.every(({ resetsAt }) => resetsAt !== null && resetsAt <= nowMs);
   return { result: buildUsageLimitRecoveryWaitingResult(blockers, nowMs), resetAtMs, exhaustedWindowsExpired };
+}
+
+/**
+ * Whether a saved reset may be spent without asking: it must let the stopped work go on earlier. A reset restores
+ * the ordinary windows, never the separate limit of one model or feature
+ * (https://help.openai.com/en/articles/20001498-how-banked-resets-work-in-codex, read December 2026).
+ * `providerLimitIds` may name the limit that stopped the work and the models in use. A separate limit counts only when
+ * it is named there, or its model is.
+ */
+export function codexResetEndsStopEarlier(rawSnapshot: unknown, providerLimitIds: readonly string[], nowMs: number): boolean {
+  // The limit of one model may carry its model only as a name, such as "GPT-5.3-Codex-Spark".
+  const nameByLimitId = new Map(collectCodexRateLimitAllowances(rawSnapshot).map(({ providerLimitId, label }) => [providerLimitId, label?.toLowerCase()]));
+  const usedUp = mapCodexRateLimitSnapshotToUsageMeters(rawSnapshot).filter(meter => !isConnectedServiceQuotaCreditMeter(meter)
+    && readConnectedServiceQuotaMeterExhaustion(meter) === true && !(meter.resetsAt !== null && meter.resetsAt <= nowMs));
+  const isNamed = (id: string | null | undefined) => id != null && providerLimitIds.includes(id);
+  const cleared = usedUp.filter(isOrdinaryWindow);
+  const kept = usedUp.filter(meter => !isOrdinaryWindow(meter) && (isNamed(meter.providerLimitId) || isNamed(meter.modelId)
+    || providerLimitIds.some(id => id.toLowerCase() === nameByLimitId.get(meter.providerLimitId ?? null))));
+  const clearedUntil = Math.max(...cleared.map(({ resetsAt }) => resetsAt ?? Infinity));
+  return cleared.length > 0 && kept.every(({ providerLimitId, resetsAt }) =>
+    !isNamed(providerLimitId) && resetsAt !== null && resetsAt < clearedUntil);
 }
 
 export function readCodexRateLimitPlanType(rawSnapshot: unknown): string | null {

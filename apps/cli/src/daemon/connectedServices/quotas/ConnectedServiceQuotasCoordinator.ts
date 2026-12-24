@@ -1514,7 +1514,8 @@ export class ConnectedServiceQuotasCoordinator {
         || !this.shouldRunQualifiedQuotaOperation(profile, 'recovery_credit_consume')) return unavailable('unavailable');
       const observed = await runtime.establishedRuntimeOwner.invokeWithReceipt({
         account: profile.ref,
-        operation: { kind: 'recoveryCredits.read' },
+        operation: { kind: 'recoveryCredits.read',
+          ...(input.consumeRequest ? {} : { providerLimitIds: input.automaticResetContext?.providerLimitIds ?? [] }) },
         expectedCredentialRevision: profile.credentialRevision,
         signal: controller.signal,
       });

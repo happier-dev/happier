@@ -70,7 +70,7 @@ type ConnectedAccountRuntimeMaterializationOptions = Readonly<{
 /** The host supplies its existing context and quota projection; no SDK dependency flows back into this owner. */
 export interface ConnectedAccountEstablishedRuntime<Context extends object, TQuota extends ConnectedAccountRuntimeQuotaBase = ConnectedAccountRuntimeQuotaBase> {
     readonly recoveryCredits?: Readonly<{
-        read(context: Context, options?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{
+        read(context: Context, options?: Readonly<{ signal?: AbortSignal; providerLimitIds?: readonly string[] }>): Promise<Readonly<{
             observedAtMs: number; availableCount: number; recoveryCreditDetails?: ConnectedServiceQuotaRecoveryCreditDetailsByIdV1;
             credits: readonly (Readonly<{ providerCreditId: string; status: ConnectedServiceQuotaRecoveryCreditV1['status'] }>
                 & Partial<Pick<ConnectedServiceQuotaRecoveryCreditV1, 'kind' | 'title' | 'description' | 'providerResetType' | 'appliesToProviderLimitId' | 'grantedAtMs' | 'expiresAtMs' | 'redeemStartedAtMs' | 'redeemedAtMs'>>)[];
@@ -94,7 +94,7 @@ export type ConnectedAccountRuntimeEstablishedOperation =
     | Readonly<{ kind: 'prepareScopeChange'; request: ConnectedAccountScopeChangeRequest }>
     | Readonly<{ kind: 'status' }>
     | Readonly<{ kind: 'quota' }>
-    | Readonly<{ kind: 'recoveryCredits.read' }>
+    | Readonly<{ kind: 'recoveryCredits.read'; providerLimitIds?: readonly string[] }>
     | Readonly<{ kind: 'revoke' }>
     | Readonly<{
         kind: 'recoveryCredits.consume';

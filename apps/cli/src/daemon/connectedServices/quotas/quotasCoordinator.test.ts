@@ -172,11 +172,14 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
   quotaLimitsByProfileId?: Readonly<Record<string, NonNullable<ConnectedAccountRuntimeEstablishedResult<{ kind: 'quota' }>>['limits']>>;
   profiles?: readonly QualifiedConnectedAccountProfileV4[];
   accountConfiguredQuota?: true;
+  /** Saved resets, each with the limits it clears. Automatic use must name the model in use, `model-in-use`. */
+  grants?: ReadonlyArray<Readonly<{ id: string; expiresAtMs: number; clears: readonly string[] }>>;
   usageIdentity?: PluginConnectedAccountDescriptorContributionV2['usageIdentity'];
 }>) {
   const root = await mkdtemp(join(tmpdir(), 'happier-quota-runtime-'));
   const marker = join(root, 'quota-accounts');
   const observationScript = join(root, 'quota-observation.json');
+  const spentGrants = join(root, 'spent-grants');
   let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | null = null;
   onTestFinished(async () => { await runtime?.dispose(); await rm(root, { recursive: true, force: true }); });
   const service = profile.ref.service;
@@ -186,7 +189,7 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
     manifest: { schemaVersion: 2, id: service.pluginId, version: '1.0.0', displayName: 'Quota fixture',
       engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
       hostAccess: { required: [], optional: [] }, contributes: { connectedAccountDescriptors: [{
-        id: service.localId, title: 'Quota account', ...(options?.usageIdentity ? { usageIdentity: options.usageIdentity } : options?.organizationQuota ? { usageIdentity: { requiredContext: 'organization' as const } } : {}),
+        id: service.localId, title: 'Quota account', ...(options?.grants ? { recoveryCredits: { supported: true as const } } : {}), ...(options?.usageIdentity ? { usageIdentity: options.usageIdentity } : options?.organizationQuota ? { usageIdentity: { requiredContext: 'organization' as const } } : {}),
         ...(options?.accountConfiguredQuota ? { accountStatusConsent: { notice: 'Read this endpoint.', learnMoreUrl: 'https://provider.test/faq' } } : {}),
         authentication: { defaultModeId: 'manual', modes: [{
           id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
@@ -201,6 +204,20 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
         authentication: { modes: { manual: { kind: 'manual', async complete() { return { status: 'connected', scopes: [] }; } } } },
         async refresh() { return { status: 'unavailable' }; }, async revoke() { return { status: 'remoteUnsupported' }; },
         async status() { return { status: 'connected' }; }, async materialize() { return { kind: 'environment', env: {} }; },
+        ${options?.grants ? `recoveryCredits: {
+          async read(context, options) {
+            const spent = await (await import('node:fs/promises')).readFile(${JSON.stringify(spentGrants)}, 'utf8').catch(() => '');
+            const credits = ${JSON.stringify(options.grants)}.filter(grant => !spent.includes(grant.id)
+              && (!options?.providerLimitIds || (options.providerLimitIds.includes('model-in-use') && grant.clears.some(id => options.providerLimitIds.includes(id)))));
+            return { observedAtMs: ${now}, availableCount: credits.length,
+              credits: credits.map(({ id, expiresAtMs }) => ({ providerCreditId: id, status: 'available', expiresAtMs })) };
+          },
+          async consume(request) {
+            if (!request.providerLimitIds?.includes('model-in-use')) return { status: 'not_available' };
+            await (await import('node:fs/promises')).appendFile(${JSON.stringify(spentGrants)}, request.providerCreditId + '\\n');
+            return { status: 'consumed' };
+          },
+        },` : ''}
         ${options?.withoutQuotaReader ? 'async unusedQuota' : 'async quota'}(context) {
           if (await context.credentials.get('token') !== 'fixture-token') throw new Error('Unexpected quota credential');
           ${options?.accountConfiguredQuota ? "if (context.configuration.values.endpoint !== 'https://' + context.account.accountId + '.provider.test/quota') throw new Error('Unexpected quota endpoint');" : ''}
@@ -248,7 +265,7 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
       admit: options?.accountConfiguredQuota ? async () => undefined : unexpectedConfiguration,
       has: unexpectedConfiguration, read: unexpectedConfiguration,
     } } });
-  return { owner, credentials, readCredential, marker, observationScript, reloadController: runtime.controller,
+  return { owner, credentials, readCredential, marker, observationScript, spentGrants, reloadController: runtime.controller,
     resolveConsent: (serviceRef: QualifiedConnectedAccountProfileV4['ref']['service']) =>
       resolveConnectedAccountStatusConsentContext(runtime!.registry.contributes, serviceRef),
     resolveUsageIdentity: async (serviceRef: QualifiedConnectedAccountProfileV4['ref']['service']) =>
@@ -1066,11 +1083,12 @@ it.each([1, 2])('reads one day index request after processing two due profiles o
   onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
   await runWithServerHttpBaseUrl('https://quota-work.test', () => coordinator.tickOnce());
 
-  expect(detailWrites).toEqual(recordIds);
-  expect(detailsAtDayIndex).toEqual([recordIds]);
-  if (recordCount === 2) expect(batch.mock.calls[0]?.[1]).toEqual({ queries: recordIds.map(recordId => ({
-    recordId, includeCoverage: true, range: { startAtMs: 0, endAtMs: now + 1 }, maintenance: true,
-  })) });
+  // The accounts are read side by side, so either one may be saved first; the day index follows both.
+  expect([...detailWrites].sort()).toEqual([...recordIds].sort());
+  expect(detailsAtDayIndex).toEqual([detailWrites]);
+  const dayIndex = batch.mock.calls[0]?.[1] as { queries: { recordId: string }[] } | undefined;
+  if (recordCount === 2) expect(dayIndex?.queries.toSorted((left, right) => recordIds.indexOf(left.recordId) - recordIds.indexOf(right.recordId)))
+    .toEqual(recordIds.map(recordId => ({ recordId, includeCoverage: true, range: { startAtMs: 0, endAtMs: now + 1 }, maintenance: true })));
   expect(trace).toEqual([...new Set(recordIds)].map(recordId => ({
     record: createHash('sha256').update(recordId).digest('hex').slice(0, 10),
     reason: 'due:poll', nextDueDelayMs: null,
@@ -1573,6 +1591,63 @@ it('moves a pool on after a used-up limit when its service has no usage reader',
   });
   await expect(switcher.switchAfterClassifiedFailure({ serviceId, groupId: 'team', reason: 'usage_limit', observedProfileId: 'spent' }))
     .resolves.toMatchObject({ status: 'switched', activeProfileId: 'spare', generation: 2 });
+});
+
+it.each([
+  { offered: ['five_hour'], spent: '' },
+  { offered: ['five_hour', 'weekly'], spent: 'weekly\n' },
+])('spends of the saved resets $offered only the one for the weekly limit, then waits for the 5-hour limit', async ({ offered, spent }) => {
+  const now = 1_000_000;
+  const resetAtMs = { five_hour: now + 3_600_000, weekly: now + 259_200_000 };
+  const profile: QualifiedConnectedAccountProfileV4 = {
+    ref: { service: { pluginId: 'example.named-reset', localId: 'account' }, accountId: 'work' },
+    status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+    credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
+    providerIdentity: { accountId: 'provider-work' }, scopes: [],
+  };
+  const usedUp = ['five_hour', 'weekly'] as const;
+  const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, {
+    // The reset for the other limit expires first.
+    grants: offered.map(id => ({ id, clears: [id], expiresAtMs: now + (id === 'weekly' ? 120_000 : 60_000) })),
+    quotaLimitsByProfileId: { work: usedUp.map(id => ({ id, used: 100, remaining: 0 })) },
+  });
+  const quotas = createQuotaCoordinatorFixture({
+    api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
+      getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
+    credentials: fixture.credentials, now: () => now, randomBytes: length => new Uint8Array(length),
+    accountUsageStore: createProviderAccountUsageStore(),
+    qualifiedConnectedAccountRuntime: { resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
+      listScheduledAccounts: async () => [profile], listAccounts: async () => [profile],
+      readQuota: async () => null, writeProviderAccountUsage: async () => ({ success: true }) },
+  });
+  onTestFinished(() => quotas.disposeInBandQuotaPersistence());
+  const serviceId = buildQualifiedPluginContributionKey(profile.ref.service);
+  const readSpent = () => readFile(fixture.spentGrants, 'utf8').catch(() => '');
+  const switcher = new ConnectedServiceAuthGroupSwitchCoordinator({
+    leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => now,
+    loadState: async () => ({
+      serviceId, groupId: 'team', activeProfileId: 'work', generation: 1, requiredModelIds: ['model-in-use'],
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true, autoUseQuotaResetsWhenExhausted: true },
+      members: [{ profileId: 'work', priority: 1, createdAtMs: 1, enabled: true }],
+      memberStatesByProfileId: new Map([['work', { lastFailureKind: 'usage_limit', lastFailureProviderLimitId: 'weekly', lastObservedAtMs: now,
+        quotaExhaustedUntilMs: resetAtMs.weekly, providerResetsAtMs: resetAtMs.weekly,
+        quotaSnapshot: { staleAfterMs: 60_000, capturedAtMs: now, effectiveRemainingPercent: 0,
+          meters: await readSpent().then(spentNow => usedUp.map(id => ({ meterId: id, providerLimitId: id, limitCategory: 'usage_limit' as const,
+            remainingPct: spentNow.includes(id) ? 100 : 0, resetAtMs: resetAtMs[id] }))) } }]]),
+    }),
+    consumeAvailableRecoveryCreditForProfile: input => quotas.consumeAvailableRecoveryCreditForProfile({ ...input, serviceId }),
+    commitSwitch: async () => { throw new Error('a single account has nowhere to switch'); },
+    applyGeneration: async () => ({ ok: true as const }),
+  });
+  // The wait's own next try asks again; what is left is not the limit it waits for.
+  for (const _attempt of [1, 2]) {
+    const result = await switcher.switchAfterClassifiedFailure({ serviceId, groupId: 'team', reason: 'usage_limit', observedProfileId: 'work',
+      providerLimitId: 'weekly', resetsAtMs: resetAtMs.weekly });
+    expect(await readSpent()).toBe(spent);
+    expect(resolveRuntimeAuthRecoveryResultDisposition({ result, classificationResetsAtMs: resetAtMs.weekly,
+      classificationProfileId: 'work', classificationFailureKind: 'usage_limit', nowMs: now }))
+      .toMatchObject({ kind: 'durable_wait', nextRetryAtMs: resetAtMs.five_hour });
+  }
 });
 
 type AccountLimitScenario = Readonly<{

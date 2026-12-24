@@ -111,6 +111,97 @@ describe.each(['legacy', 'qualified'] as const)('%s real HTTP reset adapter', ki
   expect(await adapter(kind).consume('promo', ['seven_day_overage_included'])).toBe('consumed');
   expect(requests.filter(r => r.method === 'POST')).toHaveLength(1);
  });
+ describe('with the 5-hour and the weekly limit used up', () => {
+  const fiveHour = { utilization: 100, resets_at: '2026-10-11T15:00:00Z' };
+  const weekly = { utilization: 100, resets_at: '2026-10-15T00:00:00Z' };
+  const bothUsedUp = (clears: string[], limits: Record<string, unknown> = {}) => {
+   const payload = usage({ five_hour: fiveHour, seven_day: weekly, ...limits });
+   payload.cedar_ember.grants[0].clears = clears;
+   return payload;
+  };
+  it.each([
+   { stopped: 'five_hour', clears: ['seven_day'], limits: {}, posts: 0, why: 'it clears only the other limit' },
+   { stopped: 'five_hour', clears: ['five_hour'], limits: {}, posts: 0, why: 'the weekly limit would go on blocking' },
+   { stopped: 'seven_day', clears: ['seven_day'], limits: {}, posts: 1, why: 'only hours are left of a wait of days' },
+   { stopped: 'five_hour', clears: ['five_hour', 'seven_day'], limits: {}, posts: 1, why: 'nothing blocks any more' },
+   { stopped: 'seven_day', clears: ['seven_day'], limits: { five_hour: { utilization: 100 } }, posts: 0, why: 'the end of the 5-hour limit is not known' },
+   { stopped: 'seven_day', clears: ['seven_day'], limits: { seven_day: { utilization: 100 } }, posts: 0, why: 'the end of the weekly limit is not known' },
+   { stopped: 'seven_day', clears: ['seven_day'], limits: { seven_day: { utilization: 40 } }, posts: 0, why: 'the limit that stopped the work is free again' },
+   { stopped: 'five_hour', clears: ['five_hour', 'seven_day'], limits: { five_hour: { utilization: 100, resets_at: '2026-10-11T11:59:00Z' } }, posts: 0, why: 'the 5-hour limit is over' },
+   { stopped: 'seven_day', clears: ['seven_day'], limits: { five_hour: { utilization: 100, resets_at: '2026-10-11T11:59:00Z' } }, posts: 1, why: 'only the weekly limit still blocks' },
+  ])('after $stopped spends a grant for $clears $posts times: $why', async ({ stopped, clears, limits, posts }) => {
+   const { requests } = network(bothUsedUp(clears, limits));
+   expect(await adapter(kind).consume('promo', [stopped])).toBe(posts ? 'consumed' : 'not_available');
+   expect(requests.filter(r => r.method === 'POST')).toHaveLength(posts);
+  });
+  it('still lets a person spend either one', async () => {
+   const { requests } = network(bothUsedUp(['seven_day']));
+   expect(await adapter(kind).consume('promo')).toBe('consumed');
+   expect(requests.filter(r => r.method === 'POST')).toHaveLength(1);
+  });
+ });
+ // The provider gives no model id for the limits of one model. It counts only for work known to use that model.
+ describe('with the limit of one model used up', () => {
+  const fable = { limits: [{ kind: 'weekly_scoped', group: 'weekly', percent: 100, resets_at: '2026-10-15T00:00:00Z', scope: { model: { id: null, display_name: 'Fable' } } }] };
+  const opus = { seven_day_opus: { utilization: 100, resets_at: '2026-10-15T00:00:00Z' } };
+  const fiveHour = { five_hour: { utilization: 100, resets_at: '2026-10-11T15:00:00Z' } };
+  const free = { five_hour: { utilization: 10 } };
+  const fableReset = ['seven_day_overage_included'];
+  it.each([
+   { used: '5 hours and Fable', limits: { ...fiveHour, ...fable }, stopped: ['claude-sonnet-4-6'], clears: fableReset, posts: 0 },
+   { used: '5 hours and Fable', limits: { ...fiveHour, ...fable }, clears: fableReset, posts: 0 },
+   { used: 'Fable', limits: { ...free, ...fable }, stopped: ['claude-sonnet-4-6'], clears: fableReset, posts: 0 },
+   { used: 'Fable', limits: { ...free, ...fable }, clears: fableReset, posts: 0 },
+   { used: 'Fable', limits: { ...free, ...fable }, stopped: ['claude-fable-5-1'], clears: fableReset, posts: 1 },
+   { used: '5 hours and Fable', limits: { ...fiveHour, ...fable }, stopped: ['five_hour'], clears: ['five_hour'], posts: 1 },
+   { used: '5 hours and Fable', limits: { ...fiveHour, ...fable }, stopped: ['five_hour', 'claude-sonnet-4-6'], clears: ['five_hour'], posts: 1 },
+   { used: '5 hours and Fable', limits: { ...fiveHour, ...fable }, stopped: ['five_hour', 'claude-fable-5-1'], clears: ['five_hour'], posts: 0 },
+   { used: '5 hours and Fable, which only the exhausted list names', limits: fiveHour, stopped: ['five_hour'], clears: ['five_hour'], posts: 1 },
+   { used: '5 hours and Opus', limits: { ...fiveHour, ...opus }, stopped: ['five_hour', 'claude-sonnet-4-6'], clears: ['five_hour'], posts: 1 },
+   { used: 'Opus', limits: { ...free, ...opus }, stopped: ['opus'], clears: ['seven_day_opus'], posts: 1 },
+   // A name this reading doesn't list holds nothing up.
+   { used: '5 hours and Fable', limits: { ...fiveHour, ...fable }, stopped: ['default'], clears: ['five_hour'], posts: 1 },
+   { used: '5 hours and Fable', limits: { ...fiveHour, ...fable }, stopped: ['overage'], clears: ['five_hour'], posts: 1 },
+  ] as ReadonlyArray<{ used: string; limits: Record<string, unknown>; stopped?: string[]; clears: string[]; posts: number }>)(
+   'after $stopped, with $used used up, spends a grant for $clears $posts times', async ({ used, limits, stopped = [], clears, posts }) => {
+   const payload = usage(limits);
+   Object.assign(payload.cedar_ember, { exhausted: used.includes('Fable') ? fableReset : [] });
+   payload.cedar_ember.grants[0].clears = clears;
+   const { requests } = network(payload);
+   expect(await adapter(kind).consume('promo', stopped)).toBe(posts ? 'consumed' : 'not_available');
+   expect(requests.filter(r => r.method === 'POST')).toHaveLength(posts);
+  });
+ });
+ it('gives two computers that spend a grant for the same limit the same request, and a person their own', async () => {
+  const requestIdOf = async (resetsAt: string, idempotencyKey: string, providerLimitIds?: readonly string[]) => {
+   const { requests } = network(usage({ five_hour: { utilization: 100, resets_at: resetsAt } }));
+   const request = { idempotencyKey, providerCreditId: 'promo', providerLimitIds };
+   if (kind === 'legacy') await createClaudeSubscriptionQuotaFetcher().consumeRecoveryCredit({ ...request, record, now, signal });
+   else await claudeSubscriptionConnectedAccountRuntime.recoveryCredits!.consume(request, context());
+   return (requests.at(-1)?.body as { request_id?: string }).request_id;
+  };
+  const first = await requestIdOf('2026-10-11T15:00:00Z', 'one computer', ['five_hour']);
+  expect(await requestIdOf('2026-10-11T15:00:03Z', 'another computer', ['five_hour'])).toBe(first);
+  expect(await requestIdOf('2026-10-11T20:00:00Z', 'one computer', ['five_hour'])).not.toBe(first);
+  expect(await requestIdOf('2026-10-11T15:00:00Z', 'one press')).not.toBe(await requestIdOf('2026-10-11T15:00:00Z', 'a second press'));
+ });
+ it('does not count used-up credits as a limit that keeps the account blocked', async () => {
+  const payload = usage({ five_hour: { utilization: 100, resets_at: '2026-10-11T15:00:00Z' }, extra_usage: { is_enabled: true, used_credits: 100, monthly_limit: 100, utilization: 100 } });
+  Object.assign(payload.cedar_ember, { exhausted: ['five_hour', 'extra_usage'] });
+  const { requests } = network(payload);
+  expect(await adapter(kind).consume('promo', ['five_hour'])).toBe('consumed');
+  expect(requests.filter(r => r.method === 'POST')).toHaveLength(1);
+ });
+ it('knows the Fable limit by its meter name too', async () => {
+  const payload = usage({ limits: [{ kind: 'weekly_scoped', group: 'weekly', percent: 100, resets_at: '2026-10-15T00:00:00Z', scope: { model: { id: null, display_name: 'Fable' } } }],
+   five_hour: { utilization: 100, resets_at: '2026-10-11T15:00:00Z' } });
+  Object.assign(payload.cedar_ember, { exhausted: ['five_hour', 'seven_day_overage_included'] });
+  payload.cedar_ember.grants[0].clears = ['seven_day_overage_included'];
+  const { requests } = network(payload);
+  expect(await adapter(kind).consume('promo', ['five_hour'])).toBe('not_available');
+  expect(await adapter(kind).consume('promo', ['seven_day_fable'])).toBe('consumed');
+  expect(requests.filter(r => r.method === 'POST')).toHaveLength(1);
+ });
  it('keeps saved but unusable units outside available balance', async () => {
   const payload = usage(); payload.cedar_ember.grants[0].usable_now = false;
   network(payload);
@@ -158,6 +249,20 @@ describe.each(['legacy', 'qualified'] as const)('%s real HTTP reset adapter', ki
   await expect(adapter(kind).consume()).rejects.toMatchObject({ recoveryCreditConsumeOutcomeUnknown: true });
   expect(requests.filter(r => r.method === 'POST')).toHaveLength(1);
  });
+});
+it('offers for an automatic reset the grant that frees the account before one that only shortens the wait', async () => {
+ const payload = usage({ five_hour: { utilization: 100, resets_at: '2026-10-11T15:00:00Z' }, seven_day: { utilization: 100, resets_at: '2026-10-15T00:00:00Z' } });
+ const [grant] = payload.cedar_ember.grants;
+ const weekly = { ...grant!, id: 'weekly', clears: ['seven_day'] };
+ const both = { ...grant!, id: 'both' };
+ const { read } = claudeSubscriptionConnectedAccountRuntime.recoveryCredits!;
+ payload.cedar_ember.grants = [weekly, both];
+ network(payload);
+ expect(await read(context(), { providerLimitIds: ['seven_day'] })).toMatchObject({ availableCount: 2, credits: [{ providerCreditId: 'both' }] });
+ expect(await read(context())).toMatchObject({ availableCount: 4, credits: [{ providerCreditId: 'weekly' }, { providerCreditId: 'both' }] });
+ payload.cedar_ember.grants = [weekly];
+ expect(await read(context(), { providerLimitIds: ['seven_day'] })).toMatchObject({ availableCount: 2, credits: [{ providerCreditId: 'weekly' }] });
+ expect(await read(context(), { providerLimitIds: ['five_hour'] })).toMatchObject({ availableCount: 0, credits: [] });
 });
 it('declares the admitted recovery facet and exact reset POST origin', () => {
  const descriptor = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors.find(d => d.id === 'claude-subscription');

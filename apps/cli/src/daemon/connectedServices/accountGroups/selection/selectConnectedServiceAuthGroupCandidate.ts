@@ -383,41 +383,33 @@ export function hasConnectedServiceAuthGroupIncludedQuotaSelection(
 /** A reset is a quota remedy, not a fallback for every reason a pool cannot select. */
 export function resolveConnectedServiceAuthGroupQuotaResetCandidates(
   params: Parameters<typeof selectConnectedServiceAuthGroupCandidate>[0],
-): ReadonlyArray<ConnectedServiceAuthGroupMember & Readonly<{ providerLimitIds: ReadonlyArray<string> }>> {
+): ReadonlyArray<ConnectedServiceAuthGroupMember> {
   const selection = selectConnectedServiceAuthGroupCandidate({ ...params, allowCurrentProfileRetry: true });
   if (hasConnectedServiceAuthGroupIncludedQuotaSelection(selection, params) || selection.reason === 'manual_strategy') return [];
-  const resettable = new Map<string, ReadonlyArray<string>>();
-  const exhaustedUsageLimitIds = (profileId: string): ReadonlyArray<string> | null => {
+  const resettable = new Set<string>();
+  const hasOnlyUsageExhausted = (profileId: string): boolean => {
     const snapshot = projectConnectedServiceAuthGroupQuotaSnapshot(
       params.memberStatesByProfileId.get(profileId)?.quotaSnapshot ?? null,
       params.policy,
       params.modelId,
     );
-    if (!isFreshQuotaSnapshot(snapshot, params.nowMs) || !snapshot) return null;
+    if (!isFreshQuotaSnapshot(snapshot, params.nowMs) || !snapshot) return false;
     // Banked usage resets cannot repair request-rate or capacity throttling.
-    if (!(snapshot.meters ?? []).some((meter) => isQuotaMeter(meter) && meterIsExhausted(meter))) return null;
-    if ((snapshot.meters ?? []).some((meter) => isRateLimitMeter(meter) && meterIsExhausted(meter))) return null;
-    return [...new Set((snapshot.meters ?? [])
-      .filter((meter) => isQuotaMeter(meter) && meterIsExhausted(meter))
-      .map((meter) => meter.providerLimitId?.trim())
-      .filter((id): id is string => Boolean(id)))];
+    const exhausted = (snapshot.meters ?? []).filter(meterIsExhausted);
+    return exhausted.some(isQuotaMeter) && !exhausted.some(isRateLimitMeter);
   };
   // Paid credits are the last tier: a banked free reset on a spent account outranks them.
   for (const candidate of selection.decisionTrace.orderedEligibleCandidates) {
     if (!isCreditsOnlyMember(params, candidate.profileId)) continue;
-    const limitIds = exhaustedUsageLimitIds(candidate.profileId);
-    if (limitIds) resettable.set(candidate.profileId, limitIds);
+    if (hasOnlyUsageExhausted(candidate.profileId)) resettable.add(candidate.profileId);
   }
   for (const excluded of selection.excluded) {
     if (excluded.reason === 'disabled' || excluded.reason === 'auth_invalid' || excluded.reason === 'plan_unavailable') continue;
     if (excluded.reason !== 'quota_exhausted') return [];
-    const limitIds = exhaustedUsageLimitIds(excluded.profileId);
-    if (!limitIds) return [];
-    resettable.set(excluded.profileId, limitIds);
+    if (!hasOnlyUsageExhausted(excluded.profileId)) return [];
+    resettable.add(excluded.profileId);
   }
-  return params.members.filter((member) => resettable.has(member.profileId)).sort(comparePriority).map((member) => ({
-    ...member, providerLimitIds: resettable.get(member.profileId) ?? [],
-  }));
+  return params.members.filter((member) => resettable.has(member.profileId)).sort(comparePriority);
 }
 
 function resolveQuotaSnapshotExhaustionRetryAtMs(

@@ -29,7 +29,7 @@ import {
   parseOpenAiCodexConnectedAccountQuotaLimits,
 } from '../agent/auth/services/quota/openaiFetcher.js';
 import { mapCodexRateLimitResetCredits } from '../agent/auth/services/quota/rateLimitResetCredits.js';
-import { CODEX_RATE_LIMIT_SNAPSHOT_STALE_AFTER_MS, readCodexRateLimitSnapshotPlanLabel, readCodexUsageLimitRecoveryEvidence } from '../agent/auth/services/quota/rateLimitSnapshot.js';
+import { CODEX_RATE_LIMIT_SNAPSHOT_STALE_AFTER_MS, codexResetEndsStopEarlier, readCodexRateLimitSnapshotPlanLabel, readCodexUsageLimitRecoveryEvidence } from '../agent/auth/services/quota/rateLimitSnapshot.js';
 import { fetchCodexSubscription, OPENAI_CODEX_DEFAULT_SUBSCRIPTION_URL } from '../agent/auth/services/quota/subscription.js';
 import {
   CODEX_RESET_CREDIT_WINDOW_UNAVAILABLE,
@@ -535,9 +535,13 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
       }
       const limit = readCodexUsageLimitRecoveryEvidence(payload, Date.now());
       const exhausted = limit !== null && limit.result.status !== 'ready';
-      // Automatic recovery sends limit ids, and may name a model where the provider names a window.
-      // Only a person may use a reset before the limit is reached.
-      if (!exhausted && request.providerLimitIds !== undefined) return { status: 'nothing_to_reset' };
+      // Automatic recovery sends the ids of the stopped limit and the models, as far as they are known.
+      // Only a person may use a reset before the limit is reached, or when the work stays stopped.
+      if (request.providerLimitIds !== undefined) {
+        if (!exhausted) return { status: 'nothing_to_reset' };
+        // The pool asks its next account.
+        if (!codexResetEndsStopEarlier(payload, request.providerLimitIds, Date.now())) return { status: 'not_available' };
+      }
       if (exhausted && limit.resetAtMs === null) {
         throw new QuotaFetchError(CODEX_RESET_CREDIT_WINDOW_UNAVAILABLE.message, {
           quotaFetchErrorCode: 'malformed', providerCode: CODEX_RESET_CREDIT_WINDOW_UNAVAILABLE.code,

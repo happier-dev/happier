@@ -918,8 +918,14 @@ Anthropic API keys do not provide this OAuth operation.
 The account controls and session recovery use the same reset owner. Refresh reads
 current inventory; applying a reset checks the provider again and sends one
 redemption request. For subscription pools, automatic reset use must be explicitly
-enabled and the grant must cover a currently exhausted allowance selected by the
-pool. A reset for another window cannot authorize automatic spending.
+enabled and the grant must clear a limit that stops the work. The separate limit of
+one model counts only when a Session of the pool is known to use that model. If another limit
+of the account is used up too and the grant does not clear it, Happier spends the
+grant only when that other limit resets sooner, so that the account works again
+earlier. When it isn't known when a limit
+that would remain resets, nothing is spent. A grant that frees the
+account completely is used first, then the one that expires first. You can still
+apply any available reset yourself.
 
 If Happier could not confirm a reset, the request may already have used a credit.
 Use **Check** to request fresh account usage and credit inventory. Checking never

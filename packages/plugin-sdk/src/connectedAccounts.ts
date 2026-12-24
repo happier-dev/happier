@@ -456,7 +456,11 @@ export interface ConnectedAccountRuntime {
     readonly recoveryCredits?: Readonly<{
         read(
             context: PluginConnectedAccountReadContext,
-            options?: Readonly<{ signal?: AbortSignal }>,
+            options?: Readonly<{
+                signal?: AbortSignal;
+                /** For a reset spent without asking: return only those that let the account work earlier. The limit that stopped the work and the models in use, as far as they are known; without a limit, judge by all that are used up. The limit of one model counts only for a model listed here. Absent for a person's choice. */
+                providerLimitIds?: readonly string[];
+            }>,
         ): Promise<Readonly<{
             observedAtMs: number;
             availableCount: number;

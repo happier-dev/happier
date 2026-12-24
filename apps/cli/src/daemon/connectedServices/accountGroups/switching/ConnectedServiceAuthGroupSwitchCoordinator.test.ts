@@ -866,9 +866,14 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
   it.each([
     ['primary', 'switchAfterClassifiedFailure'], ['backup', 'switchAfterClassifiedFailure'],
     ['primary', 'switchBeforeTurn'], ['backup', 'switchBeforeTurn'],
-  ] as const)('uses one reset after quota exhaustion and reuses generation application for %s via %s', async (resetProfile, trigger) => {
+    // A start names its model in the place of a limit.
+    ['primary', 'switchBeforeTurn', 'started-model'],
+  ] as ReadonlyArray<readonly ['primary' | 'backup', 'switchAfterClassifiedFailure' | 'switchBeforeTurn', string?]>)(
+    'uses one reset after quota exhaustion and reuses generation application for %s via %s of %s', async (resetProfile, trigger, startedModel) => {
     let stored: ConnectedServiceAuthGroupSwitchState = {
       ...state('primary', 1),
+      // The failure doesn't say which model it stopped; the Pool knows what its Sessions run.
+      requiredModelIds: ['some-model'],
       policy: { ...state('primary', 1).policy, autoUseQuotaResetsWhenExhausted: true },
       memberStatesByProfileId: new Map(['primary', 'backup'].map((profileId) => [profileId, {
         quotaSnapshot: { staleAfterMs: 60_000, capturedAtMs: 900, effectiveRemainingPercent: 0, meters: [
@@ -897,9 +902,12 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
     });
     await expect(coordinator[trigger]({
       sessionId: 'source-session', serviceId: 'openai-codex', groupId: 'main', reason: 'usage_limit', observedProfileId: 'primary',
+      ...(startedModel ? { modelId: startedModel, providerLimitId: startedModel } : { providerLimitId: 'five_hour' }),
     })).resolves.toMatchObject({ activeProfileId: resetProfile, status: resetProfile === 'primary' ? 'observed_generation' : 'switched' });
     expect(redeemed).toEqual([resetProfile]);
-    expect(resetContexts).toEqual([{ groupId: 'main', sessionId: 'source-session', providerLimitIds: [] }]);
+    // The named limit is the stopped account's own; another account is judged by what it has used up itself.
+    expect(resetContexts).toEqual([{ groupId: 'main', sessionId: 'source-session',
+      providerLimitIds: startedModel ? [startedModel] : resetProfile === 'primary' ? ['five_hour', 'some-model'] : ['some-model'] }]);
     expect(applied).toEqual([resetProfile]);
     expect(stored.generation).toBe(resetProfile === 'primary' ? 1 : 2);
   });

@@ -519,7 +519,7 @@ function createClaudeQuotaReader<Context extends ConnectedAccountPortableReadCon
 }
 
 function createClaudeRecoveryCreditReader<Context extends ConnectedAccountPortableReadContext>(createClient: QuotaClientFactory<Context>) {
-  return async (context: Context, options?: Readonly<{ signal?: AbortSignal }>) => {
+  return async (context: Context, options?: Readonly<{ signal?: AbortSignal; providerLimitIds?: readonly string[] }>) => {
     const observedAtMs = Date.now();
     if (!usesClaudeOAuthCredentials(modeId(context))) {
       return { observedAtMs, availableCount: 0, credits: [] };
@@ -527,7 +527,7 @@ function createClaudeRecoveryCreditReader<Context extends ConnectedAccountPortab
     const accessToken = await readCredential(context.credentials, ACCESS_TOKEN_KEY, options);
     if (!accessToken) throw unavailableCredentials('OAuth');
     const { inventory } = await (await createClient(context, options?.signal ?? context.signal)).readResets({ accessToken, now: observedAtMs,
-      signal: options?.signal ?? context.signal });
+      signal: options?.signal ?? context.signal, providerLimitIds: options?.providerLimitIds });
     if (!inventory) {
       throw new PluginError({
         code: 'plugin_connected_account_claude_reset_inventory_unavailable',

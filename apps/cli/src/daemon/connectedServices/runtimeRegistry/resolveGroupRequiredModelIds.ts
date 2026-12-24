@@ -22,9 +22,10 @@ export function resolveGroupRequiredModelIds(input: Readonly<{
     const session = (target.sessionId ? bySessionId.get(target.sessionId) : null) ?? byPid.get(target.pid);
     if (!session) continue;
     // The launched model and a newer next-turn intent can both consume this group's credentials.
-    add(session.spawnOptions?.modelSelection?.ref.modelId);
     const { snapshot } = resolveSessionRuntimeSnapshot({ incomingOptions: session.spawnOptions ?? { directory: '.' },
       persistedMetadata: session.happySessionMetadataFromLocalWebhook });
+    // Set back to the Agent's default: nobody here knows the model any more.
+    if (snapshot.modelSelection?.value !== null || snapshot.teamModelSelection) add(session.spawnOptions?.modelSelection?.ref.modelId);
     add(snapshot.modelSelection?.value?.modelId);
     add(snapshot.teamModelSelection?.ref.modelId);
   }

@@ -1088,6 +1088,61 @@ describe('OpenAI Codex Connected Account', () => {
   });
 
   it.each([
+    { stop: 'the separate limit of one feature', weekly: 40, separateEndsFirst: true, limits: ['codex_spark'], status: 'not_available' },
+    { stop: 'the separate limit, with the weekly limit used up too', weekly: 100, separateEndsFirst: true, limits: ['codex_spark'], status: 'not_available' },
+    { stop: 'the weekly limit, on another model', weekly: 100, separateEndsFirst: false, limits: ['codex', 'gpt-other'], status: 'consumed' },
+    { stop: 'the weekly limit, on the model whose own limit ends later', weekly: 100, separateEndsFirst: false, limits: ['gpt-spark'], status: 'not_available' },
+    { stop: 'the weekly limit, on the model that only the name of the later limit gives', weekly: 100, separateEndsFirst: false, limits: ['gpt-5.3-codex-spark'], named: 'GPT-5.3-Codex-Spark', status: 'not_available' },
+    { stop: 'the weekly limit, on another model than the later limit is named after', weekly: 100, separateEndsFirst: false, limits: ['gpt-5.3-codex'], named: 'GPT-5.3-Codex-Spark', status: 'consumed' },
+    { stop: 'a limit this reading does not list', weekly: 100, separateEndsFirst: false, limits: ['default'], status: 'consumed' },
+    { stop: 'the weekly limit, on a model nobody knows', weekly: 100, separateEndsFirst: false, limits: ['codex'], status: 'consumed' },
+    { stop: 'the weekly limit, on the model whose own limit ends sooner', weekly: 100, separateEndsFirst: true, limits: ['gpt-spark'], status: 'consumed' },
+  ] as ReadonlyArray<{ stop: string; weekly: number; separateEndsFirst: boolean; limits: string[]; named?: string; status: string }>)(
+    'answers $status to automatic recovery after a stop on $stop', async ({ weekly, separateEndsFirst, limits, named, status }) => {
+    const { recoveryCredits } = activateConnectedAccountRuntime();
+    const inHours = (hours: number) => Math.floor(Date.now() / 1_000) + hours * 3_600;
+    const request = vi.fn(async ({ url }: Readonly<{ url: string; method?: string }>) => ({
+      status: 200, finalUrl: url, headers: {},
+      body: new TextEncoder().encode(JSON.stringify(url.endsWith('/consume') ? { code: 'reset' } : {
+        rate_limit: { secondary_window: { used_percent: weekly, reset_at: inHours(48) } },
+        additional_rate_limits: [{ metered_feature: 'codex_spark', ...(named ? { limit_name: named } : { limit_name: 'Spark', model_id: 'gpt-spark' }),
+          rate_limit: { primary_window: { used_percent: 100, reset_at: inHours(separateEndsFirst ? 2 : 96) } } }],
+      })),
+    }));
+    const context = {
+      ...materializationContext(credentialStore(new Map([
+        ['accessToken', 'selected-token'], ['providerAccountId', 'selected-account'],
+      ])).store),
+      services: { http: { request } },
+    } as Parameters<NonNullable<PluginConnectedAccountRuntime['recoveryCredits']>['consume']>[1];
+    await expect(recoveryCredits!.consume({ idempotencyKey: 'automatic', providerCreditId: 'credit-1', providerLimitIds: limits }, context))
+      .resolves.toEqual({ status });
+    expect(request.mock.calls.filter(([{ method }]) => method === 'POST')).toHaveLength(status === 'consumed' ? 1 : 0);
+  });
+
+  it('names a reset after the limits it clears, so the next stop on them is a new request', async () => {
+    const { recoveryCredits } = activateConnectedAccountRuntime();
+    const inHours = (hours: number) => Math.floor(Date.now() / 1_000) + hours * 3_600;
+    const requestIdOf = async (weeklyEndsAt: number) => {
+      const bodies: string[] = [];
+      const request = async ({ url, body }: Readonly<{ url: string; body?: Uint8Array }>) => {
+        if (url.endsWith('/consume')) bodies.push(JSON.parse(new TextDecoder().decode(body)).redeem_request_id);
+        return { status: 200, finalUrl: url, headers: {}, body: new TextEncoder().encode(JSON.stringify(url.endsWith('/consume') ? { code: 'reset' } : {
+          rate_limit: { secondary_window: { used_percent: 100, reset_at: weeklyEndsAt } },
+          additional_rate_limits: [{ metered_feature: 'codex_spark', rate_limit: { primary_window: { used_percent: 100, reset_at: separateEndsAt } } }],
+        })) };
+      };
+      await recoveryCredits!.consume({ idempotencyKey: 'a press', providerCreditId: 'credit-1' }, {
+        ...materializationContext(credentialStore(new Map([['accessToken', 'selected-token'], ['providerAccountId', 'selected-account']])).store),
+        services: { http: { request } },
+      } as Parameters<NonNullable<PluginConnectedAccountRuntime['recoveryCredits']>['consume']>[1]);
+      return bodies;
+    };
+    const separateEndsAt = inHours(96);
+    expect(await requestIdOf(inHours(48))).not.toEqual(await requestIdOf(inHours(72)));
+  });
+
+  it.each([
     { requester: 'a person', providerLimitIds: undefined },
     { requester: 'automatic recovery', providerLimitIds: [] },
   ])('spends no credit for $requester when the exhausted limit names no reset time', async ({ providerLimitIds }) => {

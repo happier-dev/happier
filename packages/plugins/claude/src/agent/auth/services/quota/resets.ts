@@ -1,6 +1,8 @@
 import type { ConnectedServiceQuotaRecoveryCreditV1, ConnectedServiceQuotaRecoveryCreditsV1,
   ConnectedServiceQuotaRecoveryCreditDetailsByIdV1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import type { AgentAccountUsageMeter } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readClaudeUsageModelFamily } from '../../../../connectedAccounts/usageModelFamilies.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -97,6 +99,73 @@ export function parseClaudeQuotaResets(payload: unknown, now: number): Readonly<
   return { recoveryCredits: { availableCount, ...(totalCount === undefined ? {} : { totalCount }),
     source: 'provider_api', confidence: 'exact', credits, nextExpiresAtMs: expirations.length ? Math.min(...expirations) : null },
     recoveryCreditDetails };
+}
+
+/** Grants, the exhausted list and runtime events name the Fable limit differently than its usage window. */
+const FABLE_LIMIT = { meterId: 'seven_day_fable', grantName: 'seven_day_overage_included', modelFamilies: ['fable'] } as const;
+
+type ClaudeLimit = Readonly<{ names: readonly string[]; grantNames: readonly string[]; resetsAtMs: number | null; modelFamilies?: readonly string[] }>;
+
+/** Null when one of the times isn't known: the account is then not known to work again at any time. */
+function latestResetAtMs(limits: readonly ClaudeLimit[]): number | null {
+  return limits.reduce<number | null>((latest, { resetsAtMs }) =>
+    latest === null || resetsAtMs === null ? null : Math.max(latest, resetsAtMs), 0);
+}
+
+/**
+ * The saved resets that may be spent without asking: each clears a limit that stopped the work, and the account
+ * works earlier for it. What it leaves used up must end before the limits that stopped the work would have ended
+ * by themselves. `providerLimitIds` may name a limit and the models in use; without a limit, all that hold up the work
+ * count.
+ */
+export function selectClaudeResetsForLimits(input: Readonly<{
+  payload: unknown;
+  inventory: NonNullable<ReturnType<typeof parseClaudeQuotaResets>>;
+  meters: readonly AgentAccountUsageMeter[];
+  providerLimitIds: readonly string[];
+  now: number;
+}>): NonNullable<ReturnType<typeof parseClaudeQuotaResets>> & Readonly<{ limitResetAtMsByCreditId: Readonly<Record<string, number | null>> }> {
+  const { payload, inventory, providerLimitIds, now } = input;
+  const cedar = isRecord(payload) && isRecord(payload.cedar_ember) ? payload.cedar_ember : null;
+  // Bought credits are not a limit that a reset or time clears.
+  const creditNames = input.meters.filter(meter => meter.unit === 'credits').map(meter => meter.providerLimitId ?? meter.meterId);
+  const reported = (Array.isArray(cedar?.exhausted) ? cedar.exhausted : [])
+    .filter((id): id is string => typeof id === 'string' && id !== '' && !creditNames.includes(id));
+  const limits = input.meters.filter(meter => meter.unit !== 'credits').map(meter => {
+    const grantNames = [meter.providerLimitId ?? meter.meterId, ...(meter.meterId === FABLE_LIMIT.meterId ? [FABLE_LIMIT.grantName] : [])];
+    return { names: [meter.meterId, ...grantNames], grantNames, resetsAtMs: meter.resetsAt, modelFamilies: meter.modelFamilies,
+      // A limit whose reset time has passed is over, whatever this answer still says.
+      usedUp: (meter.resetsAt === null || meter.resetsAt > now)
+        && ((meter.utilizationPct !== null && meter.utilizationPct >= 100) || grantNames.some(name => reported.includes(name))) };
+  });
+  const usedUp: readonly ClaudeLimit[] = [...limits.filter(limit => limit.usedUp),
+    ...reported.filter(name => !limits.some(limit => limit.grantNames.includes(name)))
+      .map(name => ({ names: [name], grantNames: [name], resetsAtMs: null,
+        ...(name === FABLE_LIMIT.grantName ? { modelFamilies: FABLE_LIMIT.modelFamilies } : {}) }))];
+  const clears = (id: string | null | undefined): readonly string[] => (id ? inventory.recoveryCreditDetails[id]?.appliesToProviderLimitIds : null) ?? [];
+  const isNamed = (limit: Pick<ClaudeLimit, 'names'>) => limit.names.some(name => providerLimitIds.includes(name));
+  const families = providerLimitIds.map(readClaudeUsageModelFamily);
+  // The limit of one model holds up only work known to use that model, or work that it stopped by name.
+  const blocking = usedUp.filter(limit => !limit.modelFamilies || isNamed(limit) || limit.modelFamilies.some(family => families.includes(family)));
+  const knowsNamed = [...limits, ...usedUp, ...inventory.recoveryCredits.credits.map(credit => ({ names: clears(credit.id) }))].some(isNamed);
+  const stopping = knowsNamed ? blocking.filter(isNamed) : blocking;
+  const worksAgainAtMs = latestResetAtMs(stopping);
+  const freeing: ConnectedServiceQuotaRecoveryCreditV1[] = [];
+  const shortening: ConnectedServiceQuotaRecoveryCreditV1[] = [];
+  const limitResetAtMsByCreditId: Record<string, number | null> = {};
+  for (const credit of inventory.recoveryCredits.credits) {
+    const cleared = clears(credit.id);
+    const isLeft = (limit: ClaudeLimit) => !limit.grantNames.some(name => cleared.includes(name));
+    if (!credit.id || credit.status !== 'available' || stopping.every(isLeft)) continue;
+    limitResetAtMsByCreditId[credit.id] = latestResetAtMs(usedUp.filter(limit => !isLeft(limit)));
+    const left = blocking.filter(isLeft);
+    const leftUntilMs = latestResetAtMs(left);
+    if (left.length === 0) freeing.push(credit);
+    else if (leftUntilMs !== null && worksAgainAtMs !== null && leftUntilMs < worksAgainAtMs) shortening.push(credit);
+  }
+  const credits = freeing.length ? freeing : shortening;
+  return { ...inventory, limitResetAtMsByCreditId, recoveryCredits: { ...inventory.recoveryCredits, credits,
+    availableCount: credits.reduce((sum, credit) => sum + ((credit.id ? inventory.recoveryCreditDetails[credit.id]?.remainingCount : null) ?? 0), 0) } };
 }
 
 /** UUID form of the daemon's account-scoped operation identity; no server retry guarantee is assumed. */

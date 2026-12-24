@@ -924,7 +924,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             retryAtMs?: number | null; retryAfterMs?: number | null; resetsAtMs?: number | null;
             rejectedStart?: boolean; limitCategory?: string | null; quotaScope?: string | null;
             expectedFailureSource?: ConnectedServiceAuthGroupExpectedFailureSource;
-            providerLimitId?: string | null;
+            providerLimitId?: string | null; observedProfileId?: string | null;
         }>;
         loaded: ConnectedServiceAuthGroupSwitchState<TServiceIdentity>;
         activeProfileId: string | null;
@@ -1006,15 +1006,18 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 }
                 await reconsider();
                 if (policyResult || hasConnectedServiceAuthGroupIncludedQuotaSelection(selected, selectionInput()) || loaded.policy.autoUseQuotaResetsWhenExhausted !== true) break;
-                const currentResetCandidate = resolveConnectedServiceAuthGroupQuotaResetCandidates(selectionInput())
-                    .find((member) => member.profileId === candidate.profileId);
-                if (!currentResetCandidate) break;
+                if (!resolveConnectedServiceAuthGroupQuotaResetCandidates(selectionInput())
+                    .some((member) => member.profileId === candidate.profileId)) break;
+                // The named limit is the stopped account's own; another account is judged by what it has used up itself.
+                const stoppedProfileId = normalizeProfileId(input.request.observedProfileId) ?? loaded.activeProfileId;
+                // A failure names no model, so every model the Pool's Sessions are known to run counts then.
+                const limitAndModels = [candidate.profileId === stoppedProfileId ? input.request.providerLimitId?.trim() : null,
+                    ...(input.request.modelId?.trim() ? [input.request.modelId.trim()] : loaded.requiredModelIds ?? [])];
                 const reset = await this.deps.consumeAvailableRecoveryCreditForProfile({
                     ...input.request, profileId: candidate.profileId,
                     automaticResetContext: { groupId: input.request.groupId,
                         ...(input.request.sessionId ? { sessionId: input.request.sessionId } : {}),
-                        providerLimitIds: input.request.providerLimitId?.trim()
-                            ? [input.request.providerLimitId.trim()] : currentResetCandidate.providerLimitIds },
+                        providerLimitIds: [...new Set(limitAndModels.filter((id): id is string => Boolean(id)))] },
                 });
                 logger.info('[ConnectedServiceAuthGroupSwitch] quota reset result', {
                     serviceId: input.request.serviceId, groupId: input.request.groupId, profileId: candidate.profileId,

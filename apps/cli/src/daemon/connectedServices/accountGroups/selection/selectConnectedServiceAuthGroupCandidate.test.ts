@@ -264,31 +264,18 @@ describe('quota reset admission', () => {
       .toEqual([]);
   });
 
-  it('carries only proven exhausted usage limits to automatic reset admission', () => {
-    const backup: ConnectedServiceAuthGroupMemberRuntimeState = { quotaSnapshot: {
-      staleAfterMs: 60_000,
-      capturedAtMs: 900, effectiveRemainingPercent: 0, meters: [
-        { meterId: 'display-weekly', providerLimitId: 'seven_day', limitCategory: 'usage_limit', remainingPct: 0, resetAtMs: 100_000 },
-        { meterId: 'display-duplicate', providerLimitId: 'seven_day', limitCategory: 'usage_limit', remainingPct: 0, resetAtMs: 100_000 },
-        { meterId: 'five_hour', providerLimitId: 'five_hour', limitCategory: 'usage_limit', remainingPct: 50, resetAtMs: 100_000 },
-        { meterId: 'unknown-provider-id', providerLimitId: null, limitCategory: 'usage_limit', remainingPct: 0, resetAtMs: 100_000 },
-      ],
-    } };
-    expect(resolve(backup)).toContainEqual(expect.objectContaining({ profileId: 'backup', providerLimitIds: ['seven_day'] }));
-    expect(resolve(backup)).toContainEqual(expect.objectContaining({ profileId: 'primary', providerLimitIds: [] }));
-  });
-
-  it('limits automatic reset targets to the pool-selected exhausted allowance', () => {
-    const candidates = resolveConnectedServiceAuthGroupQuotaResetCandidates({
+  it('offers an account for a reset only when a limit the pool selected is used up', () => {
+    const offered = (selected: string) => resolveConnectedServiceAuthGroupQuotaResetCandidates({
       nowMs: 1_000, activeProfileId: 'backup',
-      policy: { ...basePolicy, quotaLimitSelection: { mode: 'selected', providerLimitIds: ['seven_day'] } },
+      policy: { ...basePolicy, quotaLimitSelection: { mode: 'selected', providerLimitIds: [selected] } },
       members: [member('backup', 1, 1)],
       memberStatesByProfileId: new Map([['backup', { quotaSnapshot: { staleAfterMs: 60_000, capturedAtMs: 900, meters: [
         { meterId: 'weekly', providerLimitId: 'seven_day', limitCategory: 'usage_limit', remainingPct: 0, resetAtMs: 100_000 },
-        { meterId: 'session', providerLimitId: 'five_hour', limitCategory: 'usage_limit', remainingPct: 0, resetAtMs: 100_000 },
+        { meterId: 'session', providerLimitId: 'five_hour', limitCategory: 'usage_limit', remainingPct: 50, resetAtMs: 100_000 },
       ] } }]]),
-    });
-    expect(candidates).toContainEqual(expect.objectContaining({ profileId: 'backup', providerLimitIds: ['seven_day'] }));
+    }).map(candidate => candidate.profileId);
+    expect(offered('seven_day')).toEqual(['backup']);
+    expect(offered('five_hour')).toEqual([]);
   });
 
   it('does not turn unknown evidence, transient cooldown, or capacity backoff into quota exhaustion', () => {

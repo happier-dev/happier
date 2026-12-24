@@ -179,7 +179,8 @@ async function invokeCurrentConnectedAccountCallback(
                 quotaLeafUnavailable = !facet || (operation.kind === 'recoveryCredits.consume' && !facet.consume);
                 return await settleCallback(async () => {
                     if (!facet) return null;
-                    if (operation.kind === 'recoveryCredits.read') return await facet.read(context, options);
+                    if (operation.kind === 'recoveryCredits.read') return await facet.read(context,
+                        operation.providerLimitIds ? { ...options, providerLimitIds: Object.freeze([...operation.providerLimitIds]) } : options);
                     if (!facet.consume) return null;
                     if (!operation.request.idempotencyKey.trim()) throw new Error('Recovery credit idempotency key is required');
                     const result = await facet.consume(Object.freeze({

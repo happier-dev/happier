@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { resolveConnectedAccountPlanLabel } from '@happier-dev/plugin-sdk/connected-accounts';
 import { CLAUDE_ACCOUNT_USAGE_PLAN_METADATA } from '../../../../connectedAccounts/planLabels.js';
+import { readClaudeUsageWindowModelFamily } from '../../../../connectedAccounts/usageModelFamilies.js';
 import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
     AgentAccountUsageMeter,
@@ -22,7 +23,7 @@ import { parseClaudeUsageLimitReset } from '../runtime/reset.js';
 import { resolveClaudeUsageSubjectRef } from '../usage/identity.js';
 import { mapClaudeProviderHttpUsageSnapshot } from '../usage/snapshot.js';
 import { resolveClaudeCodeUsageUserAgent } from './userAgent.js';
-import { parseClaudeQuotaResets, claudeResetRequestId } from './resets.js';
+import { parseClaudeQuotaResets, claudeResetRequestId, selectClaudeResetsForLimits } from './resets.js';
 import type { ConnectedServiceQuotaRecoveryCreditV1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 export const CLAUDE_DEFAULT_SUBSCRIPTION_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
@@ -106,6 +107,7 @@ export function parseClaudeSubscriptionConnectedAccountQuotaLimits(
             confidence: meter.confidence,
             windowDurationMs: meter.windowDurationMs,
             modelId: meter.modelId,
+            ...(meter.modelFamilies ? { modelFamilies: meter.modelFamilies } : {}),
             scope: meter.scope,
             limitScope: meter.limitScope,
             ...(used === null ? {} : { used }),
@@ -556,6 +558,8 @@ function buildUsageWindowMeter(
     const utilizationPct = resolveUsageWindowUtilizationPct(window);
     const used = window ? readFiniteNumberProperty(window, USAGE_WINDOW_USED_KEYS) : null;
     const limit = window ? readFiniteNumberProperty(window, USAGE_WINDOW_LIMIT_KEYS) : null;
+    const scopedModel = window ? normalizeUsageWindowSegment(readScopedUsageWindowModel(window)) : null;
+    const modelFamily = readClaudeUsageWindowModelFamily(meterId) ?? (scopedModel && meterId.endsWith(`_${scopedModel}`) ? scopedModel : null);
     return {
         meterId,
         label: resolveConnectedServiceQuotaMeterLabel(meterId),
@@ -566,6 +570,7 @@ function buildUsageWindowMeter(
                 ? { windowDurationMs: 5 * 60 * 60 * 1000 }
                 : {}),
         modelId: window ? readScopedUsageWindowModelId(window) : null,
+        ...(modelFamily ? { modelFamilies: [modelFamily] } : {}),
         used,
         limit,
         unit: resolveUsageWindowUnit(window),
@@ -955,9 +960,14 @@ export function createClaudeSubscriptionHttpClient(params: Readonly<{
     // `?cedar_ember=1` read); a second read per poll doubled pressure on a heavily 429-limited endpoint.
     const evaluatedUsageUrl = new URL(usageUrl);
     evaluatedUsageUrl.searchParams.set('cedar_ember', '1'); evaluatedUsageUrl.searchParams.set('at_wall', '1');
-    async function readResets(input: Input) {
+    async function readResets(input: Input & Readonly<{ providerLimitIds?: readonly string[] }>) {
         const payload = await get(evaluatedUsageUrl.toString(), input);
-        return { payload, inventory: parseClaudeQuotaResets(payload, input.now) };
+        const inventory = parseClaudeQuotaResets(payload, input.now);
+        if (!inventory || !input.providerLimitIds) return { inventory };
+        const { limitResetAtMsByCreditId, ...automatic } = selectClaudeResetsForLimits({
+            payload, inventory, meters: parseClaudeSubscriptionUsageMeters(payload), providerLimitIds: input.providerLimitIds, now: input.now,
+        });
+        return { inventory: automatic, limitResetAtMsByCreditId };
     }
     return {
         readUsage: (input: Input) => get(evaluatedUsageUrl.toString(), input, true),
@@ -966,22 +976,13 @@ export function createClaudeSubscriptionHttpClient(params: Readonly<{
         async consume(input: Input & Readonly<{ idempotencyKey: string; providerCreditId?: string; providerLimitIds?: readonly string[]; expectedProviderAccountId?: string | null; expectedProviderOrganizationId?: string | null }>): Promise<ClaudeResetConsumeStatus> {
             let selected: ConnectedServiceQuotaRecoveryCreditV1 | undefined;
             let organizationId: string;
+            let limitResetAtMs: number | null | undefined;
             try {
-                const { payload, inventory } = await readResets(input);
+                const { inventory, limitResetAtMsByCreditId } = await readResets(input);
                 selected = inventory?.recoveryCredits.credits.find(credit => credit.status === 'available'
                     && (!input.providerCreditId || credit.id === input.providerCreditId));
                 if (!selected?.id) return 'not_available';
-                if (input.providerLimitIds !== undefined) {
-                    const clears = inventory?.recoveryCreditDetails[selected.id]?.appliesToProviderLimitIds ?? [];
-                    const exhausted = new Set(parseClaudeSubscriptionUsageMeters(payload)
-                        .filter(meter => meter.utilizationPct !== null && meter.utilizationPct >= 100)
-                        .map(meter => meter.providerLimitId ?? meter.meterId));
-                    // The provider's exhausted list names limits (e.g. the Fable cap seven_day_overage_included)
-                    // in the grant-clears vocabulary, which derived meter ids do not always share.
-                    const cedar = isRecord(payload) && isRecord(payload.cedar_ember) ? payload.cedar_ember : null;
-                    for (const id of Array.isArray(cedar?.exhausted) ? cedar.exhausted : []) if (typeof id === 'string' && id) exhausted.add(id);
-                    if (!clears.some(id => exhausted.has(id))) return 'not_available';
-                }
+                limitResetAtMs = limitResetAtMsByCreditId?.[selected.id];
                 const profile = await readProfileContext(input);
                 organizationId = profile.status === 'accepted' ? profile.metadata.organizationUuid ?? '' : '';
                 if (!organizationId) throw new Error('Claude reset organization is unavailable');
@@ -1000,12 +1001,14 @@ export function createClaudeSubscriptionHttpClient(params: Readonly<{
                     quotaFetchErrorCode: 'malformed', recoveryCreditConsumeOutcomeUnknown: false,
                 });
             }
+            // Two computers that spend without asking name one request for one limit; readings of its reset time differ by seconds.
+            const idempotencyKey = limitResetAtMs ? `${organizationId}:${selected.id}:${Math.round(limitResetAtMs / 300_000)}` : input.idempotencyKey;
             let response: ClaudeRuntimeFetchResponse;
             try {
                 response = await params.runtimeFetch({ url: new URL(`/api/organizations/${encodeURIComponent(organizationId)}/reset_rate_limits`, usageUrl).toString(),
                     method: 'POST', headers: headers(input.accessToken), signal: input.signal,
                     body: selected.providerResetType === 'cedar_ember'
-                        ? { program: 'cedar_ember', grant_id: selected.id, request_id: claudeResetRequestId(input.idempotencyKey) }
+                        ? { program: 'cedar_ember', grant_id: selected.id, request_id: claudeResetRequestId(idempotencyKey) }
                         : { program: 'juniper_tide' } });
             } catch {
                 throw new ConnectedServiceQuotaFetchError('Claude reset outcome is unknown after a transport failure.', {
