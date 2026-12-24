@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { Button, Field, FlowSheet, ModalCardFooterActions, Stack, TextField } from '@happier-dev/plugin-ui';
+import { Button, Field, FlowSheet, ModalCardFooterActions, Row, Stack, TextField } from '@happier-dev/plugin-ui';
 
 import { collectDesignBlockLayer, designBlockParameters, readDesignBlockProvenance } from '../../artifacts/designBlocks.js';
 import type { DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
@@ -419,7 +419,7 @@ export function DesignSaveToLibrary({
             ) : null}
             {catalog === null && failed ? <Button title={say('plugins.design.ui.retry', 'Retry')} variant="secondary" onPress={() => setCatalogAttempt(attempt => attempt + 1)} /> : null}
             {catalog ? (
-              <Stack gap="small">
+              <Row gap="small" wrap>
                 {mode !== 'existing' ? (
                   <Button title={say('plugins.design.ui.useExistingLibrary', 'Use existing library')} variant="secondary" disabled={saving} onPress={() => setMode('existing')} />
                 ) : null}
@@ -429,7 +429,7 @@ export function DesignSaveToLibrary({
                 {mode !== 'fork' && catalog.forkSources.length > 0 ? (
                   <Button title={say('plugins.design.ui.forkALibrary', 'Fork a library')} variant="secondary" disabled={saving} onPress={() => setMode('fork')} />
                 ) : null}
-              </Stack>
+              </Row>
             ) : null}
           </Field>
         </div>

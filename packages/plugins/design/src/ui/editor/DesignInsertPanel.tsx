@@ -692,7 +692,7 @@ function UploadsPane({ work, media, resolveAsset, loadUploads, browse, place, on
           <DesignIcon name="upload" /><span><b>{say('plugins.design.ui.uploadAnImage', 'Upload an image')}</b><span>{replacing ? say('plugins.design.ui.pngJpegWebpGifOr', 'PNG, JPEG, WebP, GIF or SVG') : say('plugins.design.ui.pngJpegWebpGifOrSvg', 'PNG, JPEG, WebP, GIF, or SVG as editable layers')}</span></span>
         </button>
         {importAssets ? <button type="button" className="dci-up" onClick={importAssets}>
-          <DesignIcon name="box" /><span><b>{say('plugins.design.ui.importAssets2', 'Import assets…')}</b><span>{say('plugins.design.ui.imagesSvgFilesOrFolders', 'Images, SVG files or folders, ZIP, Iconify JSON or an npm package')}</span></span></button> : null}
+          <DesignIcon name="upload" /><span><b>{say('plugins.design.ui.importAssets2', 'Import assets…')}</b><span>{say('plugins.design.ui.imagesSvgFilesOrFolders', 'Images, SVG files or folders, ZIP, Iconify JSON or an npm package')}</span></span></button> : null}
         {uploads?.error ? <Failure message={uploads.error} retry={() => setAttempt(current => current + 1)} /> : null}
         {inventory !== undefined && !uploads ? <Waiting grid="three" count={3} /> : null}
         {images.length ? (

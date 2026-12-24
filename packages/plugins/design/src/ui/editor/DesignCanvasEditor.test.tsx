@@ -2288,6 +2288,11 @@ describe('Studio visible controls', () => {
       await act(async () => row('Layer a').querySelector<HTMLButtonElement>('button[aria-label="Actions for Layer a"]')!.click());
       expect(item(studio.element, 'Layer a actions', 'Move up')!.disabled).toBe(true);
       await act(async () => row('Layer a').querySelector<HTMLButtonElement>('button[aria-label="Actions for Layer a"]')!.click());
+      const press = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      await act(async () => { row('Layer a').dispatchEvent(press); });
+      expect(press.defaultPrevented).toBe(true);
+      expect(item(studio.element, 'Layer a actions', 'Move up')!.disabled).toBe(true);
+      await act(async () => row('Layer a').querySelector<HTMLButtonElement>('button[aria-label="Actions for Layer a"]')!.click());
       await act_('Layer a', 'Move down');
       expect(roots()).toEqual(['b', 'a', 'c']);
       await act_('Layer c', 'Move up');

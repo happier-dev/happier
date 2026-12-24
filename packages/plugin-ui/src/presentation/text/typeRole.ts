@@ -47,7 +47,9 @@ export function resolveHappierTypeRoleStyle(
     lineHeight: metric.lineHeight,
     fontWeight: HAPPIER_TYPE_WEIGHT[metric.weight],
     letterSpacing: metric.letterSpacing,
-    ...(family ? { fontFamily: family } : {}),
+    // The default theme names no typeface. Text on the web then takes the one its page is set in, not the
+    // browser's system face, so a hosted page mixes no fonts.
+    ...(family ? { fontFamily: family } : Platform.OS === 'web' ? { fontFamily: 'inherit' } : {}),
   };
 }
 

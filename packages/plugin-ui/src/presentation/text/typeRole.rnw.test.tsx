@@ -34,6 +34,10 @@ describe('resolved theme typeface at the shared type-role owner', () => {
     expect(resolveHappierTypeRoleStyle('heading', weightedTheme, null).fontFamily).toBe('Theme-SemiBold');
   });
 
+  it('takes the page\'s own typeface on the web when the theme names none', () => {
+    for (const role of roles) expect(resolveHappierTypeRoleStyle(role, SURFACE_CONTEXT_THEME_FIXTURE, null).fontFamily).toBe('inherit');
+  });
+
   it('retains the supplied same-realm weighted face and applies numeric emphasis on hosted text', () => {
     const typography: HappierUiTypography = { ...hostTypography, weights: {
       regular: { fontFamily: 'Host-Regular' }, medium: { fontFamily: 'Host-Medium' },

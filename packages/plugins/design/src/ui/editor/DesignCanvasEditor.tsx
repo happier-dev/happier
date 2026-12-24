@@ -4027,6 +4027,13 @@ function LayerRow(props: {
         ['--d' as string]: row.depth,
       }}
       onClick={event => props.onSelect(event.shiftKey)}
+      onContextMenu={event => {
+        // A right-click is the row's own menu, as it is behind ⋯.
+        const trigger = event.currentTarget.querySelector<HTMLButtonElement>('.act button');
+        if (!trigger || event.defaultPrevented) return;
+        event.preventDefault();
+        if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+      }}
       draggable={Boolean(props.move)}
       onDragStart={props.move?.start}
       onDragEnd={props.move?.end}
