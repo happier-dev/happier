@@ -430,8 +430,8 @@ describe('requestSessionStop machine transport', () => {
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: credentials.encryption }).contentPublicKeyFingerprint);
       const fields = buildSessionMetadataEnvelopeFields({
         writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), credentials: guest,
-        accountEncryptionMode: mode, storedContentMode: mode,
-        ...(mode === 'e2ee' ? { encryptionVariant: 'legacy' as const, encryptionKey: secret } : {}),
+        accountEncryptionMode: mode,
+        ...(mode === 'e2ee' ? { storedContentMode: mode, encryptionVariant: 'legacy' as const, encryptionKey: secret } : { storedContentMode: mode }),
         metadata: { machineId, path: '/repo', lifecycleState: 'running' }, agentState: null,
       });
       sessionMetadata = { ...sessionMetadata, encryptionMode: mode, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata };
@@ -492,7 +492,7 @@ describe('requestSessionStop machine transport', () => {
             ? { accountId: options.startedBy, serverId: serverIdentityId, machineId, installationId } : undefined },
       });
       const machineCodec = sharedKey ? createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: sharedKey.dataKey, encryptionVariant: 'dataKey' }) : null;
-      const machineContent: SocketRpcContent = machineCodec ? { mode: 'e2ee', cipher: {
+      const machineContent: SocketRpcContent = machineCodec?.mode === 'e2ee' ? { mode: 'e2ee', cipher: {
         encryptRaw: async value => machineCodec.encodeRpc(value), decryptRaw: async value => machineCodec.decodeRpc(value) } } : { mode: 'plain' };
       receiveOnMachine = async (method, params) => {
         const decoded = await socketRpcCodec.decodeRequestParams(machineContent, params, method);
