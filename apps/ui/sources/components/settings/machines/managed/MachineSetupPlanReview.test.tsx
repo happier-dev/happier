@@ -109,7 +109,7 @@ const row = (screen: Screen, testID: string) =>
   screen.tree.findAll(
     (node) =>
       node.props?.testID === testID && typeof node.props.title === 'string',
-  )[0]?.props as { title: string; subtitle?: string; detail?: string } | undefined;
+  )[0]?.props as { title: string; subtitle?: string; detail?: string; onPress?: () => void } | undefined;
 
 describe('MachineSetupPlanReview', () => {
   it.each([
@@ -234,25 +234,48 @@ describe('MachineSetupPlanReview', () => {
     const { MachineSetupReviewFooter } = await import('./MachineSetupPlanReview');
     const { MachineSetupPlanReviewV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
     const { describeActionExecutionPrerequisite } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
-    const review = MachineSetupPlanReviewV1Schema.parse({ target: { homeId: 'home', machineId: 'vps' }, administratorRequired: true,
+    const { t } = await import('@/text');
+    const { Modal } = await import('@/modal');
+    const { setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const homeId = `srv_${'7'.repeat(32)}`;
+    const home = await upsertServerProfile({ serverUrl: 'https://setup-review.test', name: 'Setup Home' });
+    await setServerProfileIdentityForUrl('https://setup-review.test', homeId);
+    const review = MachineSetupPlanReviewV1Schema.parse({ target: { homeId, machineId: 'vps' }, administratorRequired: true,
       administratorUnavailable: { reasonCode: 'mode_none' }, downtime: 'none' });
     const prepared: MachineSetupPreparedReview = { ok: true,
-      input: { homeId: 'home', machineId: 'shop', targets: [target('shop'), target('vps')] },
+      input: { homeId: 'home', machineId: 'shop', targets: [target('shop'), { ...target('vps'), homeId }] },
       facts: [{ homeId: 'home', machineId: 'shop', support: [], review: {
         target: { homeId: 'home', machineId: 'shop' }, administratorRequired: false, downtime: 'none',
-      } }, { homeId: 'home', machineId: 'vps', support: [], review }] };
+      } }, { homeId, machineId: 'vps', support: [], review }] };
     const onApply = vi.fn();
+    const onReplan = vi.fn();
     const screen = await renderScreen(<>
-      <MachineSetupPlanReview testID="review" prepared={prepared} nameOf={id => names[id] ?? id} />
+      <MachineSetupPlanReview testID="review" prepared={prepared} nameOf={id => names[id] ?? id} onReplan={onReplan} />
       <MachineSetupReviewFooter prepared={prepared} nameOf={id => names[id] ?? id}
         onCancel={() => {}} cancelTestID="cancel" primary={{ testID: 'apply', label: 'Apply', onPress: onApply }} />
     </>);
-    const prerequisite = describeActionExecutionPrerequisite('mode_none')!.message;
+    // A setup is blocked, not a check: it says what is off, and the row under it sets it without leaving the review.
+    const prerequisite = t('machinePresets.setup.review.adminOff');
+    expect(prerequisite).not.toBe(describeActionExecutionPrerequisite('mode_none')!.message);
     expect(row(screen, 'review.administrator')?.subtitle).toContain(prerequisite);
     const button = screen.tree.findAll(node => node.props?.testID === 'apply' && typeof node.props.title === 'string')[0];
     expect(button?.props.disabled).toBe(true);
     expect(button?.props.accessibilityHint).toContain(prerequisite);
     expect(screen.getTextContent()).toContain('vps-1');
+    expect(row(screen, 'review.administrator.access.shop')).toBeUndefined();
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('access');
+    try {
+      const access = row(screen, 'review.administrator.access.vps')!;
+      expect(access.title).toBe(t('machineDetailPage.security.grade.recoverAdminAccess'));
+      await act(async () => { access.onPress!(); });
+      expect(show).toHaveBeenCalledTimes(1);
+      const dialog = show.mock.calls[0]![0];
+      expect(dialog.props).toMatchObject({ serverId: home.id, machineId: 'vps' });
+      // Back from it, the review is planned again: the Machine alone knows what the change allows.
+      expect(onReplan).not.toHaveBeenCalled();
+      await act(async () => { dialog.onRequestClose!(); });
+      expect(onReplan).toHaveBeenCalledTimes(1);
+    } finally { show.mockRestore(); }
     await screen.unmount();
     const permitted = { ...prepared, facts: prepared.facts.map(fact => ({ ...fact,
       review: fact.review ? { target: fact.review.target, administratorRequired: fact.review.administratorRequired, downtime: fact.review.downtime } : undefined,
@@ -622,6 +645,31 @@ describe('MachineSetupPlanReview', () => {
     // Ports say what is reachable from outside afterwards.
     expect(text).toContain(t('machinePresets.setup.review.fromOutside', { ports: '22 and 443' }));
     await screen.unmount();
+  });
+
+  it('offers the administrator access choice where it hides the ports a firewall closes', async () => {
+    const { setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const homeId = `srv_${'8'.repeat(32)}`;
+    await upsertServerProfile({ serverUrl: 'https://firewall-review.test', name: 'Firewall Home' });
+    await setServerProfileIdentityForUrl('https://firewall-review.test', homeId);
+    const plan = reviewPlan('vps', [{ id: 'w', kind: 'firewall', rules: 'x', exposures: [] }]);
+    const prepared = (reviewed: typeof plan): MachineSetupPreparedReview => ({ ok: true,
+      input: MachineSetupApplyInputV1Schema.parse({ homeId, machineId: 'vps', targets: [{ ...target('vps'), homeId,
+        sources: [{ kind: 'direct', setup: {} }], recipePlans: [{ sourceIndex: 0, itemIndex: 0, plan: reviewed }] }] }),
+      facts: [{ homeId, machineId: 'vps', support: [] }] });
+    const { t } = await import('@/text');
+    const unread = await renderScreen(<MachineSetupPlanReview testID="review" nameOf={(id) => names[id] ?? id}
+      prepared={prepared({ ...plan, nativeFacts: [{ stepId: 'w', status: 'unavailable', reason: 'needs_admin_to_check', facts: {} }] })} />);
+    expect(unread.getTextContent()).toContain(t('machinePresets.setup.review.portsUnread'));
+    expect(row(unread, 'review.administrator.access.vps')).toBeDefined();
+    await unread.unmount();
+    const read = await renderScreen(<MachineSetupPlanReview testID="review" nameOf={(id) => names[id] ?? id}
+      prepared={prepared({ ...plan, nativeFacts: [{ stepId: 'w', status: 'drifted', facts: { firewallClosure: {
+        staysOpen: [{ protocol: 'tcp', port: 22, name: 'sshd' }], closes: [{ protocol: 'udp', port: 27015, name: 'srcds' }] } } }] })} />);
+    expect(read.getTextContent()).toContain(t('machinePresets.setup.review.closesPorts', { ports: 'UDP 27015 (srcds)' }));
+    expect(read.getTextContent()).toContain(t('machinePresets.setup.review.staysOpenPorts', { ports: '22 (sshd)' }));
+    expect(row(read, 'review.administrator.access.vps')).toBeUndefined();
+    await read.unmount();
   });
 
   it('lists a change several Machines share once, names a Machine only for its own changes, and counts packages, not sources', async () => {

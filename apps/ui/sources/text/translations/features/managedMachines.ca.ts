@@ -897,6 +897,7 @@ export const managedMachines: ManagedMachinesTranslations = {
                 administrator: "Accés d’administrador",
                 adminNeeded: "Cal per a alguns passos",
                 adminNotNeeded: "No cal",
+                adminOff: "L’accés d’administrador està desactivat i aquesta configuració el necessita",
                 unknown: "No se sap",
                 notReported: ({ machines }: { machines: string }) => `${machines} no ho ha indicat`,
                 downtime: "Temps d’aturada",

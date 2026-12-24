@@ -14,6 +14,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonItem } from '@/components/ui/lists/SkeletonRows';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { resolveHomeDisplayLabelForServerIdentity, resolveHomeDisplayNameForServerIdentity } from '@/components/settings/server/homeDisplayName';
+import { resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
+import { openMachineAdminAccess } from '@/components/machines/security/MachineAdminAccessDialog';
 import { t } from '@/text';
 import { readMachineSetupAppIdentityV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { machineSetupSourceApplyOriginKeyV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -73,6 +75,8 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
      * Absent where removal can't be chosen here: its offers then read as staying installed.
      */
     onChangeRemoval?: (machineId: string, removeItemKeys: string[]) => void;
+    /** Plans the same review again, once the person set the administrator access it was missing. */
+    onReplan?: (removeItemKeys?: string[]) => void;
     disabled?: boolean;
     testID: string;
   }>,
@@ -98,6 +102,13 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
           : 'unknown';
     },
   );
+  // Only the Machine's own setting is missing: it can be set right here.
+  const accessOff = targets.flatMap((target) => {
+    const reason = factsOf(target.machineId)?.review?.administratorUnavailable?.reasonCode;
+    if (describeActionExecutionPrerequisite(reason)?.recovery !== 'machine_security') return [];
+    const home = resolveServerProfileForPortableIdentity(target.homeId);
+    return home.kind === 'resolved' ? [{ target, serverId: home.profile.id }] : [];
+  });
   const downtime = groupBy(
     targets.map((target) => target.machineId),
     (machineId) => factsOf(machineId)?.review?.downtime ?? 'unreported',
@@ -365,7 +376,7 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
           testID={`${props.testID}.administrator`}
           title={t('machinePresets.setup.review.administrator')}
           subtitle={answerLines(administrator, (key) =>
-            describeActionExecutionPrerequisite(key)?.message ?? (key === 'needed'
+            describeSetupPrerequisite(key) ?? (key === 'needed'
               ? t('machinePresets.setup.review.adminNeeded')
               : t('machinePresets.setup.review.adminNotNeeded')),
           )}
@@ -373,6 +384,17 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
           mode="info"
           showChevron={false}
         />
+        {accessOff.map(({ target, serverId }) => (
+          <Item
+            key={`${target.homeId}:${target.machineId}`}
+            testID={`${props.testID}.administrator.access.${target.machineId}`}
+            title={t('machineDetailPage.security.grade.recoverAdminAccess')}
+            {...(single ? {} : { subtitle: nameOf(target.machineId) })}
+            disabled={props.disabled}
+            onPress={() => openMachineAdminAccess({ serverId, machineId: target.machineId, machineName: nameOf(target.machineId),
+              onClosed: () => props.onReplan?.(single ? target.removeItemKeys : undefined) })}
+          />
+        ))}
         <Item
           testID={`${props.testID}.downtime`}
           title={t('machinePresets.setup.review.downtime')}
@@ -463,15 +485,20 @@ export function describeMachineSetupPlanFailure(failure: ActionExecuteFailure, n
     ? `${nameOf(target.machineId)} · ${diagnostic}` : diagnostic;
 }
 
+/** Why a setup can't use administrator access: off is said as what this setup needs, not as a check that couldn't run. */
+function describeSetupPrerequisite(reasonCode: unknown): string | undefined {
+  const prerequisite = describeActionExecutionPrerequisite(reasonCode);
+  return prerequisite?.recovery === 'machine_security' ? t('machinePresets.setup.review.adminOff') : prerequisite?.message;
+}
+
 /** Every setup Apply surface presents the receiving Plan's prerequisite without inspecting Machine policy. */
 export function describeMachineSetupReviewUnavailable(
   prepared: Pick<MachineSetupPreparedReview, 'facts'> | null | undefined,
   nameOf: (machineId: string) => string,
 ): string | undefined {
   const reasons = prepared?.facts.flatMap(fact => {
-    const unavailable = fact.review?.administratorUnavailable;
-    const prerequisite = unavailable && describeActionExecutionPrerequisite(unavailable.reasonCode);
-    return prerequisite ? [`${nameOf(fact.machineId)} · ${prerequisite.message}`] : [];
+    const prerequisite = describeSetupPrerequisite(fact.review?.administratorUnavailable?.reasonCode);
+    return prerequisite ? [`${nameOf(fact.machineId)} · ${prerequisite}`] : [];
   });
   return reasons?.length ? reasons.join('\n') : undefined;
 }

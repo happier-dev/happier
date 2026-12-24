@@ -349,6 +349,10 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         prepared={prepared}
         nameOf={nameOf}
         disabled={pending || waiting || replanning}
+        onReplan={(removeItemKeys) => {
+          if (prepareOn) void changeHost(prepared.input.machineId);
+          else if (selectedId) void reviewSelection(selectedId, removeItemKeys);
+        }}
         {...('prepareOn' in props && props.prepareOn ? { onChangeHost: (machineId: string) => { void changeHost(machineId); } } : {})}
         {...(row || pickingSetupMachine ? { onChangeRemoval: (machineId: string, keys: string[]) => { void reviewSelection(machineId, keys); } } : {})}
       /> : null}

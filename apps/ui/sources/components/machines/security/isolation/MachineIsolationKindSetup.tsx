@@ -164,6 +164,7 @@ export function MachineIsolationKindSetupBody(
           prepared={setup.review.prepared}
           nameOf={nameOf}
           disabled={setup.pending !== null}
+          onReplan={props.kind.review}
         />
       ) : (
         <PageLoadingRows testID="machine-isolation-add.setup-plan-loading" />

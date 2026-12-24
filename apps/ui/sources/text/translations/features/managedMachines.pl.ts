@@ -899,6 +899,7 @@ export const managedMachines: ManagedMachinesTranslations = {
                 administrator: "Dostęp administratora",
                 adminNeeded: "Potrzebny w niektórych krokach",
                 adminNotNeeded: "Niepotrzebny",
+                adminOff: "Dostęp administratora jest wyłączony, a ta konfiguracja go wymaga",
                 unknown: "Nieznane",
                 notReported: ({ machines }: { machines: string }) => `${machines} tego nie zgłosiła`,
                 downtime: "Przestój",

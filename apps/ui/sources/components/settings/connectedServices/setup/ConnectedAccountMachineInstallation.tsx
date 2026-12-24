@@ -94,7 +94,8 @@ export function ConnectedAccountMachineInstallation(props: Readonly<{
                 diagnosticDetail={failure.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n')} /> : null}
             {setup.review ? <>
                 {setup.review.prepared ? <MachineSetupPlanReview testID="connected-account-machine-setup:plan"
-                    prepared={setup.review.prepared} nameOf={nameOf} disabled={setup.pending !== null} /> : null}
+                    prepared={setup.review.prepared} nameOf={nameOf} disabled={setup.pending !== null}
+                    onReplan={() => { void setup.prepare(setup.review!.intent); }} /> : null}
                 {setup.approvalId ? <AttentionBanner tone="neutral" title={t('approvals.title')} description={t('approvals.status.open')} /> : null}
                 <MachineSetupReviewFooter prepared={setup.review.prepared} nameOf={nameOf}
                     onCancel={setup.cancelReview} cancelTestID="connected-account-machine-setup:back"

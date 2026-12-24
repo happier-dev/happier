@@ -2272,7 +2272,8 @@ export const DeploymentEnvironmentDraft = React.memo(
                 display: 'secondary', testID: 'project-deployments.draft.hostSetup.apply' }}
             />
             <MachineSetupPlanReview testID="project-deployments.draft.hostSetup.review" prepared={host.prepared}
-              nameOf={machineName} disabled={hostApply.pending} />
+              nameOf={machineName} disabled={hostApply.pending}
+              onReplan={() => { void host.review(); }} />
           </> : !onPlatform && host.setup && host.prepared?.ok === false ? awayMachine ? null : (
             <AttentionBanner testID="project-deployments.draft.hostSetup.failed" tone="warning" title={t('machinePresets.setup.title')}
               description={describeMachineSetupPlanFailure(host.prepared, machineName)} />

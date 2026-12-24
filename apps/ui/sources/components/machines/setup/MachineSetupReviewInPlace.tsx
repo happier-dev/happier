@@ -30,6 +30,7 @@ export function MachineSetupReviewInPlace(
           nameOf={nameOf}
           previouslyFailedMachineId={review.intent.previousRunFailed ? props.machineId : undefined}
           disabled={setup.pending !== null}
+          onReplan={(removeItemKeys) => { void setup.prepare(review.intent, removeItemKeys); }}
           onChangeRemoval={(_machineId, removeItemKeys) => {
             void setup.prepare(review.intent, removeItemKeys);
           }}

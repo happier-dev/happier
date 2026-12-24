@@ -300,6 +300,7 @@ function TeamSetupPlanPage(
       ? JSON.stringify([context.scope.serverId, context.scope.accountId, homeId, machineId, presetValue.id, presetValue.revision])
       : null;
   const [prepared, setPrepared] = React.useState<TeamSetupPreparedMachine | null>(null);
+  const [planAttempt, setPlanAttempt] = React.useState(0);
   const prepareKeyRef = React.useRef(prepareKey);
   prepareKeyRef.current = prepareKey;
   // A refetch of the same preset revision is the same plan: the read is keyed by revision, not identity.
@@ -327,7 +328,7 @@ function TeamSetupPlanPage(
         );
       });
     return () => request.abort();
-  }, [context.scope.serverId, homeId, machineId, prepare, prepareKey]);
+  }, [context.scope.serverId, homeId, machineId, planAttempt, prepare, prepareKey]);
   const machinePlan = prepared?.key === prepareKey ? prepared : null;
 
   const included = React.useMemo(() => repositories.filter((source) => !excluded.has(source.id)), [repositories, excluded]);
@@ -541,6 +542,7 @@ function TeamSetupPlanPage(
           connectedServiceKey={githubServiceKey} onReportSettled={settleSignIns} />
       ) : null}
       machinePlan={machinePlan}
+      onReplan={() => setPlanAttempt((attempt) => attempt + 1)}
       repositories={repositories}
       repositoryFreeSources={resources.repositoryFreeSources}
       excluded={excluded}
@@ -591,6 +593,7 @@ export function TeamSetupPageView(
     hasPreset: boolean;
     signIns?: React.ReactNode;
     machinePlan: TeamSetupPreparedMachine | null;
+    onReplan?: () => void;
     repositories: readonly ProjectSourceV1[];
     repositoryFreeSources: readonly ProjectSourceV1[];
     excluded: ReadonlySet<string>;
@@ -918,6 +921,7 @@ export function TeamSetupPageView(
               prepared={props.machinePlan.plan.machine}
               nameOf={nameOf}
               disabled={running}
+              onReplan={props.onReplan}
             />
           ) : null}
         </>

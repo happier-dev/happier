@@ -897,6 +897,7 @@ export const managedMachines: ManagedMachinesTranslations = {
                 administrator: "管理者アクセス",
                 adminNeeded: "一部の手順で必要",
                 adminNotNeeded: "不要",
+                adminOff: "管理者アクセスがオフです。このセットアップには必要です",
                 unknown: "不明",
                 notReported: ({ machines }: { machines: string }) => `${machines} から報告がありません`,
                 downtime: "停止時間",
