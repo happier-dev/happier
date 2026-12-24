@@ -441,7 +441,9 @@ export function render(state, { running, landing, restart }) {
     for (const [folder, { reason, tried }] of packages) if (reason && tried === entry.sha) own.push(`types of ${folder}: ${reason}`);
     if (waiting.length) own.push(`types of ${waiting.length} packages at this revision, they wait for their turn: ${waiting.map(([folder]) => folder).slice(0, 5).join(', ')}${waiting.length > 5 ? ', ...' : ''}`);
     const count = Object.keys(entry.failures).length;
-    out.push(`- **${name}**: ${own.length ? `NOT COMPLETE, ${count} failures known` : count ? `${count} failures` : 'green'} at ${entry.sha.slice(0, 11)}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
+    const read = packages.filter(([, one]) => one.sha).length;
+    const so = read < packages.length ? `only ${read} of ${packages.length} packages read, ${count ? `${count} failures in those` : 'nothing known about the others'}` : `${count} failures known`;
+    out.push(`- **${name}**: ${own.length ? `NOT COMPLETE, ${so}` : count ? `${count} failures` : 'green'} at ${entry.sha.slice(0, 11)}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
     // An error counts where its file lives, whichever package's check came upon it.
     const errors = Map.groupBy(Object.values(entry.failures), ({ file }) => packageOf(file));
     const sum = (folder, tests) => (errors.get(folder) ?? []).filter(one => inTests(one) === tests).reduce((total, { times = 1 }) => total + times, 0);

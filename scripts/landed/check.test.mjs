@@ -129,6 +129,7 @@ test('ends a command that runs while the disk falls below the floor, and asks fo
   const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'types'], { cwd: repo, encoding: 'utf8', env: { ...process.env, LANDED_DISK: String((bavail * bsize) / 2 ** 30 - 0.5) } });
   const { types } = JSON.parse(run.stdout.trim().split('\n').at(-1)).state;
   assert.match(types.stopped, /^stopped: disk/u);
+  assert.match(render({ types }, { restart: 'R' }), /NOT COMPLETE, only 0 of 1 packages read, nothing known about the others/u);
   assert.equal(types.packages['packages/a'].tried, undefined);
 });
 
