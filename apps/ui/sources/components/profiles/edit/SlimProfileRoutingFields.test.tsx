@@ -28,6 +28,7 @@ import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connect
 
 import {
     installProfileEditFormModuleMocks,
+    profileEditFormTestState,
     resetProfileEditFormTestState,
 } from './profileEditFormTestHelpers';
 import { resolveProfileBackendTargetKeyForEntry } from './profileBackendEntryStorage';
@@ -77,7 +78,8 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
         && scope.serverId === 'server-profile',
 }));
 
-vi.mock('@/providers/hooks/useProviderModelProjection', () => ({
+vi.mock('@/providers/hooks/useProviderModelProjection', async importOriginal => ({
+    ...await importOriginal<typeof import('@/providers/hooks/useProviderModelProjection')>(),
     useProviderModelProjection: () => ({
         data: {
             status: 'success',
@@ -242,6 +244,7 @@ describe('saved model preference row', () => {
     beforeEach(() => {
         settingsState = settingsParse({});
         providersFeatureEnabled = true;
+        profileEditFormTestState.modalShowSpy.mockImplementation((config: Parameters<typeof Modal.show>[0]) => Modal.show(config));
         optionPickerOverlayProps = [];
         providerProjectionGroups = [];
         providerCurrentSelectionRecovery = null;

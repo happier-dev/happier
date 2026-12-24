@@ -271,7 +271,8 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
       repository: { nameWithOwner: 'alice/app', cloneUrl: 'https://github.com/alice/app.git' }, protocol: 'https' });
     try {
       homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
-        id: 'source-app', revision: 3, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
+        // A Home deploys only the person's own repository Project itself; a Team's needs an answering Machine.
+        id: 'source-app', revision: 3, name: 'App', owner: { kind: 'team', teamId: 'team-app' }, audience: [],
         createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
       const screen = await renderScreen(<NewAppDeploySteps setupActive={false} serverId={serverId}
         source={{ kind: 'repository', projectSourceId: 'source-app' }}
@@ -315,7 +316,8 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
       repository: { nameWithOwner: 'alice/app', cloneUrl: 'https://github.com/alice/app.git' }, protocol: 'https' });
     try {
       homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
-        id: 'source-app', revision: 3, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
+        // A Home deploys only the person's own repository Project itself; a Team's needs an answering Machine.
+        id: 'source-app', revision: 3, name: 'App', owner: { kind: 'team', teamId: 'team-app' }, audience: [],
         createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'away', installationId: 'away-installation', active: false })]);
