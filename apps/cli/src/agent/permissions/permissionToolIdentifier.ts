@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { isShellCommandAllowed } from './shellCommandAllowlist';
+import { isListedActionCall } from './toolListActions';
 import {
   isSessionPermissionShellToolName as isShellToolName,
   matchSessionPermissionToolIdentifier,
@@ -38,6 +39,9 @@ export function isToolAllowedForSession(
     if (typeof item !== 'string') continue;
     if (matchSessionPermissionToolIdentifier(item, toolName)?.kind === 'tool') return true;
   }
+
+  // An Action's id allows that Action, by its own tool or through `action_execute`.
+  if (isListedActionCall(allowedIdentifiers, toolName, input)) return true;
 
   // Target paths require asynchronous proof from the workspace source. A native
   // Read rule can only prove a local path in this synchronous decision.

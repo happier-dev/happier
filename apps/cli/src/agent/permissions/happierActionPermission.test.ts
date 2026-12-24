@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import type { ActionId } from '@happier-dev/protocol';
 import { createHappierActionIngressExecutor } from './happierActionPermission';
 
 const callerSession = { sessionId: 'caller-session', serverId: 'home' };
@@ -68,5 +69,28 @@ describe('Happier Action ingress in native Plan', () => {
       expect(await ingress.execute(actionId, input, context))
         .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
     }
+  });
+});
+
+describe('Happier Action ingress under a tool list', () => {
+  const run = (onlyTools: readonly string[], actionId: ActionId, input: unknown = {}) => createHappierActionIngressExecutor({
+    executor: { execute: async () => targetResult },
+    readPermission: () => ({ mode: 'yolo', witness: null, onlyTools }),
+  }).execute(actionId, input);
+
+  it('runs the Action the list names and refuses every other one, whatever tool carried it', async () => {
+    const list = ['Read', 'workflow.run.start', 'mcp__happier__session_list'];
+    expect(await run(list, 'workflow.run.start')).toEqual(targetResult);
+    expect(await run(list, 'session.list')).toEqual(targetResult);
+    for (const actionId of ['session.message.send', 'workflow.run.cancel', 'action.spec.get'] as const) {
+      expect(await run(list, actionId)).toMatchObject({ ok: false, errorCode: 'unlisted_tool_denied', error: expect.stringContaining(actionId) });
+    }
+    expect(await run(list, 'action.spec.get', { id: 'workflow.run.start' })).toEqual(targetResult);
+  });
+
+  it('leaves a list that names action_execute itself, or no Action, as it was', async () => {
+    expect(await run(['workflow.run.start', 'mcp__happier__action_execute'], 'session.message.send')).toEqual(targetResult);
+    expect(await run(['workflow.run.start', 'mcp__happier__*'], 'session.message.send')).toEqual(targetResult);
+    expect(await run(['Bash'], 'session.message.send')).toEqual(targetResult);
   });
 });

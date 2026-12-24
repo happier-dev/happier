@@ -69,7 +69,9 @@ owner. Replace the folder and MCP entry IDs with actual Account IDs:
 ```
 
 `allowedTools` seeds Happier's existing Session allowlist. Its existing matcher
-handles MCP wildcards and path-scoped rules. `unlistedTools: 'deny'` refuses
+handles MCP wildcards and path-scoped rules. You can also list a Happier Action by
+its id, such as `workflow.run.start`. The Agent can then run that Action and no
+other Happier Action. An id Happier doesn't have stops the start and is named in the error. `unlistedTools: 'deny'` refuses
 unlisted permission requests without waiting for a person. For Claude, the
 plugin also removes unlisted built-in tools through native SDK options; the
 restriction does not rely only on the behavior of `dontAsk` for read tools.

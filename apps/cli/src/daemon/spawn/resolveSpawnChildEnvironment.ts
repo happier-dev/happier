@@ -3,6 +3,7 @@ import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/proto
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE, SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
+import { describeUnknownToolListActions } from '@/agent/permissions/toolListActions';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type { SpawnSessionErrorCode } from '@/session/shared/spawnSessionContract';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -656,6 +657,19 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     : undefined;
   const memberLaunchPending = preliminaryIsolation
     && resolveMachineAgentExecutionPlacementV1({ policy: preliminaryIsolation, platform: process.platform }) === 'member';
+  // Only a new Session is refused; one that already exists keeps opening with the list it has.
+  const unknownListedActions = params.options.existingSessionId ? null : describeUnknownToolListActions(params.options);
+  if (unknownListedActions) {
+    return {
+      ok: false,
+      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorMessage: unknownListedActions,
+      errorDetail: projectSpawnValidationFailure('tool_list_action_unknown', unknownListedActions).errorDetail,
+      cleanupOnFailure,
+      cleanupOnExit,
+      ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
+    };
+  }
   if (resolvedAgentId && !memberLaunchPending && !agentCliAdmitted) {
     // Admission precedes prerequisite hooks: dependency setup cannot substitute
     // for the Agent executable or start a download for a missing Agent. A

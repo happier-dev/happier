@@ -111,6 +111,7 @@ import {
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { logger } from '@/ui/logger';
+import { projectToolListForAgent } from '@/agent/permissions/toolListActions';
 import { publishSkillLaunchNotice } from '@/prompts/skills/runtime/publishRunnerSkillNotice';
 import { createExecutionRunCodedError, createExecutionRunDiagnosticError, readExecutionRunErrorCode, readExecutionRunRejectedStartDiagnostic, sanitizeExecutionRunError as sanitizeThrownError, type ExecutionRunRejectedStartError } from './errors';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
@@ -549,6 +550,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     readPermission: () => ({
                         mode: normalizeExecutionRunPermissionMode(params.permissionMode),
                         witness: readActiveTurnAdmissionWitness?.() ?? null,
+                        ...(params.start.unlistedTools === 'deny' ? { onlyTools: params.start.allowedTools ?? [] } : {}),
                         ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
                     }),
                 });
@@ -1190,7 +1192,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             ? { modelSelection: params.options.modelSelection }
             : {}),
         ...(configuration
-            ? { configuration: projectNativeAgentProviderBindingConfiguration({ ...configuration,
+            ? { configuration: projectNativeAgentProviderBindingConfiguration({ ...projectToolListForAgent(configuration),
                 ...(params.options.workspaceWrites !== undefined ? { workspaceWrites: params.options.workspaceWrites } : {}),
             }, params.options.providerBinding) }
             : {}),
@@ -2399,7 +2401,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 ...(params.options.modelSelection && 'providerConnectionId' in params.options.modelSelection
                     ? { modelSelection: params.options.modelSelection }
                     : {}),
-                configuration: projectNativeAgentProviderBindingConfiguration(configuration, params.options.providerBinding),
+                configuration: projectNativeAgentProviderBindingConfiguration(projectToolListForAgent(configuration), params.options.providerBinding),
                 ...(params.options.providerBinding ? { providerBinding: params.options.providerBinding } : {}),
             };
             const fork = params.options.start?.sideQuestionNativeFork;

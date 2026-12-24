@@ -5166,6 +5166,11 @@ The existing permission matcher owns exact tool names, trailing MCP wildcards
 (`Read(/attachments/**)`). Scoped reads require realpath containment, so a
 symlink cannot grant access outside the selected directory. Tool policy travels
 with private Session metadata and native configuration, not shared presentation.
+An entry can also be an Action's id (`workflow.run.start`). It allows that Action through its own
+Happier tool or `action_execute`. `agent/permissions/toolListActions.ts` owns this: a closed list
+reaches the Agent with those two tool names, and the Happier Action ingress refuses any other
+Action with `unlisted_tool_denied`. A new Session or Run whose list names an Action Happier
+doesn't have is refused with that name.
 The birth seed also preapproves listed external MCP calls for admitted Channels
 inputs without producing a reusable remote grant. Later interactive approvals
 remain source-bound; causal, workspace-role and Happier Action ceilings still
@@ -5893,8 +5898,11 @@ when the chosen Agent is a known candidate without that support. Explicit
 choices whose effective permission allows tools skip the candidate read. Native
 launch still enforces the chosen policy. Replay reports an unsupported summary runner
 through the existing failure result so the person can choose a compatible
-runner or replay recent messages. Pi declares no-tools support as false and
-refuses an exclusive empty tool allowlist before native launch.
+runner or replay recent messages. Codex and Pi declare no-tools support as false
+and refuse an exclusive empty tool allowlist before native launch.
+A Run for a session title, dictation cleanup or memory hint has no Action
+operation of its own unless its Project needs preparing, so its failure stays
+with the task and never asks for attention.
 
 The commit message stores its choice in the Account setting
 `scmCommitMessageGeneratorRunnerV1` (null is Auto). The 0.2 Agent id

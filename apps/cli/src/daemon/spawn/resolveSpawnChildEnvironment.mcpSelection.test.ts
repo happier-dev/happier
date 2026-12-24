@@ -6,6 +6,17 @@ import { buildSpawnChildProcessEnv } from './buildSpawnChildProcessEnv';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 
 describe('resolveSpawnChildEnvironment (mcp selection)', () => {
+  it('refuses a new Session whose tool list names an Action nobody has, but reopens an old one', async () => {
+    const start = (options: Partial<SpawnSessionOptions>) => resolveSpawnChildEnvironment({
+      options: { directory: '/tmp/project', allowedTools: ['Read', 'workflow.run.strat'], unlistedTools: 'deny', ...options },
+      processEnv: {}, daemonSpawnHooks: null, profileEnvironmentVariables: {},
+      logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
+    });
+    expect(await start({})).toMatchObject({ ok: false, errorMessage: "The tool list names Actions Happier doesn't have: workflow.run.strat." });
+    expect(await start({ allowedTools: ['Read', 'workflow.run.start'] })).toMatchObject({ ok: true });
+    expect(await start({ existingSessionId: 'session-1' })).toMatchObject({ ok: true });
+  });
+
   it('round-trips only admitted birth tool and sandbox choices, excluding ambient and overlay injection', async () => {
     for (const policy of [
       { allowedTools: ['mcp__wilson-intake__*'], unlistedTools: 'deny' as const, nativeSandbox: 'off' as const },

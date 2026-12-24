@@ -10,6 +10,7 @@ import type { PermissionMode } from '@/api/types';
 import { matchesAdmittedReviewVerificationSuggestion, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
 import { resolveCausalPermissionMode } from './causalPermissionMode';
+import { isActionOpenInToolList } from './toolListActions';
 
 const PLAN_REVERSIBLE_SESSION_ACTION_IDS: ReadonlySet<string> = new Set([
   'session.mode.set',
@@ -107,12 +108,17 @@ export function createHappierActionIngressExecutor(params: Readonly<{
     witness: ActionPermissionWitness | null;
     sessionModeKind?: 'plan' | null;
     reviewVerification?: ReviewVerificationScopeV1;
+    /** The Agent's closed tool list; absent when unlisted tools are asked about. */
+    onlyTools?: readonly string[];
   }>;
   callerSession?: ActionSessionAddressV1;
 }>) {
   return {
     async execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext, definition?: ActionDefinitionV1): Promise<ActionExecuteResult> {
-      const { mode, witness, sessionModeKind, reviewVerification } = params.readPermission();
+      const { mode, witness, sessionModeKind, reviewVerification, onlyTools } = params.readPermission();
+      if (onlyTools && !isActionOpenInToolList(onlyTools, actionId, input)) {
+        return { ok: false, errorCode: 'unlisted_tool_denied', error: `The Action ${actionId} isn't in this Agent's tool list.` };
+      }
       const permissionMode = resolveHappierActionIngressMode(mode, witness, sessionModeKind);
       if (hasHappierActionEffectCeiling(permissionMode)) {
         let spec = definition ?? findActionSpec(actionId);

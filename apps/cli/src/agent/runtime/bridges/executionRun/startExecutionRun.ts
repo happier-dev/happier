@@ -101,6 +101,7 @@ import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { assertExecutionRunStructuredAnalysisModelAllowed, usesExecutionRunProviderModel, readExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
 import { executionRunChildSelectionNeedsAppliedParent, readExecutionRunParentChoiceModel, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
 import { createExecutionRunCodedError, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
+import { describeUnknownToolListActions } from '@/agent/permissions/toolListActions';
 import { resolveExecutionRunInitialInputLocalId } from './initialInput';
 import { readChosenTeamCredentialModel } from './resolveExecutionRunResumeBackendOptions';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -441,6 +442,8 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
   try {
     let admittedAuthorization: ExternalActionExecutionAuthorizationV1 | void;
     try {
+      const unknownListedActions = describeUnknownToolListActions(args.params);
+      if (unknownListedActions) throw createExecutionRunCodedError('execution_run_invalid_action_input', unknownListedActions);
       admittedAuthorization = await args.admitStart?.();
     } catch (error) {
       throw markExecutionRunStartFailure(error, 'noRunCreated');

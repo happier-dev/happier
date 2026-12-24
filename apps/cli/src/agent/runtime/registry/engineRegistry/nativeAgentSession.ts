@@ -39,6 +39,7 @@ import { unwrapTerminalHostCreationError } from '@/integrations/terminal/host/er
 import { PluginExecClientError } from '@/plugins/runtime/exec/errors';
 import { probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools';
 import { isToolAllowedForSession } from '@/agent/permissions/permissionToolIdentifier';
+import { projectToolListForAgent } from '@/agent/permissions/toolListActions';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
@@ -1153,6 +1154,7 @@ export async function resolveAgentSessionMcpLaunchConfigs(
     signal?: AbortSignal,
     resolveHostToolNaming?: AgentSessionMcpService['resolveToolNaming'],
 ): Promise<Readonly<Record<string, AgentSessionMcpLaunchConfig>> | undefined> {
+    toolPolicy = projectToolListForAgent(toolPolicy);
     if (toolPolicy.unlistedTools !== 'deny') return toAgentSessionMcpLaunchConfigs(mcpServers);
     // No tool can pass the matcher, so no MCP process belongs in this launch.
     // Probing unavailable, unlisted servers would make a no-tools recipe fail.
@@ -3021,7 +3023,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 : null;
             openInputs = Object.freeze({
                 ...openInputs,
-                configuration: projectNativeAgentProviderBindingConfiguration(openInputs.configuration, openInputs.providerBinding),
+                configuration: projectNativeAgentProviderBindingConfiguration(projectToolListForAgent(openInputs.configuration), openInputs.providerBinding),
             });
             const agentEnvironment = hostRuntimeParams.agentEnvironment;
             if (agentEnvironment) {

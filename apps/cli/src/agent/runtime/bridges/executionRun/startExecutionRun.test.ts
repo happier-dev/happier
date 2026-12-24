@@ -231,6 +231,25 @@ describe('startExecutionRun', () => {
     }
   });
 
+  it('refuses a Run whose tool list names an Action nobody has before anything starts', async () => {
+    const runs = new Map<string, ExecutionRunState>();
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Unused Voice boundary'); } });
+    try {
+      await expect(startExecutionRun({
+        params: { sessionId: 'parent-session', intent: 'agent', allowedTools: ['workflow.run.strat'], unlistedTools: 'deny',
+          backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: 'Start the Workflow.',
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' },
+        parentProvider: TEST_BACKEND_ID, sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime: () => { throw new Error('A refused start must not create a runtime'); },
+        getNowMs: () => 1, budgetRegistry: null, runs, controllers: new Map(),
+        enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
+        executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+      })).rejects.toMatchObject({ executionRunErrorCode: 'execution_run_invalid_action_input',
+        message: "The tool list names Actions Happier doesn't have: workflow.run.strat." });
+      expect(runs.size).toBe(0);
+    } finally { await voiceAgentManager.dispose(); }
+  });
+
   it.each(['marker-failure', 'stopped-before-runtime'] as const)('releases native preparation when start ends before runtime ownership (%s)', async outcome => {
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();

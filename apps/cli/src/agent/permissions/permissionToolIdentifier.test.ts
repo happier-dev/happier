@@ -146,4 +146,23 @@ describe('permissionToolIdentifier', () => {
     const allowed = new Set(['execute(git:*)', 'execute(cat:*)']);
     expect(isToolAllowedForSession(allowed, 'bash', { command: 'git diff | cat' })).toBe(true);
   });
+
+  it("lets a listed plugin Action's id stand for that Action only", () => {
+    const allowed = ['acme.notes/actions/publish'];
+    const execute = 'mcp__happier__action_execute';
+    expect(isToolAllowedForSession(allowed, execute, { actionId: 'acme.notes/actions/publish', input: {} })).toBe(true);
+    expect(isToolAllowedForSession(allowed, execute, { actionId: 'acme.notes/actions/delete', input: {} })).toBe(false);
+  });
+
+  it("lets a listed Action's name stand for that Action only, also through action_execute", () => {
+    const allowed = ['workflow.run.start'];
+    const execute = 'mcp__happier__action_execute';
+    expect(isToolAllowedForSession(allowed, execute, { actionId: 'workflow.run.start', input: {} })).toBe(true);
+    expect(isToolAllowedForSession(allowed, 'mcp__happier__workflow_run_start', {})).toBe(true);
+    expect(isToolAllowedForSession(allowed, execute, { actionId: 'session.message.send', input: {} })).toBe(false);
+    expect(isToolAllowedForSession(allowed, execute, {})).toBe(false);
+    expect(isToolAllowedForSession(allowed, 'mcp__happier__session_message_send', {})).toBe(false);
+    expect(isToolAllowedForSession(allowed, 'mcp__other__action_execute', { actionId: 'workflow.run.start' })).toBe(false);
+    expect(isToolAllowedForSession(allowed, 'bash', { command: 'workflow.run.start' })).toBe(false);
+  });
 });

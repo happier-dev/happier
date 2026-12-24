@@ -540,6 +540,14 @@ export function getEquivalentActionIdForBuiltInTool(
   return MANUAL_TOOL_EQUIVALENT_ACTION_IDS.get(toolName) ?? getActionToolIdForToolName(toolName, params, catalog);
 }
 
+/** Every Happier tool that runs exactly this Action. `action_execute` runs any. */
+export function listToolNamesForAction(actionId: string): readonly string[] {
+  return [
+    ...[...MANUAL_TOOL_EQUIVALENT_ACTION_IDS, ...readBuiltInActionToolIds()].filter(([, id]) => id === actionId).map(([name]) => name),
+    ...readPluginToolCatalog().filter(tool => tool.actionId === actionId).map(tool => tool.name),
+  ];
+}
+
 export function listPluginActionBackedTools(params?: Readonly<{
   registry?: ResolvedContributionRegistry;
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
