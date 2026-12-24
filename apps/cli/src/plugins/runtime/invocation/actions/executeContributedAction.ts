@@ -60,6 +60,7 @@ import type { TargetActionOperationProgressPort } from '@/plugins/runtime/invoca
 import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { isCalledAsInternalStep, omitInternalStep } from './internalStepSettings';
 import { isSharedRequesterActionV1, readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -283,8 +284,10 @@ export function checkContributedActionSettingsAvailability(params: Readonly<{
   const pluginId = params.action.pluginId;
   const settingsId = pluginId ? resolveContributedActionSettingsId(pluginId, params.action.definition.id) : null;
   const { safety, sideEffectClass, returnsContent } = params.action.definition;
-  if (settingsId !== null && !isActionEnabledByActionsSettings(settingsId,
-    params.actionsSettings ?? createActionSettingsProvider().getActionsSettings(), {
+  if (settingsId === null) return null;
+  const settings = params.actionsSettings ?? createActionSettingsProvider().getActionsSettings();
+  if (!isActionEnabledByActionsSettings(settingsId,
+    isCalledAsInternalStep(params.action.definition, params.surface) ? omitInternalStep(settings, settingsId) : settings, {
       surface: params.surface, actionDefinition: { id: settingsId, safety, sideEffectClass, returnsContent },
     })) {
     return actionHandlerNotStartedFailure('plugin_action_unavailable', 'Plugin action is disabled by Action settings');
@@ -660,11 +663,17 @@ export async function executeContributedAction(params: Readonly<{
   const replayingApproval = params.expectedApprovalReplayPlacement !== undefined;
   const requesterPolicy = params.approvalContext?.externalRequesterPolicy;
   const sourceAdmittedPolicy = requesterPolicy?.admittedSessionCollector ? requesterPolicy : undefined;
-  const accountActionsSettings = replayingApproval || sourceAdmittedPolicy ? undefined
+  const internalStepId = isCalledAsInternalStep(action.definition, actionSurface) ? contributedActionSettingsId : null;
+  const savedActionsSettings = replayingApproval || sourceAdmittedPolicy ? undefined
     : params.actionsSettings ?? createActionSettingsProvider().getActionsSettings();
+  const accountActionsSettings = savedActionsSettings && internalStepId
+    ? omitInternalStep(savedActionsSettings, internalStepId) : savedActionsSettings;
+  const savedApprovalProfile = params.approvalContext?.approvalProfile;
+  const boundApprovalProfile = savedApprovalProfile?.profile && internalStepId
+    ? { ...savedApprovalProfile, profile: omitInternalStep(savedApprovalProfile.profile, internalStepId) } : savedApprovalProfile;
   const profiledActionsSettings = accountActionsSettings && resolveProfiledActionsSettingsV1(accountActionsSettings,
     params.approvalContext?.approvalProfileId, {
-      boundProfile: params.approvalContext?.approvalProfile ?? null,
+      boundProfile: boundApprovalProfile ?? null,
       approvalProfileTeamOrGroupDerived: params.approvalContext?.approvalProfileTeamOrGroupDerived,
       context: params.approvalContext,
     }).settings;
@@ -682,7 +691,7 @@ export async function executeContributedAction(params: Readonly<{
   const settingsUnavailable = hasAdmittedReview || !profiledActionsSettings ? null
     : checkContributedActionSettingsAvailability({ action, surface: actionSurface,
       actionsSettings: profiledActionsSettings })
-    ?? (ownPressChild ? checkContributedActionSettingsAvailability({ action, surface: 'ui',
+    ?? (ownPressChild && !internalStepId ? checkContributedActionSettingsAvailability({ action, surface: 'ui',
       actionsSettings: profiledActionsSettings }) : null);
   if (settingsUnavailable) return { matched: true, result: settingsUnavailable };
 
@@ -715,7 +724,7 @@ export async function executeContributedAction(params: Readonly<{
         includeOriginProfile = true) => {
         const manifestDefault = guestAgentChild
           ? pluginActionRequiresPresentUserIntent(definition, 'agent', actionInput, declarationAuthority) : surfaceDefault;
-        const context = { ...reviewContext, surface: admittedReviewOperation || ownPressChild ? reviewContext?.surface
+        const context = { ...reviewContext, ...(boundApprovalProfile ? { approvalProfile: boundApprovalProfile } : {}), surface: admittedReviewOperation || ownPressChild ? reviewContext?.surface
           : guestAgentChild ? 'agent' as const : actionSurface };
         if (!includeOriginProfile) {
           context.approvalProfileId = undefined;

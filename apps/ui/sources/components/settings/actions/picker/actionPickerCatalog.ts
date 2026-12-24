@@ -1,4 +1,5 @@
 import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
+import { pluginActionIsInternalStep } from '@happier-dev/protocol/plugins/actions/internalStep';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { findActionSpec, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveCredentialActionChoiceV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -150,7 +151,7 @@ export function buildActionPickerPluginCategories(
 ): readonly ActionPickerCategory[] {
     const byPlugin = new Map<string, ActionPickerItem[]>();
     for (const action of actions) {
-        if (action.resource) continue;
+        if (action.resource || pluginActionIsInternalStep(action.surfaces)) continue;
         push(byPlugin, action.pluginId, {
             ...describeEffect(undefined, action.contributedAction),
             id: formatQualifiedPluginActionId({ pluginId: action.pluginId, localId: action.localId }),

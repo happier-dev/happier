@@ -1,5 +1,6 @@
 import { ActionSurfaceSchema, type ActionSurfaces } from '@happier-dev/protocol/actions/metadata';
 import { ActionUiPlacementSchema, type ActionUiPlacement } from '@happier-dev/protocol/actions/actionUiPlacements';
+import { pluginActionIsInternalStep } from '@happier-dev/protocol/plugins/actions/internalStep';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { findActionSpec, listActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -253,6 +254,8 @@ const SUPPORTED_UI_PLACEMENTS: ReadonlySet<string> = new Set(ActionUiPlacementSc
 
 export function contributionTargetSource(action: ActionSettingsContributedAction): ActionSettingsTargetSource {
     if (action.resource) return { surfaces: {}, placements: [], resource: true };
+    // Nothing to set, so no row. It stays known here, or a setting saved for it would list it as a removed Action.
+    if (pluginActionIsInternalStep(action.surfaces)) return { surfaces: {}, placements: [] };
     // API and trusted-plugin invocation are host-owned broad surfaces. A contribution's declared
     // presentation surfaces add UI-specific targets but must not withdraw either control.
     const surfaces: Partial<ActionSurfaces> = { api: true, plugin: true };

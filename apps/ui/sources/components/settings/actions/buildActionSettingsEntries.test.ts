@@ -15,7 +15,8 @@ import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actio
 import { READ_ONLY_APPROVAL_PROFILE_ID, resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { GITHUB_CI_ACTION_IDS_V1 } from '../../../../../../packages/plugins/scm-github/src/actions/actionIds';
 import { PLUGIN_MANIFEST as githubManifest } from '../../../../../../packages/plugins/scm-github/src/manifest';
-import { buildActionSettingsContributedActions, buildActionSettingsEntries } from './buildActionSettingsEntries';
+import { buildActionSettingsContributedActions, buildActionSettingsEntries, buildActionSettingsEntry } from './buildActionSettingsEntries';
+import { buildActionPickerPluginCategories } from './picker/actionPickerCatalog';
 
 describe('buildActionSettingsEntries', () => {
     it('uses the plugin’s localized repository Action copy in the Settings list', async () => {
@@ -482,6 +483,24 @@ describe('buildActionSettingsEntries', () => {
         expect(contributed?.targets.find((target) => target.id === 'api')).toMatchObject({ state: 'on' });
         expect(contributed?.targets.find((target) => target.id === 'plugin')).toMatchObject({ state: 'on' });
         expect(contributed?.targets.find((target) => target.id === 'contextual_ui')).toMatchObject({ state: 'on' });
+    });
+
+    it('gives an internal step no row, also when a setting was saved for it before', () => {
+        const step = { pluginId: 'com.acme.deploy', localId: 'publish-native', title: 'Publish', description: null, icon: null, surfaces: ['plugin'] };
+        const contributedActions = [{ ...step, localId: 'publish', surfaces: ['ui', 'agent', 'plugin'] }, step];
+        const params = {
+            settings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+                'com.acme.deploy/actions/publish-native': { approvalRequiredSurfaces: ['plugin'] },
+            } }),
+            availability: { executionRunsEnabled: true, memorySearchEnabled: true, voiceEnabled: true,
+                sessionHandoffEnabled: true, voiceShareDeviceInventory: true },
+            contributedActions,
+        };
+        expect(buildActionSettingsEntries({ ...params, query: 'com.acme.deploy' }).map((entry) => entry.actionId))
+            .toEqual(['com.acme.deploy/actions/publish']);
+        expect(buildActionSettingsEntry({ ...params, actionId: 'com.acme.deploy/actions/publish-native' })).toBeNull();
+        expect(buildActionPickerPluginCategories(contributedActions, new Map()).flatMap((category) => category.items.map((item) => item.id)))
+            .toEqual(['com.acme.deploy/actions/publish']);
     });
 
     it('retains removed qualified actions while preserving current long contributed labels', async () => {

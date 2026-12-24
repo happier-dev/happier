@@ -11,7 +11,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, resolveDefaultSessionApprovalProfileIdForSource,
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, READ_ONLY_APPROVAL_PROFILE_ID, getBuiltInApprovalProfileV1, resolveDefaultSessionApprovalProfileIdForSource,
   type BoundApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { UiContributedActionExecuteRequestV1Schema, UiContributedActionExecuteResponseV1Schema } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
 import { createPluginActionInvocation, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -114,6 +114,45 @@ it.each([
     if (expectedCode) expect(result).toMatchObject({ matched: true, result: { ok: false, errorCode: expectedCode } });
     else expect(result).toMatchObject({ matched: true, result: { ok: true, result: { deployed: true } } });
     expect(effects).toBe(expectedCode ? 0 : 1);
+  } finally { await fixture.dispose(); }
+});
+
+it.each([
+  { name: 'a saved Ask', account: { approvalRequiredSurfaces: ['plugin', 'ui'] }, profile: null, surface: 'plugin', expectedCode: null },
+  { name: 'a saved Off', account: { enabled: false }, profile: null, surface: 'plugin', expectedCode: null },
+  { name: 'an Ask in the bound profile', account: null, profile: { approvalRequiredSurfaces: ['plugin', 'ui'] }, surface: 'plugin', expectedCode: null },
+  { name: 'a profile of selected Actions that cannot list it', account: null, profile: 'unlisted', surface: 'plugin', expectedCode: null },
+  { name: 'Read only still refuses its change', account: null, profile: 'readOnly', surface: 'plugin', expectedCode: 'plugin_action_unavailable' },
+  { name: 'a saved Off still applies when it is started on its own', account: { enabled: false }, profile: null, surface: 'api', expectedCode: 'plugin_action_unavailable' },
+] as const)('runs an internal step by what its Action was allowed, not by settings of its own: $name', async ({ account, profile, surface, expectedCode }) => {
+  const identity = { pluginId: 'example.internal-step', localId: 'publish-native' };
+  const actionId = formatQualifiedPluginActionId(identity);
+  const settings = normalizeActionsSettingsV1({ v: 1, actions: account ? { [actionId]: account } : {} });
+  const approvalProfile = profile === null ? undefined : { resolution: { status: 'available', requestedId: 'profile' },
+    profile: profile === 'readOnly' ? getBuiltInApprovalProfileV1(READ_ONLY_APPROVAL_PROFILE_ID) : { id: 'profile', name: 'Publishing', ...(profile === 'unlisted' ? { unlistedDefault: 'off', actions: {} }
+      : { actions: { [actionId]: { approvalRequiredSurfaces: [...profile.approvalRequiredSurfaces] } } }) } } satisfies BoundApprovalProfileV1;
+  const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: {
+    schemaVersion: 2, id: identity.pluginId, version: '1.0.0', displayName: 'Internal step fixture',
+    engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
+    contributes: { actions: [{ id: identity.localId, title: 'Publish', scopes: ['global'],
+      surfaces: ['plugin'], execution: { target: 'daemon' }, dangerLevel: 'safe' }] },
+  }, files: { 'daemon.mjs': `export function activate(api) {
+    api.actions.register('publish-native', async () => ({ published: true }));
+  }` } }], runtimeOptions: {
+    scopedActionRuntime: { credentials: null, actionsSettingsProvider: { getActionsSettings: () => settings } },
+    resolveCurrentMachineId: () => 'machine',
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine' }),
+  } });
+  try {
+    const own = surface === 'api';
+    const result = await executeContributedAction({ runtimeRegistry: fixture.registry,
+      actionId: `${identity.pluginId}/${identity.localId}`, input: {}, actionsSettings: settings,
+      context: { surface, originSurface: own ? 'api' : 'ui' },
+      approvalContext: { surface: own ? 'api' : 'ui', authority: own ? 'account_automation' : 'present_user', actionCaller: { kind: 'host' },
+        ...(approvalProfile ? { approvalProfileId: 'profile', approvalProfile } : {}) },
+      ...(own ? {} : { presentUserIntent: 'confirmed' as const }) });
+    expect(result).toMatchObject({ matched: true, result: expectedCode
+      ? { ok: false, errorCode: expectedCode } : { ok: true, result: { published: true } } });
   } finally { await fixture.dispose(); }
 });
 
