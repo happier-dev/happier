@@ -20459,7 +20459,6 @@ La meva pregunta: `,
             unavailable: "Aquesta pàgina encara no està disponible per a aquest checkout.",
         },
         deployments: {
-            selectionCount: ({ count }: { count: number }) => `${count} seleccionats`,
             serviceRestartAccepted: ({ service }: { service: string }) => `S’ha sol·licitat reiniciar ${service}.`,
             serviceRestartObserved: ({ service }: { service: string }) => `${service} s’ha reiniciat.`,
             pushDelivery: {

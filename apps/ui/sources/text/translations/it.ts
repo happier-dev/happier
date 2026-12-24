@@ -21593,7 +21593,6 @@ settingsSession: {
         unavailable: "Questa pagina non è ancora disponibile per questo checkout.",
     },
     deployments: {
-        selectionCount: ({ count }: { count: number }) => `${count} selezionati`,
         serviceRestartAccepted: ({ service }: { service: string }) => `Riavvio di ${service} richiesto.`,
         serviceRestartObserved: ({ service }: { service: string }) => `${service} riavviato.`,
         pushDelivery: {

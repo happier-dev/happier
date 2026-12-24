@@ -21216,7 +21216,6 @@ settingsSession: {
         unavailable: "此检出暂时无法使用此页面。",
     },
     deployments: {
-        selectionCount: ({ count }: { count: number }) => `已选择 ${count} 项`,
         serviceRestartAccepted: ({ service }: { service: string }) => `已请求重启 ${service}。`,
         serviceRestartObserved: ({ service }: { service: string }) => `${service} 已重启。`,
         pushDelivery: {

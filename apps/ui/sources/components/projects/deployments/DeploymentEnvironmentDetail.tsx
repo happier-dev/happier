@@ -3176,10 +3176,7 @@ function EnvironmentServiceRows(
                 setBulkRestarting(true);
                 void (async () => {
                   try {
-                    const confirmed = await Modal.confirm(`${t('machineServices.control.restart')} · ${t('projects.deployments.selectionCount', { count: targets.length })}`,
-                      t('localServices.effectReview.restartBody', { service: targets.map(item => item.service.name).join(', ') }),
-                      { confirmText: t('machineServices.control.restart'), destructive: true });
-                    if (confirmed) for (const item of targets) await restartService(item);
+                    for (const item of targets) await restartService(item);
                   } finally { setBulkRestarting(false); }
                 })();
               }} />}

@@ -296,7 +296,7 @@ describe('Environment service row ⋯ (P1 §3)', () => {
         ? { error: 'deployment_conflict', errorCode: 'deployment_conflict' } : null,
     });
     const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
-    const { ModalProvider, Modal } = await import('@/modal');
+    const { ModalProvider } = await import('@/modal');
     const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller}
       environmentId={detail.environment.id} demand={{ mounted: true, visible: true, focused: true }} accountId={accountId}
       serverId={serverId} phone={false} deploy={null} review={{ pendingId: null, request() {}, open() {} }}
@@ -330,10 +330,6 @@ describe('Environment service row ⋯ (P1 §3)', () => {
       expect([...store.getSnapshot().selectedKeys]).toEqual(['app', 'worker']);
       expect(screen.findAllHostsByTestId('project-deployments.environment.services.selection')).toHaveLength(1);
       expect(screen.findByTestId('happier-list-selection-bar')).toBeNull();
-      vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
-      await screen.pressByTestIdAsync('project-deployments.environment.services.restart-selected');
-      expect(calls).toHaveLength(0);
-      vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
       await screen.pressByTestIdAsync('project-deployments.environment.services.restart-selected');
       await waitForHomeGovernance(() => expect(calls).toHaveLength(2));
       const workerState = workerOutcome === 'refused' ? 'failed' : 'unknown';

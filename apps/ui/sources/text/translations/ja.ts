@@ -21505,7 +21505,6 @@ settingsSession: {
         unavailable: "このチェックアウトではこのページはまだ利用できません。",
     },
     deployments: {
-        selectionCount: ({ count }: { count: number }) => `${count} 件選択中`,
         serviceRestartAccepted: ({ service }: { service: string }) => `${service} の再起動をリクエストしました。`,
         serviceRestartObserved: ({ service }: { service: string }) => `${service} が再起動しました。`,
         pushDelivery: {

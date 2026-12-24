@@ -45,7 +45,6 @@ import { StatusWord } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { Modal } from '@/modal';
 
 import {
   readDeploymentActionError,
@@ -824,9 +823,7 @@ export const DeploymentVariablesPanel = React.memo(
                   const selected = new Set(keys);
                   const targets = rows.filter(row => selected.has(row.key));
                   if (targets.length === 0) return;
-                  void Modal.confirm(`${t('common.remove')} · ${t('projects.deployments.selectionCount', { count: targets.length })}`,
-                    targets.map(row => row.name).join(', '), { confirmText: t('common.remove'), destructive: true })
-                    .then(confirmed => { if (confirmed) remove(targets); });
+                  remove(targets);
                 }} />}
             />
             </VariableRowMenuContext.Provider>

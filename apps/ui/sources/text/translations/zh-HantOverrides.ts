@@ -16286,7 +16286,6 @@ settingsSession: {
   projects: {
       title: "專案",
         deployments: {
-            selectionCount: ({ count }: { count: number }) => `已選取 ${count} 項`,
             serviceRestartAccepted: ({ service }: { service: string }) => `已請求重新啟動 ${service}。`,
             serviceRestartObserved: ({ service }: { service: string }) => `${service} 已重新啟動。`,
             databaseMoveLocalBackup: "其他機器無法讀取本機備份儲存庫。請選擇來源機器上的目的地，或設定兩台機器都能存取的備份儲存庫。",

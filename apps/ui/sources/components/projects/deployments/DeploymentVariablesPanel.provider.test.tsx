@@ -90,12 +90,7 @@ it.each(['allowed', 'managed'] as const)('removes selected variables through the
   await pressKey('MODE', 'ArrowDown', { shiftKey: true });
   expect(screen.findAllHostsByTestId('project-deployments.environment.variables.selection')).toHaveLength(1);
   expect(screen.findByTestId('happier-list-selection-bar')).toBeNull();
-  const { Modal } = await import('@/modal');
-  vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
-  await screen.pressByTestIdAsync('project-deployments.environment.variables.remove-selected');
-  expect(current).toHaveLength(4);
-  expect(Modal.confirm).toHaveBeenLastCalledWith(expect.stringContaining('2'), expect.stringContaining('MODE'), expect.anything());
-  vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+  // Removing only edits the unsaved draft; Save is the person's one decision.
   await screen.pressByTestIdAsync('project-deployments.environment.variables.remove-selected');
   if (outcome === 'allowed') {
     expect(current.map(binding => binding.purpose === 'variable' ? binding.name : '')).toEqual(['KEEP']);
