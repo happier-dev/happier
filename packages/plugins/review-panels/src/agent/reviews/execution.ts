@@ -125,12 +125,13 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
             runId: request.runId, cwd: request.cwd, executable: { kind: 'managedDependency', id: 'review-executable' }, signal,
             instructions: input.instructions,
             env: access.env, unsetEnvKeys: request.launchEnvironment?.unset, configuration: runnerConfig + access.config,
+            secretConfiguration: 'secretConfig' in access ? access.secretConfig : undefined,
             reviewArgs: [...scopeArgs, '--panel', panel, '--type', options?.reviewType ?? 'exhaustive',
               ...(agent ? ['--agent', agent] : []), ...(effort ? ['--reasoning', effort] : []),
               ...(access.model ? ['--model', access.model] : [])],
             onProgress: () => emit({ kind: 'run-progress' }),
             onCleanupFailure: phase => emit({ kind: 'output-delta', channel: 'reasoning',
-              text: `Native reviewer cleanup failed while ${phase === 'cancel' ? 'cancelling the job' : 'stopping the daemon'}.\n` }),
+              text: `Native reviewer cleanup failed while ${phase === 'cancel' ? 'cancelling the job' : phase === 'stop' ? 'stopping the daemon' : 'removing its private settings, which hold your API key'}.\n` }),
           });
           const output: ReviewFindingsV2 = {
             runRef: { runId: request.runId, callId: `roborev:${request.runId}`, backendId: 'roborev' },

@@ -1,6 +1,7 @@
 import type { AgentExecutionRunOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
+import { projectAnthropicNativeBasePath } from '@happier-dev/plugin-sdk/providers';
 
 // A native panel shares its daemon's environment. The Review roster supplies
 // one run per selected runner and owns account/member composition.
@@ -59,6 +60,11 @@ export function roborevRunnerAccess(request: AgentExecutionRunOpenRequest, agent
   if (agent === 'claude-code' && materialization?.kind === 'spawnEnv') {
     if (!binding) return env.CLAUDE_CODE_OAUTH_TOKEN && !env.ANTHROPIC_API_KEY && !env.ANTHROPIC_AUTH_TOKEN
       ? { status: 'ready' as const, env, model, config: '' } : unsupportedAccount;
+    // A key for Anthropic itself reaches Claude only through RoboRev's own private settings file.
+    if (env.ANTHROPIC_API_KEY && !env.ANTHROPIC_AUTH_TOKEN && !env.ANTHROPIC_CUSTOM_HEADERS && isAnthropicItself(binding.upstream.normalizedUrl)) {
+      const { ANTHROPIC_API_KEY: key, ...rest } = env;
+      return { status: 'ready' as const, env: rest, model, config: '', secretConfig: `anthropic_api_key = ${JSON.stringify(key)}\n` };
+    }
     // v0.75.0 strips inherited Anthropic API keys and routing. Its explicit
     // model@URL route forwards only ROBOREV_CLAUDE_PROXY_TOKEN as bearer auth.
     if (!env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY || env.ANTHROPIC_CUSTOM_HEADERS || !binding.upstream.normalizedUrl) return unsupported;
@@ -67,6 +73,12 @@ export function roborevRunnerAccess(request: AgentExecutionRunOpenRequest, agent
       model: `${model}@${binding.upstream.normalizedUrl}`, config: '' };
   }
   return refusal;
+}
+
+function isAnthropicItself(address: string | undefined): boolean {
+  if (!address || !URL.canParse(address)) return false;
+  const url = new URL(address);
+  return url.origin === 'https://api.anthropic.com' && /^\/?$/u.test(projectAnthropicNativeBasePath(url.pathname));
 }
 
 function toml(value: JsonValue): string {

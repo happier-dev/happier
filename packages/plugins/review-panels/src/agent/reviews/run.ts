@@ -1,6 +1,8 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
-import type { FileSystemService } from '@happier-dev/plugin-sdk/fs';
+import { createSecureTempDirectorySync, type FileSystemService } from '@happier-dev/plugin-sdk/fs';
 import { normalizeRoborevReview, RoborevReviewError, type RoborevReviewResult } from './document.js';
 
 const ROBOREV_UTF8_ENCODER = new TextEncoder();
@@ -33,21 +35,36 @@ export type RoborevReviewRunInput = Readonly<{
   instructions?: string;
   /** Native non-secret settings translated from the host's selected runner. */
   configuration?: string;
+  /** Native settings that hold a secret: RoboRev then keeps this Run's data in a private folder that is removed at the end. */
+  secretConfiguration?: string;
   onProgress?: () => void;
   /** Report cleanup separately so it cannot replace the review result. */
-  onCleanupFailure?: (phase: 'cancel' | 'stop') => void;
+  onCleanupFailure?: (phase: 'cancel' | 'stop' | 'remove') => void;
 }>;
 
-export async function runRoborevReview(
-  services: Readonly<{ exec: Pick<ExecService, 'run'>; fs: Pick<FileSystemService, 'getPluginDataDirectory' | 'writeFile'> }>,
-  input: RoborevReviewRunInput,
-): Promise<RoborevReviewResult> {
-  input.signal.throwIfAborted();
-  const dataDirectory = await services.fs.getPluginDataDirectory({ relativePath: `runs/${input.runId}`, signal: input.signal });
+type RoborevServices = Readonly<{ exec: Pick<ExecService, 'run'>; fs: Pick<FileSystemService, 'getPluginDataDirectory' | 'writeFile'> }>;
+
+export async function runRoborevReview(services: RoborevServices, input: RoborevReviewRunInput): Promise<RoborevReviewResult> {
   input.signal.throwIfAborted();
   const configuration = (input.instructions ? `review_guidelines = ${JSON.stringify(input.instructions)}\n` : '') + (input.configuration ?? '');
+  if (input.secretConfiguration !== undefined) {
+    const folder = createSecureTempDirectorySync({ prefix: 'review-roborev' });
+    try {
+      await writeFile(join(folder.path, 'config.toml'), input.secretConfiguration + configuration, { mode: 0o600 });
+      return await runInDataDirectory(services, input, folder.path);
+    } finally {
+      try { folder.cleanup(); }
+      catch { input.onCleanupFailure?.('remove'); }
+    }
+  }
+  const dataDirectory = await services.fs.getPluginDataDirectory({ relativePath: `runs/${input.runId}`, signal: input.signal });
+  input.signal.throwIfAborted();
   if (configuration) await services.fs.writeFile({ root: 'pluginData', relativePath: `runs/${input.runId}/config.toml` },
     ROBOREV_UTF8_ENCODER.encode(configuration), { signal: input.signal });
+  return await runInDataDirectory(services, input, dataDirectory);
+}
+
+async function runInDataDirectory(services: RoborevServices, input: RoborevReviewRunInput, dataDirectory: string): Promise<RoborevReviewResult> {
   const launch = {
     executable: input.executable, cwd: input.cwd,
     env: { ...input.env, ROBOREV_DATA_DIR: dataDirectory, ROBOREV_TELEMETRY_ENABLED: '0', NO_COLOR: '1' },

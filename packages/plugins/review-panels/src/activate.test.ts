@@ -1,3 +1,5 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { resolveEffectiveInputFields } from '@happier-dev/plugin-sdk/actions/input-hints';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -18,6 +20,7 @@ function completed(stdout = '', exitCode = 0, stderr = ''): PluginProcessResult 
 }
 
 async function runFixture(options: { clean?: boolean; processFailure?: PluginDiagnosticData; nativePanelFailure?: boolean; engineId?: string; failedMember?: boolean; unableToReview?: boolean; cancel?: boolean; jobShow?: unknown; missingDocument?: boolean; captured?: boolean; pullRequest?: boolean; selectedPaths?: string[]; selectedFiles?: string[]; workingTreeCapture?: boolean; sessionCapture?: boolean; commitCapture?: boolean; turnCapture?: boolean; cleanupFailure?: boolean;
+  onCommand?: (request: Parameters<ExecService['run']>[0]) => void;
   providerBinding?: AgentExecutionRunOpenRequest['providerBinding']; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; nativeAgent?: string; model?: string; panel?: string; providerConnectionId?: string;
   runnerAgentTarget?: AgentExecutionRunOpenRequest['runnerAgentTarget'];
   runnerConnectedAccountPurposes?: AgentExecutionRunOpenRequest['runnerConnectedAccountPurposes'];
@@ -41,7 +44,9 @@ async function runFixture(options: { clean?: boolean; processFailure?: PluginDia
   let waitStarted!: () => void;
   const waiting = new Promise<void>(resolve => { waitStarted = resolve; });
   // The process and durable-directory services are the genuine OS boundaries.
-  const run = vi.fn<ExecService['run']>(async ({ args }, invocation) => {
+  const run = vi.fn<ExecService['run']>(async (command, invocation) => {
+    options.onCommand?.(command);
+    const { args } = command;
     if (options.processFailure && args?.[0] === 'review') return { ...completed(),
       termination: { observed: { kind: 'failed', diagnostic: options.processFailure }, requestedBy: { kind: 'none' } },
     };
@@ -206,6 +211,27 @@ describe('activated roborev reviewer', () => {
     expect(result.run.mock.calls[0]?.[0].env).toMatchObject({ ROBOREV_CLAUDE_PROXY_TOKEN: 'selected-secret', CLAUDE_CONFIG_DIR: '/host/selected-claude' });
     expect(result.run.mock.calls.find(([request]) => request.args?.[0] === 'review')?.[0].args).toContain('selected-claude@https://selected.example');
     expect(result.writeFile.mock.calls.map(call => new TextDecoder().decode(call[1])).join('')).not.toContain('selected-secret');
+  });
+  it.each([{}, { cancel: true }])('gives RoboRev your own Anthropic key only for as long as the review runs: %j', async end => {
+    const configs: Array<{ directory: string; text: string; mode: number }> = [];
+    const result = await runFixture({ ...end, panel: 'none', nativeAgent: 'claude-code', model: 'selected-claude',
+      launchEnvironment: { values: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com', ANTHROPIC_API_KEY: 'selected-secret' }, unset: ['CLAUDE_CODE_OAUTH_TOKEN'] },
+      providerBinding: { connectionId: 'selected-provider', upstream: { protocol: 'anthropic', normalizedUrl: 'https://api.anthropic.com/v1', credential: 'apiKey' },
+        model: { id: 'selected-claude', name: 'Selected' }, materialization: { v: 1, kind: 'spawnEnv' } },
+      onCommand: ({ env }) => {
+        const directory = env!.ROBOREV_DATA_DIR!;
+        const path = join(directory, 'config.toml');
+        configs.push({ directory, text: readFileSync(path, 'utf8'), mode: statSync(path).mode & 0o777 });
+      },
+    });
+    expect(result.events.at(-1)?.kind).toBe(end.cancel ? 'run-cancelled' : 'run-complete');
+    expect(configs[0]?.text).toContain('anthropic_api_key = "selected-secret"\n');
+    if (process.platform !== 'win32') expect(configs[0]?.mode).toBe(0o600);
+    expect(existsSync(configs[0]!.directory)).toBe(false);
+    // Nothing else keeps the key: no process argument or environment, and no retained plugin file.
+    expect(JSON.stringify(result.run.mock.calls.map(call => call[0]))).not.toContain('selected-secret');
+    expect(result.writeFile).not.toHaveBeenCalled();
+    expect(result.run.mock.calls.find(([request]) => request.args?.[0] === 'review')?.[0].args).toEqual(expect.arrayContaining(['--model', 'selected-claude']));
   });
   it('keeps selected Claude transports that roborev cannot preserve from falling back to Machine login', async () => {
     const result = await runFixture({ panel: 'none', nativeAgent: 'claude-code', model: 'selected-claude',
