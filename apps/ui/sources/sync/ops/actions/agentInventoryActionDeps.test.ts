@@ -47,6 +47,8 @@ const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/back
 const { useNewSessionPreflightModelsState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState');
 const { NewSessionEngineOptionDetail } = await import('@/components/sessions/new/components/NewSessionEngineOptionDetail');
 const { resetDynamicModelProbeCacheForTests } = await import('@/sync/domains/models/dynamicModelProbeCache');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const SignedOutAuth = ({ children }: React.PropsWithChildren) => React.createElement(InjectedAuthProvider, { credentials: null }, children);
 const baseline = storage.getState();
 let serverId: string;
 let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
@@ -449,7 +451,7 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
         : { ...observation, availableModels: exact ? observation.availableModels : [] } };
     });
     const screen = await renderScreen(React.createElement(RoleEngineField, { engine: { agentTargetKey: 'agent:happier.agent.codex/codex' },
-      label: 'Codex', testID: 'role-engine', machineId: 'role-machine', directory: '/role-repo', onChange() {} }));
+      label: 'Codex', testID: 'role-engine', machineId: 'role-machine', directory: '/role-repo', onChange() {} }), { wrapper: SignedOutAuth });
     await screen.pressByTestIdAsync('role-engine');
     const readDetail = (): { props: NewSessionEngineOptionDetailProps } => screen.tree.root.findByType(NewSessionEngineOptionDetail);
     await vi.waitFor(() => expect(readDetail().props.capabilityProbeContext?.capabilityParams).toMatchObject({ connectedServices }));
@@ -534,12 +536,15 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
     const { filterSelectionListSections } = await import('@/components/ui/selectionList');
     const { sessionModelSelectionKey } = await import('@/components/sessions/modelPicker/sessionModelSelectionKey');
     const initialPickerProps: { binding: ConnectedServiceBindingsV2 | null } = { binding: connectedServices };
+    const { useNewSessionAgentPickerEngineSelectionState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionAgentPickerEngineSelectionState');
+    const selection = { selectedBackendEntry: entry, selectedBackendTargetKey: key, setBackendTarget: () => {},
+      modelMode: 'default' as const, setModelMode: () => {}, acpSessionModeId: null, setAcpSessionModeId: () => {},
+      sessionConfigOptionOverrides: null, setSessionConfigOptionOverrides: () => {} };
     const picker = await renderHook((props: { binding: ConnectedServiceBindingsV2 | null }) => useNewSessionAgentPickerControls({
-      useProfiles: false, selectedProfileId: null, profileMap: new Map(), resolvedBackendEntries: [entry,
+      ...selection, engineSelectionState: useNewSessionAgentPickerEngineSelectionState(selection),
+      selectedProfileId: null, profileMap: new Map(), resolvedBackendEntries: [entry,
         { ...entry, backendTargetKey: 'agent:other.agent/agent', agentId: 'other.agent/agent' }],
-      getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: () => true, selectedBackendEntry: entry,
-      selectedBackendTargetKey: key, setBackendTarget: () => {}, modelMode: 'default', setModelMode: () => {},
-      acpSessionModeId: null, setAcpSessionModeId: () => {}, sessionConfigOptionOverrides: null, setSessionConfigOptionOverrides: () => {},
+      getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: () => true,
       selectedMachineId: 'machine-1', capabilityServerId: serverId, projectionCurrent: true, selectedPath: '/repo',
       selectedConnectedServices: props.binding,
     }), { initialProps: initialPickerProps });
@@ -549,7 +554,7 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
       if (!React.isValidElement<Parameters<typeof buildSessionAgentPickerDetailContent>[0]>(detail)) throw new Error('Missing picker detail');
       return buildSessionAgentPickerDetailContent({ ...detail.props, settings: storage.getState().settings });
     };
-    const detailScreen = await renderScreen(readDetail());
+    const detailScreen = await renderScreen(readDetail(), { wrapper: SignedOutAuth });
     const readEngine = (): { props: NewSessionEngineOptionDetailProps } => detailScreen.tree.root.findByType(NewSessionEngineOptionDetail);
     const models = await renderHook((props: { detail: ReturnType<typeof readEngine> }) => useNewSessionPreflightModelsState({
       backendTarget: resolveNewSessionOperationalBackendTarget(props.detail.props), runtimeCarrierAgentId: agentId,

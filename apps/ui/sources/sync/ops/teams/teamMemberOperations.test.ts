@@ -5,6 +5,7 @@ import { createDeferred, standardCleanup, teamGroupFixture, teamMembershipFixtur
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -102,6 +103,9 @@ describe('teamMemberOperations', () => {
             harness.answer(serverId, '/v1/teams/members/leave', { body: { status: 'removed', membershipId: 'membership-1' } });
             const owner = await operations();
             let continued = false;
+            // Removing someone can't be undone, so the press is confirmed in place whatever the approval settings say.
+            const confirmation = operation === 'remove' ? holdNativeConfirmation() : null;
+            confirmation?.settle(true);
             const receipt = operation === 'add'
                 ? owner.addTeamMember({ scope, address, accountId: 'account-ada', role: 'member', historyAccess: 'from_membership' })
                 : operation === 'role'
@@ -246,6 +250,8 @@ describe('teamMemberOperations', () => {
             harness.answer(serverId, '/v1/teams/members/reactivate', queued);
             harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture() });
             const owner = await operations();
+            // A role that can no longer look after the Team's Artifacts is confirmed in place first.
+            if (operation === 'role') holdNativeConfirmation().settle(true);
 
             const outcome = operation === 'add'
                 ? await owner.addTeamMember({ scope, address, accountId: 'account-grace', role: 'member', historyAccess: 'from_membership' })

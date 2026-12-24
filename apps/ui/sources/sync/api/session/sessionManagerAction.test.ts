@@ -101,7 +101,7 @@ describe('manager captured Home Action transport', () => {
 
     it.each([
         { payload: { error: 'credential_scope_denied' }, errorCode: 'credential_scope_denied' },
-        { payload: { error: 'credential_scope_denied', details: { sessionId: 'private' } }, errorCode: 'invalid_action_output' },
+        { payload: { error: 'credential_scope_denied', sessionId: 'private' }, errorCode: 'invalid_action_output' },
         { payload: { error: 'unknown_denial' }, errorCode: 'invalid_action_output' },
     ])('classifies only the strict scope denial: $errorCode', async ({ payload, errorCode }) => {
         const env = await setup();
