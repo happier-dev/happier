@@ -166,6 +166,7 @@ vi.mock('@/configuration', () => ({
     happyHomeDir: '/mock-home',
     settingsFile: '/mock-home/settings.json',
     serversDir: '/mock-home/servers',
+    organizationPolicy: { status: 'absent' },
   },
 }));
 
@@ -222,7 +223,7 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
   let payloadFixture: Awaited<ReturnType<typeof createCliPayloadFixture>>;
   beforeAll(async () => { payloadFixture = await createCliPayloadFixture(); });
   afterAll(async () => { await payloadFixture?.cleanup(); });
-  afterEach(() => { vi.unstubAllEnvs(); });
+  afterEach(() => { vi.unstubAllEnvs(); vi.mocked(globalThis.fetch).mockRestore(); });
 
   it.each(['scan', 'config'] as const)('keeps unrelated work responsive and cancels only the pending %s child', async phase => {
     const child = trustChild();
@@ -433,6 +434,13 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    transferOpenSshFile.mockReset();
+    // The selected Home advertises the source payload already on this controller.
+    const systemFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) =>
+      String(request).endsWith('.example.test/v1/features')
+        ? Response.json({ capabilities: { guestCli: { source: 'home-payload', line: '0.3', channel: 'preview' } } })
+        : systemFetch(request, init));
     spawn.mockReset();
     spawn.mockImplementation((command: string, args: readonly string[], options: unknown) => {
       const child = trustChild();
@@ -499,6 +507,9 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
         throw new Error(`Unexpected command: ${command}`);
       }
       const remoteCommand = String(args.at(-1) ?? '');
+      if (remoteCommand.includes('managed_guest_cli_absent')) return { status: 0, stdout: 'managed_guest_cli_absent\n', stderr: '' };
+      if (remoteCommand.includes('linger_not_applicable')) return { status: 0, stdout: 'linger_enabled\n', stderr: '' };
+      if (remoteCommand.includes('--help')) return { status: 0, stdout: '  happier home  Manage your Personal Home\n', stderr: '' };
       if (remoteCommand.includes('$PATH') && remoteCommand.includes('printf')) {
         return {
           status: 0,
@@ -1046,6 +1057,8 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
             relayUrl: 'https://relay.example.test',
             webappUrl: 'https://relay.example.test',
           },
+          // The Home is created on that host, so it cannot supply its own CLI yet.
+          relayRuntime: { enabled: true, mode: 'user' },
           channel: 'dev',
         },
         signal: new AbortController().signal,
@@ -1492,6 +1505,7 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
         throw new Error(`Unexpected command: ${command}`);
       }
       const remoteCommand = String(args.at(-1) ?? '');
+      if (remoteCommand.includes('managed_guest_cli_absent')) return { status: 0, stdout: 'managed_guest_cli_absent\n', stderr: '' };
       if (remoteCommand.includes('"arch"')) {
         return jsonResult({
           platform: 'linux',
@@ -1570,6 +1584,9 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
           controller: { machineId: 'controller', installationId: 'installation' }, resource: {
             contributionRef: { pluginId: 'test.machine', localId: 'vm' }, schemaVersion: 1, value: { nativeId: 'guest' },
           } },
+        homeTarget: resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: 'srv_live_remote_bootstrap',
+          canonicalServerUrl: 'https://relay.example.test', revision: 1,
+          endpoints: [{ kind: 'https', url: 'https://relay.example.test' }] }, authority: 'trusted_enrollment' }),
         relay: { relayUrl: 'https://relay.example.test' }, channel: 'preview', knownHostsMode: 'system', serviceMode: 'none' },
       emit: () => undefined, prompt: async () => { throw new Error('Unexpected prompt'); },
     }).catch((error: unknown) => error);
@@ -1589,17 +1606,11 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     { name: 'malformed auth success', status: 0, code: 'invalid_cli_response', value: { v: 1, ok: true, kind: 'auth_status', data: {} } },
     { name: 'signed-out response to server selection', status: 1, code: 'ssh_command_failed', match: 'server set', value: { v: 1, ok: false, kind: 'auth_status', error: { code: 'not_authenticated' } } },
   ])('refuses $name before remote pairing', async ({ status, value, ...scenario }) => {
-    // The selected Home advertises the source payload already on this controller.
-    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async request => {
-      expect(String(request)).toBe('https://relay.example.test/v1/features');
-      return Response.json({ capabilities: { guestCli: { source: 'home-payload', line: '0.3', channel: 'preview' } } });
-    });
     const previousImplementation = spawnSync.getMockImplementation();
     if (!previousImplementation) throw new Error('Missing spawnSync mock implementation');
     spawnSync.mockImplementation((command: string, args: readonly string[] = []) => {
       if (command === 'ssh') {
         const remoteCommand = String(args.at(-1) ?? '');
-        if (remoteCommand.includes('managed_guest_cli_absent')) return { status: 0, stdout: 'managed_guest_cli_absent\n', stderr: '' };
         if (remoteCommand.includes(scenario.match ?? 'auth status --json')) {
           return { status, stdout: `${JSON.stringify(value)}\n`, stderr: '' };
         }
@@ -1613,7 +1624,7 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
       },
       emit: () => undefined,
       prompt: async () => ({ approved: true }),
-    }).catch((error: unknown) => error).finally(() => fetch.mockRestore());
+    }).catch((error: unknown) => error);
     expect(failure).toMatchObject({ code: scenario.code });
     expect(String(failure)).not.toContain('private guest diagnostic');
     expect(approveTerminalAuthRequest).not.toHaveBeenCalled();

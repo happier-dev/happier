@@ -1216,6 +1216,8 @@ describe('relay runtime system tasks', () => {
       fixture.layout.publicFilesDir,
       fixture.layout.privateFilesDir,
       fixture.layout.masterSecretPath,
+      fixture.layout.storageKeyringPath,
+      fixture.layout.authKeyringPath,
       fixture.layout.backupsDir,
       fixture.layout.derivedDataDir,
       fixture.layout.irohEndpointKeyPath,

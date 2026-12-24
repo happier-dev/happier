@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildRemoteBootstrapCommand,
@@ -113,8 +113,12 @@ describe('buildRemoteBootstrapCommand', () => {
     expect(daemonInstall).toContain("HAPPIER_DAEMON_SERVICE_WEBAPP_URL='https://app.example.test'");
   });
 
-  it('targets Happier Cloud by profile id when bootstrapping against https://api.happier.dev (avoid ad-hoc persisted profiles)', () => {
-    const serverConfigure = buildRemoteBootstrapCommand({
+  it('targets Happier Cloud by profile id when bootstrapping against https://api.happier.dev (avoid ad-hoc persisted profiles)', async () => {
+    // Only a distribution whose Home is Happier Cloud installs a CLI that knows the "cloud" profile.
+    vi.stubEnv('HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({ home: { url: 'https://api.happier.dev' } }));
+    vi.resetModules();
+    const distribution = await import('./remoteBootstrapCommandBuilder').finally(() => vi.unstubAllEnvs());
+    const serverConfigure = distribution.buildRemoteBootstrapCommand({
       label: 'server.configure',
       serverUrl: 'https://api.happier.dev',
       webappUrl: 'https://app.happier.dev',

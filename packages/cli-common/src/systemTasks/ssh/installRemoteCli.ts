@@ -78,7 +78,9 @@ export async function installRemoteCli(input: Readonly<{
     }
     if (account.status !== 0) throw new SystemTaskExecutionError('dedicated_identity_unconfirmed', 'The dedicated daemon account could not be prepared.');
   }
-  const homeUrl = homeTarget?.applicationUrl ?? bootstrap?.parsed.relay.relayUrl;
+  // A Home that this setup creates on the host does not run yet, so it cannot name its CLI.
+  const homeUrl = homeTarget?.applicationUrl
+    ?? (bootstrap?.parsed.relayRuntime?.enabled ? undefined : bootstrap?.parsed.relay.relayUrl);
   const sourcePlacement: RemoteCliInstallation = homeUrl
     ? { requireHomePayload: true, homeUrl,
       ...(managedEnrollment && bootstrap?.parsed.guestCli ? { guestCli: bootstrap.parsed.guestCli } : {}) } : {};
