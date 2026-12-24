@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeApprovalActionFields } from './actionApprovalPresentation.js';
+import { describeApprovalActionFields, projectTargetActionApprovalOperandRows } from './actionApprovalPresentation.js';
 import { getActionSpec } from './actionSpecs.js';
 import { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
 import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
@@ -38,6 +38,12 @@ describe('approval principal references', () => {
     // Requests that finished earlier kept nothing: they say nothing, never that the values are unavailable.
     expect(read(null)).toEqual({ rows: [], unrepresentable: null });
     expect(describeApprovalActionFields({ actionId: 'machines.access.prepareKeys', actionArgs: null, status: 'failed' }).rows).toEqual([]);
+  });
+
+  it.each([[['team-1']], [['team-1', 'team-2']]])('names the Teams a plugin Action shares with: %j', teamGrants => {
+    const [row] = projectTargetActionApprovalOperandRows({ input: { audience: { teamGrants } }, confidentialPaths: [] },
+      [{ path: 'audience.teamGrants.[]', title: 'Team' }]);
+    expect(row?.entries?.map(entry => entry.reference) ?? [row?.reference]).toEqual(teamGrants.map(id => ({ kind: 'team', id })));
   });
 
   it('projects each public preview audience principal as one readable reference', () => {

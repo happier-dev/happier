@@ -370,7 +370,7 @@ function describeApprovalKeyReference(key: string | undefined, value: unknown): 
   if (key === 'discussionId') return { kind: 'discussion', id: value.trim() };
   if (key === 'tagId' || key === 'tagIds' || key === 'addTagIds' || key === 'removeTagIds') return { kind: 'sessionTag', id: value.trim() };
   // A Team id names a Team wherever an Action carries it; its name reads instead of the id.
-  if (key === 'teamId') return { kind: 'team', id: value.trim() };
+  if (key === 'teamId' || key === 'teamGrants') return { kind: 'team', id: value.trim() };
   // A Project key names that Project wherever an Action carries it (`projectKey`, `target.projectKey`).
   // `self` is the grouping contract's "its own Project" choice, not a Project.
   if (key === 'projectKey' && value.trim() !== 'self') return { kind: 'project', id: value.trim() };
@@ -457,7 +457,8 @@ function describeApprovalReference(actionId: string, field: ActionInputFieldHint
  */
 function describeApprovalOperandReference(path: string, value: unknown, inputType?: ActionInputFieldHint['inputType'],
   actionId = ''): ApprovalActionReference | undefined {
-  const leaf = path.split('.').at(-1);
+  // `teamGrants.[]` reads each member of the list by the list's own key.
+  const leaf = path.split('.').filter(key => key !== '[]').at(-1);
   // Declared target fields name an Agent and a model wherever an Action carries them.
   if (leaf === 'agentTarget') return readApprovalAgentReference(value);
   if (leaf === 'modelSelection') return readApprovalModelReference(value);

@@ -253,7 +253,7 @@ export const saveDatabaseConnectionForTeamAction = {
     confirmation: {
         title: { key: 'plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion', fallback: 'Share the database login and its current privileges with the Team?' }, mountedReview: 'exact_input',
         body: { key: 'plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou', fallback: 'The Workbench access level governs what you can do in Workbench.' },
-        inputFields: [{ path: 'audience.teamGrants', title: { key: 'bundledPlugins.shared.team', fallback: 'Team' } }],
+        inputFields: [{ path: 'audience.teamGrants.[]', title: { key: 'bundledPlugins.shared.team', fallback: 'Team' } }],
     },
     inputSchema: connectionTeamInput,
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
@@ -342,7 +342,7 @@ export const shareDatabaseConnectionReadOnlyAction = {
     confirmation: {
         title: { key: 'plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion', fallback: 'Create a read-only database login and share it with the Team?' }, mountedReview: 'exact_input',
         body: { key: 'plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe', fallback: 'Workbench creates a new login that the database limits to reading, and shares only that login with the Team. This login also reads tables your login creates later. Your own login stays private.' },
-        inputFields: [{ path: 'audience.teamGrants', title: { key: 'bundledPlugins.shared.team', fallback: 'Team' } }],
+        inputFields: [{ path: 'audience.teamGrants.[]', title: { key: 'bundledPlugins.shared.team', fallback: 'Team' } }],
     },
     inputSchema: connectionTeamInput,
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
