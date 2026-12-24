@@ -153,6 +153,7 @@ const EDGE_SELECT = {
     deliveredWorkflowRunRevision: true,
     deliveredExecutionRunTerminalEventId: true,
     policyJson: true,
+    setByAnotherPerson: true,
 } as const;
 
 type OtherFollowSource = Extract<FollowSourceRefV1, { kind: 'discussion' | 'execution_run' | 'workflow_run' }>;
@@ -1700,6 +1701,7 @@ async function observePendingSessionFollowEdgesInTx(tx: Tx, input: Readonly<{
             policy: edge.policy,
             relation: edge.relation,
             ...(edge.relation === 'manager' ? { attachedAt: edge.attachedAt.getTime() } : {}),
+            ...(edge.setByAnotherPerson ? { setByAnotherPerson: true as const } : {}),
         });
     }
     for (const { observation } of ruleSelections) {

@@ -103,8 +103,10 @@ export type SessionFollowPreparedContext = Readonly<{
     followMatches?: readonly WorkerUpdateFollowMatchV1[]; followInputLocalId?: string }>[];
   /** Present only for a wake; this is the deterministic durable event identity committed before delivery. */
   wakeEventLocalId?: string;
-  /** Every source in this wake belongs to the Session's own Account. */
+  /** Every source in this wake belongs to the Session's own Account, which set its follow too. */
   onlyOwnSources?: true;
+  /** Somebody else set a follow behind this wake, so it is not the owner's request. */
+  setByAnotherPerson?: true;
   acknowledgeAccepted: (input: Readonly<{
     kind: 'admitted_input';
     localInputId: string;
@@ -817,7 +819,8 @@ export function createSessionFollowContextReconciler(input: Readonly<{
             ...(queued.followMatches?.length ? { followMatches: queued.followMatches } : {}) }];
         })],
       } : {}),
-      ...(wakeEventLocalId ? { wakeEventLocalId, ...(prepared.every(entry => entry.isOwnSource) ? { onlyOwnSources: true as const } : {}) } : {}),
+      ...(wakeEventLocalId ? { wakeEventLocalId, ...(prepared.some(({ observation }) => !('kind' in observation) && observation.setByAnotherPerson) ? { setByAnotherPerson: true as const }
+        : prepared.every(entry => entry.isOwnSource) ? { onlyOwnSources: true as const } : {}) } : {}),
       recheckAdmission: async (dispatchSignal) => {
         if (signal.aborted || dispatchSignal.aborted) return false;
         const current = await observeAdmission(deliveryIntent === 'wake' && wakeEventLocalId && wakeObservations

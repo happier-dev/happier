@@ -1,5 +1,5 @@
 import { parsePermissionIntentAlias as normalizePermissionModeToIntent } from '@happier-dev/agents/permissions';
-import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
+import { resolveEffectivePermissionMode, resolvePermissionPrivilegeOrdinal } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { isPermissionModeGrantedV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { evaluateOrganizationPolicyPermissionCeiling, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import type { SessionInputAdmissionReceiptV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -14,11 +14,14 @@ export type SessionPermissionModeRefusal =
 /**
  * The mode a message runs in for its sender. A message in a shared Session never fails because the Session
  * itself runs higher: it runs in the highest mode sharing allows. The sender's own limits still count.
+ * What another Session says through a follow somebody else set has the owner asked first.
  */
 export function resolveSenderPermissionMode<Mode extends PermissionMode>(
   mode: Mode,
-  receipt: Pick<SessionInputAdmissionReceiptV1, 'callerInputConstraints' | 'sessionRelationship'> | undefined,
-): Mode | 'safe-yolo' {
+  receipt: Pick<SessionInputAdmissionReceiptV1, 'callerInputConstraints' | 'sessionRelationship' | 'followSetByAnotherPerson' | 'followDeliveryV1'> | undefined,
+): Mode | 'safe-yolo' | 'default' {
+  if (receipt?.followSetByAnotherPerson && receipt.followDeliveryV1 && 'sourceSessionId' in receipt.followDeliveryV1.original
+    && resolvePermissionPrivilegeOrdinal(mode)! > resolvePermissionPrivilegeOrdinal('default')!) return 'default';
   const shared = receipt?.sessionRelationship === 'sharedEditor' || receipt?.sessionRelationship === 'sharedAdmin';
   return shared && mode === 'yolo' && receipt.callerInputConstraints
     && !isPermissionModeGrantedV1(receipt.callerInputConstraints, mode) ? 'safe-yolo' : mode;

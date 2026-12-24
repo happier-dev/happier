@@ -14,6 +14,7 @@ import type {
 import { appendNextTurnContextToQueuedPrompt, combinePermissionModeQueuedPrompts, isNextTurnContextQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestV1Schema, SessionInputRequestV2Schema, settleSessionInputRequestV1, settleSessionInputRequestV2,
   withSessionInputAuthorityV1, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { buildSessionReactionWakeMessageV1, SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
@@ -435,6 +436,37 @@ describe('registerPermissionModeMessageQueueBinding', () => {
       meta: { permissionMode: 'bypassPermissions' },
     });
     expect((await queue.waitForMessagesAndGetAsString())?.mode.permissionMode).toBe('yolo');
+  });
+
+  it.each([['acceptEdits', 'default'], ['bypassPermissions', 'default'], ['safe-yolo', 'default'], ['read-only', 'read-only'], ['plan', 'plan']] as const)(
+    'never runs a report somebody else let in above asking first (%s)', (mode, expected) => {
+      const followDeliveryV1 = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
+        original: { sourceSessionId: 'member', sourceTurn: { id: 'turn', status: 'failed' } }, event: { kind: 'failed_or_stopped' } });
+      expect(resolveSenderPermissionMode(mode, { followSetByAnotherPerson: true, followDeliveryV1 })).toBe(expected);
+    });
+
+  it.each([
+    { source: 'Session', original: { sourceSessionId: 'member', sourceTurn: { id: 'turn', status: 'failed' } }, mode: 'default' },
+    // A Run's report brings none of anybody's words.
+    { source: 'Run', original: { source: { kind: 'execution_run', sessionId: 'member', runId: 'run' }, terminalEventId: 'end' }, mode: 'yolo' },
+  ])('has the owner asked first when a queued report comes from a $source somebody else let report here', async ({ original, mode }) => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
+    const harness = createSessionHarness();
+    registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
+      getCurrentPermissionMode: () => 'yolo', setCurrentPermissionMode: () => {},
+      inFlightSteer: { isTurnInFlight: () => false, supportsInFlightSteer: () => false,
+        steerText: async () => {}, registerProviderAcceptedEffect: () => {}, rejectPromptBeforeProvider: vi.fn() },
+    });
+    const followDeliveryV1 = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake', original, event: { kind: 'failed_or_stopped' } });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedMachine',
+      admittedTarget: { homeId: 'home', accountId: 'owner', sessionId: 'receiver', machineId: 'machine', installationId: 'installation' },
+      followDeliveryV1, followRelations: [{ relation: 'follower' }], followSetByAnotherPerson: true });
+    const { request } = buildTrustedHostSessionInputAdmissionV1('agent');
+    harness.emit({ role: 'user', content: { type: 'text', text: 'Followed source changed.' }, localId: 'report', inputAdmissionReceipt,
+      meta: withSessionInputAuthorityV1({}, settleSessionInputRequestV1({ request: { ...request, followDeliveryV1 },
+        currentSessionPermissionCeiling: 'yolo', inputAdmissionReceipt })) });
+    const turn = await queue.waitForMessagesAndGetAsString();
+    expect(turn?.mode).toMatchObject({ permissionMode: mode, causalPermissionAuthority: { admittedPermissionCeiling: mode } });
   });
 
   it.each([

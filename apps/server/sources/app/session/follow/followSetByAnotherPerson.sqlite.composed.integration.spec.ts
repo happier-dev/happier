@@ -17,8 +17,10 @@ import { registerSessionMessageRoutes } from '@/app/api/routes/session/registerS
 import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { projectSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+import { observePendingSessionFollowForDestinationInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 const homeId = 'srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -203,6 +205,22 @@ describe('who a wake from a follow counts for', () => {
         await both.leadBy(both.contributor.id);
         await both.followWorker(both.owner.id);
         expect((await both.workerEnds()).attribution?.requester?.accountId).toBe(both.owner.id);
+    });
+
+    it('tells the lead’s computer who set a follow whose Session waits, as that wake has no queued input', async () => {
+        const observed = async (setter: 'owner' | 'contributor') => {
+            const f = await fixture();
+            await f.followWorker(f[setter].id);
+            await db.session.update({ where: { id: f.parent.id }, data: { latestTurnId: 'turn', latestTurnStatus: 'waiting' } });
+            const { observations } = await inTx(tx => observePendingSessionFollowForDestinationInTx(tx, { destinationSessionId: f.destination.id,
+                principal: { kind: 'destination_runtime', destinationRuntimeAccountId: f.owner.id,
+                    authentication: createPresentUserSessionAccessAuthentication({ env: {} }) } }));
+            return observations;
+        };
+        expect(await observed('contributor')).toMatchObject([{ setByAnotherPerson: true }]);
+        const own = await observed('owner');
+        expect(own).toHaveLength(1);
+        expect(own[0]).not.toHaveProperty('setByAnotherPerson');
     });
 
     it.each([['first', 'the worker’s lead'], ['second', 'the lead above it']] as const)(

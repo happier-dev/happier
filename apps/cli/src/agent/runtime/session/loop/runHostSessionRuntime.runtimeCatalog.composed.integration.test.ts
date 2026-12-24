@@ -2,6 +2,7 @@ import { getSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-sessio
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime';
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
@@ -17902,7 +17903,10 @@ describe('runHostSessionRuntime', () => {
     { owner: 'lead-account', edit: 'yolo' },
     { owner: 'another-account', edit: 'default' },
     { owner: undefined, edit: 'default' },
-  ] as const)('lets a waiting followed Session wake the lead to go on as far as its owner allows (owner: $owner)', async ({ owner, edit }) => {
+    // Somebody else let the owner's own Session report here, so nobody is named for the turn either.
+    { owner: 'lead-account', edit: 'default', followSetBy: 'another person' },
+  ] as const)('lets a waiting followed Session wake the lead to go on as far as its owner allows (owner: $owner, follow set by: $followSetBy)', async ({ owner, edit, ...follow }) => {
+    const byAnotherPerson = 'followSetBy' in follow;
     onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
     onTestFinished(installFollowHomeReadinessBoundary(harnessHomeFeatures.features));
     const accountGet = vi.mocked(axios.get).getMockImplementation();
@@ -17917,6 +17921,7 @@ describe('runHostSessionRuntime', () => {
     harness.session.observePendingSessionFollow = vi.fn(async (request: Readonly<{ wakeAdmission?: unknown }>) => ({
       ok: true as const, v: 1 as const, sessionId: 'session-1', publisherGeneration: '17', currentSourceSessionIds: ['member-session'],
       observations: [{ sourceSessionId: 'member-session', destinationSessionId: 'session-1', relation: 'manager' as const, attachedAt: 100,
+        ...(byAnotherPerson ? { setByAnotherPerson: true as const } : {}),
         policy: { preset: 'important' as const },
         delivered: { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null },
         observed: { transcriptSeq: 1, readyEventSeq: 1, agentStateVersion: 0, turn: { id: 'member-turn', status: 'waiting' as const } } }],
@@ -17956,9 +17961,10 @@ describe('runHostSessionRuntime', () => {
       return { status: 'applied', timing: 'current_window' };
     };
     const edits: unknown[] = [];
-    harness.runtime.sendTurnPrompt = async (_prompt: string, meta?: Readonly<{ causalPermissionAuthority?: never }>) => {
-      // What the Agent's file change is decided with in this turn.
-      edits.push({ agentMode, ...resolveCausalPermissionMode({ currentPermissionMode: 'yolo',
+    harness.runtime.sendTurnPrompt = async (_prompt: string, meta?: Readonly<{ causalPermissionAuthority?: never;
+      actionRequestAttributionV1?: ActionRequestAttributionV1 }>) => {
+      // What the Agent's file change is decided with in this turn, and whether it counts as another person's.
+      edits.push({ agentMode, fromAnotherPerson: meta?.actionRequestAttributionV1?.fromAnotherPerson === true, ...resolveCausalPermissionMode({ currentPermissionMode: 'yolo',
         context: { causalPermissionAuthority: meta?.causalPermissionAuthority } as never }) });
     };
     const stop = new AbortController();
@@ -17968,7 +17974,7 @@ describe('runHostSessionRuntime', () => {
         onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; } });
     };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-    expect(edits).toEqual([expect.objectContaining({ agentMode: edit, ok: true, effectiveMode: edit })]);
+    expect(edits).toEqual([expect.objectContaining({ agentMode: edit, ok: true, effectiveMode: edit, fromAnotherPerson: byAnotherPerson })]);
   });
 
   it('delivers one completion to the provider when the parent explicitly follows its own Run', async () => {

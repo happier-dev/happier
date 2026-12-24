@@ -156,6 +156,8 @@ export function deriveSessionFollowWakeEventLocalIdV1(input: Readonly<{
 export const SessionFollowSessionPendingObservationV1Schema = lazyZodSchema(() => noOriginalRouteSchema({
   sourceSessionId: SessionIdZodSchema,
   destinationSessionId: SessionIdZodSchema,
+  /** Home's own fact: someone other than the destination's owner set this follow. */
+  setByAnotherPerson: z.optional(z.literal(true)),
   delivered: SessionFollowFrontierV1Schema,
   observed: SessionFollowFrontierV1Schema,
 }));

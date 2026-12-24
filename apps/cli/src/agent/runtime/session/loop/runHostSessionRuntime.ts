@@ -2386,6 +2386,7 @@ async function runHostedSessionRuntime(
       commitWorkerUpdateEvents: () => commitWorkerUpdateEvents(workerUpdateEvents),
       ...(follow?.wakeEventLocalId ? { wakeEventLocalId: follow.wakeEventLocalId } : {}),
       ...(follow?.onlyOwnSources ? { onlyOwnSources: true as const } : {}),
+      ...(follow?.setByAnotherPerson ? { setByAnotherPerson: true as const } : {}),
       ...(fittedWake ? { contextOnlyWorkerUpdate: fittedWake } : {}),
       prepareLiveWorkPrompt: (readUsedOptionalUtf8Bytes) => {
         if (liveWorkSessionId !== currentLifecycleSession.sessionId) {
@@ -2831,14 +2832,21 @@ async function runHostedSessionRuntime(
       if (!prepared?.recheckAdmission || signal.aborted) return null;
       const localId = prepared.wakeEventLocalId;
       if (!localId) return null;
-      // Own Sessions wake their lead to go on in its current mode; another person's Session has the owner asked first.
+      // Own Sessions wake their lead to go on in its current mode. Another person's Session, or one that
+      // somebody else let report here, has the owner asked first.
       const permissionMode = permissionModeState.getCurrentPermissionMode() ?? initialPermissionMode;
       const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const,
         admittedPermissionCeiling: (prepared.onlyOwnSources ? parseAgentPermissionIntentV1Alias(permissionMode) : null) ?? 'default' as const };
+      // A wake is admitted only with the Home's features read, which name the Home. Without that name nobody could be
+      // marked for the turn, so it doesn't start; the unacknowledged wake comes again with the next change.
+      const serverId = currentLifecycleSession.getServerIdentityId();
+      if (prepared.setByAnotherPerson && !serverId) return null;
       return {
         message: {
           text: '',
           localId,
+          ...(prepared.setByAnotherPerson && serverId ? { actionRequestAttributionV1: { requestRef: localId, requester: null, fromAnotherPerson: true as const,
+            persona: { serverId, sessionId: currentLifecycleSession.sessionId }, origin: null } } : {}),
           causalPermissionAuthority,
           hostContextOnly: {
             kind: 'session_follow', prepared: { ...prepared, recheckAdmission: prepared.recheckAdmission },
