@@ -24,7 +24,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
 
 const scmProvider = { id: 'github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com',
-  urlSafety: { allowedSchemes: ['https:'] as const } };
+  urlSafety: { allowedSchemes: ['https:'] } };
 const machines = [createMachineFixture({ id: 'selected-machine', activeAt: Date.now() })];
 const account = createProviderSettingsAccountHarness();
 let run: ExecutionRunPublicState | null = null;
