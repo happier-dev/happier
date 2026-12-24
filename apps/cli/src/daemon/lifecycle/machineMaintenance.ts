@@ -13,7 +13,6 @@ import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
 
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { OwnerRemainderPort } from '@/daemon/processes/endOwnerRemainder';
-import { createMachineSetupUpdatesAction, prepareMachineSetupUpdatesPlanV1 } from '@/machines/setup/machineSetupUpdatesAction';
 import type { MachineSetupInstallation } from '@/machines/setup/machineSetupHomeRequest';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { logger } from '@/ui/logger';
@@ -100,6 +99,7 @@ export function createMachineMaintenance(input: MachineMaintenanceInput): Readon
     if (security) {
       attempted.set('osUpdates', security);
       try {
+        const { createMachineSetupUpdatesAction, prepareMachineSetupUpdatesPlanV1 } = await import('@/machines/setup/machineSetupUpdatesAction');
         const { observation, plan } = await prepareMachineSetupUpdatesPlanV1({ machineId: target.machineId, scope: 'security', signal: input.signal });
         if (!plan) {
           if (observation.status !== 'unsupported') await failed('security', observation.reason ?? 'required_fact_unavailable');
