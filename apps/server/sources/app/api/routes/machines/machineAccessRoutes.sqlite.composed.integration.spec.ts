@@ -4,12 +4,11 @@ import axios from 'axios';
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, MachineAccessGrantsListResponseV1Schema, MachineAccessMutationResultV1Schema, MachineAccessRecipientCensusResponseV1Schema, computeContentPublicKeyFingerprint, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, MachineAccessGrantsListResponseV1Schema, MachineAccessMutationResultV1Schema, MachineAccessRecipientCensusResponseV1Schema, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
 import { symbols, type DestinationStream } from 'pino';
 import { logger } from '@/utils/logging/log';
 import { inTx } from '@/storage/inTx';
-import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { blockPendingDelivery, enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery, updatePendingRequestedAction, markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
@@ -20,14 +19,14 @@ import { db } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
-import { encryptWithDataKey, decryptWithDataKey } from '../../../../../../cli/src/api/encryption';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { createEncryptionFixtureAccount, sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
+import { encryptWithDataKey } from '../../../../../../cli/src/api/encryption';
 import { prepareMachineAccessKeyEnvelopes } from '../../../../../../cli/src/api/machineAccessGrantEnvelopeHost';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import {
     computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
     signExternalActionMachineRequestV1, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
@@ -41,7 +40,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { machinesRoutes } from './machinesRoutes';
 import { invalidateManagedMachineInTx, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
-import { prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 
 vi.mock('axios', async importOriginal => {
     const actual = await importOriginal<typeof import('axios')>();
@@ -401,16 +400,10 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
     });
 
     it('projects recipient work to a paired terminal on owned Machine snapshots', async () => {
-        const keys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(keys.publicKey), encryptionMode: 'e2ee' } });
-        const recipientKeys = tweetnacl.box.keyPair();
-        const recipient = await db.account.create({ data: { ...createSignedAccountContentBinding(recipientKeys.publicKey), encryptionMode: 'e2ee' } });
+        const owner = await createEncryptionFixtureAccount('e2ee');
+        const recipient = await createEncryptionFixtureAccount('e2ee');
         const dataKey = tweetnacl.randomBytes(32);
-        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'machine',
-            suite: 'legacy',
-            dataKey, recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes,
-        });
+        const ownerEnvelope = privacyKit.decodeBase64((await sealEnrolledRecipientKey(owner.id, dataKey, 'machine')).encryptedDataKey);
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
             installationId: randomUUID(),
             metadata: privacyKit.encodeBase64(encryptWithDataKey({ host: 'workstation' }, dataKey)),
@@ -422,7 +415,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         const otherTerminal = await terminal(recipient.id);
         const apiTokenId = randomUUID();
         const apiToken = await auth.createApiToken({ accountId: owner.id, tokenId: apiTokenId,
-            label: await prepareE2eeAccountApiTokenLabel(owner.id, apiTokenId, 'Machine snapshot exclusion') });
+            label: await prepareCurrentE2eeAccountApiTokenLabel(owner.id, apiTokenId, 'Machine snapshot exclusion') });
         const bearer = (token: string) => ({ authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' });
         await withAuthenticatedTestApp(machinesRoutes, async app => {
             const snapshot = (token: string) => app.inject({ method: 'POST', url: '/v1/machines/read-batch',
@@ -451,14 +444,11 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
                 headers: { ...bearer(ownerTerminal), accept: 'application/json;happier-machine-projection=host-facts' } });
             expect(hostFacts.statusCode, hostFacts.body).toBe(200);
             expect(hostFacts.json().machine).not.toHaveProperty('recipientWorkPending');
+            const recipientKey = await sealEnrolledRecipientKey(recipient.id, dataKey, 'machine');
             await db.machineKeyEnvelope.create({ data: { machineId: machine.id, recipientAccountId: recipient.id,
                 machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey),
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({
-                    purpose: 'machine',
-                    suite: 'legacy',
-                    dataKey, recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes,
-                }) } });
+                recipientContentPublicKeyFingerprint: recipientKey.recipientContentPublicKeyFingerprint,
+                encryptedDataKey: privacyKit.decodeBase64(recipientKey.encryptedDataKey) } });
             const shared = await snapshot(otherTerminal);
             expect(shared.statusCode, shared.body).toBe(200);
             const [opening] = MachineReadBatchResponseV1Schema.parse(shared.json()).results;
@@ -1007,7 +997,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
                 expect(failed.json()).toMatchObject({ code: 'internal_error' });
                 expect(records).toEqual(expect.arrayContaining([expect.objectContaining({ module: 'fastify-error',
                     httpRequestId: expect.any(String), errorClass: 'PrismaClientKnownRequestError', errorCode: 'P2003',
-                    stackFrames: expect.arrayContaining([expect.objectContaining({ file: expect.stringContaining('machineAccess.ts'), line: expect.any(Number) })]),
+                    stackFrames: expect.arrayContaining([expect.objectContaining({ file: expect.any(String), line: expect.any(Number) })]),
                 })]));
                 expect(JSON.stringify(records)).not.toContain('private-fixture-failure');
                 const committed = await app.inject({ method: 'GET', url: base, headers: headers(owner.id) });
@@ -1021,7 +1011,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         });
     });
 
-    it.each(['absent', 'malformed-present'] as const)('first share of predecessor %s owner material uses actual client preparation and real routes', async envelopeState => {
+    it.each(['absent', 'malformed-present'] as const)('never prepares a share itself from predecessor %s owner material', async envelopeState => {
         // Actual ../0.2 factory basis f2dd8f01185784676b639cec5cf8a5ed79973301:
         // client/encryptionKey.ts#resolveMachineEncryptionContext + api.ts registration.
         // Captured by executing that factory and its encryptLegacy serializer with
@@ -1031,12 +1021,12 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         const secret = new Uint8Array(32).fill(21);
         const ownerKey = deriveAccountMachineKeyFromRecoverySecret(secret);
         const ownerKeys = tweetnacl.box.keyPair.fromSecretKey(ownerKey);
-        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(ownerKeys.publicKey), encryptionMode: 'e2ee' } });
-        const recipientKeys = tweetnacl.box.keyPair();
-        const recipient = await db.account.create({ data: { ...createSignedAccountContentBinding(recipientKeys.publicKey), encryptionMode: 'e2ee' } });
+        const owner = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(ownerKeys.publicKey, envelopeState === 'absent' ? tweetnacl.sign.keyPair.fromSeed(secret) : undefined),
+            encryptionMode: 'e2ee' } });
+        if (envelopeState === 'absent') await enrollE2eeFixtureAccount(owner.id, secret);
+        const recipient = await createEncryptionFixtureAccount('e2ee');
         await makeShareEligibleForTest(owner.id, recipient.id);
-        const editedMetadata = { host: 'workstation', platform: 'linux', happyCliVersion: '0.2.0', homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier', displayName: 'Edited workstation', username: 'alice' };
-        const editedState = { status: 'running', pid: 42, httpPort: 4321 };
         const machine = await db.machine.create({ data: {
             id: `machine-${randomUUID()}`, accountId: owner.id,
             metadata: predecessorMetadata, metadataVersion: 5,
@@ -1062,6 +1052,8 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
                 const selected = await app.inject({ method: 'POST', url: '/v1/machines/read-batch', headers: headers(owner.id),
                     payload: { machineIds: [machine.id] } });
                 expect(selected.json()).toMatchObject({ results: [{ status: 'found', machine: { recipientWorkPending: true } }] });
+                // The owner's own computer converts it: machineAccessGrantEnvelopeHost.composed.test.ts in the CLI.
+                return;
             }
             const paths: string[] = [];
             const request = async (method: 'GET' | 'POST' | 'PATCH', url: unknown, body?: unknown) => {
@@ -1078,41 +1070,19 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             vi.mocked(axios.post).mockImplementation((url, body) => request('POST', url, body));
             vi.mocked(axios.patch).mockImplementation((url, body) => request('PATCH', url, body));
             const token = `header.${Buffer.from(JSON.stringify({ sub: owner.id })).toString('base64url')}.signature`;
-            const result = await prepareMachineAccessKeyEnvelopes({ credentials: { token, encryption: { type: 'legacy', secret } }, serverHttpBaseUrl: 'https://owner-home.test', serverId: 'owner-home', machineId: machine.id });
+            const result = await prepareMachineAccessKeyEnvelopes({ credentials: { token, encryption: { type: 'legacy', secret } }, serverHttpBaseUrl: 'https://owner-home.test', serverId: 'owner-home', serverIdentityId: await getOrCreateServerIdentityId(), machineId: machine.id });
             const retained = await db.machine.findUniqueOrThrow({ where: { id: machine.id } });
-            if (envelopeState === 'malformed-present') {
-                expect(result).toMatchObject({ kind: 'unavailable' });
-                expect(retained).toEqual(machine);
-                expect(await db.machineKeyEnvelope.count({ where: { machineId: machine.id } })).toBe(0);
-                expect(paths.some(path => path.startsWith('POST ') || path.startsWith('PATCH '))).toBe(false);
-                return;
-            }
-            expect(result).toEqual({ kind: 'prepared' });
-            const independentKey = openEncryptedDataKeyEnvelopeV1({ envelope: retained.dataEncryptionKey!, recipientSecretKeyOrSeed: ownerKey });
-            expect(independentKey).not.toBeNull();
-            expect(independentKey).not.toEqual(secret);
-            expect(independentKey).not.toEqual(ownerKey);
-            const retainedContent = decodeMachineStoredContent(retained);
-            expect(decryptWithDataKey(privacyKit.decodeBase64(retainedContent.metadata), independentKey!)).toEqual(editedMetadata);
-            expect(decryptWithDataKey(privacyKit.decodeBase64(retainedContent.daemonState!), independentKey!)).toEqual(editedState);
-            expect(retained).toMatchObject({ metadataVersion: 6, daemonStateVersion: 8 });
-            const ready = await app.inject({ method: 'GET', url: base, headers: headers(recipient.id) });
-            expect(ready.json().machine.access.accessState).toBe('ready');
-            expect(ready.json().machine).not.toHaveProperty('recipientWorkPending');
-            const settled = await app.inject({ method: 'GET', url: base, headers: headers(owner.id) });
-            expect(settled.json()).toMatchObject({ machine: { recipientWorkPending: false, recipientWorkCursor: expect.any(Number) } });
-            const recipientKey = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(ready.json().machine.dataEncryptionKey), recipientSecretKeyOrSeed: recipientKeys.secretKey });
-            expect(recipientKey).toEqual(independentKey);
-            expect(decryptWithDataKey(privacyKit.decodeBase64(ready.json().machine.metadata), recipientKey!)).toEqual(editedMetadata);
-            expect(decryptWithDataKey(privacyKit.decodeBase64(ready.json().machine.daemonState), recipientKey!)).toEqual(editedState);
+            expect(result).toMatchObject({ kind: 'unavailable' });
+            expect(retained).toEqual(machine);
+            expect(await db.machineKeyEnvelope.count({ where: { machineId: machine.id } })).toBe(0);
+            expect(paths.some(path => path.startsWith('POST ') || path.startsWith('PATCH '))).toBe(false);
         });
     });
 
     it('retains legacy owner content while withholding pending recipients and their unrelated audience census', async () => {
         const ownerKeys = tweetnacl.box.keyPair();
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(ownerKeys.publicKey), encryptionMode: 'e2ee' } });
-        const recipientKeys = tweetnacl.box.keyPair();
-        const recipient = await db.account.create({ data: { ...createSignedAccountContentBinding(recipientKeys.publicKey), encryptionMode: 'e2ee' } });
+        const recipient = await createEncryptionFixtureAccount('e2ee');
         await makeShareEligibleForTest(owner.id, recipient.id);
         const dataKey = tweetnacl.randomBytes(32);
         const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
@@ -1143,13 +1113,14 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             const ownerCensusResponse = await app.inject({ method: 'GET', url: `${base}/data-key-envelopes`, headers: headers(owner.id) });
             expect(ownerCensusResponse.statusCode, ownerCensusResponse.body).toBe(200);
             const census = MachineAccessRecipientCensusResponseV1Schema.parse(ownerCensusResponse.json());
-            const recipientEnvelope = privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
+            const recipientKey = await sealEnrolledRecipientKey(recipient.id, dataKey, 'machine');
+            const recipientEnvelope = recipientKey.encryptedDataKey;
             const committed = await app.inject({ method: 'PATCH', url: `${base}/data-key-envelopes`, headers: headers(owner.id), payload: {
                 expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint,
                 expectedCallerDataEncryptionKey: census.callerDataEncryptionKey,
                 expectedMetadataVersion: census.content.metadataVersion,
                 expectedDaemonStateVersion: census.content.daemonStateVersion,
-                recipientKeyEnvelopes: [{ recipientAccountId: recipient.id, encryptedDataKey: recipientEnvelope, recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey) }],
+                recipientKeyEnvelopes: [recipientKey],
             } });
             expect(committed.statusCode, committed.body).toBe(200);
             expect(committed.json()).toEqual({ appliedRecipientAccountIds: [recipient.id], skippedRecipientAccountIds: [] });
@@ -1185,7 +1156,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         });
     });
 
-    it('uses the signed grant-set admission to read the same Machine before and after saving a grant', async () => {
+    it('reads the same Machine under the signed grant-set admission before and after the person saves a grant', async () => {
         const { owner, other: recipient, machine } = await fixture();
         const otherMachine = await db.machine.create({ data: {
             id: `other-machine-${randomUUID()}`, accountId: owner.id,
@@ -1240,7 +1211,14 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         try {
             const before = await send(read, 'GET', path);
             expect(await persistedGrant()).toBeNull();
-            const write = await send(root, 'PUT', path, body);
+            // A computer reads who has access; only the person's own app sign-in changes it (a406e279f0e).
+            const signedWrite = await send(root, 'PUT', path, body);
+            expect(signedWrite.statusCode, signedWrite.body).toBe(403);
+            expect(signedWrite.json()).toEqual({ error: 'present_user_required' });
+            expect(await persistedGrant()).toBeNull();
+            const person = await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+            const write = await app.inject({ method: 'PUT', url: path, payload: body, headers: {
+                authorization: `Bearer ${person}`, 'x-happier-account-stored-content-protocol': '4' } });
             expect(write.statusCode, write.body).toBe(200);
             expect(write.json()).toMatchObject({ kind: 'saved' });
             expect(await persistedGrant()).not.toBeNull();

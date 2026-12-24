@@ -2,9 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
-import { encodeBase64, signAccountContentKeyBindingV1, sealPluginCollectionPrivatePayloadV1 } from "@happier-dev/protocol";
-import { sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { encodeBase64, sealPluginCollectionPrivatePayloadV1 } from "@happier-dev/protocol";
 import type { Prisma } from "@prisma/client";
 
 import { materializePluginCollectionContractsFromManifestTx } from "@/app/plugins/data/collections/contracts";
@@ -15,6 +13,8 @@ import {
     createLightSqliteHarness,
     type LightSqliteHarness,
 } from "@/testkit/lightSqliteHarness";
+import { createConversionRecipientFixture, createSignedAccountContentBinding, storeAccountPqEnrollmentFixture } from "@/testkit/accountEncryption";
+import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 
 import {
     applyPluginCollectionAccountEncryptionTransitionInTx,
@@ -103,15 +103,15 @@ afterEach(async () => {
 describe("Collection Account-encryption transition inventory", () => {
     it("converts a shared row with complete resource wraps and removes them on the Plain roundtrip", async () => {
         const owner = ACCOUNT_ID, peer = "collection-transition-peer";
-        const identities = [owner, peer].map(accountId => {
-            const signing = tweetnacl.sign.keyPair(), content = tweetnacl.box.keyPair();
-            return { accountId, secret: content.secretKey, fields: { publicKey: Buffer.from(signing.publicKey).toString('hex'),
-                contentPublicKey: new Uint8Array(content.publicKey), contentPublicKeySig: new Uint8Array(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey })) },
-                fingerprint: computeContentPublicKeyFingerprint(content.publicKey) };
-        });
+        // The owner's device prepares its new keys before the change; the peer already uses its own.
+        const identities = await Promise.all([owner, peer].map(async accountId => {
+            const recoverySecret = tweetnacl.randomBytes(32);
+            return { accountId, recoverySecret, ...await createConversionRecipientFixture(accountId, recoverySecret),
+                fields: createSignedAccountContentBinding(undefined, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) };
+        }));
         await db.account.create({ data: { id: owner, encryptionMode: 'plain' } });
         await db.account.create({ data: { id: peer, encryptionMode: 'e2ee', ...identities[1]!.fields } });
+        await storeAccountPqEnrollmentFixture(peer, identities[1]!.enrollment);
         const [ref] = await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest: MANIFEST }));
         if (!ref) throw new Error('Expected materialized collection');
         const contract = await db.pluginCollectionContract.findFirstOrThrow({ where: { pluginId: PLUGIN_ID } });
@@ -128,18 +128,16 @@ describe("Collection Account-encryption transition inventory", () => {
         await db.pluginCollectionGrant.create({ data: { principalKind: 'account', rowDbId: row.id, accountId: peer, accessLevel: 'edit', createdByAccountId: owner } });
         await inTx(tx => backfillPluginCollectionUsageTotalsInTx({ tx, accountId: owner }));
         const rowKey = randomBytes(32);
-        const wraps = identities.map(identity => ({ recipientAccountId: identity.accountId,
-            recipientContentPublicKeyFingerprint: identity.fingerprint, encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-                purpose: 'collection',
-                suite: 'legacy',
-                dataKey: rowKey, recipientPublicKey: identity.fields.contentPublicKey, randomBytes })) }));
+        const wraps = await Promise.all(identities.map(identity => sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient: identity.recipient }, purpose: 'collection', dataKey: rowKey, randomBytes })));
         const encrypted = { t: 'encrypted' as const, k: 'collection' as const, c: sealPluginCollectionPrivatePayloadV1({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'dataKey', machineKey: rowKey }, payload: {}, randomBytes }) };
         const item = { pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, rowId: row.rowId, expectedRevision: 1,
             sourceEnvelope: { t: 'plain' as const, v: {} }, targetEnvelope: encrypted, schemaVersion: ref.schemaVersion, contractDigest: ref.contractDigest };
         const parameters = { accountId: owner, fromMode: 'plain' as const, toMode: 'e2ee' as const,
-            ownerContentPublicKeyFingerprint: identities[0]!.fingerprint, limits: { participantLimit: 8, encodedByteLimit: 1024n * 1024n } };
+            ownerContentPublicKeyFingerprint: identities[0]!.recipient.bindingFingerprint,
+            targetRecipient: identities[0]!.recipient, limits: { participantLimit: 8, encodedByteLimit: 1024n * 1024n } };
         await expect(inTx(tx => validatePluginCollectionAccountEncryptionTransitionStageInTx({ tx, ...parameters, items: [item] })))
             .resolves.toEqual({ status: 'invalid_content' });
         await expect(inTx(tx => applyPluginCollectionAccountEncryptionTransitionInTx({ tx, ...parameters,
@@ -152,7 +150,7 @@ describe("Collection Account-encryption transition inventory", () => {
         expect(envelopes).toHaveLength(2);
         for (const identity of identities) {
             const envelope = envelopes.find(candidate => candidate.recipientAccountId === identity.accountId)!;
-            expect(openEncryptedDataKeyEnvelopeV1({ envelope: envelope.encryptedDataKey, recipientSecretKeyOrSeed: identity.secret })).toEqual(new Uint8Array(rowKey));
+            expect(identity.openDataKey(encodeBase64(envelope.encryptedDataKey), 'collection')).toEqual(new Uint8Array(rowKey));
         }
         const plain = { ...item, expectedRevision: 2, sourceEnvelope: encrypted, targetEnvelope: { t: 'plain' as const, v: {} }, recipientKeyEnvelopes: [] };
         await expect(inTx(tx => applyPluginCollectionAccountEncryptionTransitionInTx({ tx, accountId: owner, fromMode: 'e2ee', toMode: 'plain',

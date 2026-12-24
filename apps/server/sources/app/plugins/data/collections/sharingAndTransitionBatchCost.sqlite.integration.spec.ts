@@ -2,10 +2,10 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { encodeBase64, sealPluginCollectionPrivatePayloadV1, signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { createConversionRecipientFixture, createSignedAccountContentBinding, storeAccountPqEnrollmentFixture } from '@/testkit/accountEncryption';
+import { sealPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol';
 import type { AccountEncryptionMigrateCollectionStageItem } from '@happier-dev/protocol/account/encryptionMigrate';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -242,31 +242,19 @@ describe('Plugin collection multi-owner sharing & encryption transition SQL cost
             where: { pluginId, collectionId },
         });
 
-        const makeIdentity = (accountId: string) => {
-            const auth = tweetnacl.sign.keyPair();
-            const content = tweetnacl.box.keyPair();
-            const publicKey = Buffer.from(auth.publicKey).toString('hex');
-            const sig = signAccountContentKeyBindingV1({
-                contentPublicKey: content.publicKey,
-                accountSigningSecretKey: auth.secretKey,
-            });
-            return {
-                accountId,
-                fields: {
-                    publicKey,
-                    contentPublicKey: new Uint8Array(content.publicKey),
-                    contentPublicKeySig: new Uint8Array(sig),
-                },
-                fingerprint: computeContentPublicKeyFingerprint(content.publicKey),
-            };
+        const makeIdentity = async (accountId: string) => {
+            const recoverySecret = tweetnacl.randomBytes(32);
+            return { accountId, ...await createConversionRecipientFixture(accountId, recoverySecret),
+                fields: createSignedAccountContentBinding(undefined, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) };
         };
 
         const ownerId = `transition-owner-${randomUUID().slice(0, 8)}`;
         const peerId = `transition-peer-${randomUUID().slice(0, 8)}`;
-        const ownerIdentity = makeIdentity(ownerId);
-        const peerIdentity = makeIdentity(peerId);
+        const ownerIdentity = await makeIdentity(ownerId);
+        const peerIdentity = await makeIdentity(peerId);
         await db.account.create({ data: { id: ownerId, encryptionMode: 'plain', seq: 0 } });
         await db.account.create({ data: { id: peerId, encryptionMode: 'e2ee', seq: 0, ...peerIdentity.fields } });
+        await storeAccountPqEnrollmentFixture(peerId, peerIdentity.enrollment);
 
         await inTx((tx) =>
             preparePluginCollectionWritableContractsTx({ tx, accountId: ownerId, pluginId, contracts: [ref] }),
@@ -363,17 +351,9 @@ describe('Plugin collection multi-owner sharing & encryption transition SQL cost
                     },
                 });
                 const rowKey = randomBytes(32);
-                const wraps = [ownerIdentity, peerIdentity].map((identity) => ({
-                    recipientAccountId: identity.accountId,
-                    recipientContentPublicKeyFingerprint: identity.fingerprint,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-                        purpose: 'collection',
-                        suite: 'legacy',
-                        dataKey: rowKey,
-                        recipientPublicKey: identity.fields.contentPublicKey,
-                        randomBytes,
-                    })),
-                }));
+                const wraps = await Promise.all([ownerIdentity, peerIdentity].map(identity => sealAccountRecipientDataKey({
+                    recipient: { kind: 'other', recipient: identity.recipient }, purpose: 'collection', dataKey: rowKey, randomBytes,
+                })));
                 items.push({
                     pluginId,
                     collectionId,
@@ -425,7 +405,8 @@ describe('Plugin collection multi-owner sharing & encryption transition SQL cost
                     accountId: ownerId,
                     fromMode: 'plain',
                     toMode: 'e2ee',
-                    ownerContentPublicKeyFingerprint: ownerIdentity.fingerprint,
+                    ownerContentPublicKeyFingerprint: ownerIdentity.recipient.bindingFingerprint,
+                    targetRecipient: ownerIdentity.recipient,
                     limits: { participantLimit: 64, encodedByteLimit: 4n * 1024n * 1024n },
                     directive: { action: 'migrate', items },
                 }),
