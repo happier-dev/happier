@@ -973,6 +973,7 @@
   "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription": "Ten bot należy już do tego prywatnego czatu. Aby użyć innego czatu, usuń bota tutaj i połącz go ponownie.",
   "plugins.channels.surface.bindingCreatePairingChatKnownDescription": "Ktoś wysłał stamtąd wcześniejszy kod i nikt go jeszcze nie potwierdził.",
   "plugins.channels.surface.bindingCreatePrivateChatOnly": "Z webhookami ten bot czyta jeden prywatny czat i żadnych grup.",
+  "plugins.channels.surface.bindingCreatePollingNoWake": "Wiadomości do tego bota, także z grup, nie wybudzają uśpionego komputera w chmurze. Webhooki to robią, dla jednego prywatnego czatu.",
   "plugins.channels.surface.bindingCreatePrivateChat": "Prywatny czat",
   "plugins.channels.surface.bindingCreatePrivateChatSubtitle": "Wysyłasz botowi kod, a potem potwierdzasz, że to ty",
   "plugin.channels.description": "Łączy zewnętrzne rozmowy z sesjami i przepływami pracy Happier.",

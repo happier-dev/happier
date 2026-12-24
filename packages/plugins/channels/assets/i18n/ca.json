@@ -973,6 +973,7 @@
   "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription": "Aquest bot ja pertany a aquell xat privat. Per a un altre xat, suprimeix el bot aquí i torna’l a connectar.",
   "plugins.channels.surface.bindingCreatePairingChatKnownDescription": "Algú hi va enviar un codi anterior i encara no l’ha confirmat ningú.",
   "plugins.channels.surface.bindingCreatePrivateChatOnly": "Amb webhooks, aquest bot llegeix un sol xat privat i cap grup.",
+  "plugins.channels.surface.bindingCreatePollingNoWake": "Els missatges a aquest bot, també des de grups, no desperten un ordinador al núvol suspès. Els webhooks sí, per a un sol xat privat.",
   "plugins.channels.surface.bindingCreatePrivateChat": "Xat privat",
   "plugins.channels.surface.bindingCreatePrivateChatSubtitle": "Envies un codi al bot i després confirmes que eres tu",
   "plugin.channels.description": "Connecta converses externes amb sessions i fluxos de treball de Happier.",

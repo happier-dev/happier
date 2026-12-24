@@ -259,6 +259,15 @@ channel at it.
 | GitHub | `github-connected-account` | Checkpointed REST polling, or a signed webhook for a Team GitHub App on a Home where App mode is enabled |
 | Email | `email-mailbox` | IMAP over TLS and SMTP submission through an Email IMAP + SMTP Connected Account |
 
+**Which messages wake a sleeping computer?** In unreleased 0.3 development source,
+only messages that arrive at your Home can, and only on a computer that Home runs:
+
+| App | Wakes it | Doesn't wake it |
+| --- | --- | --- |
+| Slack | Channels and direct messages, through the Home's own app or events sent to a public Home address | Socket Mode |
+| Discord | The approved channel and its threads, or direct messages with you, through the Home's bot | Your own bot |
+| Telegram | One private chat, with webhooks | Groups, topics and every chat with **Poll Telegram** |
+
 **Slack without copying a token.** In unreleased 0.3 development source, a Home
 whose operator runs a Slack app offers two rows under **Connect an app**:
 

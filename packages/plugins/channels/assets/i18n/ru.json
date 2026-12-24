@@ -973,6 +973,7 @@
   "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription": "Этот бот уже принадлежит этому личному чату. Для другого чата удалите бота здесь и подключите его снова.",
   "plugins.channels.surface.bindingCreatePairingChatKnownDescription": "Кто-то отправил оттуда прежний код, и его пока никто не подтвердил.",
   "plugins.channels.surface.bindingCreatePrivateChatOnly": "С вебхуками этот бот читает один личный чат и не читает группы.",
+  "plugins.channels.surface.bindingCreatePollingNoWake": "Сообщения этому боту, в том числе из групп, не будят спящий облачный компьютер. Вебхуки будят, но только для одного личного чата.",
   "plugins.channels.surface.bindingCreatePrivateChat": "Личный чат",
   "plugins.channels.surface.bindingCreatePrivateChatSubtitle": "Вы отправляете боту код, затем подтверждаете, что это были вы",
   "plugin.channels.description": "Связывает внешние беседы с сессиями и рабочими процессами Happier.",

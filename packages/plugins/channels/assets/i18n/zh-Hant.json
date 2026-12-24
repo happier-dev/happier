@@ -973,6 +973,7 @@
   "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription": "此機器人已屬於該私人聊天。要使用其他聊天，請在此刪除機器人後重新連線。",
   "plugins.channels.surface.bindingCreatePairingChatKnownDescription": "那裡有人傳送過先前的配對碼，但尚未得到確認。",
   "plugins.channels.surface.bindingCreatePrivateChatOnly": "使用 Webhook 時，此機器人只讀取一個私人聊天，不讀取群組。",
+  "plugins.channels.surface.bindingCreatePollingNoWake": "傳給此機器人的訊息（包括來自群組的訊息）不會喚醒休眠的雲端電腦。Webhook 可以，但只限一個私人聊天。",
   "plugins.channels.surface.bindingCreatePrivateChat": "私人聊天",
   "plugins.channels.surface.bindingCreatePrivateChatSubtitle": "你傳送配對碼給機器人，然後確認是你本人",
   "plugin.channels.description": "將外部對話連接到 Happier 的會話和工作流程。",

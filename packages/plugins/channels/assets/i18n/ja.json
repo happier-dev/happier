@@ -973,6 +973,7 @@
   "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription": "このボットはすでにその非公開チャットに属しています。別のチャットを使うには、ここでボットを削除して接続し直してください。",
   "plugins.channels.surface.bindingCreatePairingChatKnownDescription": "そこから誰かが以前のコードを送りましたが、まだ確認されていません。",
   "plugins.channels.surface.bindingCreatePrivateChatOnly": "Webhook を使う場合、このボットは 1 つの非公開チャットだけを読み、グループは読みません。",
+  "plugins.channels.surface.bindingCreatePollingNoWake": "このボットへのメッセージは、グループからのものも含め、スリープ中のクラウドコンピューターを起動しません。Webhook なら 1 つの非公開チャットで起動できます。",
   "plugins.channels.surface.bindingCreatePrivateChat": "非公開チャット",
   "plugins.channels.surface.bindingCreatePrivateChatSubtitle": "ボットにコードを送り、自分が送ったことを確認します",
   "plugin.channels.description": "外部の会話を Happier のセッションやワークフローにつなぎます。",

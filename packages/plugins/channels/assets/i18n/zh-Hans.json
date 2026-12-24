@@ -973,6 +973,7 @@
   "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription": "此机器人已属于该私聊。要使用其他聊天，请在此删除机器人后重新连接。",
   "plugins.channels.surface.bindingCreatePairingChatKnownDescription": "那里有人发送过之前的配对码，但尚未得到确认。",
   "plugins.channels.surface.bindingCreatePrivateChatOnly": "使用 Webhook 时，此机器人只读取一个私聊，不读取群组。",
+  "plugins.channels.surface.bindingCreatePollingNoWake": "发给此机器人的消息（包括来自群组的消息）不会唤醒休眠的云端电脑。Webhook 可以，但只限一个私聊。",
   "plugins.channels.surface.bindingCreatePrivateChat": "私聊",
   "plugins.channels.surface.bindingCreatePrivateChatSubtitle": "你向机器人发送配对码，然后确认是你本人",
   "plugin.channels.description": "将外部对话连接到 Happier 的会话和工作流。",

@@ -6860,12 +6860,15 @@ function BindingCreateJourney(props: Readonly<{
               {currentConnection?.privateChatPairing === undefined ? null : (
                 <ItemGroup
                   testID="channels-binding-create-private-chat-group"
-                  {...(currentConnection.privateChatPairing === 'required' ? {
-                    description: props.t(
+                  description={currentConnection.privateChatPairing === 'required'
+                    ? props.t(
                       'plugins.channels.surface.bindingCreatePrivateChatOnly',
                       'With webhooks, this bot reads one private chat and no groups.',
-                    ),
-                  } : {})}
+                    )
+                    : props.t(
+                      'plugins.channels.surface.bindingCreatePollingNoWake',
+                      'Messages to this bot, from groups too, don’t wake a sleeping cloud computer. Webhooks do, for one private chat.',
+                    )}
                 >
                   <Item
                     testID="channels-binding-create-private-chat"

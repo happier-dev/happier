@@ -973,6 +973,7 @@
   "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription": "Dieser Bot gehört bereits zu diesem privaten Chat. Für einen anderen Chat lösche den Bot hier und verbinde ihn neu.",
   "plugins.channels.surface.bindingCreatePairingChatKnownDescription": "Jemand hat dort einen früheren Code gesendet und wurde noch nicht bestätigt.",
   "plugins.channels.surface.bindingCreatePrivateChatOnly": "Mit Webhooks liest dieser Bot einen privaten Chat und keine Gruppen.",
+  "plugins.channels.surface.bindingCreatePollingNoWake": "Nachrichten an diesen Bot, auch aus Gruppen, wecken keinen schlafenden Cloud-Computer. Webhooks tun das, für einen privaten Chat.",
   "plugins.channels.surface.bindingCreatePrivateChat": "Privater Chat",
   "plugins.channels.surface.bindingCreatePrivateChatSubtitle": "Du sendest dem Bot einen Code und bestätigst dann, dass du es warst",
   "plugin.channels.description": "Verbindet externe Unterhaltungen mit Sessions und Workflows in Happier.",
