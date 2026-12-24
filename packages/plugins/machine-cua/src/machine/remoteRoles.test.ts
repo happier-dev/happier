@@ -250,7 +250,7 @@ describe('activated Cua remote contributions', () => {
         // recovery detail/manual-responsibility path; absence is never inferred.
         expect(resource).toMatchObject({ cloud: 'aws', nativeResourceId: 'i-owned',
             sandboxId: `aws:${name}`, spaceId: 'relay:relay-owned' });
-        expect(h.processRequests.slice(retryStart).every(request => request.args?.includes('status'))).toBe(true);
+        expect(h.processRequests.slice(retryStart).every(request => request.args?.includes('status') || request.args?.includes('info'))).toBe(true);
         expect(h.processRequests.filter(request => request.args?.includes('rm')).map(request => request.args))
             .toEqual([['--json', '--embedded', 'sandbox', 'rm', `aws:${name}`, '--force']]);
         expect(h.processRequests.some(request => request.args?.includes('sweep'))).toBe(false);

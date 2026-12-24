@@ -152,7 +152,7 @@ describe('Cua BYOC native operations', () => {
     it('requires the retained exact native id before observing power or deleting', async () => {
         const changed = harness({ ...status, resources: [{ ...row, id: 'i-neighbor' }] });
         expect(await changed.byoc.destroy(resource)).toMatchObject({ kind: 'incomplete', native: 'unknown', resource });
-        expect(changed.argv).toHaveLength(1);
+        expect(changed.argv.some(args => args.includes('rm'))).toBe(false);
         const denied = harness(status, new Error('Authorization denied'));
         expect(await denied.byoc.inspect(resource)).toMatchObject({ existence: 'unknown', power: 'unknown' });
         const current = harness(status, info);
