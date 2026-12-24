@@ -201,7 +201,7 @@ describe('Session-owned Run completion and transcript custody', () => {
     }
   });
 
-  it('settles a refused final result once and recovers observed output without replaying that result', async () => {
+  it('settles a finished Run whose final row is refused once and recovers observed output without replaying that row', async () => {
     const sessionId = 'terminal-custody';
     const { session, outbox } = await createCompletionJournal(sessionId, null);
     const path = resolveSessionClientDurableMutationOutboxPath(sessionId);
@@ -222,11 +222,9 @@ describe('Session-owned Run completion and transcript custody', () => {
       await rename(path, `${path}.saved`);
       await mkdir(path);
       await expect(appendProviderReply('observed-during-failure')).rejects.toThrow();
-      await expect(finishExecutionRun({ ...args, sendAcp: publisher })).rejects.toMatchObject({
-        code: 'execution_run_transcript_custody_unavailable',
-      });
+      await expect(finishExecutionRun({ ...args, sendAcp: publisher })).resolves.toBe(true);
       const state = args.runs.get(args.runId);
-      expect(state).toMatchObject({ status: 'failed', error: { code: 'execution_run_transcript_custody_unavailable' } });
+      expect(state).toMatchObject({ status: 'succeeded', error: { code: 'execution_run_transcript_custody_unavailable' } });
       expect.soft(statusAtAppend).toBe('running');
       await rmdir(path);
       await expect(appendProviderReply('recovery-trigger')).resolves.toMatchObject({ persisted: true });
@@ -237,6 +235,32 @@ describe('Session-owned Run completion and transcript custody', () => {
       await rmdir(path).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
       });
+      await outbox.close();
+    }
+  });
+
+  it('keeps a finished answer and reports beside it that its end could not be stored', async () => {
+    const sessionId = 'answer-kept';
+    const { session, outbox } = await createCompletionJournal(sessionId, null);
+    const path = resolveSessionClientDurableMutationOutboxPath(sessionId);
+    const answer = { status: 'succeeded', summary: 'The links are fine.' };
+    const fixture = createFinishingRun(sessionId, { notifyParentOnCompletion: true, runReportPolicy: { preset: 'everything' } });
+    const args = { ...fixture, next: { ...fixture.next, summary: answer.summary }, toolResult: { output: answer } };
+    const publisher = createCommittedExecutionRunTranscriptPublisher({ readParentToolNormalizationSource: () => null,
+      enqueueAgentMessageCommitted: session.enqueueAgentMessageCommitted });
+    const parentReports: unknown[] = [];
+    try {
+      // A folder in the outbox file's place refuses every write to it.
+      await mkdir(path, { recursive: true });
+      await finishExecutionRun({ ...args, sendAcp: publisher,
+        onWorkerUpdateRetained: report => { parentReports.push(report.update); } });
+      const kept = { status: 'succeeded', summary: answer.summary, latestToolResult: answer,
+        error: { code: 'execution_run_transcript_custody_unavailable' } };
+      expect.soft(args.runs.get(args.runId)).toMatchObject(kept);
+      expect.soft((await readRetainedExecutionRunRecord(args.runId))?.state).toMatchObject(kept);
+      expect.soft(parentReports).toEqual([expect.objectContaining({ ownerState: 'succeeded', result: answer.summary })]);
+    } finally {
+      await rmdir(path);
       await outbox.close();
     }
   });

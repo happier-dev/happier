@@ -1684,8 +1684,10 @@ wait without awaiting Home acknowledgement; the same outbox retains delivery
 and recovery custody after native cleanup. An explicit `requireDelivery`
 admission still waits for Home, preserving ordered foreground observations.
 The host exposes the final Run state after its result is admitted. If local
-admission fails, the Run reports a custody failure and the provisional result
-is discarded. Previously observed provider output remains eligible for journal
+admission fails, a Run that finished its work stays succeeded with its answer,
+and its state and its parent's report keep that answer; the custody failure is
+recorded beside it as the Run's `error`. The refused transcript row is not sent
+later. A Run that did not succeed reports the custody failure. Previously observed provider output remains eligible for journal
 recovery. Retained child-completion cards use the same local custody boundary
 and release the child while their delivery to Home continues. Stop joins a
 finalization already acquiring custody and observes its settled result.

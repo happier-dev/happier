@@ -302,10 +302,10 @@ describe('execution run start transcript custody', () => {
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(settled).toBe(false);
         releasePublication();
-        await expect(wait).resolves.toMatchObject({ ok: true, status: 'failed', result: { run: {
-          status: 'failed', error: { code: 'execution_run_transcript_custody_unavailable' },
+        await expect(wait).resolves.toMatchObject({ ok: true, status: 'succeeded', result: { run: {
+          status: 'succeeded', error: { code: 'execution_run_transcript_custody_unavailable' },
         } } });
-        expect((await listExecutionRunMarkers()).find((marker) => marker.runId === run.runId)?.status).toBe('failed');
+        expect((await listExecutionRunMarkers()).find((marker) => marker.runId === run.runId)?.status).toBe('succeeded');
       } finally { releasePublication(); await completed; }
     },
   );

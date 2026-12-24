@@ -34,6 +34,7 @@ import { projectExecutionRunPublicState } from './publicState';
 import { projectExecutionRunError, readExecutionRunRuntimeIssue } from './errors';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurns } from './runOccurrenceWitness';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { logger } from '@/ui/logger';
 
 type EnqueueMarkerWrite = (runId: string, write: () => Promise<void>) => Promise<void>;
 
@@ -242,12 +243,17 @@ export async function finishExecutionRun(args: Readonly<{
   if (terminalizationError) {
     if (isExecutionRunTranscriptCustodyError(terminalizationError)) {
       const publicationError = terminalizationError as ReturnType<typeof createExecutionRunTranscriptCustodyError>;
-      updated = {
-        ...updated,
-        status: 'failed',
-        summary: publicationError.message,
-        error: { code: publicationError.code, message: publicationError.message },
-      };
+      const error = { code: publicationError.code, message: publicationError.message };
+      if (updated.status === 'succeeded') {
+        // The work is done: keep its answer and report beside it that the transcript row was not stored.
+        updated = { ...updated, error };
+        terminalizationError = undefined;
+        logger.warn('[ExecutionRun] Kept a finished answer whose transcript row could not be stored', {
+          runId: updated.runId, code: error.code,
+        });
+      } else {
+        updated = { ...updated, status: 'failed', summary: error.message, error };
+      }
     } else {
       const message = terminalizationError instanceof Error ? terminalizationError.message : 'Execution failed';
       const alreadyFailed = updated.status === 'failed';
