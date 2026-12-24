@@ -11,6 +11,7 @@ import {
   type DeploymentDraftStepsHost,
 } from '@/components/projects/deployments/DeploymentEnvironmentDraft';
 import { useDeploymentPlatformTargets } from '@/components/projects/deployments/DeploymentPlatformTargetSheet';
+import { leafFolderName } from '@/utils/path/pathUtils';
 import { useDeploymentProjectChoice } from '@/components/projects/deployments/DeploymentProjectChoice';
 import { createDeploymentActions } from '@/components/projects/deployments/deploymentActions';
 import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -208,10 +209,11 @@ function DefinitionDeploy(
   }>,
 ) {
   const { lifetime } = props;
+  const initialNewProjectName = props.initialProjectName ?? leafFolderName(props.initialFolder?.path);
   const projectChoice = useDeploymentProjectChoice({
     lifetime,
     initiallyNew: true,
-    ...(props.initialProjectName ? { initialNewProjectName: props.initialProjectName } : {}),
+    ...(initialNewProjectName ? { initialNewProjectName } : {}),
     selectorsVisible: props.setupActive,
     ...(props.projectSourceId ? { initialProjectSourceId: props.projectSourceId } : {}),
   });

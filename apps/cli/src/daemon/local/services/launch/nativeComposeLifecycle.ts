@@ -1247,7 +1247,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         }
         const configInputDigests: { path: string; digest: string }[] = [];
         for (const file of files) {
-            const bytes = await readNativeComposeSourceBytes(input.source.rootPath, file);
+            const bytes = await readNativeComposeSourceBytes(input.source.rootPath, file, input.sourceKind);
             configInputDigests.push({ path: file, digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` });
             if (input.sourceKind === 'stored') await assertStoredComposeToolSupport(bytes.toString('utf8'), toolVersion);
         }
@@ -1530,7 +1530,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             const file = files[index]!;
             const expected = rendered.basis.configInputDigests[index];
             if (!expected || expected.path !== file) return false;
-            const bytes = await readNativeComposeSourceBytes(input.source.rootPath, file);
+            const bytes = await readNativeComposeSourceBytes(input.source.rootPath, file, input.sourceKind);
             const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
             if (digest !== expected.digest) return false;
         }

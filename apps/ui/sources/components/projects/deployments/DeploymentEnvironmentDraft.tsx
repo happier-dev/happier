@@ -118,6 +118,8 @@ import { readLoadedProjectEnvironmentCollection } from './useDeploymentProject';
 import type { DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { leafFolderName } from '@/utils/path/pathUtils';
+import { useDeploymentFolderCompose } from './useDeploymentFolderCompose';
 import { DeploymentPreparationEntry, useRecognizedApplications } from './DeploymentPreparation';
 import type { RecognizedRepositoryRead } from './DeploymentPreparationRecognized';
 import { useOwnSourceCheckout } from './DeploymentSourceCheckoutRow';
@@ -621,8 +623,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     // The sheet's own answer to "is the person making a new resource": Setup's press keeps that name while the new
     // resource's name is still being fixed (R6 D7), instead of falling back to Deploy.
     const [platformCreating, setPlatformCreating] = React.useState(false);
-    const [composePath, setComposePath] = React.useState(DEFAULT_COMPOSE_PATH);
-    const [repositoryBuild, setRepositoryBuild] = React.useState<'compose' | 'railpack'>(props.prepareRailpack ? 'railpack' : 'compose');
+    // The typed path and picked build win; until then both follow what an existing read already knows about the code.
+    const [typedComposePath, setComposePath] = React.useState<string | null>(null);
+    const [pickedRepositoryBuild, setRepositoryBuild] = React.useState<'compose' | 'railpack' | null>(props.prepareRailpack ? 'railpack' : null);
     const [railpackBuilderId, setRailpackBuilderId] = React.useState<string | null>(null);
     const [railpackFields, setRailpackFields] = React.useState(EMPTY_RAILPACK_FIELDS);
     const openRailpackSetup = useOpenDeploymentRailpackSetup();
@@ -754,6 +757,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     // A repository-free Project has only stored definitions; a door may also ask for one in any Project.
     const definitionKind = props.definitionKind ?? (source !== null && source.repository === undefined ? 'compose' : null);
     const storedDefinition = definitionKind !== null;
+    const folderCompose = useDeploymentFolderCompose({ serverId: props.lifetime?.scope.serverId ?? null, machineId: chosen?.id ?? null,
+      folderPath: definitionKind === 'folder' ? folderPath : null, typedPath: typedComposePath });
+    const composePath = typedComposePath ?? folderCompose.foundPath ?? DEFAULT_COMPOSE_PATH;
     const hasCatalogApp = props.catalogApp != null;
     const definition = React.useMemo<PublishTargetRecommendationInput['definition']>(() =>
       copiedDefinition
@@ -776,6 +782,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       const facts = projectSourceRepositoryFacts(whereScope.serverId, [composeRepository], whereProjectRefs).get(composeRepository.id);
       return facts?.status === 'observed' ? facts.observation.rootFiles.compose : 'unknown';
     }, [composeRepository, whereScope, whereProjectRefs]);
+    const repositoryBuild = pickedRepositoryBuild ?? (rootCompose === 'absent' && typedComposePath === null ? 'railpack' : 'compose');
     const explicitPlatformTarget = pickedTargetKey !== null && pickedTargetKey !== OWN_SERVER_TARGET && pickedTargetKey !== CONNECT_SERVER_TARGET
       ? { id: pickedTargetKey, targetClass: 'platform' as const } : undefined;
     const recommendation = resolvePublishTargetRecommendation({
@@ -952,7 +959,13 @@ export const DeploymentEnvironmentDraft = React.memo(
       const path = await openMachinePathBrowserModal({ machineId: machine, serverId: props.lifetime.scope.serverId,
         title: t('newApp.deploy.folderChoose'), initialPath: folderPath ?? chosen.metadata?.homeDir ?? null,
         selectionMode: 'directory' });
-      if (path) setFolderSelection({ machineId: machine, path });
+      if (!path) return;
+      setFolderSelection({ machineId: machine, path });
+      // A new Project takes the folder's name until the person gives it their own.
+      const project = props.projectChoice;
+      const suggested = leafFolderName(path);
+      const named = project?.newProjectName.trim();
+      if (project?.newProject && suggested && (!named || named === leafFolderName(folderSelection?.path))) project.setNewProjectName(suggested);
     };
     const machineName = (machineId: string) => {
       const machine = (allMachines ?? []).find((entry) => entry.id === machineId);
@@ -1381,6 +1394,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       { id: OWN_SERVER_TARGET, icon: 'hard-drives', title: t('projects.deployments.platformLink.onMachine'),
         subtitle: catalogProvidesCompose ? t('newApp.deploy.whereCatalogCompose')
           : generatesComposeFromImage ? t('newApp.deploy.whereImageCompose')
+          : ownServerWhere && railpack && rootCompose === 'absent' ? t('newApp.deploy.whereBuildsCode')
           : railpack ? t('projects.deployments.preparation.railpack.chooseRailpack')
           : ownServerWhere && rootCompose === 'absent' ? t('newApp.deploy.whereNoRootCompose')
           : reasonFor(OWN_SERVER_TARGET) ?? t('projects.deployments.whereDescription') },
@@ -1465,6 +1479,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const definitionWaitingFor =
       imageDraft && imageName.trim().length === 0 ? t('newApp.deploy.configureNeeds.image')
       : imageDraft && !imagePortValid ? t('newApp.deploy.configureNeeds.port')
+      : definitionKind === 'folder' && !props.copyFrom && folderPath === null ? t('newApp.deploy.configureNeeds.folder')
+      : effectiveRepository != null && !storedDefinition && !props.copyFrom && branch === null ? t('newApp.deploy.configureNeeds.branch')
       : railpack && railpackDraft.invalidField === 'port' ? t('newApp.deploy.configureNeeds.port')
       : railpack && railpackDraft.overrides === null ? t('errors.invalidFormat')
       : null;
@@ -1694,7 +1710,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const runsAsItIs = !onPlatform && !railpack && (definitionKind === 'compose' || definitionKind === 'image' || hasCatalogApp);
     const setupHeading = platformSetup?.heading ?? (railpack ? t('newApp.deploy.setupTitleRailpack')
       : runsAsItIs ? t('newApp.deploy.setupTitleRun') : null);
-    const setupLead = railpack ? t('newApp.deploy.setupLeadRailpack')
+    const railpackFound = railpack && Object.values(resolveDeploymentRailpackHints(props.prepareRailpack?.recognized ?? null, railpackFields.root).hints)
+      .some(hint => hint != null);
+    const setupLead = railpack ? t(railpackFound ? 'newApp.deploy.setupLeadRailpack' : 'newApp.deploy.setupLeadRailpackUnread')
       : runsAsItIs ? definitionKind === 'image' ? t('newApp.deploy.setupLeadImage') : t('newApp.deploy.setupLeadCompose') : null;
     // Setup's prepared platform resource, named by the platform once Setup prepared it.
     const namedResource = onPlatform && platformTarget ? readPreparedPlatformResourceName(platformProvider, platformTarget.title) : null;
@@ -2258,6 +2276,10 @@ export const DeploymentEnvironmentDraft = React.memo(
               description={describeMachineSetupPlanFailure(host.prepared, machineName)} />
           ) : null}
     </>;
+    const buildOptions: readonly SegmentedChoiceOption<'compose' | 'railpack'>[] = [
+      { id: 'compose', label: t('projects.deployments.composeFile') },
+      { id: 'railpack', label: t('projects.deployments.preparation.railpack.automatic') },
+    ];
     const whatRunsRows = <>
             {/* What the copy runs, named for itself, not the section's title again (PAGE-ACCEPT-176 R11-D7). */}
             {props.copyFrom ? <><Item title={copiedDefinition?.kind === 'repository' && copiedDefinition.railpack
@@ -2317,6 +2339,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 value={composePath}
                 placeholder={DEFAULT_COMPOSE_PATH}
                 disabled={setupReadOnly}
+                error={folderCompose.missingFile ? t('newApp.deploy.folderComposeMissing', { file: folderCompose.missingFile }) : null}
                 monospace
                 autoCapitalize="none"
                 autoComplete="off"
@@ -2367,7 +2390,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                   accessoryLayout="stacked"
                   value={repositoryBuild}
                   onChange={setRepositoryBuild}
-                  options={[{ id: 'compose', label: t('projects.deployments.compose') }, { id: 'railpack', label: 'Railpack' }]}
+                  options={buildOptions}
                 />,
               ]}
             </HappierFieldRow>
@@ -2418,7 +2441,9 @@ export const DeploymentEnvironmentDraft = React.memo(
             {!onPlatform && effectiveRepository ? <SegmentedChoiceItem
               title={t('projects.deployments.preparation.railpack.buildStrategy')}
               testIDPrefix="project-deployments.draft.buildStrategy" value={repositoryBuild} onChange={setRepositoryBuild}
-              options={[{ id: 'compose', label: t('projects.deployments.compose') }, { id: 'railpack', label: 'Railpack' }]} /> : null}
+              // Stepped, Setup's lead says this; here the row does, naming the tool the settings below belong to.
+              subtitle={railpack ? t('newApp.deploy.setupLeadRailpackUnread') : undefined}
+              options={buildOptions} /> : null}
             {railpack ? <>
               <SessionMachineField testID="project-deployments.draft.railpack.builder" title={t('projects.deployments.buildsOn')}
                 serverId={props.lifetime?.scope.serverId ?? ''} machines={machines} machineId={railpackBuilder?.id ?? null}

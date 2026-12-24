@@ -476,6 +476,20 @@ describe('deployment refusal recovery (a refused press: banner and platform shee
         expect(unreadable?.remedy).not.toBe(recovery?.remedy);
     });
 
+    it('tells a folder deploy to add the Compose file to the folder, from the refusal and from the receipt that keeps only its phase', () => {
+        const refusal = (reason: string) => ({ kind: 'deploymentSourceFileUnavailable', path: 'compose.yaml', reason, source: 'folder' });
+        const receipt = (reason: string) => ({ failureCause: { phase: `deployment.source.folder_compose_file.${reason}`, errorCode: reason, errorClass: 'Error', httpStatus: null } });
+        const missing = readDeploymentRefusalRecoveryV1('deployment_source_unavailable', refusal('absent'));
+        expect(missing?.remedy).toMatch(/folder.*Compose file.*repository/i);
+        expect(missing?.remedy).not.toMatch(/revision|branch/i);
+        expect(missing?.nextAction.destination).toBe('review');
+        expect(readDeploymentRefusalRecoveryV1('deployment_source_unavailable', receipt('absent'))).toMatchObject({ remedy: missing?.remedy });
+        const unreadable = readDeploymentRefusalRecoveryV1('deployment_source_unavailable', refusal('unreadable_definition'));
+        expect(unreadable?.remedy).not.toMatch(/revision|branch/i);
+        expect(unreadable?.remedy).not.toBe(missing?.remedy);
+        expect(readDeploymentRefusalRecoveryV1('deployment_source_unavailable', receipt('unreadable_definition'))?.remedy).toBe(unreadable?.remedy);
+    });
+
     it('says what an exact pull-request-head deploy needs when the press asked for one, not the generic Source setup', () => {
         // The UI made the request, so the press names its mode; the refusal's own details stay what the Action sent.
         const generic = readDeploymentRefusalRecoveryV1('deployment_source_unavailable');

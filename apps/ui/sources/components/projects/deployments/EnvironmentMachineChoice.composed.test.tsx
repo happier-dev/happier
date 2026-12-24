@@ -65,7 +65,7 @@ it.each(['absent', 'present'] as const)('renders the inspected repository Compos
         step: 'where', source: expect.objectContaining({ title: 'Bakery' }),
       })));
       if (compose === 'absent') {
-        expect(screen.getTextContent()).toMatch(/no Compose file at its root/i);
+        expect(screen.getTextContent()).toMatch(/no Compose file at its root, so Happier builds/i);
       } else {
         expect(screen.getTextContent()).not.toMatch(/no Compose file at its root/i);
       }
@@ -76,6 +76,11 @@ it.each(['absent', 'present'] as const)('renders the inspected repository Compos
       const { t } = await import('@/text');
       const agent = screen.findAllByType(Item).find(node => node.props.testID === 'project-deployments.draft.agent');
       expect(agent ? agent.props.subtitle : 'hidden').toBe(compose === 'absent' ? t('projects.deployments.preparation.askAgentBody') : 'hidden');
+      // The build that fits what was seen starts chosen, and a press still changes it.
+      const composeFile = () => screen.findByTestId('project-deployments.draft.compose');
+      expect(composeFile() === null).toBe(compose === 'absent');
+      await screen.pressByTestIdAsync(`project-deployments.draft.buildStrategy:${compose === 'absent' ? 'compose' : 'railpack'}`);
+      expect(composeFile() === null).toBe(compose === 'present');
     } finally { await screen.unmount(); }
   } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
 });

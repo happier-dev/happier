@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withNativeComposeBuildFixture } from './nativeComposeBuild.testkit';
+import { readNativeComposeSourceBytes } from './nativeComposeSource';
 import { projectDeploymentException, projectDeploymentFailure } from '@/deployments/deploymentFailure';
 import { readDeploymentChildResult } from '@/deployments/deploymentChild';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -26,6 +27,20 @@ it('names the missing selected Compose file through native preparation and child
         expect(readDeploymentChildResult(JSON.parse(JSON.stringify(failure)))).toEqual(failure);
         expect(readDeploymentFailureRecoveryV1(failure.errorCode, failure).nextAction.destination).toBe('source');
         expect(requests.some(request => request.args.includes('bake') || request.args.includes('up'))).toBe(false);
+    });
+});
+
+it('keeps that a missing Compose file was a folder’s, so its recovery never asks for a branch or revision', async () => {
+    await withNativeComposeBuildFixture(async ({ source }) => {
+        const error: unknown = await readNativeComposeSourceBytes(source.rootPath, 'absent.yaml', 'folder').catch((failure: unknown) => failure);
+        const failure = projectDeploymentFailure('deployment_source_unavailable', error);
+        expect(failure).toMatchObject({ failureCause: { phase: 'deployment.source.folder_compose_file.absent' } });
+        // A receipt keeps the cause and not the details; both say the same.
+        for (const kept of [failure, { failureCause: failure.failureCause }]) {
+            const { remedy } = readDeploymentFailureRecoveryV1(failure.errorCode, kept);
+            expect(remedy).toMatch(/folder/i);
+            expect(remedy).not.toMatch(/revision|branch/i);
+        }
     });
 });
 

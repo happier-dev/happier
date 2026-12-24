@@ -24,7 +24,7 @@ afterEach(() => {
   standardCleanup();
 });
 
-async function renderRefSelect(compact: boolean, needsBranch = false) {
+async function renderRefSelect(compact: boolean) {
   const { ProjectRefSelect } = await import('./ProjectRefSelect');
   const { DropdownMenu } =
     await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -35,9 +35,8 @@ async function renderRefSelect(compact: boolean, needsBranch = false) {
       <ProjectRefSelect
         testID="ref"
         title="Branch"
-        value={needsBranch ? null : 'release/0.4'}
-        defaultLabel={needsBranch ? 'Choose a branch' : 'v0.3 (default)'}
-        defaultIsPrompt={needsBranch}
+        value="release/0.4"
+        defaultLabel="v0.3 (default)"
         compact={compact}
         onChange={() => {}}
       />
@@ -80,10 +79,20 @@ describe('ProjectRefSelect', () => {
     expect(hasFieldBox()).toBe(true);
   });
 
-  it.each([false, true])('keeps the unselected branch prompt on its trigger (compact=%s)', async (compact) => {
-    const { screen } = await renderRefSelect(compact, true);
-    expect(screen.getTextContent()).toContain('Choose a branch');
-  });
+  it.each([['flow', false], ['item', false], ['item', true]] as const)('takes a typed branch when the default is unknown, never a menu with nothing to choose (%s, compact=%s)',
+    async (presentation, compact) => {
+      const { act } = await import('@/dev/testkit');
+      const onChange = vi.fn();
+      const screen = await renderScreen(<ProjectRefSelect testID="ref" title="Branch" value={null} defaultLabel="Choose a branch"
+        defaultIsPrompt presentation={presentation} compact={compact} onChange={onChange} />);
+      expect(screen.findAllByType(DropdownMenu)).toHaveLength(0);
+      expect(screen.findByTestId('ref')!.props).toMatchObject({ value: '', placeholder: 'main', accessibilityLabel: 'Branch' });
+      await act(async () => { screen.changeTextByTestId('ref', 'trunk'); });
+      expect(onChange).toHaveBeenLastCalledWith('trunk');
+      await act(async () => { screen.changeTextByTestId('ref', ''); });
+      expect(onChange).toHaveBeenLastCalledWith(null);
+      await screen.unmount();
+    });
 
   it('is a value row on a phone: the label and the chosen ref, as the same menu\'s trigger', async () => {
     const { screen, hasFieldBox, menu } = await renderRefSelect(true);

@@ -2024,8 +2024,9 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
 
       expect(frame().runsOn?.heading).toBe(translate('newApp.deploy.setupTitleRailpack'));
       expect(frame().runsOn?.heading).toBe('How should it build?');
-      expect(frame().runsOn?.lead).toBe(translate('newApp.deploy.setupLeadRailpack'));
-      expect(frame().runsOn?.lead).toBe('Set from what Railpack found. Change what you need.');
+      // Nothing was read yet, so Setup never says its fields come from what was found.
+      expect(frame().runsOn?.lead).toBe(translate('newApp.deploy.setupLeadRailpackUnread'));
+      expect(screen.getTextContent()).toContain('Automatic');
       await screen.unmount();
 
       // A Compose file on a Machine runs as it is: its own Setup question, never the Railpack one (UI-FIDELITY-R3 R3-3).

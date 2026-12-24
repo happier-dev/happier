@@ -275,7 +275,7 @@ function SetupBody(
         <HappierField label="Build with" theme={pluginTheme}>
           <HappierSegmentedChoice accessibilityLabel="Build with" fill
             segments={(['compose', 'railpack'] as const).map((key) => ({
-              key, label: key === 'compose' ? 'Compose' : 'Railpack', selected: builder === key, disabled: false,
+              key, label: key === 'compose' ? 'Compose file' : 'Automatic', selected: builder === key, disabled: false,
             }))}
             onSelect={(index) => setBuilder(index === 0 ? 'compose' : 'railpack')}
             colors={{

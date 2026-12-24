@@ -14,6 +14,7 @@ import {
   DropdownMenu,
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -24,11 +25,16 @@ import { t } from '@/text';
 const DEFAULT_ID = 'ref:@default';
 const OTHER_ID = 'ref:@other';
 
+/** The hint of a branch typed without a known default: the commonest name, never a value the App assumes. */
+const BRANCH_HINT = 'main';
+
 /**
  * A branch or revision as a field select (plan 11 `OPEN_N` "`DropdownMenu` branch", plan 10 Sources
  * "Default branch or revision"): the default first, the chosen ref when it differs, and "Other
  * branch or revision…" which asks for any ref. Nothing here lists remote refs; the default plus
  * Other is the truthful set while no checkout-free ref listing exists.
+ *
+ * With no default to offer (`defaultIsPrompt`) there is nothing to choose from, so the ref is typed in place.
  *
  * On a phone (`compact`) it is a value row — the label, the chosen ref and a chevron (lab
  * p-open OPENp, p-sources LISTp) — whose press opens the same menu; a short ref is the phone rule's
@@ -42,7 +48,7 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
     value: string | null;
     /** What "the default" reads as ("v0.3 (default)", "Repository default"). */
     defaultLabel: string;
-    /** The default row only asks for a branch ("Choose a branch"): a prompt, never a checked current value. */
+    /** The default isn't known: the person types the branch. */
     defaultIsPrompt?: boolean;
     /** A ref suggestion for the Other prompt (the default ref). */
     placeholder?: string;
@@ -63,14 +69,13 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
   const branchMark = React.useMemo(() => <Icon name="git-branch" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, [theme.colors.text.secondary]);
   const items = React.useMemo(
     (): DropdownMenuItem[] => [
-      { id: DEFAULT_ID, title: props.defaultLabel, checked: value === null,
-        ...(props.defaultIsPrompt ? { prompt: true } : { icon: branchMark }) },
+      { id: DEFAULT_ID, title: props.defaultLabel, checked: value === null, icon: branchMark },
       ...(value !== null
         ? [{ id: `ref:${value}`, title: value, checked: true, icon: branchMark }]
         : []),
       { id: OTHER_ID, title: t('projects.open.otherRef') },
     ],
-    [branchMark, props.defaultIsPrompt, props.defaultLabel, value],
+    [branchMark, props.defaultLabel, value],
   );
   const select = React.useCallback(
     (id: string) => {
@@ -92,9 +97,16 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
     },
     [onChange, placeholder, title, value],
   );
+  if (props.defaultIsPrompt) {
+    const field = <FieldTextInput testID={props.testID} accessibilityLabel={title} value={value ?? ''} placeholder={placeholder ?? BRANCH_HINT}
+      onChangeText={text => onChange(text.trim() || null)} editable={!props.disabled} autoCapitalize="none" autoComplete="off" />;
+    return props.presentation === 'flow'
+      ? <HappierField testID={`${props.testID}.field`} label={title} disabled={props.disabled} theme={pluginTheme}>{field}</HappierField>
+      : <Item title={title} accessoryLayout="stacked" showChevron={false} disabled={props.disabled} rightElement={field} />;
+  }
   if (props.presentation === 'flow') {
     const fieldColors = resolveFieldBoxColors(theme, open ? 'focused' : 'idle');
-    const showSplitDefault = value === null && !props.defaultIsPrompt && Boolean(props.defaultBranchName);
+    const showSplitDefault = value === null && Boolean(props.defaultBranchName);
     const displayValue = showSplitDefault ? props.defaultBranchName! : (value ?? props.defaultLabel);
     return (
       <HappierField
@@ -122,7 +134,7 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
             >
               <HappierFieldBoxTrigger
                 colors={fieldColors}
-                leading={value === null && props.defaultIsPrompt ? undefined : branchMark}
+                leading={branchMark}
                 trailing={
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 }}>
                     {showSplitDefault ? (
@@ -136,7 +148,7 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
                 span="row"
               >
                 <Text numberOfLines={1} style={[resolveHappierFieldBoxLabel({
-                  value: value === null && props.defaultIsPrompt ? null : displayValue, placeholder: displayValue, colors: fieldColors,
+                  value: displayValue, placeholder: displayValue, colors: fieldColors,
                 }).style, { minWidth: 0 }]}>
                   {displayValue}
                 </Text>
@@ -172,7 +184,7 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
             itemTrigger: {
               title,
               showSelectedSubtitle: false,
-              ...(value === null && props.defaultIsPrompt ? {} : { field: { leading: branchMark } }),
+              field: { leading: branchMark },
               itemProps: { disabled: props.disabled },
             },
           })}
