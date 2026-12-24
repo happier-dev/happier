@@ -121,10 +121,10 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                 accountGrants: [], teamGrants: [], groupGrants: [] });
             if (link.storedContent.t !== 'plain') throw new Error('Expected a link the Home can read');
             const linked = link.storedContent.v;
-            const answerConsent = (consents: readonly Readonly<{ service: string; purpose: string }>[]) => harness.answer(serverId, '/v1/account/saved-secrets/resources/materials', {
+            const answerConsent = (consents: readonly Readonly<{ service: string; purpose: string }>[], revision = resourceRevision) => harness.answer(serverId, '/v1/account/saved-secrets/resources/materials', {
                 body: { resources: [{
                     resourceId, encryptionMode: 'plain', recipientEnvelope: null,
-                    entry: { source: 'shared_resource', ref: formatSharedSavedSecretRefV1(resourceId), revision: resourceRevision,
+                    entry: { source: 'shared_resource', ref: formatSharedSavedSecretRefV1(resourceId), revision,
                         relationship: 'owner', name: 'Selected login', kind: 'token', materialStatus: 'ready',
                         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
                     storedContent: { t: 'plain', v: { ...linked, hostedWorkerConsents: consents } },
@@ -192,6 +192,14 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                 { kind: 'connectedService', ownerAccountId: accountId, ref, credentialRevision },
             ]);
             expect(JSON.stringify(grant)).not.toContain(encodeBase64(sourceKey));
+
+            // Renamed since the preset was saved: "Allow cloud runs" still counts, and the arm names the key as it is saved now.
+            answerConsent([consent], resourceRevision + 1);
+            const renamed = await custody.prepareHostedWorkflowAutomationArmV1(input);
+            if (!renamed || renamed.issuerMode !== 'hosted_escrow') throw new Error('Expected the hosted Workflow arm');
+            const current = { resourceId, resourceRevision: resourceRevision + 1 };
+            expect(renamed.resources).toContainEqual({ kind: 'savedSecret', ownerAccountId: accountId, ...current });
+            expect(ArmedWorkflowRunMaterialV1Schema.parse(renamed.hostedMaterial).scopedPreset?.content.hostedProviderSecretRef).toEqual(current);
         } finally {
             account.dispose();
             encryption.retireAccountMaterial();

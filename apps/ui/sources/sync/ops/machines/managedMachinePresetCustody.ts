@@ -246,18 +246,22 @@ async function prepareHostedWorkflowWakeCredential(input: Readonly<{
     resources: AutomationArmingGrantV1['resources'];
     signal?: AbortSignal;
 }>): Promise<Readonly<{
+    content: ManagedMachinePresetContentV1;
     resources: AutomationArmingGrantV1['resources'];
     hostedWakeCredential?: ProjectArmedWorkflowRunMaterialV1Input['hostedWakeCredential'];
 }> | null> {
     const { account, content, signal } = input;
-    const pin = content.hostedProviderSecretRef;
-    if (!pin) return { resources: input.resources };
-    const reference = formatSharedSavedSecretRefV1(pin.resourceId);
-    const catalog = await readSavedSecretContentsInContext(account, [reference], signal, { expectedRevision: pin.resourceRevision });
+    const allowed = content.hostedProviderSecretRef;
+    if (!allowed) return { content, resources: input.resources };
+    const reference = formatSharedSavedSecretRefV1(allowed.resourceId);
+    const catalog = await readSavedSecretContentsInContext(account, [reference], signal);
     const selected = catalog.ok ? catalog.contents.get(reference) : undefined;
     if (!selected || selected.entry.relationship !== 'owner' || selected.content.v === 2
         || !selected.content.hostedWorkerConsents?.some(consent =>
             consent.service === 'always_on' && consent.purpose === 'cloud_machine_wake')) return null;
+    // The preset allows this key also after an edit. The arm is held to the revision it is made with, which the Home checks again.
+    const pin = { resourceId: allowed.resourceId, resourceRevision: selected.revision };
+    const armed = { ...content, hostedProviderSecretRef: pin };
 
     const ownerAccountId = account.accountId;
     const savedPin = input.resources.find(resource => resource.kind === 'savedSecret' && resource.resourceId === pin.resourceId);
@@ -265,7 +269,7 @@ async function prepareHostedWorkflowWakeCredential(input: Readonly<{
         return null;
     }
     const resources = savedPin ? [...input.resources] : [...input.resources, { kind: 'savedSecret' as const, ownerAccountId, ...pin }];
-    if (selected.content.v === 1) return { resources };
+    if (selected.content.v === 1) return { content: armed, resources };
 
     const { ref } = selected.content.source;
     if (ref.service.pluginId !== content.launch?.provider.pluginId) return null;
@@ -313,7 +317,7 @@ async function prepareHostedWorkflowWakeCredential(input: Readonly<{
         const parsed = parseConnectedAccountConfigurationRecordContent(opened, configurationRevision, 'account');
         configuration = { revision: configurationRevision, values: { ...parsed.values } };
     }
-    return { resources, hostedWakeCredential: {
+    return { content: armed, resources, hostedWakeCredential: {
         ref, credentialRevision, token, ...(sourceSecret ? { sourceSecret } : {}), ...(configuration ? { configuration } : {}),
     } };
 }
@@ -352,7 +356,7 @@ export async function prepareHostedWorkflowAutomationArmV1(
     assertCurrent();
     if (!content) return null;
     const wake = authoring.privateBroker
-        ? content.hostedProviderSecretRef ? null : { resources: authoring.resources, hostedWakeCredential: undefined }
+        ? content.hostedProviderSecretRef ? null : { content, resources: authoring.resources, hostedWakeCredential: undefined }
         : await prepareHostedWorkflowWakeCredential({ account, content, resources: authoring.resources, signal }).catch(() => {
         assertCurrent();
         return null;
@@ -365,7 +369,7 @@ export async function prepareHostedWorkflowAutomationArmV1(
         const { homeId, id, revision } = preset;
         const projected = projectArmedWorkflowRunMaterialV1({
             ...material, preset,
-            scopedPreset: { homeId, id, revision, setupRevision, content, copyDataKey: encodeBase64(copyDataKey) },
+            scopedPreset: { homeId, id, revision, setupRevision, content: wake.content, copyDataKey: encodeBase64(copyDataKey) },
             hostedWakeCredential: wake.hostedWakeCredential,
         });
         if (!projected) return null;
