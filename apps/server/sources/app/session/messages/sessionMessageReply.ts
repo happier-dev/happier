@@ -633,6 +633,11 @@ async function readDiscussionReplyDestinationAdmissionInTx(tx: Tx, params: Reado
             ? { verifiedPersonQuestion: true as const } : {}) };
 }
 
+/** The end of a reply that carries no answer, by its code only. */
+export function sessionMessageReplyEnd(kind: Exclude<SessionMessageReplyOutcomeV1['kind'], 'answer'>): SessionMessageReplyOutcomeV1 {
+    return kind === 'failed' ? { kind } : { kind };
+}
+
 /** Only protected original custody can classify a Discussion publication as an informational return. */
 export async function readSessionInputDiscussionReplyReturnInTx(tx: Tx, params: Readonly<{
     accountId: string; sessionId: string; requestLocalId: string; acceptedTurnId?: string;
@@ -659,7 +664,7 @@ export async function readSessionInputDiscussionReplyReturnInTx(tx: Tx, params: 
     // The accepted Workflow result owns the outward terminal fact, even when
     // its native turn completed before result validation failed or Stop won.
     return workflowReturn && (invocation?.lifecycle === 'failed' || invocation?.lifecycle === 'cancelled')
-        ? { ...progress, outcome: { kind: invocation.lifecycle } } : progress;
+        ? { ...progress, outcome: sessionMessageReplyEnd(invocation.lifecycle) } : progress;
 }
 
 /** Called by the sole Discussion writer inside its publication transaction, never by a caller ACK. */
@@ -1375,5 +1380,5 @@ export async function settleUnacceptedSessionInputReplyInTx(tx: Tx, sessionId: s
     const original = await readOriginal(tx, sessionId, localId);
     if (!original?.progress || original.progress.acceptedTurnId || original.progress.outcome) return;
     await writeOriginal(tx, original, settleDiscussionWatchProgress({ ...original.progress, outcome: kind === 'failed' && runtimeIssueV1
-        ? { kind, runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(runtimeIssueV1) } : { kind } }));
+        ? { kind, runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(runtimeIssueV1) } : sessionMessageReplyEnd(kind) }));
 }

@@ -359,7 +359,7 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
         return [discussionId, subjects] as const;
     }));
     for (const ids of portableQueryChunks({ values: missingGrantFacts, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const grants = await tx.discussionGrant.findMany({ where: { principalKind: 'account', discussionId: { in: ids } },
+        const grants = await tx.discussionGrant.findMany({ where: { principalKind: 'account', discussionId: { in: [...ids] } },
             select: { discussionId: true, accountId: true }, orderBy: { accountId: 'asc' } });
         for (const grant of grants) {
             const subjects = accountSubjectsByDiscussion.get(grant.discussionId);

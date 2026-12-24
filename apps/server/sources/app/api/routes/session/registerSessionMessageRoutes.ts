@@ -266,6 +266,7 @@ const sessionReactionFailureStatus = {
     'team_authentication_unavailable': 503,
     'session_access_authentication_required': 403,
     'session_access_authentication_unavailable': 503,
+    'team_seat_required': 403,
     'forbidden': 403,
     'invalid-params': 400,
     'internal': 500,

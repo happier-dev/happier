@@ -175,46 +175,37 @@ async function readReceiptLinkGranteesWithEnvironmentsInTx(tx: Tx,
         },
     } as const;
 
+    const readDirectLinks = (ids: readonly string[]) => tx.deploymentTargetLink.findMany({
+        where: { id: { in: [...ids] }, contentArtifact: { ...artifactVisibleWhere, kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } },
+        select: {
+            id: true,
+            environmentId: true,
+            environment: { select: { projectSourceId: true } },
+            contentArtifact: {
+                select: {
+                    id: true, kind: true, accountId: true, sharedFolderId: true, ...grantSelect,
+                    _count: { select: { deploymentTargetLinks: true } },
+                },
+            },
+        },
+    });
+    type DirectLinkArtifact = Awaited<ReturnType<typeof readDirectLinks>>[number]['contentArtifact'];
     const fetchedRows: Array<{
         id: string;
         environmentId: string;
         projectSourceId: string;
-        contentArtifact: {
-            id: string;
-            kind: string | null;
-            accountId: string;
-            sharedFolderId: string | null;
-            grants: Array<Awaited<ReturnType<Tx['artifactGrant']['findMany']>>[number] & {
-                account: { status: AccountStatus } | null;
-                team: { archivedAt: Date | null; memberships: Array<{ accountId: string; status: string; role: string; account: { status: AccountStatus } }> } | null;
-                teamGroup: { teamId: string; archivedAt: Date | null; team: { archivedAt: Date | null }; memberships: Array<{ teamMembership: { accountId: string; status: string; account: { status: AccountStatus } } }> } | null;
-            }>;
-            _count: { deploymentTargetLinks: number };
-        };
+        contentArtifact: Omit<DirectLinkArtifact, 'accountId'> & { accountId: string };
     }> = [];
     for (const ids of portableQueryChunks({ values: [...neededDirectIds], bindingsPerValue: 1, fixedBindings: 6 })) {
-        const rows = await tx.deploymentTargetLink.findMany({
-            where: { id: { in: [...ids] }, contentArtifact: { ...artifactVisibleWhere, kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } },
-            select: {
-                id: true,
-                environmentId: true,
-                environment: { select: { projectSourceId: true } },
-                contentArtifact: {
-                    select: {
-                        id: true, kind: true, accountId: true, sharedFolderId: true, ...grantSelect,
-                        _count: { select: { deploymentTargetLinks: true } },
-                    },
-                },
-            },
-        });
-        for (const row of rows) {
+        for (const row of await readDirectLinks(ids)) {
+            const { accountId } = row.contentArtifact;
             // Link custody is Account-owned; a Team-owned Artifact adds no Link readers.
-            if (row.contentArtifact._count.deploymentTargetLinks !== 1 || row.contentArtifact.accountId === null) continue;
+            if (row.contentArtifact._count.deploymentTargetLinks !== 1 || accountId === null) continue;
             fetchedRows.push({
                 id: row.id,
                 environmentId: row.environmentId,
                 projectSourceId: row.environment.projectSourceId,
-                contentArtifact: row.contentArtifact as unknown as (typeof fetchedRows)[number]['contentArtifact'],
+                contentArtifact: { ...row.contentArtifact, accountId },
             });
         }
     }

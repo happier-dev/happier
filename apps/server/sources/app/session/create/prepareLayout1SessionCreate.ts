@@ -59,6 +59,7 @@ export type Layout1SessionCreateRejection =
     | Readonly<{ reason: "encryption-mode-not-allowed"; code: EncryptionPolicyRejectionCode }>
     | Readonly<{ reason: "privacy-upgrade-required" }>
     | Readonly<{ reason: "session-content-root-upgrade-pending" }>
+    | Readonly<{ reason: "session-managed-target-busy" }>
     | Readonly<{ reason: typeof SESSION_RECORD_ASSOCIATION_CONFLICT }>
     | Readonly<{ reason: "invalid-organization-placement" }>
     | Readonly<{ reason: "session-initial-trigger-invalid"; code: "invalid_input" | "target_unavailable" | "feature_disabled" }>

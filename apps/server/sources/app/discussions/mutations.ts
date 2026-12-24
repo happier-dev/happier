@@ -12,6 +12,7 @@ import { serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protoc
 import { discussionParticipantCanAnswerV1 } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionAnchorV1Schema, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { computeSessionMutationEqualityPlainDigestV1, SessionMutationEqualityEvidenceV1Schema, type SessionMutationEqualityEvidenceV1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
+import type { PublicShareReviewCommentInputV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { backgroundDeliveryAuthentication, teamReachAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { evaluateCurrentResourceContextForSessionsInTx, type ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
@@ -37,7 +38,7 @@ import { projectDiscussionMessageDeliveriesInTx } from './deliveryProjection';
 import { initializeDiscussionReadBaselinesInTx } from './readState';
 import { DiscussionCreationRejectedError, reconcileDiscussionCreationIdentityRace } from './createIdentityReconciliation';
 import { discussionFailure, discussionSuccess, type DiscussionFailureCode, type DiscussionResult } from './serviceTypes';
-import { readSessionInputDiscussionReplyReturnInTx, settleSessionInputDiscussionReplyReturnInTx } from '@/app/session/messages/sessionMessageReply';
+import { readSessionInputDiscussionReplyReturnInTx, sessionMessageReplyEnd, settleSessionInputDiscussionReplyReturnInTx } from '@/app/session/messages/sessionMessageReply';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { WorkflowDiscussionOriginV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { workflowInvocationObservationRunWhere } from '@/app/workflows/workflowRunAccess';
@@ -796,14 +797,14 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     // final was empty or failed before the person approved publication. Only
     // the verified host final-return path preserves a non-answer outcome.
     const terminalOutcome = input.terminalReturn && originalOutcome && originalOutcome.kind !== 'answer'
-        ? { kind: originalOutcome.kind }
+        ? originalOutcome.kind
         : undefined;
     if (returned?.success && producer?.kind === 'agent' && returnProgress) producer = { ...producer,
         ...(returnProgress.workflow ? { runId: returnProgress.workflow.runId } : {}),
         ...(returnProgress.actionRequestAttributionV1 ? { actionRequestAttributionV1: returnProgress.actionRequestAttributionV1 } : {}),
         ...(returned.data.acceptedTurnId ? { sourceSession: { sourceSessionId: producer.sessionId,
             sourceTurnId: returned.data.acceptedTurnId, sourceInputId: returned.data.requestLocalId, via: 'action' as const } } : {}),
-        replyReturn: { ...returned.data, outcome: terminalOutcome?.kind ?? 'answer' },
+        replyReturn: { ...returned.data, outcome: terminalOutcome ?? 'answer' },
     };
     const existing = await readMessageByLocalIdInTx(tx, discussion.id, intent.localId);
     const target = await resolveDiscussionReplyTargetInTx(tx, { discussionId: discussion.id, replyTarget: intent.replyTarget,
@@ -893,7 +894,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         acceptedTurnId: returned.data.acceptedTurnId, localId: intent.localId,
         workflow: returned.data.workflow,
         publicationRef: { kind: 'discussion', discussion: { serverId: returned.data.serverId, discussionId: discussion.id }, messageId: message.id },
-        outcome: terminalOutcome ?? { kind: 'answer', publicationRef: { kind: 'discussion',
+        outcome: terminalOutcome ? sessionMessageReplyEnd(terminalOutcome) : { kind: 'answer', publicationRef: { kind: 'discussion',
             discussion: { serverId: returned.data.serverId, discussionId: discussion.id }, messageId: message.id } },
     })) throw new Error('Discussion publication lost its original reply custody');
     const audienceAccountIds = await publishChangedInTx(tx, discussion.id, false, {

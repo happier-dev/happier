@@ -42,7 +42,7 @@ export async function isCurrentRestrictedSpawnBeforeActionSelectionInTx(tx: Tx, 
     actionId: string;
     selection: RestrictedSpawnBeforeActionSelectionV1;
 }>): Promise<boolean> {
-    const byId = new Map(input.selection.map(ref => [ref.triggerId, ref]));
+    const byId = new Map<string, RestrictedSpawnBeforeActionSelectionV1[number]>(input.selection.map(ref => [ref.triggerId, ref]));
     if (byId.size !== input.selection.length) return false;
     for (const ids of portableQueryChunks({ values: [...byId.keys()], bindingsPerValue: 1, fixedBindings: 6 })) {
         const triggers = await tx.automationTrigger.findMany({
