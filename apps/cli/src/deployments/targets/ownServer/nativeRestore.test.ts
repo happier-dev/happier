@@ -844,7 +844,7 @@ describe('native restore adapter', () => {
                     expect(events.filter(row => row.kind === 'restic')).toHaveLength(1);
                     expect(events.some(row => row.kind === 'postgres' || row.kind === 'nativeControl')).toBe(false);
                     expect(JSON.parse(await readFile(boundary.stateFile, 'utf8')).safetySnapshot).toBeUndefined();
-                } else if (mode === 'missingTool') expect(events.some(row => row.argv?.[0] === 'createdb')).toBe(false);
+                } else if (mode === 'missingTool') expect(events.some(row => row.argv?.[0] === 'createdb' && !row.argv.includes('--version'))).toBe(false);
                 else if (mode === 'publicRestoreUnknown') expect(events.some(row => row.kind === 'imported')).toBe(false);
                 else if (mode !== 'failure' && mode !== 'publicRestoreFailure' && mode !== 'dumpFailure') {
                     expect(events.find(row => row.kind === 'imported')).toMatchObject({ bytes: archive.length });

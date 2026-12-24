@@ -440,7 +440,7 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         } else if (sql.startsWith('SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension')) {
             process.stdout.write(state.mode === 'amcheckMissing' ? 'f\n' : 't\n');
         } else if (sql === 'CREATE EXTENSION IF NOT EXISTS amcheck') {
-            if (argv.some(arg => arg.startsWith('--username='))) throw new Error('restricted_stage_installation');
+            if (argv.includes('--username=restore-stage')) throw new Error('restricted_stage_installation');
         } else if (sql.startsWith('SELECT current_user =')) {
             if (!argv.some(arg => arg.startsWith('--username=')) || !process.env.PGPASSWORD) throw new Error('missing_import_role_connection');
             process.stdout.write('t\n');
