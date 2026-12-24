@@ -209,6 +209,16 @@ function frozenRunAssignments(machineIds: readonly string[]) {
     };
 }
 
+/** The size of every answer the claim reads from the list of due Runs, in order. */
+function observeWaitingRunReads() {
+    const reads: number[] = [];
+    const stopObserving = observePrismaRequests(db, { after(request, result) {
+        if (request.model !== 'AutomationRun' || request.action !== 'findMany' || !Array.isArray(result)) return;
+        if (JSON.stringify((request.args as { where?: unknown }).where).includes('"dueAt"')) reads.push(result.length);
+    } });
+    return { reads, stopObserving };
+}
+
 async function sealAutomationClaimSnapshotFixture(params: {
     accountId: string; machineId: string; runId: string; text: string; mode?: "plain";
 }): Promise<string> {
@@ -2831,12 +2841,7 @@ describe("automationClaimService (integration)", () => {
             select: { id: true },
         });
 
-        const candidateReads: Array<{ rows: number; selectedFields: string[] }> = [];
-        const stopObserving = observePrismaRequests(db, { after(request, result) {
-            if (request.model !== 'AutomationRun' || request.action !== 'findMany' || !Array.isArray(result)) return;
-            const args = request.args as { where?: { dueAt?: unknown }; select?: Record<string, unknown> };
-            if (args.where?.dueAt) candidateReads.push({ rows: result.length, selectedFields: Object.keys(args.select ?? {}).sort() });
-        } });
+        const { reads, stopObserving } = observeWaitingRunReads();
         try {
             await expect(claimAutomationRun({
                 accountId,
@@ -2849,9 +2854,38 @@ describe("automationClaimService (integration)", () => {
             await expect(db.automationRun.count({
                 where: { id: { in: invalidIds }, state: "failed" },
             })).resolves.toBe(25);
-            console.info('AUTOMATION_CLAIM_CANDIDATE_READS', JSON.stringify(candidateReads));
+            // A page of eight, then how many of it still wait (none), until the last page holds the Run.
+            expect(reads).toEqual([8, 0, 8, 0, 8, 0, 2]);
         } finally { stopObserving(); }
 
+    });
+
+    it("reads the waiting Runs once when the first page holds a Run to claim, or when fewer than a page wait", async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId);
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: "Ordinary backlog" });
+        const { reads, stopObserving } = observeWaitingRunReads();
+        const claim = () => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, expectedTriggerKind: "schedule" });
+        try {
+            await expect(claim()).resolves.toMatchObject({ run: null });
+            expect(reads.splice(0)).toEqual([0]);
+
+            const now = Date.now();
+            for (let index = 0; index < 10; index += 1) {
+                const at = now - 60_000 + index;
+                await db.automationRun.create({ data: {
+                    automationId: automation.id, ...scheduleRunCause(automation.triggerId),
+                    accountId, linkedAccountId: accountId, state: "queued", scheduledAt: new Date(at), dueAt: new Date(at),
+                    executionInputEnvelope: JSON.stringify({
+                        kind: "happier_automation_run_execution_input_v1", targetType: "new_session", templateVersion: 1,
+                        templateCiphertext: TEST_TEMPLATE_ENVELOPE, origin: { kind: "scheduled", scheduledFor: at },
+                    }),
+                    assignments: frozenRunAssignments([machineId]),
+                } });
+            }
+            await expect(claim()).resolves.toMatchObject({ run: { state: "claimed" } });
+            expect(reads).toEqual([8]);
+        } finally { stopObserving(); }
     });
 
     it("does not reclaim an expired execution Run whose durable dispatch marker has no committed start result", async () => {

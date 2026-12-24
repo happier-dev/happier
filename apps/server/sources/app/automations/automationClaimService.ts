@@ -1121,7 +1121,8 @@ export async function claimAutomationRun(params: {
             runIds: candidateRunIds,
         });
         const seenCandidateIds = new Set<string>(candidateRunIds);
-        let discoverySkip = discoveredCount;
+        let discoverySkip = 0;
+        let discoveredPageIds: readonly string[] = candidateRunIds;
         let mayHaveMoreCandidates = discoveredCount === CLAIM_CANDIDATE_PAGE_SIZE;
 
         const cappedRulesAtCapacity = new Map<string, boolean>();
@@ -1591,6 +1592,14 @@ export async function claimAutomationRun(params: {
             return settled;
         }
             if (!mayHaveMoreCandidates) break;
+            // Runs ended above have left the search. Skipping them too would jump over as many waiting Runs.
+            discoverySkip += (await findClaimCandidates({
+                ...candidateSearch,
+                admittedMachineInstallationId: machineInstallationId,
+                now,
+                idsOnly: true,
+                runIds: discoveredPageIds,
+            })).length;
             if (singlePassDiscovery) {
                 const nextPage = await findClaimCandidates({
                     ...candidateSearch,
@@ -1599,7 +1608,7 @@ export async function claimAutomationRun(params: {
                     skip: discoverySkip,
                     take: CLAIM_CANDIDATE_PAGE_SIZE,
                 });
-                discoverySkip += nextPage.length;
+                discoveredPageIds = nextPage.map((candidate) => candidate.id);
                 mayHaveMoreCandidates = nextPage.length === CLAIM_CANDIDATE_PAGE_SIZE;
                 candidates = nextPage.filter((candidate) => !seenCandidateIds.has(candidate.id));
                 for (const candidate of candidates) seenCandidateIds.add(candidate.id);
@@ -1612,7 +1621,7 @@ export async function claimAutomationRun(params: {
                     skip: discoverySkip,
                     take: CLAIM_CANDIDATE_PAGE_SIZE,
                 });
-                discoverySkip += nextDiscovered.length;
+                discoveredPageIds = nextDiscovered.map((candidate) => candidate.id);
                 mayHaveMoreCandidates = nextDiscovered.length === CLAIM_CANDIDATE_PAGE_SIZE;
                 const nextDiscoveredRows = nextDiscovered.filter((candidate) => !seenCandidateIds.has(candidate.id));
                 const nextIds = nextDiscoveredRows.map((candidate) => candidate.id);
