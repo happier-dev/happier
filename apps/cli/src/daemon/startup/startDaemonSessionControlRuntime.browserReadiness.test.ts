@@ -9,12 +9,13 @@ import { createAttachedManagedRunFixture } from './startDaemonSessionControlRunt
 it('serves control during an installed-browser probe, keeps missing routes unavailable, and rejects a late adapter after retirement', async () => {
   const installedBrowser = createDeferred<SidecarBrowserBinaryCandidate | null>();
   const probeStarted = createDeferred();
-  let browserPublished = false;
+  // Saved profiles are published once without a browser; an available browser publishes its own controls again.
+  let publications = 0;
   const retryBrowser = createDeferred<SidecarBrowserBinaryCandidate | null>();
   const retryStarted = createDeferred();
   let probes = 0;
   const starter = createAttachedManagedRunFixture({ browserStartup: {
-    onBrowserControlRoutesReady: () => { browserPublished = true; },
+    onBrowserControlRoutesReady: () => { publications += 1; },
     resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
       features: { browser: { enabled: true, viewTargets: { enabled: true }, internal: { enabled: true },
         sidecar: { enabled: true }, automation: { enabled: true } } },
@@ -42,12 +43,12 @@ it('serves control during an installed-browser probe, keeps missing routes unava
   try {
     const [fixture] = await Promise.all([starter, probeStarted.promise]);
     expect(fixture.control?.agentRuntimeDaemonServices).toBeDefined();
-    expect(browserPublished).toBe(false);
+    expect(publications).toBe(0);
     expect(fixture.runtime.guardSources.readBrowsers()).toEqual([]);
     const initialRefresh = fixture.runtime.refreshBrowserRouteOwners();
     installedBrowser.resolve({ source: 'managedBrowserPackage', discoveryKind: 'managedRuntime', available: false });
     await initialRefresh;
-    expect(browserPublished).toBe(false);
+    expect(publications).toBe(1);
     expect(fixture.runtime.guardSources.readBrowsers()).toEqual([]);
     const refresh = fixture.runtime.refreshBrowserRouteOwners();
     await retryStarted.promise;
@@ -57,7 +58,7 @@ it('serves control during an installed-browser probe, keeps missing routes unava
       executablePath: process.execPath, provenance: { origin: 'managed_package', pinnedVersion: '127.0.6533.88',
         channel: 'stable', integrityDigest: `sha256:${'a'.repeat(64)}`, license: 'BSD-3-Clause' } });
     await refresh;
-    expect(browserPublished).toBe(false);
+    expect(publications).toBe(1);
     expect(fixture.runtime.guardSources.readBrowsers()).toEqual([]);
   } finally {
     await cleanup();

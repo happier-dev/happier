@@ -13,7 +13,6 @@ import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { runAgentIsolationMemberReadinessBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
-import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
 import { authorizeResolvedAgentNativeExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
@@ -233,8 +232,8 @@ it.skipIf(process.platform === 'win32').each([
   // The connected Machine client answers which Project owns the folder; this one has none.
   vi.spyOn(machine, 'resolveProjectFiniteRuntime').mockResolvedValue({ serverId: 'home', machineId: 'machine', accountId: 'account',
     credentials: fixture.requester!.bootstrap.credentials, serverHttpBaseUrl: 'https://home.test', operationRuntime: {}, isCurrent: async () => true } as never);
-  // The Session's own process: its launch marked this name as the person's choice.
-  vi.stubEnv(HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR, JSON.stringify([key]));
+  // The Session's own process holds the value, set for it or exported on the computer.
+  vi.stubEnv(key, 'selected');
   fixture.tracked.runnerAgentSourceCustodyV1 = fixture.context.retainedAgent.sourceCustody;
   fixture.tracked.runnerProcessIdentity = fixture.context.runner;
   const lifetime = new AbortController();
