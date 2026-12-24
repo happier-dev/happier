@@ -54,23 +54,38 @@ export const ArtifactSharedFolderGrantsMutationResponseV1Schema = lazyZodSchema(
   prepare: preparation,
 }));
 export const ArtifactSharedFolderReparentResponseV1Schema = lazyZodSchema(() => z.strictObject({
-  folder: ArtifactSharedFolderV1Schema, prepare: preparation,
+  folder: ArtifactSharedFolderV1Schema, prepare: preparation, accessGained, insideOthersFolder,
 }));
+
+const placementAudience = lazyZodSchema(() => z.strictObject({ accountId: id, displayName: z.nullable(z.string()) }));
+export type ArtifactSharedFolderPersonV1 = z.infer<typeof placementAudience>;
+/** Everybody who can open an item now and couldn't before, also through a parent folder the caller can't see. */
+const accessGained = lazyZodSchema(() => z.optional(z.array(placementAudience)));
+/** The Home lists them for the folder, but the owner's record doesn't name them. They wait until the owner shares the item or the folder with them. */
+const accessWaiting = accessGained;
+/** The new folder, or one above it that the caller may not see, belongs to somebody else. */
+const insideOthersFolder = lazyZodSchema(() => z.optional(z.boolean()));
+const gainedResult = lazyZodSchema(() => z.object({ accessGained }));
+/** The Accounts a placement's or move's own result names as new. */
+export const readGainedAccessV1 = (result: unknown): string[] =>
+  gainedResult.safeParse(result).data?.accessGained?.map(person => person.accountId) ?? [];
 
 /** Placement stays invisible to Artifact-only readers. */
 export const ArtifactSharedFolderPlacementV1Schema = lazyZodSchema(() => z.strictObject({
   folder: z.nullable(ArtifactSharedFolderV1Schema),
 }));
 export const ArtifactSharedFolderPlaceArtifactResponseV1Schema = lazyZodSchema(() => z.extend(ArtifactSharedFolderPlacementV1Schema, {
-  prepare: preparation,
+  prepare: preparation, accessGained, insideOthersFolder,
 }));
 export const ArtifactSharedFolderPlaceArtifactInputV1Schema = lazyZodSchema(() => z.strictObject({ folderId: z.nullable(id) }));
 export const ArtifactSharedFolderPlacementPreviewQueryV1Schema = lazyZodSchema(() => z.strictObject({
   includeAccessDowngrade: z.optional(z.literal('1')),
 }));
-const placementAudience = lazyZodSchema(() => z.strictObject({ accountId: id, displayName: z.nullable(z.string()) }));
 export const ArtifactSharedFolderPlacementPreviewV1Schema = lazyZodSchema(() => z.strictObject({
   currentFolderId: z.nullable(id),
+  accessGained,
+  accessWaiting,
+  insideOthersFolder,
   accessLost: z.array(placementAudience),
   accessRetained: z.optional(z.array(placementAudience)),
   accessDowngraded: z.optional(z.array(z.extend(placementAudience, {
@@ -89,6 +104,8 @@ const keyPreparation = lazyZodSchema(() => z.strictObject({
   preparedPairs: z.number().check(z.int(), z.nonnegative()),
   skippedPlain: z.number().check(z.int(), z.nonnegative()),
   failedArtifactIds: z.array(id),
+  /** Items somebody still can't open because their owner hasn't chosen that person. Trying again changes nothing. */
+  waitingArtifactIds: z.optional(z.array(id)),
 }));
 export type SharedFolderKeyPreparationOutcome = z.infer<typeof keyPreparation>;
 
@@ -114,13 +131,13 @@ export const ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1 = {
 export const ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1 = {
   [action.list]: ArtifactSharedFolderListResponseV1Schema,
   [action.create]: ArtifactSharedFolderV1Schema,
-  [action.reparent]: lazyZodSchema(() => z.strictObject({ folder: ArtifactSharedFolderV1Schema, keyPreparation })),
+  [action.reparent]: lazyZodSchema(() => z.strictObject({ folder: ArtifactSharedFolderV1Schema, keyPreparation, accessGained, accessWaiting })),
   [action.listGrants]: ArtifactSharedFolderGrantsV1Schema,
   [action.setGrant]: lazyZodSchema(() => z.extend(ArtifactSharedFolderGrantsV1Schema, { keyPreparation })),
   [action.removeGrant]: lazyZodSchema(() => z.extend(ArtifactSharedFolderGrantsV1Schema, { keyPreparation })),
   [action.readPlacement]: ArtifactSharedFolderPlacementV1Schema,
   [action.previewPlacement]: ArtifactSharedFolderPlacementPreviewV1Schema,
-  [action.setPlacement]: lazyZodSchema(() => z.extend(ArtifactSharedFolderPlacementV1Schema, { keyPreparation })),
+  [action.setPlacement]: lazyZodSchema(() => z.extend(ArtifactSharedFolderPlacementV1Schema, { keyPreparation, accessGained, accessWaiting })),
 } as const;
 
 /** Shared by the Action row and the scoped client request. */
@@ -138,7 +155,7 @@ export const ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1 = {
   [action.reparent]: {
     method: 'PUT', path: `${folderCollection}/:folderId/parent`,
     response: ArtifactSharedFolderReparentResponseV1Schema, prepared: true,
-    title: 'Move shared folder', description: 'Change a shared folder’s parent and update its inherited access.',
+    title: 'Move shared folder', description: 'Change a shared folder’s parent and update its inherited access. People in accessWaiting can’t open the documents yet. Share the document itself with them to give them access now. If you change their role on the folder, they get access when you next open each document.',
   },
   [action.listGrants]: {
     method: 'GET', path: folderGrantsPath,
@@ -163,12 +180,12 @@ export const ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1 = {
   [action.previewPlacement]: {
     method: 'POST', path: `${placementPath}/preview?includeAccessDowngrade=1`,
     response: ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1[action.previewPlacement], prepared: false,
-    title: 'Preview document folder access', description: 'See who would lose access or receive a lower role if a document moves.',
+    title: 'Preview document folder access', description: 'See who would gain access, lose access or receive a lower role if a document moves. People in accessWaiting couldn’t open it at first. Share the document itself with them to give them access now. If you change their role on the folder, they get access when you next open each document.',
   },
   [action.setPlacement]: {
     method: 'PUT', path: placementPath,
     response: ArtifactSharedFolderPlaceArtifactResponseV1Schema, prepared: true,
-    title: 'Move document to shared folder', description: 'Place or unfile a document and update its inherited access.',
+    title: 'Move document to shared folder', description: 'Place or unfile a document and update its inherited access. People in accessWaiting can’t open it yet. Share the document itself with them to give them access now. If you change their role on the folder, they get access when you next open each document.',
   },
 } as const;
 

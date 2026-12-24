@@ -1,9 +1,12 @@
 import type { ActionId } from '../actionIds.js';
-import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '../actionExecutionResult.js';
+import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretPromoteInputV1Schema,
   type SharedSavedSecretCreateInputV1 } from '../../account/settings/savedSecretResourceActionsV1.js';
-import { isEmptyItemShareAudienceV1, ItemSharesUnreadableError, type ItemShareAudienceV1, type ItemShareChangeV1, type ItemShareKindV1, type ItemSharesV1,
-  type ItemShareStoreV1 } from '../../teams/itemShareRecordV1.js';
+import { emptyItemSharesV1, isEmptyItemShareAudienceV1, ItemSharesUnreadableError, restoreItemSharesV1, setItemShareAudiencesV1, type ItemShareAudienceV1,
+  type ItemShareChangeV1, type ItemShareKindV1, type ItemSharesV1, type ItemShareStoreV1 } from '../../teams/itemShareRecordV1.js';
+import { ArtifactSharedFolderV1Schema, readGainedAccessV1 } from '../../artifacts/artifactSharedFolderV1.js';
+import { readArtifactSharesOfActionV1, type ItemShareEditV1 } from './artifactShares.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { AccountKvCipherError } from '../../crypto/accountKvCipher.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 
@@ -12,7 +15,7 @@ export type ItemShareRecordHost =
   | Readonly<{ mode: 'plain' | 'needs_key' }>
   | Readonly<{ mode: 'e2ee'; store: ItemShareStoreV1 }>;
 
-type ItemShares = Readonly<{ itemKind: ItemShareKindV1; changes: readonly ItemShareChangeV1[] }>;
+type ItemShares = ItemShareEditV1 & Readonly<{ itemKind: ItemShareKindV1 }>;
 
 const grantsOf = (input: Readonly<{ accountGrants?: string[]; teamGrants?: string[]; groupGrants?: string[] }>): ItemShareAudienceV1 =>
   ({ accountIds: input.accountGrants ?? [], teamIds: input.teamGrants ?? [], groupIds: input.groupGrants ?? [] });
@@ -22,7 +25,9 @@ const created = (resources: readonly SharedSavedSecretCreateInputV1[]) => resour
 });
 
 /** Whom this Action's own input shares an item with. Null when it shares nothing. */
-export function readItemSharesOfActionV1(actionId: ActionId, input: unknown): ItemShares | null {
+function readItemSharesOfAction(actionId: ActionId, input: unknown): ItemShares | null {
+  const artifact = readArtifactSharesOfActionV1(actionId, input);
+  if (artifact) return { itemKind: 'artifact', ...artifact };
   let changes: readonly ItemShareChangeV1[] = [];
   if (actionId === 'secrets.shared.create') changes = created([SharedSavedSecretCreateInputV1Schema.parse(input)]);
   else if (actionId === 'secrets.shared.promote') {
@@ -33,7 +38,14 @@ export function readItemSharesOfActionV1(actionId: ActionId, input: unknown): It
     // A scope-only write names nobody and keeps the audience.
     if (!grants.automationScope) changes = [{ id: grants.resourceId, audience: grantsOf(grants) }];
   }
-  return changes.length ? { itemKind: 'saved_secret', changes } : null;
+  return changes.length ? { itemKind: 'saved_secret', adds: changes.some(change => !isEmptyItemShareAudienceV1(change.audience)),
+    narrow: document => setItemShareAudiencesV1(document, changes.map(({ id, audience }) => {
+      const before = document.items.find(item => item.id === id)?.audience;
+      return { id, audience: { accountIds: before?.accountIds.filter(account => audience.accountIds.includes(account)) ?? [],
+        teamIds: before?.teamIds.filter(team => audience.teamIds.includes(team)) ?? [],
+        groupIds: before?.groupIds.filter(group => audience.groupIds.includes(group)) ?? [] } };
+    })),
+    widen: document => setItemShareAudiencesV1(document, changes) } : null;
 }
 
 export const itemShareRecordUnavailableV1 = (): ActionExecuteFailure => ({ ok: false, errorCode: 'share_record_unavailable',
@@ -42,49 +54,57 @@ export const itemShareRecordUnavailableV1 = (): ActionExecuteFailure => ({ ok: f
 const isDamagedRecord = (error: unknown) => error instanceof ItemSharesUnreadableError
   || error instanceof AccountKvCipherError && error.code === 'account_kv_content_unreadable';
 
-const audienceOf = (document: ItemSharesV1, id: string): ItemShareAudienceV1 =>
-  document.items.find(item => item.id === id)?.audience ?? { accountIds: [], teamIds: [], groupIds: [] };
-
 /**
  * Shares an item and keeps the sharer's own record of it. A person leaves the record before the Home is
  * asked and enters it after the Home accepted, so an interruption never leaves somebody recorded who isn't
- * chosen. What is recorded comes from the person's input, never from the Home's answer.
+ * chosen. What is recorded comes from the person's input; for a placement in a folder also from the people the
+ * result names as new. `callHome` gets the record as it will be, so a delivery inside the same press needs no
+ * second read.
  */
 export async function executeItemShareActionV1(input: Readonly<{
   actionId: ActionId;
   input: unknown;
   openRecord(itemKind: ItemShareKindV1): Promise<ItemShareRecordHost>;
-  callHome(): Promise<unknown>;
+  callHome(shares?: ItemSharesV1): Promise<unknown>;
 }>): Promise<unknown> {
-  const shares = readItemSharesOfActionV1(input.actionId, input.input);
+  const shares = readItemSharesOfAction(input.actionId, input.input);
   if (!shares) return await input.callHome();
   let host: ItemShareRecordHost;
-  try { host = await input.openRecord(shares.itemKind); } catch { return itemShareRecordUnavailableV1(); }
-  if (host.mode !== 'e2ee') return await input.callHome();
+  try { host = await input.openRecord(shares.itemKind); }
+  catch { return itemShareRecordUnavailableV1(); }
+  if (host.mode === 'plain') return await input.callHome();
+  const { narrow, widen } = shares;
+  const unrecorded = widen(emptyItemSharesV1(shares.itemKind), []);
+  if (host.mode !== 'e2ee') return await input.callHome(unrecorded);
   const { store } = host;
   let previous: ItemSharesV1;
   let narrowed: ItemSharesV1;
   try {
     previous = await store.read();
-    const kept = shares.changes.map(({ id, audience }) => {
-      const before = audienceOf(previous, id);
-      return { id, audience: { accountIds: before.accountIds.filter(account => audience.accountIds.includes(account)),
-        teamIds: before.teamIds.filter(team => audience.teamIds.includes(team)), groupIds: before.groupIds.filter(group => audience.groupIds.includes(group)) } };
-    });
-    await store.set(kept);
-    narrowed = { ...previous, items: kept.filter(change => !isEmptyItemShareAudienceV1(change.audience)) };
+    narrowed = narrow(previous);
+    if (!shares.preview && !sameStrictJsonValue(previous, narrowed)) await store.edit(narrow);
   } catch (error) {
     // This device can't read the record, so it admits nobody here, and ending a share needs nothing from it. An entry
     // another device can still read stays; then the Home alone keeps the share ended.
-    if (isDamagedRecord(error) && shares.changes.every(change => isEmptyItemShareAudienceV1(change.audience))) return await input.callHome();
+    if (isDamagedRecord(error) && !shares.adds) return await input.callHome(unrecorded);
     return itemShareRecordUnavailableV1();
   }
-  const result = await input.callHome();
-  const failure = readActionFailureEnvelope(result);
-  // An unknown outcome keeps the narrower record: the item then waits for a share instead of reaching somebody.
-  if (failure && isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) return result;
-  const settled = failure ? shares.changes.map(({ id }) => ({ id, audience: audienceOf(previous, id) })) : shares.changes;
-  // The Home already answered. A share that couldn't be recorded shows as waiting and can be finished by its owner.
-  await store.set(settled, failure ? narrowed : undefined).catch(() => undefined);
+  if (shares.preview) return await input.callHome(widen(narrowed, []));
+  const settle = async (failure: ActionExecuteFailure | null, gained: readonly string[] = [], createdId?: string) => {
+    // An unknown outcome keeps the narrower record: the item then waits for a share instead of reaching somebody.
+    if (failure && isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) return;
+    // The Home can save a share and only its key be refused; then the person's choice stands.
+    const refused = failure !== null && failure.effectAttempted !== true;
+    // The Home already answered. A share that couldn't be recorded shows as waiting and can be finished by its owner.
+    await store.edit(current => refused ? restoreItemSharesV1(current, previous, narrowed) : widen(current, gained, createdId)).catch(() => undefined);
+  };
+  let result: unknown;
+  try { result = await input.callHome(widen(narrowed, [])); }
+  catch (error) {
+    const failure = parseActionExecuteFailure(error);
+    if (failure) await settle(failure);
+    throw error;
+  }
+  await settle(readActionFailureEnvelope(result), readGainedAccessV1(result), ArtifactSharedFolderV1Schema.safeParse(result).data?.id);
   return result;
 }

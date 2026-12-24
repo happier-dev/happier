@@ -37,7 +37,8 @@ import {
   TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1,
 } from '../teams/credentials/actionIdsV1.js';
 import { executeTeamCredentialShareAction } from './executor/teamCredentialShare.js';
-import { executeItemShareActionV1 } from './executor/itemShares.js';
+import { executeItemShareActionV1, type ItemShareRecordHost } from './executor/itemShares.js';
+import type { ItemShareKindV1 } from '../teams/itemShareRecordV1.js';
 import { admitDeploymentHomeInputV1 } from './executor/deploymentHomeAdmission.js';
 import { readSessionStopConfirmationFailure } from './executor/session/stopConfirmation.js';
 import { createTodoLinkedEvidenceReaderV1 } from './executor/taskLinkedEvidence.js';
@@ -924,6 +925,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
   };
 
+  const openItemShareRecord = async (actionId: ActionId, itemKind: ItemShareKindV1, ctx: ActionExecutorContext): Promise<ItemShareRecordHost> =>
+    await deps.itemShareRecord?.({ actionId, itemKind }, ctx) ?? { mode: 'needs_key' };
   const startExecutionRunWithSelection = (
     sessionId: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[0],
     input: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[1],
@@ -6866,14 +6869,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       if (isSharedArtifactFolderActionIdV1(actionId)) {
         if (!deps.sharedArtifactFolderAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-        return completeActionResult(await deps.sharedArtifactFolderAction({ actionId, input: parsed.data, context: ctx }));
+        const folderAction = deps.sharedArtifactFolderAction;
+        return completeActionResult(await executeItemShareActionV1({ actionId, input: parsed.data,
+          openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
+          callHome: shares => folderAction({ actionId, input: parsed.data, context: ctx, ...(shares ? { shares } : {}) }) }));
       }
       const artifactAccessActionId = isActionFamilyId(actionId, ArtifactAccessActionIdV1Schema) ? actionId : null;
       if (artifactAccessActionId !== null) {
         if (!deps.artifactAccessAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-        const result = await deps.artifactAccessAction({ actionId: artifactAccessActionId,
-          input: (parsed.data as z.infer<(typeof ArtifactAccessActionInputSchemasV1)[typeof artifactAccessActionId]>), context: ctx,
-          ...(ctx.signal ? { signal: ctx.signal } : {}) });
+        const accessAction = deps.artifactAccessAction;
+        const result = await executeItemShareActionV1({ actionId, input: parsed.data,
+          openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
+          callHome: shares => accessAction({ actionId: artifactAccessActionId,
+            input: (parsed.data as z.infer<(typeof ArtifactAccessActionInputSchemasV1)[typeof artifactAccessActionId]>), context: ctx,
+            ...(ctx.signal ? { signal: ctx.signal } : {}), ...(shares ? { shares } : {}) }) });
         return readActionFailureEnvelope(result) ?? { ok: true, result: ArtifactAccessActionOutputSchemasV1[artifactAccessActionId].parse(result) };
       }
 
@@ -7885,7 +7894,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const result = share ? await executeTeamCredentialShareAction({ ...share, readResource: readCredentialResource,
           openRecord: async () => await deps.teamCredentialShareRecord?.({ actionId }, ctx) ?? { mode: 'needs_key' },
         }) : await executeItemShareActionV1({ actionId, input: parsed.data, callHome: () => callHome(parsed.data),
-          openRecord: async itemKind => await deps.itemShareRecord?.({ actionId, itemKind }, ctx) ?? { mode: 'needs_key' },
+          openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
         });
         const failure = readActionFailureEnvelope(result)
           ?? (actionId === 'review.get' ? await readOtherPersonRecordRefusal(ReviewGetResponseV1Schema.shape.review.safeParse(readRecord(result).review).data?.sourceSessionId, ctx, deps) : null);

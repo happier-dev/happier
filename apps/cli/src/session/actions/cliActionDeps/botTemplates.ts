@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { executeItemShareActionV1 } from '@happier-dev/protocol/actions/executor/itemShares';
+import { ArtifactAccessActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createBotTemplateActionExecuteV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createAcknowledgedAccountArtifactTransport, type ArtifactRequestAuthorizationHeaders,
@@ -30,6 +33,7 @@ export function createCliBotTemplateActionDeps(
     isSameActionHomeId(serverId: string): boolean;
     roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
     registryPort?: PromptLibraryStackActionPortV1;
+    itemShareRecord: NonNullable<ActionExecutorDeps['itemShareRecord']>;
     content: Pick<ActionExecutorDeps, 'skillActionExecute' | 'skillsRead'>;
     resolveServerRequestHeaders(context: ActionExecutorContext | undefined, actionId: string,
       request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null;
@@ -179,7 +183,13 @@ export function createCliBotTemplateActionDeps(
       },
       grant: async input => {
         const { store, authorizationHeaders } = requireArtifactAccess();
-        const receipt = await store.accessGrants.set(input, signal, { authorizationHeaders });
+        const actionId = 'artifact.access.grants.set';
+        const shared = await executeItemShareActionV1({ actionId, input,
+          openRecord: itemKind => host.itemShareRecord({ actionId, itemKind }, context),
+          callHome: shares => store.accessGrants.set(input, signal, { authorizationHeaders, shares }) });
+        const failure = readActionFailureEnvelope(shared);
+        if (failure) throw createActionExecuteFailureError(failure);
+        const receipt = ArtifactAccessActionOutputSchemasV1[actionId].parse(shared);
         if (receipt.preparation?.status === 'pending') refuse('artifact_encryption_material_unavailable');
       },
       signedInLink: params.onPublicLinkIssued ? async (input, childContext) => {

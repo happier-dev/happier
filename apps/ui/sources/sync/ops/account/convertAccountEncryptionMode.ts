@@ -64,6 +64,10 @@ import { fetchAccountEncryptionConnectedAccountCatalogMigrationCandidates } from
 import { fetchAccountEncryptionEntityCatalogMigrationCandidates } from '@/sync/ops/account/fetchAccountEncryptionEntityCatalogMigrationCandidates';
 import { prepareAccountEncryptionModePasswordCredential } from '@/sync/api/auth/accountSecurity';
 import { decodeBase64 } from '@/encryption/base64';
+import { buildItemSharesKvKeyV1, emptyItemSharesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { kvMutate } from '@/sync/api/account/apiKv';
+import { encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
+import type { ServerFetch } from '@/sync/http/client';
 import { presentAccountRecoveryKeyEntry } from '@/components/settings/account/presentAccountRecoveryKeyEntry';
 import { captureAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
 import { persistAccountE2eeMaterialCustody } from './accountE2eeMaterialCustody';
@@ -91,6 +95,14 @@ export class AccountEncryptionModeChangedError extends Error {
         super('Account encryption mode changed while preparing the migration');
         this.name = 'AccountEncryptionModeChangedError';
     }
+}
+
+async function createPlainAccountKvRow(key: string, content: unknown, credentials: AuthCredentials, request: ServerFetch) {
+    const value = await encodeAccountStoredJsonContent({ mode: 'plain', value: content, encryption: null });
+    const created = await kvMutate(credentials, [{ key, value, version: -1 }], { request, retry: 'none' });
+    const row = created.success ? created.results.find(result => result.key === key) : undefined;
+    if (!row) throw new Error('Account migration could not create the record of shared items');
+    return { key, value, version: row.version };
 }
 
 const AccountEncryptionModeSchema = z.enum(['plain', 'e2ee']);
@@ -379,11 +391,12 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 };
             }
         }
+        let artifactShares: ItemSharesV1 | undefined;
         const sessionModes = new Map<string, Readonly<{ sessionId: string; encryptionMode: 'plain' | 'e2ee' }>>();
         const [
             machineRows,
             todoRows,
-            workspaceRows,
+            storedWorkspaceRows,
             artifactRows,
             sessionRows,
             reviewCommentsInventory,
@@ -403,7 +416,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             fetchAccountEncryptionMigrationKvInventory({ namespace: 'todo', credentials, request: homeRequest, scope: capturedRequest }),
             fetchAccountEncryptionMigrationKvInventory({ namespace: 'workspace', credentials, request: homeRequest, scope: capturedRequest }),
             fetchAccountEncryptionMigrationArtifactInventory({ credentials, request: homeRequest,
-                scope: capturedRequest, encryptionMode: currentness.mode }),
+                scope: capturedRequest, encryptionMode: currentness.mode, onShares: shares => { artifactShares = shares; } }),
             fetchAccountEncryptionMigrationSessionInventory({
                 token: credentials.token,
                 request: homeRequest,
@@ -417,6 +430,12 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             fetchAccountEncryptionMigrationPrivateLabelInventory({ request: homeRequest, scope: capturedRequest }),
             fetchAccountEncryptionMigrationManagedMachinePresetsInventory({ request: homeRequest, scope: capturedRequest }),
         ]);
+        requireCurrentScope();
+        // The conversion replaces rows that exist, so an Account that never had this record gets an empty one first.
+        const artifactSharesKey = buildItemSharesKvKeyV1('artifact');
+        const workspaceRows = nextMode === 'e2ee' && artifactShares && !storedWorkspaceRows.some(row => row.key === artifactSharesKey)
+            ? [...storedWorkspaceRows, await createPlainAccountKvRow(artifactSharesKey, emptyItemSharesV1('artifact'), credentials, homeRequest)]
+            : storedWorkspaceRows;
         requireCurrentScope();
         // The owner's Saved Secret materials: the migration reseals the ones it
         // owns with no grants. A Home without the resource route has none.
@@ -454,6 +473,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 todos: todoRows,
                 workspace: workspaceRows,
                 artifacts: artifactRows,
+                artifactShares,
                 discussionsInventory,
                 reportSharedRecipients: recipients => {
                     sharedReadersAwaitingEncryption ||= Object.values(

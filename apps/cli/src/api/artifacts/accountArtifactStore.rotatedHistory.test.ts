@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
+import { EMPTY_ITEM_SHARE_AUDIENCE_V1, editSharedFolderV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 
@@ -6,10 +8,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
-import { artifactReadResponse } from '@/testkit/http/artifactHome';
-import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { ArtifactRecipientKeyEnvelopeCommitInputV1Schema, type ArtifactRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { createArtifactOwnerRecipientFixture, readCarrierMutation } from './accountArtifactStore.testkit';
+import { createEnrolledArtifactReader, createKeepingArtifactHome, readCarrierMutation } from './accountArtifactStore.testkit';
 
 const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_API_TOKEN']);
 afterEach(() => { env.restore(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
@@ -26,86 +25,6 @@ const subjects = [{ kind: 'platformTarget', environmentId: 'env-api', targetLink
 const resolvedNotice = { accountId, source: { kind: 'plugin', pluginId: 'happier.triage', itemId: 'item-1' },
   title: 'Service recovered', type: 'decision', resolved: true } as const;
 const openNotice = { ...resolvedNotice, source: { ...resolvedNotice.source, itemId: 'item-2' }, title: 'Service down', resolved: false } as const;
-
-/** The Home's own storage rules: the owner's copies live on the item, others get their own, and a replaced copy is compared first. */
-function keepingHome(readers: Record<string, Awaited<ReturnType<typeof enrolledReader>>>) {
-  const rows = new Map<string, Record<string, unknown>>();
-  const grants = new Set<string>();
-  const envelopes = new Map<string, ArtifactRecipientKeyEnvelopeInputV1>();
-  const keyCommits: ArtifactRecipientKeyEnvelopeInputV1[][] = [];
-  const writes: string[] = [];
-  const json = (status: number, data: unknown) => ({ status, data });
-  return { rows, envelopes, keyCommits, writes,
-    handle(method: string, pathname: string, body: unknown, config?: { headers?: unknown }) {
-      const bearer = String((config?.headers as Record<string, unknown> | undefined)?.Authorization ?? '').slice('Bearer '.length);
-      const caller = (JSON.parse(Buffer.from(bearer.split('.')[1]!, 'base64url').toString()) as { sub: string }).sub;
-      const mutation = body === undefined ? {} : readCarrierMutation(body);
-      const serve = (id: string): Record<string, unknown> => {
-        const row = rows.get(id)!;
-        const own = envelopes.get(`${id}:${caller}`);
-        return caller === accountId ? row : { ...row, access: 'view', dataEncryptionKey: own?.encryptedDataKey,
-          provenanceDataEncryptionKey: own?.encryptedProvenanceDataKey ?? null };
-      };
-      if (method === 'POST' && pathname === '/v1/artifacts/read') return artifactReadResponse(body, id => rows.has(id) ? serve(id) as { id: string } : null);
-      if (method !== 'GET') writes.push(`${method} ${pathname}`);
-      if (method === 'POST' && pathname === '/v1/artifacts') {
-        const id = String(mutation.id);
-        rows.set(id, { ...mutation, id, kindHint: null, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
-          headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
-        return json(200, rows.get(id));
-      }
-      if (method === 'PUT' && pathname === '/v1/artifact-folders/retained/access/grants') {
-        const { principal } = mutation as { principal: { accountId: string } };
-        grants.add(principal.accountId);
-        return json(200, { folder: null, grants: [], prepare: [...rows.keys()].map(artifactId => ({
-          artifactId, recipientAccountIds: [principal.accountId],
-        })) });
-      }
-      const [, , , id, , leaf] = pathname.split('/') as string[];
-      const row = rows.get(id!);
-      if (!row) return json(404, { error: 'artifact_not_found' });
-      if (method === 'GET' && leaf === undefined) return json(200, serve(id!));
-      if (method === 'PUT' && leaf === 'grants') {
-        const { principal } = mutation as { principal: { accountId: string } };
-        grants.add(principal.accountId);
-        return json(200, { artifactId: id, ownerAccountId: accountId, access: 'owner', grants: [], changed: true });
-      }
-      if (leaf === 'grants') return json(200, { artifactId: id, ownerAccountId: accountId, access: 'owner', grants: [] });
-      if (leaf === 'recipients') return json(200, { artifactId: id, ownerAccountId: accountId, access: serve(id!).access, encryptionMode: 'e2ee',
-        dataEncryptionKey: row.dataEncryptionKey, callerDataEncryptionKey: serve(id!).dataEncryptionKey,
-        provenanceDataEncryptionKey: row.provenanceDataEncryptionKey ?? null, callerProvenanceDataEncryptionKey: serve(id!).provenanceDataEncryptionKey ?? null,
-        recipients: [...grants].map(recipient => {
-          const held = envelopes.get(`${id}:${recipient}`);
-          return { ...readers[recipient]!.row, encryptedDataKey: held?.encryptedDataKey ?? null,
-            encryptedProvenanceDataKey: held?.encryptedProvenanceDataKey ?? null,
-            recipientContentPublicKeyFingerprint: held?.recipientContentPublicKeyFingerprint ?? null };
-        }) });
-      if (leaf === 'key-envelopes') {
-        const input = ArtifactRecipientKeyEnvelopeCommitInputV1Schema.parse(body);
-        if (input.expectedDataEncryptionKey !== row.dataEncryptionKey
-          || (input.expectedProvenanceDataEncryptionKey ?? null) !== (row.provenanceDataEncryptionKey ?? null)) return json(409, { error: 'artifact_data_key_changed' });
-        keyCommits.push([...input.recipientKeyEnvelopes]);
-        for (const envelope of input.recipientKeyEnvelopes) {
-          if (envelope.recipientAccountId !== accountId) envelopes.set(`${id}:${envelope.recipientAccountId}`, envelope);
-          else rows.set(id!, { ...row, dataEncryptionKey: envelope.encryptedDataKey, provenanceDataEncryptionKey: envelope.encryptedProvenanceDataKey ?? null });
-        }
-        return json(200, { appliedRecipientAccountIds: input.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId), skippedRecipientAccountIds: [] });
-      }
-      const version = Number(row.bodyVersion) + 1;
-      rows.set(id!, { ...row, ...mutation, id, headerVersion: version, bodyVersion: version, seq: version, updatedAt: version });
-      return json(200, { success: true, headerVersion: version, bodyVersion: version });
-    } };
-}
-
-/** Another person with their own current key. */
-async function enrolledReader(readerId: string, secret: Uint8Array) {
-  const projection = await createArtifactOwnerRecipientFixture({ homeId, accountId: readerId, accountSecret: secret });
-  const verified = await resolveVerifiedResourceRecipientV1({ ...projection, homeId, accountId: readerId });
-  if (!verified) throw new Error('Expected the signed reader');
-  return { row: { ...projection, recipientAccountId: readerId, contentPublicKeyFingerprint: verified.bindingFingerprint,
-    contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const } },
-    credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: readerId })).toString('base64url')}.sig`, encryption: { type: 'legacy' as const, secret } } };
-}
 
 /** A terminal re-paired after the replacements, with real enrollment persistence, against one Home boundary. */
 async function pairedHome(home: string) {
@@ -129,7 +48,7 @@ async function pairedHome(home: string) {
     /** What the Home serves for the Account's encryption state; the original one is from before the replacements. */
     currentness: account.currentness as unknown,
     /** A Home that keeps Artifacts; without one, writes end at the sentinels. */
-    artifacts: null as null | ReturnType<typeof keepingHome>,
+    artifacts: null as null | ReturnType<typeof createKeepingArtifactHome>,
   };
   vi.stubGlobal('fetch', vi.fn(async (input: Parameters<typeof fetch>[0]) => {
     expect(new URL(String(input)).pathname).toBe('/v1/features/authenticated');
@@ -190,9 +109,9 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
 
   /** Created by the original key's own store, then opened by a terminal that only has the current key. */
   async function retained(home: string) {
-    const carol = await enrolledReader('carol', new Uint8Array(32).fill(91));
+    const carol = await createEnrolledArtifactReader(homeId, 'carol', new Uint8Array(32).fill(91));
     const f = await pairedHome(home);
-    const artifacts = keepingHome({ carol });
+    const artifacts = createKeepingArtifactHome(accountId, { carol });
     f.boundary.artifacts = artifacts;
     f.boundary.currentness = f.account.originalCurrentness;
     const create = async (title: string) => (await f.originalStore.create({ header: { ...header, title }, body: title, savedBy })).artifactId;
@@ -241,11 +160,33 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       expect(await f.store(f.carol.credentials).read(f.otherId, { includeSharedAudience: false })).toMatchObject({ body: 'Other' });
     });
   });
+  it('keeps what an older header says about its item, and still delivers to the people recorded before the replacement', async () => {
+    await withTempDir('rotated-artifact-record-', async home => {
+      const f = await retained(home);
+      const { editItemShares } = await import('@/api/client/readShareRecord');
+      f.boundary.currentness = f.account.originalCurrentness;
+      await editItemShares({ credentials: { token: token('original'), encryption: { type: 'legacy', secret: f.account.original } }, serverBaseUrl: origin }, 'artifact',
+        document => shareArtifactWithV1(document, f.artifactId, { kind: 'account', accountId: 'carol' }));
+      f.boundary.currentness = f.account.currentness;
+      const read = (await f.pairedStore.read(f.artifactId))!;
+      expect(read.header).not.toHaveProperty('sealedFor');
+      expect(await f.pairedStore.update({ artifactId: f.artifactId, expectedRevision: read.revision, header, body: 'After', savedBy })).toMatchObject({ ok: true });
+      const { decodeBase64, decryptWithDataKey } = await import('@/api/encryption');
+      const row = f.artifacts.rows.get(f.artifactId)!;
+      expect(decryptWithDataKey(decodeBase64(String(row.header)), (await f.openAs(f.restored, row.dataEncryptionKey))!)).toMatchObject({ sealedFor: { artifactId: f.artifactId } });
+      f.artifacts.grant('carol');
+      await f.pairedStore.prepareRecipients([f.artifactId, f.otherId]);
+      expect([...f.artifacts.envelopes.keys()]).toEqual([`${f.artifactId}:carol`]);
+    });
+  });
+
   it('shares an older Artifact through its folder before any edit', async () => {
     await withTempDir('rotated-folder-share-', async home => {
       const f = await retained(home);
       const result = await f.pairedStore.executeSharedFolderAction(SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setGrant,
-        { folderId: 'retained', principal: { kind: 'account', accountId: 'carol' }, accessLevel: 'view' }, { keyholder: true });
+        { folderId: 'retained', principal: { kind: 'account', accountId: 'carol' }, accessLevel: 'view' },
+        { keyholder: true, shares: editSharedFolderV1({ ...emptyItemSharesV1('artifact'), items: [f.artifactId, f.otherId].map(id => ({ id, folderId: 'retained', audience: EMPTY_ITEM_SHARE_AUDIENCE_V1 })) },
+          'retained', entry => ({ ...entry, audience: { ...entry.audience, accountIds: ['carol'] } })) });
       expect(result).toHaveProperty('keyPreparation', { preparedPairs: 2, skippedPlain: 0, failedArtifactIds: [] });
       expect(await f.store(f.carol.credentials).read(f.otherId, { includeSharedAudience: false })).toMatchObject({ body: 'Other' });
     });

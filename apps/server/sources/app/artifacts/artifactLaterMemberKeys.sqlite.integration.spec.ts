@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/protocol';
 import { ArtifactOwedRecipientCensusPageV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
+import { admitItemRecipientsV1, UNRECORDED_ITEM_RECIPIENTS_V1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { prepareOwedArtifactRecipientKeysV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -70,7 +71,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
   }
   type App = Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0];
   /** The wake as the app runs it, counting each HTTP request it makes. */
-  function createWake(app: App, requester: Readonly<{ id: string; secretKey?: Uint8Array }>) {
+  function createWake(app: App, requester: Readonly<{ id: string; secretKey?: Uint8Array }>, recorded?: ItemSharesV1) {
     const requests: string[] = [];
     const request = async (method: 'GET' | 'POST', url: string, payload?: object) => {
       requests.push(`${method} ${url.split('?')[0]}`);
@@ -81,6 +82,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
     const run = () => prepareOwedArtifactRecipientKeysV1({
       homeId: serverId,
       randomBytes: tweetnacl.randomBytes,
+      readAdmission: census => ({ admits: recorded ? admitItemRecipientsV1(recorded, census.artifactId) : UNRECORDED_ITEM_RECIPIENTS_V1, privateDetails: true }),
       readOwedPage: cursor => request('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
       openKeys: async census => {
         assert(requester.secretKey, 'A member wake must not receive the owner’s key census');
@@ -167,6 +169,20 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       const memberWake = createWake(app, later);
       await memberWake.run();
       expect(memberWake.requests).toEqual(['GET /v1/artifacts/access/recipients/owed']);
+    });
+  });
+
+  it("seals nothing for a recipient that the owner's own record doesn't name", async () => {
+    const owner = await e2eeAccount();
+    const chosen = await currentRecipientAccount();
+    const unchosen = await currentRecipientAccount();
+    const artifact = await e2eeArtifact(owner);
+    await db.artifactGrant.createMany({ data: [chosen, unchosen].map(account => ({ principalKind: 'account' as const, artifactId: artifact.id,
+      accountId: account.id, accessLevel: 'view' as const, createdByAccountId: owner.id })) });
+    await withAuthenticatedTestApp(artifactsRoutes, async app => {
+      await createWake(app, owner, { v: 1, kind: 'item_shares', itemKind: 'artifact', items: [
+        { id: artifact.id, audience: { accountIds: [chosen.id], teamIds: [], groupIds: [] } }] }).run();
+      expect((await db.artifactKeyEnvelope.findMany({ where: { artifactId: artifact.id } })).map(row => row.recipientAccountId)).toEqual([chosen.id]);
     });
   });
 

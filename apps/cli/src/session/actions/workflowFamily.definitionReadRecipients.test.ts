@@ -3,11 +3,14 @@ import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
+import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { encodeBase64 } from '@/api/encryption';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
+import { editItemShares } from '@/api/client/readShareRecord';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createArtifactOwnerRecipientFixture, createKeepingArtifactHome } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createCliWorkflowFamily, type CliWorkflowFamilyHost } from './workflowFamily';
 import type { CliWorkflowRunStorage } from './workflowRunStorage';
@@ -41,12 +44,14 @@ describe('workflowFamily passive workflow definition readback recipient preparat
 
     const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, serverId);
     const storedRows = new Map<string, Record<string, unknown>>();
+    const accountRecords = createKeepingArtifactHome(accountId, {});
     const recipientCensusPaths: string[] = [];
     const keyEnvelopeCommits: unknown[] = [];
 
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const target = new URL(String(url));
       const path = target.pathname;
+      if (path.startsWith('/v1/kv')) return accountRecords.handleKv('GET', path, undefined);
       if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return { status: 200, data: sealCurrentness };
       if (path === '/v1/account/encryption') {
         return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
@@ -106,6 +111,7 @@ describe('workflowFamily passive workflow definition readback recipient preparat
     vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
       const target = new URL(String(url));
       const path = target.pathname;
+      if (path.startsWith('/v1/kv')) return accountRecords.handleKv('POST', path, body);
       if (path === '/v1/artifacts') {
         const payload = body as Record<string, unknown>;
         const id = String(payload.id);
@@ -271,6 +277,9 @@ describe('workflowFamily passive workflow definition readback recipient preparat
     expect(recipientCensusPaths).toHaveLength(0);
     expect(keyEnvelopeCommits).toHaveLength(0);
 
+    // The owner's record names the recipient.
+    await editItemShares({ credentials, serverBaseUrl: resolveServerHttpBaseUrl() }, 'artifact',
+      document => shareArtifactWithV1(document, definitionId, { kind: 'account', accountId: recipientAccountId }));
     // Sharing / recipient repair still goes through roleArtifactStore and delivers envelopes.
     const openedForSharing = await roleArtifactStore.read(definitionId);
     expect(openedForSharing?.artifactId).toBe(definitionId);

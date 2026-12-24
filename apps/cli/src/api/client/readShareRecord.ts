@@ -1,5 +1,5 @@
 import { admitItemRecipientsV1, buildItemSharesKvKeyV1, createItemShareStoreV1, type ItemRecipientAdmissionV1,
-  type ItemShareKindV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+  type ItemShareKindV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { ShareRecordTransportV1 } from '@happier-dev/protocol/teams/shareRecordStoreV1';
 import { createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import type { StoredCredentials } from '@/persistence';
@@ -27,4 +27,10 @@ export async function readItemShareAdmissions(input: Home, itemKind: ItemShareKi
     .then(async record => record.mode === 'e2ee' ? await createItemShareStoreV1(itemKind, record.transport).read() : null)
     .catch(() => null);
   return id => admitItemRecipientsV1(document, id);
+}
+
+/** Changes this Account's own record. A Plain Account keeps none. */
+export async function editItemShares(input: Home, itemKind: ItemShareKindV1, change: (document: ItemSharesV1) => ItemSharesV1): Promise<void> {
+  const record = await openShareRecordForRead(input, buildItemSharesKvKeyV1(itemKind));
+  if (record.mode === 'e2ee') await createItemShareStoreV1(itemKind, record.transport).edit(change);
 }

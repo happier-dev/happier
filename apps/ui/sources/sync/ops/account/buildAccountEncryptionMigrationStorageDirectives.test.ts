@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitItemRecipientsV1, buildItemSharesKvKeyV1, emptyItemSharesV1, ItemSharesV1Schema, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -877,7 +878,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const replacement = reprotected.artifacts.items[0]!.dataEncryptionKey;
         const replacementKey = await encryption.decryptEncryptionKey(replacement, { dataKeyPurpose: 'account-notice' });
         if (!replacementKey) throw new Error('Missing replacement Notice key');
-        await expect(new ArtifactEncryption(replacementKey).decryptHeaderRaw(reprotected.artifacts.items[0]!.header)).resolves.toEqual(header);
+        await expect(new ArtifactEncryption(replacementKey).decryptHeaderRaw(reprotected.artifacts.items[0]!.header)).resolves.toEqual({ ...header, sealedFor: { artifactId: 'notice', ownerAccountId: 'account-a' } });
         await expect(encryption.decryptEncryptionKey(replacement, { dataKeyPurpose: 'artifact' })).resolves.toBeNull();
     });
 
@@ -944,7 +945,9 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             provenance: item.provenance, dataKey: privateKey })).resolves.toEqual(headProvenance);
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 4,
             provenance: item.provenance, dataKey: ownerKey })).rejects.toThrow();
-        const [encryptedHeader] = await new AES256Encryption(ownerKey!).decrypt([new Uint8Array(Buffer.from(item.header, 'base64'))]);
+        const [storedHeader] = await new AES256Encryption(ownerKey!).decrypt([new Uint8Array(Buffer.from(item.header, 'base64'))]);
+        const { sealedFor, ...encryptedHeader } = storedHeader as Record<string, unknown>;
+        expect(sealedFor).toEqual({ artifactId, ownerAccountId: 'account-a' });
         const targetHeader = WorkflowDefinitionArtifactHeaderV1Schema.parse(encryptedHeader);
         expect(encryptedHeader).toEqual({ ...expectedWorkflowHeader, revision: { headerVersion: 2, bodyVersion: 4 } });
         expect(workflowDefinitionArtifactSharingAdapterV1.canShare({ artifactId, header: targetHeader,
@@ -995,6 +998,43 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(plainStoredHeader).toEqual({ ...expectedWorkflowHeader, revision: { headerVersion: 3, bodyVersion: 5 } });
         expect(workflowDefinitionArtifactSharingAdapterV1.canShare({ artifactId, header: plainHeader,
             revision: { headerVersion: 3, bodyVersion: 5 } })).toBe(true);
+    });
+
+    it('starts the record of shared Artifacts with what the Plain Account shares, so a later member still gets a key', async () => {
+        const homeId = 'srv_artifact_conversion_shares';
+        const secret = new Uint8Array(32).fill(7);
+        const encryption = await Encryption.create(secret);
+        const owner = await makeSignedAccountResourceRecipient({ homeId, accountId: 'account-a', recoverySecret: secret });
+        const peer = await makeSignedAccountResourceRecipient({ homeId, accountId: 'peer', recoverySecret: new Uint8Array(32).fill(23) });
+        const serverId = await saveAccountResourceRecipientTestHome(homeId);
+        const none = { accountIds: [], teamIds: [], groupIds: [] };
+        const shares: ItemSharesV1 = { v: 1, kind: 'item_shares', itemKind: 'artifact',
+            items: [{ id: 'placed', folderId: 'folder', audience: none }, { id: 'granted', audience: { ...none, teamIds: ['team'] } }],
+            folders: [{ id: 'folder', audience: { ...none, accountIds: ['carol'] } }] };
+        const key = buildItemSharesKvKeyV1('artifact');
+        const inputs = { ...emptyTransitionInventories, machines: [], todos: [], sessions: [],
+            sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials,
+            fromMode: 'plain' as const, toMode: 'e2ee' as const, sourceEncryption: null, targetEncryption: encryption,
+            scope: { ...emptyTransitionInventories.scope, scope: { ...emptyTransitionInventories.scope.scope, serverId } },
+            targetAccountRecipient: owner.verified, artifactShares: shares,
+            artifacts: ['placed', 'granted'].map(id => ({ id, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const,
+                header: encodePlainArtifactStoredContent({ kind: 'example.note.v1', title: id }), headerVersion: 1,
+                body: encodePlainArtifactStoredContent({ body: id }), bodyVersion: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, revisions: [] })),
+            // `peer` comes through a folder above this one that belongs to somebody else.
+            readArtifactRecipients: async (artifactId: string) => ({ artifactId, ownerAccountId: 'account-a', access: 'owner' as const, encryptionMode: 'plain' as const,
+                dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [{ recipientAccountId: 'peer',
+                    contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const }, ...peer.projection,
+                    contentPublicKeyFingerprint: peer.verified.bindingFingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] }) };
+        const converted = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, workspace: [{ key, version: 2,
+            value: await encodeAccountStoredJsonContent({ mode: 'plain', value: emptyItemSharesV1('artifact'), encryption: null }) }] });
+        if (converted.workspace?.action !== 'migrate') throw new Error('Missing Workspace migration');
+        const record = ItemSharesV1Schema.parse(await decodeAccountStoredJsonContent({ encoded: converted.workspace.items[0]!.value, expectedMode: 'e2ee', encryption }));
+        expect(record).toEqual({ ...shares, items: [{ id: 'placed', folderId: 'folder', shown: ['peer'], audience: none }, shares.items[1]] });
+        expect(['carol', 'peer', 'later'].filter(admitItemRecipientsV1(record, 'placed'))).toEqual(['carol', 'peer']);
+        expect(admitItemRecipientsV1(record, 'granted')('later')).toBe(true);
+
+        // Without a row to hold it, the record would be lost without a word.
+        await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs, workspace: [] })).rejects.toThrow('record of shared items');
     });
 
     it('converts an existing personal Deployment Environment to an authenticated owner copy', async () => {
@@ -1060,7 +1100,9 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             const item = encrypted.artifacts.items[0]!;
             const dataKey = await encryption.decryptEncryptionKey(item.dataEncryptionKey, { dataKeyPurpose: 'artifact' });
             if (!dataKey) throw new Error('Missing replacement key');
-            const [storedHeader] = await new AES256Encryption(dataKey).decrypt([new Uint8Array(Buffer.from(item.header, 'base64'))]);
+            const [sealedHeader] = await new AES256Encryption(dataKey).decrypt([new Uint8Array(Buffer.from(item.header, 'base64'))]);
+            const { sealedFor, ...storedHeader } = sealedHeader as Record<string, unknown>;
+            expect(sealedFor).toEqual({ artifactId, ownerAccountId: 'account-a' });
             const canonicalHeader = readable ? { kind: 'workflow-definition.v1', definitionId: artifactId,
                 revision: { headerVersion: 2, bodyVersion: 4 }, metadata: header.metadata } : header;
             expect(storedHeader).toEqual(canonicalHeader);

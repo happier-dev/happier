@@ -10,6 +10,8 @@ import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEn
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import { sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import type { ArtifactSealedForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
+import { openSealedArtifactHeader, sealArtifactHeader } from '@/sync/domains/artifacts/artifactSealedHeader';
 import { retargetWorkflowDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { createSessionOwnerMetadataResultOpenerV1, openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -19,7 +21,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import { AccountEncryptionMigrateReviewCommentsDirectiveSchema, type AccountEncryptionMigrateArtifactsDirective, type AccountEncryptionMigrateMachinesDirective, type AccountEncryptionMigratePrivateLabelsDirectiveV1, type AccountEncryptionMigrateReviewCommentsDirective, type AccountEncryptionMigrateSessionsDirective, type AccountEncryptionMigrateSessionOrganizationDirective, type AccountEncryptionMigrateTodosDirective, type AccountEncryptionMigrateWorkspaceDirective, type AccountEncryptionMigrateAutomationsDirective, type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { WorkspaceTabsV1StoredSchema } from '@happier-dev/protocol/workspace/workspaceTabsV1';
 import { classifyAccountJsonKvModeKey } from '@happier-dev/protocol/account/accountJsonKv';
-import { emptyItemSharesForKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { buildItemSharesKvKeyV1, emptyItemSharesForKvKeyV1, HOME_READABLE_ITEM_RECIPIENTS_V1, nameShownItemRecipientsV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { emptyTeamCredentialSharesV1, TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import { admitAccountWritePolicy, createAccountScopedStoredContentHistoryReader } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ReviewCommentAccountEncryptionMigrationInventoryResponseV1 } from '@happier-dev/protocol/reviews/comments/content';
@@ -315,7 +317,8 @@ async function buildMachineDirective(params: Readonly<{
     return { action: 'migrate', items };
 }
 
-/** A Plain Account keeps no record of what the person shared, so nothing stored under these keys becomes one. */
+/** A Plain Account keeps no record of what the person shared, so nothing stored under these keys becomes one.
+ * What it shares now comes with the Artifact inventory. */
 const emptyShareRecordForKvKey = (key: string) => key === TEAM_CREDENTIAL_SHARES_KV_KEY_V1
     ? emptyTeamCredentialSharesV1() : emptyItemSharesForKvKeyV1(key);
 
@@ -325,12 +328,16 @@ async function buildWorkspaceDirective(params: Readonly<{
     rows: readonly AccountEncryptionMigrationKvRow[];
     sourceEncryption: Pick<RawAccountStorageEncryption, 'decryptRaw'> | null;
     targetEncryption: RawAccountStorageEncryption | null;
+    artifactShares?: ItemSharesV1;
 }>): Promise<AccountEncryptionMigrateWorkspaceDirective> {
+    const artifactSharesKey = buildItemSharesKvKeyV1('artifact');
+    if (params.artifactShares && !params.rows.some(row => row.key === artifactSharesKey)) throw new Error('Account migration has no row for the record of shared items');
     if (params.rows.length === 0) return { action: 'assert_empty' };
     const items = [];
     for (const row of params.rows) {
         if (classifyAccountJsonKvModeKey(row.key) !== 'workspace') throw new Error('Invalid Account JSON KV migration key');
-        const decoded = (params.fromMode === 'plain' ? emptyShareRecordForKvKey(row.key) : null)
+        const decoded = (params.artifactShares && row.key === artifactSharesKey ? params.artifactShares
+            : params.fromMode === 'plain' ? emptyShareRecordForKvKey(row.key) : null)
             ?? await decodeAccountStoredJsonContent({ encoded: row.value, expectedMode: params.fromMode, encryption: params.sourceEncryption });
         const value = row.key === 'workspace:tabs:v1' || row.key.startsWith('workspace:handoff-tabs:v1:')
             ? WorkspaceTabsV1StoredSchema.parse(decoded) : decoded;
@@ -347,6 +354,7 @@ async function openArtifactRow(params: Readonly<{
     sourceEncryption: Encryption | null;
 }>): Promise<Readonly<{
     header: Readonly<Record<string, unknown>>;
+    sealedFor?: ArtifactSealedForV1 | null;
     body: ArtifactBody;
     provenance: ArtifactRevisionProvenanceV1 | undefined;
     revisions: readonly Readonly<{ bodyVersion: number; expectedBody: string; body: ArtifactBody;
@@ -401,11 +409,11 @@ async function openArtifactRow(params: Readonly<{
         throw new Error(`Failed to open Artifact data key (${params.row.id})`);
     }
     const artifactEncryption = new ArtifactEncryption(dataKey);
-    const [header, body] = await Promise.all([
-        artifactEncryption.decryptHeaderRaw(params.row.header),
+    const [openedHeader, body] = await Promise.all([
+        openSealedArtifactHeader(artifactEncryption, params.row.id, params.row.header),
         artifactEncryption.decryptBody(params.row.body),
     ]);
-    if (!header || !body) {
+    if (!openedHeader || !body) {
         throw new Error(`Failed to open Artifact (${params.row.id})`);
     }
     const revisions = await Promise.all(params.row.revisions.map(async revision => {
@@ -415,7 +423,7 @@ async function openArtifactRow(params: Readonly<{
             expectedProvenance: revision.provenance ?? null,
             provenance: await openProvenance(revision.bodyVersion, revision.provenance) };
     }));
-    return { header, body, provenance, revisions, encryption: artifactEncryption };
+    return { ...openedHeader, body, provenance, revisions, encryption: artifactEncryption };
 }
 
 export async function buildArtifactDirective(params: Readonly<{
@@ -425,7 +433,7 @@ export async function buildArtifactDirective(params: Readonly<{
     sourceEncryption: Encryption | null;
     targetEncryption: Encryption | null;
     readRecipients?: (artifactId: string) => Promise<ArtifactAccessRecipientCensusResponseV1>;
-    reportSharedRecipients?: (recipients: readonly ResourceRecipientCensusRowV1[]) => void;
+    reportSharedRecipients?: (recipients: readonly ResourceRecipientCensusRowV1[], artifactId: string) => void;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     readBlob?: (artifactId: string, blobId: string) => Promise<ArtifactBlobReadResponseV1>;
     stageBlob?: (artifactId: string, blobId: string, content: ArtifactBlobStoredContentV1) => Promise<ArtifactBlobAccountEncryptionStageV1>;
@@ -580,11 +588,15 @@ export async function buildArtifactDirective(params: Readonly<{
             provenance: opened.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
                 mode: 'e2ee', artifactId: row.id, bodyVersion: row.bodyVersion + 1, provenance: opened.provenance, dataKey: provenanceDataKey }),
             provenanceDataEncryptionKey: provenanceDataKey === null ? null : await sealOwnerKey(provenanceDataKey, 'artifact-provenance'),
-            recipientKeyEnvelopes: await sealArtifactRecipientKeyEnvelopesV1({ dataKey, contentPurpose: dataKeyPurpose, provenanceDataKey: provenanceDataKey ?? undefined,
+            recipientKeyEnvelopes: await sealArtifactRecipientKeyEnvelopesV1({
+                // The Home could read this item until now, so the people it names keep it and the owner's first record names them.
+                admits: HOME_READABLE_ITEM_RECIPIENTS_V1, dataKey, contentPurpose: dataKeyPurpose, provenanceDataKey: provenanceDataKey ?? undefined,
                 homeId: resolvePortableServerIdentityForRoutingId(params.scope.scope.serverId) ?? undefined,
                 recipients,
                 randomBytes: getRandomBytes, replaceExisting: true }),
-            header: await artifactEncryption.encryptHeader(header),
+            // A plugin's stored files have no recipients and keep their exact header.
+            header: ownership.kind === 'ordinary' ? await sealArtifactHeader(artifactEncryption, row.id, header, { ...opened.sealedFor, ownerAccountId: params.scope.scope.accountId })
+                : await artifactEncryption.encryptHeader(header),
             body: await artifactEncryption.encryptBody(opened.body),
             dataEncryptionKey: params.fromMode === 'plain'
                 && (header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1
@@ -600,7 +612,7 @@ export async function buildArtifactDirective(params: Readonly<{
                     mode: 'e2ee', artifactId: row.id, bodyVersion: revision.bodyVersion, provenance: revision.provenance, dataKey: provenanceDataKey }),
             }))),
         });
-        params.reportSharedRecipients?.(recipients);
+        params.reportSharedRecipients?.(recipients, row.id);
     }
     return { action: 'migrate', items };
 }
@@ -783,6 +795,8 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         todos: readonly AccountEncryptionMigrationKvRow[];
         workspace?: readonly AccountEncryptionMigrationKvRow[];
         artifacts: readonly AccountEncryptionMigrationArtifactRow[];
+        /** What a Plain Account shares, for the first record its owner keeps. `workspace` then holds that row. */
+        artifactShares?: ItemSharesV1;
         discussionsInventory?: DiscussionAccountEncryptionInventoryV1;
         readDiscussionAttachment?: DiscussionMigrationAttachmentTransport['readAttachment'];
         stageDiscussionAttachment?: DiscussionMigrationAttachmentTransport['stageAttachment'];
@@ -852,11 +866,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         const cipher = createUiAccountKvCipher('e2ee', material, { writePolicy: targetWritePolicy });
         return { encryptRaw: cipher.seal, decryptRaw: async (ciphertext: string) => (await cipher.open(ciphertext)).value };
     })();
-    const workspace = params.workspace === undefined ? undefined : await buildWorkspaceDirective({
-        fromMode: params.fromMode, toMode: params.toMode, rows: params.workspace,
-        sourceEncryption: sourceRawEncryption, targetEncryption: targetRawEncryption,
-    });
-    assertAccountEncryptionMigrationScopeCurrent(params.scope);
+    let artifactShares = params.fromMode === 'plain' && params.toMode === 'e2ee' ? params.artifactShares : undefined;
     const artifacts = await buildArtifactDirective({
         fromMode: params.fromMode,
         toMode: params.toMode,
@@ -864,11 +874,19 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         sourceEncryption: params.sourceEncryption,
         targetEncryption: params.targetEncryption,
         readRecipients: params.readArtifactRecipients,
-        reportSharedRecipients: params.reportSharedRecipients,
+        reportSharedRecipients: (recipients, artifactId) => {
+            params.reportSharedRecipients?.(recipients);
+            if (artifactShares) artifactShares = nameShownItemRecipientsV1(artifactShares, artifactId, recipients.map(recipient => recipient.recipientAccountId));
+        },
         targetAccountRecipient: params.targetAccountRecipient,
         readBlob: params.readArtifactBlob,
         stageBlob: params.stageArtifactBlob,
         scope: params.scope,
+    });
+    assertAccountEncryptionMigrationScopeCurrent(params.scope);
+    const workspace = params.workspace === undefined ? undefined : await buildWorkspaceDirective({
+        fromMode: params.fromMode, toMode: params.toMode, rows: params.workspace,
+        sourceEncryption: sourceRawEncryption, targetEncryption: targetRawEncryption, artifactShares,
     });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const sessions = await buildSessionDirective({

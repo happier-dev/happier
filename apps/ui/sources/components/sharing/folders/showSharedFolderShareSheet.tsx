@@ -14,6 +14,7 @@ import { t } from '@/text';
 import { presentShareSheet, type ShareSheetAnchor } from '../presentShareSheet';
 import type { ShareSheetAdapter, ShareUiError, ShareUiReason } from '../shareSheetTypes';
 import {
+  listSharedFolderPeople,
   presentSharedFolderFailure,
   useSharedFolderKeyPreparationNotice,
   useSharedFolderShareController,
@@ -85,6 +86,7 @@ function useSharedFolderParentSection(
   >(null);
   const [busy, setBusy] = React.useState(false);
   const [issue, setIssue] = React.useState<ShareUiError | null>(null);
+  const [gained, setGained] = React.useState('');
   const { notice: keyPreparationNotice, showKeyPreparation } = useSharedFolderKeyPreparationNotice();
   React.useEffect(() => {
     if (!editable) {
@@ -113,6 +115,7 @@ function useSharedFolderParentSection(
     if (busy || parentId === folder.parentId) return;
     setBusy(true);
     setIssue(null);
+    setGained('');
     try {
       const result = await reparentArtifactSharedFolder(
         scope,
@@ -124,7 +127,8 @@ function useSharedFolderParentSection(
         return;
       }
       onMoved(result.value.folder);
-      showKeyPreparation(result.value.keyPreparation);
+      setGained(listSharedFolderPeople(result.value.accessGained));
+      showKeyPreparation(result.value.keyPreparation, undefined, result.value.accessWaiting);
     } finally {
       setBusy(false);
     }
@@ -156,6 +160,8 @@ function useSharedFolderParentSection(
         disabled: true,
         content: <SurfaceStateCard kind="error" size="line" testID="shared-folder-share.parent.error" title={issue.message} />,
       }] : []),
+      ...(gained ? [{ id: 'folder-parent:gained', testID: 'shared-folder-share.parent.gained',
+        label: t('shareSheet.folders.gained', { people: gained }), labelLines: 0, disabled: true } satisfies SelectionListOption] : []),
       ...(!busy && keyPreparationNotice ? [sharedFolderKeyPreparationOption(
         keyPreparationNotice, 'shared-folder-share.parent.keys-pending',
       )] : []),

@@ -5,14 +5,19 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { editItemShareV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { makeClassicalAccountResourceRecipient, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { ArtifactSharedFolderGrantSetInputV1Schema, type ArtifactSharedFolderGrantsV1, type ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 
 import { findAllHostTestInstances, renderScreen, standardCleanup } from '@/dev/testkit';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
-import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { namedArtifactHeadersResponse } from '@/dev/testkit/harness/artifactShareHome';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { t } from '@/text';
 
 vi.mock('react-native', async () =>
@@ -210,6 +215,7 @@ describe('DocumentSharedFolderSection', () => {
           return Response.json({
             currentFolderId: currentFolder ? String(currentFolder.id) : null,
             accessLost: body.folderId === 'folder-2' ? [{ accountId: 'acct-alice', displayName: 'Alice Chen' }] : [],
+            accessGained: body.folderId === 'folder-2' ? [{ accountId: 'acct-zoe', displayName: 'Zoe Lind' }] : [],
             accessRetained: body.folderId === 'folder-2' ? [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }] : [],
             accessDowngraded:
               body.folderId === 'folder-2'
@@ -251,6 +257,7 @@ describe('DocumentSharedFolderSection', () => {
       await screen.pressByTestIdAsync('document-shared-folder.option.folder-2');
       expect(modal.lastBody).toContain('Bob Rivera');
       expect(modal.lastFacts.find(fact => fact.label === t('shareSheet.folders.moveOut.loses'))?.value).toContain('Alice Chen');
+      expect(modal.lastFacts.find(fact => fact.label === t('shareSheet.folders.moveOut.gains'))?.value).toBe('Zoe Lind');
       expect(modal.lastFacts.find(fact => fact.label === t('shareSheet.folders.moveOut.retains'))?.value).toBe('Bob Rivera');
       expect(modal.lastBody).toContain('Can edit');
       expect(modal.lastBody).toContain('Can view');
@@ -295,6 +302,8 @@ describe('DocumentSharedFolderSection', () => {
     const bobKeys = nacl.box.keyPair();
     const bobBinding = makeClassicalAccountResourceRecipient(bobKeys.publicKey);
 
+    // Placing and sharing writes the owner's record, which this Account seals to itself.
+    const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: ownerSecret, homeId, accountId });
     let failKeyCommit = false;
     let placementWrites = 0;
     let grantWrites = 0;
@@ -304,6 +313,9 @@ describe('DocumentSharedFolderSection', () => {
     const recipient = { kind: 'account', accountId: 'acct-bob' } as const;
     const grant = { principal: recipient, accessLevel: 'view', createdByAccountId: accountId, createdAt: 1,
       display: { name: 'Bob', username: null } };
+    let accessGained = [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }];
+    let accessLost: typeof accessGained = [];
+    let insideOthersFolder: true | undefined = true;
     const folder2 = {
       id: 'folder-2',
       name: 'Shared Designs',
@@ -321,6 +333,7 @@ describe('DocumentSharedFolderSection', () => {
       access: 'owner',
     };
     let currentFolder: Record<string, unknown> | null = null;
+    const shareRecord = createAccountKvHttpFixture();
 
     served = await serveActionHomes({
       homes: [{
@@ -330,7 +343,7 @@ describe('DocumentSharedFolderSection', () => {
         currentAccount: true,
         serverIdentityId: homeId,
         accountMode: 'e2ee',
-        encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret: ownerSecret }),
+        encryptionCurrentness: () => currentness,
         credentials: {
           token: `eyJhbGciOiJub25lIn0.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.sig`,
           secret: ownerCredentials.secret,
@@ -339,7 +352,10 @@ describe('DocumentSharedFolderSection', () => {
         // Keep a different Home focused so initial delivery and the later Retry must retain the addressed requester.
         key: 'installed', serverUrl: 'https://installed.example.test', accountId: 'installed-account', currentAccount: true,
       }],
-      route: (request) => {
+      route: async (request) => {
+        if (request.home === 'home' && request.path.startsWith('/v1/kv')) {
+          return await shareRecord.handleFetch(request.url, { method: request.method, ...(request.body == null ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
+        }
         if (request.path.startsWith('/v1/artifacts/') || request.path.startsWith('/v1/artifact-folders')) {
           if (request.home !== 'home' || request.accountId !== accountId) {
             return Response.json({ error: 'artifact_folder_access_forbidden' }, { status: 403 });
@@ -348,11 +364,10 @@ describe('DocumentSharedFolderSection', () => {
         if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'GET') {
           return Response.json({ folder: currentFolder });
         }
-        if (request.path === '/v1/artifact-folders' && request.method === 'GET') {
-          return Response.json({ folders: [folder2, folder3] });
-        }
+        if (request.path === '/v1/artifacts/read') return await namedArtifactHeadersResponse({ body: request.body, dataKey, dataEncryptionKey: ownerEnvelope, ownerAccountId: accountId });
+        if (request.path === '/v1/artifact-folders' && request.method === 'GET') return Response.json({ folders: [folder2, folder3] });
         if (request.path.startsWith('/v1/artifacts/art-1/folder/preview') && request.method === 'POST') {
-          return Response.json({ currentFolderId: currentFolder ? String(currentFolder.id) : null, accessLost: [], accessDowngraded: [] });
+          return Response.json({ currentFolderId: currentFolder ? String(currentFolder.id) : null, accessLost, accessDowngraded: [], accessGained, insideOthersFolder });
         }
         if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'PUT') {
           placementWrites += 1;
@@ -360,7 +375,7 @@ describe('DocumentSharedFolderSection', () => {
           currentFolder = body.folderId === 'folder-2' ? folder2 : body.folderId === 'folder-3' ? folder3 : null;
           return Response.json({
             folder: currentFolder,
-            prepare: [{ artifactId: 'art-1', recipientAccountIds: ['acct-bob'] }],
+            prepare: [{ artifactId: 'art-1', recipientAccountIds: ['acct-bob'] }], accessGained, insideOthersFolder,
           });
         }
         if (request.path === '/v1/artifact-folders/folder-2/access/grants') {
@@ -381,7 +396,7 @@ describe('DocumentSharedFolderSection', () => {
           parentWrites += 1;
           const { parentId } = request.body as { parentId: string | null };
           folder3 = { ...folder3, parentId };
-          return Response.json({ folder: folder3, prepare: [{ artifactId: 'art-reparented', recipientAccountIds: ['acct-bob'] }] });
+          return Response.json({ folder: folder3, prepare: [{ artifactId: 'art-reparented', recipientAccountIds: ['acct-bob'] }], accessGained, insideOthersFolder });
         }
         const censusArtifactId = /^\/v1\/artifacts\/(art-1|art-granted|art-granted-ready|art-reparented)\/access\/recipients$/u.exec(request.path)?.[1];
         if (censusArtifactId && request.method === 'GET') {
@@ -419,6 +434,13 @@ describe('DocumentSharedFolderSection', () => {
     });
 
     const scope = { serverId: served.homes.home!.id, accountId };
+    // The other items were placed in these folders earlier.
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    const record = await openItemShareRecord(account, 'artifact');
+    if (record.mode !== 'e2ee') throw new Error('Expected the record of shared items');
+    await record.store.edit(shares => ([['art-granted-ready', 'folder-2'], ['art-granted', 'folder-2'], ['art-reparented', 'folder-3']] as const)
+      .reduce((current, [id, folderId]) => editItemShareV1(current, id, entry => ({ ...entry, folderId })), shares));
+    account.dispose();
     const screen = await renderScreen(
       <ModalProvider><DocumentSharedFolderSection scope={scope} artifactId="art-1" editable /></ModalProvider>,
     );
@@ -446,6 +468,9 @@ describe('DocumentSharedFolderSection', () => {
         expect(screen.findByTestId('current-session-presentation-notice-undo')).not.toBeNull(),
       );
       expect(screen.findByTestId('document-shared-folder.error')).toBeNull();
+      // Nobody lost access, so nothing was asked; the notice names who can open the item now.
+      expect(modal.lastTitle).toBe('');
+      expect(screen.getTextContent()).toContain(t('shareSheet.folders.gained', { people: 'Bob Rivera' }));
 
       // The move has committed even though key delivery did not.
       failKeyCommit = true;
@@ -501,6 +526,7 @@ describe('DocumentSharedFolderSection', () => {
       const parentRetry = 'shared-folder-share.parent.keys-pending-action';
       await vi.waitFor(() => expect(screen.findByTestId(parentRetry)).not.toBeNull());
       expect(folder3.parentId).toBe('folder-2');
+      expect(screen.findByTestId('shared-folder-share.parent.gained')).not.toBeNull();
       expect(committed).toHaveLength(4);
       failKeyCommit = false;
       await screen.pressByTestIdAsync(parentRetry);
@@ -509,6 +535,21 @@ describe('DocumentSharedFolderSection', () => {
       expect(parentWrites).toBe(1);
       expect(recipientReads['art-reparented']).toBe(2);
       expect(committed[4]).toMatchObject({ home: 'home', accountId, body: { artifactId: 'art-reparented' } });
+
+      // In the owner's own folder, somebody only the Home lists there is named as waiting: before the move when it asks, and after it.
+      insideOthersFolder = undefined;
+      accessGained = [{ accountId: 'acct-dana', displayName: 'Dana Fox' }];
+      accessLost = [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }];
+      const waiting = t('shareSheet.folders.errors.keysWaitingFor', { people: 'Dana Fox' });
+      await screen.pressByTestIdAsync('shared-folder-share.parent.top');
+      await vi.waitFor(() => expect(screen.findByTestId('shared-folder-share.parent.keys-pending')).not.toBeNull());
+      expect(screen.getTextContent()).toContain(waiting);
+      expect(screen.findByTestId('shared-folder-share.parent.gained')).toBeNull();
+      await screen.pressByTestIdAsync('document-shared-folder.option.folder-2');
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.keys-pending')).not.toBeNull());
+      expect(modal.lastBody).toContain(waiting);
+      expect(modal.lastFacts.map(fact => fact.label)).not.toContain(t('shareSheet.folders.moveOut.gains'));
+      expect(screen.getTextContent()).not.toContain(t('shareSheet.folders.gained', { people: 'Dana Fox' }));
     } finally {
       await screen.unmount();
     }

@@ -172,7 +172,7 @@ An encrypted Account records whom its owner chose for each shared item, in one e
 Account KV document per kind of item: `workspace:item-shares:<kind>:v1`
 ([`itemShareRecordV1.ts`](../packages/protocol/src/teams/itemShareRecordV1.ts)). It follows
 the Key-value store envelope and Account conversion rules. An entry names the item and the
-chosen Accounts, Teams and Groups. Saved Secrets are the first kind.
+chosen Accounts, Teams and Groups. The kinds so far are `saved_secret` and `artifact`.
 
 - **Deciding.** The census says who is owed an envelope; `admitItemRecipientsV1` says who
   may have one. An entry that names a Team or Group admits the roster the Home reports for
@@ -184,7 +184,10 @@ chosen Accounts, Teams and Groups. Saved Secrets are the first kind.
   both versions allow stays. While the record is damaged nobody can be added; ending a share
   with everybody still works.
 - **Account conversion.** A Plain Account keeps no document. When it becomes encrypted, the
-  records of shared items and of Team credentials start empty.
+  records of Saved Secrets and of Team credentials start empty. The `artifact` record starts
+  with what the Account shares at that moment: the inventory that the conversion reads carries
+  the item grants, the folder of each item and the folders with their grants, and the
+  recipient census adds whoever comes through a folder the owner can't see.
 - **Finish sharing.** Pressed in the sharing editor, it records the audience the editor shows
   and then delivers. It is off while the audience has unsaved changes. An Agent's
   `secrets.shared.repair` delivers to recorded recipients only.
@@ -197,6 +200,49 @@ chosen Accounts, Teams and Groups. Saved Secrets are the first kind.
   ended.
 - **An older copy.** The Home can return an older genuine record, as for Team credentials.
   A person removed since is then admitted again if the Home also lists them.
+- **Artifacts and shared folders** share the `artifact` document. Besides items it lists
+  folders: an item entry can name its folder, and a folder entry names its parent and the
+  people its owner chose for it. `admitItemRecipientsV1` follows that chain. The Action
+  executor records the access presses and the folder presses
+  ([`artifactShares.ts`](../packages/protocol/src/actions/executor/artifactShares.ts)). If the
+  record can't be read, a press that adds people is refused before the Home is asked.
+- **Placing an item or moving a folder in one's own folders** records the link and nobody else.
+  The record already names whom the owner shared the folder with. `splitFolderAudienceV1`
+  leaves those in `accessGained` and puts everybody else the Home lists into
+  `accessWaiting`: they get no key, and the App, the CLI and Action results name them. A
+  preview reads the record for the same answer and saves nothing. Sharing the item or the
+  folder with such a person records them, also when the Home already lists them.
+- **Below somebody else's folder** the press records, besides the link, exactly the people it
+  names as new (`shown` in the entry). The Home says so with `insideOthersFolder`, which
+  covers parent folders the person can't see, and lists the people in `accessGained`,
+  calculated from the same audiences that decide whose keys it asks for. The App names
+  them in its question before a move that takes access away, otherwise in the notice after the
+  move, and records only the ones its preview had; an Action result and the CLI name them
+  afterwards. They leave the record when the item or folder
+  leaves. What the owner recorded for a folder changes only when they share that folder.
+  Creating a folder inside another one records its parent, if the record doesn't know the
+  returned folder id yet.
+- **Whose item it is** is decided by the item, not by the Home. In a folder press, somebody
+  else's item follows the folder's own share; after that press the item owner's record
+  decides. An item counts as somebody else's only if its own header names another owner and
+  its key was not sealed by this Account for itself. Every other item follows its own entry.
+- **What an Artifact header says.** Every encrypted Artifact header carries
+  `sealedFor: { artifactId, ownerAccountId?, teamId? }` inside its ciphertext
+  ([`artifactSealedForV1.ts`](../packages/protocol/src/artifacts/artifactSealedForV1.ts)).
+  Readers split it off when they open the header, and a header of another item is unreadable.
+  The owner's saves write `ownerAccountId`. `teamId` is written instead when somebody creates
+  the item for a Team; a save copies what the opened header says. Such an item needs no
+  record: the Home owns the Team's roster.
+- **Before a key goes to somebody else** the item is opened with that key
+  (`admitArtifactRecipientsV1`). An item that can't be opened, names another item or carries
+  no name yet is delivered to nobody. This holds for the background pass, an open or save, a
+  share and a folder press. The key of the private save details goes along only if the stored
+  details name the same item. A header from 0.2 or an older 0.3 build opens as before; a share
+  or placement, or the next save, adds the name, and until then new recipients wait. That save
+  prepares the header like a restore does (`prepareArtifactHeaderForRevisionV1`), because a
+  Workflow's header states its own version.
+- **Approvals** are sealed to their requester at creation. If the requester has no usable key
+  at that moment, the owner's record names them, so a later repair delivers it.
 - **Machine presets** have no document. The encrypted content names its preset and, for a Team
   preset, the Team. A client opens the content before it wraps the key for anybody else, and wraps
   it for others only when the content names a Team. An edit is refused when that Team and the owner
@@ -204,8 +250,8 @@ chosen Accounts, Teams and Groups. Saved Secrets are the first kind.
   prove who wrote it, so an edit relies on the Home returning the genuine content and owner. The
   App shows both when it opens the preset. A form that is already open keeps its "Can use" value,
   while saving uses the owner from the latest read. The CLI and Agents show neither before saving.
-- **Private labels** use the same sealer and have no document yet; the Home's census decides
-  for them.
+- **Project content and deployments** stored as Artifacts and **private labels** have no
+  document yet; the Home's census decides for them.
 
 `Account.encryptionMode` governs Saved Secret writes too (0.3 development
 source). `savedSecretResourceService.ts` is the one writer. On an E2EE Account

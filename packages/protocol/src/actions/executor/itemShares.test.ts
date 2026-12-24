@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { admitFolderPressRecipientsV1, splitFolderAudienceV1 } from './artifactShares.js';
 import { executeItemShareActionV1, type ItemShareRecordHost } from './itemShares.js';
-import { createItemShareStoreV1, type ItemShareAudienceV1 } from '../../teams/itemShareRecordV1.js';
+import { admitItemRecipientsV1, admitSharedFolderRecipientsV1, createItemShareStoreV1, type ItemShareAudienceV1, type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
 
 const audience = (accountIds: string[] = [], teamIds: string[] = []): ItemShareAudienceV1 => ({ accountIds, teamIds, groupIds: [] });
 const refusal = (errorCode: string) => ({ ok: false, errorCode, error: errorCode });
@@ -87,5 +90,182 @@ describe('recording whom an item is shared with', () => {
     await w.grant(audience(), { automationScope: { grant: { kind: 'account', accountId: 'ada' }, allowed: true } });
     expect(w.events).toEqual(['home']);
     expect(await w.recorded()).toEqual(audience(['ada']));
+  });
+});
+
+const empty = { v: 1 as const, kind: 'item_shares' as const, itemKind: 'artifact' as const, items: [] };
+
+/** The people a placement or move names as new, in the result that also names them to whoever pressed. */
+const gains = (...people: readonly string[]) => () => ({ accessGained: people.map(accountId => ({ accountId, displayName: accountId })) });
+
+/** The owner's record of shared documents. */
+function documents(options: Readonly<{ recorded?: Partial<ItemSharesV1>; mode?: 'plain' | 'needs_key'; home?: () => unknown; damaged?: true }> = {}) {
+  let value: unknown = options.damaged ? { damaged: true } : { ...empty, ...options.recorded };
+  let version = 0;
+  const events: string[] = [];
+  const store = createItemShareStoreV1('artifact', {
+    read: async () => ({ value: structuredClone(value), version }),
+    compareAndSet: async next => { events.push('record'); value = structuredClone(next); return { success: true, version: ++version }; },
+  });
+  let delivered: ItemSharesV1 | undefined;
+  return { events, delivered: () => delivered!, recorded: () => value as ItemSharesV1,
+    press: (actionId: Parameters<typeof executeItemShareActionV1>[0]['actionId'], input: unknown) => executeItemShareActionV1({ actionId, input,
+      openRecord: async () => options.mode ? { mode: options.mode } : { mode: 'e2ee', store },
+      callHome: async shares => { events.push('home'); delivered = shares; return await options.home?.() ?? { ok: 'saved' }; } }) };
+}
+const account = (accountId: string) => ({ kind: 'account' as const, accountId });
+const allowed = (shares: ItemSharesV1, id: string, people: readonly string[]) => people.filter(admitItemRecipientsV1(shares, id));
+
+describe('recording whom a document is shared with', () => {
+  it('adds the chosen person to the ones already recorded, and hands the delivery both', async () => {
+    const w = documents({ recorded: { items: [{ id: 'doc', audience: audience(['ada']) }] } });
+    await w.press('artifact.access.grants.set', { artifactId: 'doc', principal: account('bob'), accessLevel: 'view' });
+    expect(w.events).toEqual(['home', 'record']);
+    expect(allowed(w.delivered(), 'doc', ['ada', 'bob', 'zoe'])).toEqual(['ada', 'bob']);
+    expect(w.recorded().items).toEqual([{ id: 'doc', audience: audience(['ada', 'bob']) }]);
+
+    await w.press('artifact.access.grants.remove', { artifactId: 'doc', principal: account('ada') });
+    expect(w.events).toEqual(['home', 'record', 'record', 'home']);
+    expect(allowed(w.delivered(), 'doc', ['ada', 'bob'])).toEqual(['bob']);
+  });
+
+  it('puts a removed person back after a thrown refusal, and records a share whose key was refused', async () => {
+    const fail = (errorCode: string, effectAttempted?: true) => () => { throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, ...(effectAttempted ? { effectAttempted } : {}) }); };
+    const refused = documents({ recorded: { items: [{ id: 'doc', audience: audience(['ada']) }] }, home: fail('artifact_access_forbidden') });
+    await expect(refused.press('artifact.access.grants.remove', { artifactId: 'doc', principal: account('ada') })).rejects.toMatchObject({ code: 'artifact_access_forbidden' });
+    expect(refused.recorded().items).toEqual([{ id: 'doc', audience: audience(['ada']) }]);
+
+    const saved = documents({ home: fail('recipient_key_unavailable', true) });
+    await expect(saved.press('artifact.access.grants.set', { artifactId: 'doc', principal: account('ada'), accessLevel: 'view' })).rejects.toThrow();
+    expect(saved.recorded().items).toEqual([{ id: 'doc', audience: audience(['ada']) }]);
+
+    const interrupted = documents({ recorded: { items: [{ id: 'doc', audience: audience(['ada']) }] }, home: () => { throw new Error('socket closed'); } });
+    await expect(interrupted.press('artifact.access.grants.remove', { artifactId: 'doc', principal: account('ada') })).rejects.toThrow('socket closed');
+    expect(interrupted.recorded().items).toEqual([]);
+  });
+
+  it('records a placement with exactly the people it named, and forgets them before the item leaves', async () => {
+    const w = documents({ home: gains('ada', 'boss'), recorded: { items: [{ id: 'doc', folderId: 'old', shown: ['carl'], audience: audience(['zoe']) }] } });
+    await w.press('artifact.folders.shared.placement.set', { artifactId: 'doc', folderId: 'sub' });
+    expect(w.events).toEqual(['record', 'home', 'record']);
+    expect(w.recorded()).toEqual({ ...empty, items: [{ id: 'doc', folderId: 'sub', shown: ['ada', 'boss'], audience: audience(['zoe']) }] });
+    expect(allowed(w.recorded(), 'doc', ['ada', 'boss', 'carl', 'member', 'zoe'])).toEqual(['ada', 'boss', 'zoe']);
+
+    await w.press('artifact.folders.shared.placement.set', { artifactId: 'doc', folderId: null });
+    expect(w.events.slice(3)).toEqual(['record', 'home']);
+    expect(allowed(w.recorded(), 'doc', ['ada', 'zoe'])).toEqual(['zoe']);
+  });
+
+  it('reads the record for a preview, with the item already in its new folder, and saves nothing', async () => {
+    const w = documents({ recorded: { items: [{ id: 'doc', folderId: 'old', shown: ['carl'], audience: audience() }], folders: [{ id: 'sub', audience: audience(['bob']) }] } });
+    await w.press('artifact.folders.shared.placement.preview', { artifactId: 'doc', folderId: 'sub' });
+    expect(w.events).toEqual(['home']);
+    expect(allowed(w.delivered(), 'doc', ['bob', 'carl', 'eve'])).toEqual(['bob']);
+    await w.press('artifact.folders.shared.placement.preview', { artifactId: 'doc', folderId: null });
+    expect(w.events).toEqual(['home', 'home']);
+
+    await expect(documents({ damaged: true }).press('artifact.folders.shared.placement.preview', { artifactId: 'doc', folderId: 'sub' }))
+      .resolves.toMatchObject({ errorCode: 'share_record_unavailable' });
+  });
+
+  it('never changes what the owner recorded for a folder when something is placed or moved there', async () => {
+    const folders = [{ id: 'own', audience: audience(['bob']) }, { id: 'sub', audience: audience(['cleo']) }];
+    const w = documents({ home: gains('bob', 'eve'), recorded: { folders, items: [{ id: 'earlier', folderId: 'own', audience: audience() }] } });
+    await w.press('artifact.folders.shared.placement.set', { artifactId: 'doc', folderId: 'own' });
+    expect(w.recorded().folders).toEqual(folders);
+    expect(w.recorded().items).toContainEqual({ id: 'doc', folderId: 'own', shown: ['eve'], audience: audience() });
+    // The new person came with this one placement, so an item placed there earlier stays closed to them.
+    expect(allowed(w.recorded(), 'earlier', ['bob', 'eve'])).toEqual(['bob']);
+
+    await w.press('artifact.folders.shared.reparent', { folderId: 'sub', parentId: 'own' });
+    expect(w.recorded().folders).toEqual([folders[0], { id: 'sub', parentId: 'own', shown: ['eve'], audience: audience(['cleo']) }]);
+  });
+
+  it('records the parent of a folder created inside another one, so a later share of the parent reaches its items', async () => {
+    let id = 'new';
+    const recorded = { items: [{ id: 'diary', folderId: 'private', audience: audience() }], folders: [{ id: 'top', audience: audience(['ada']) }] };
+    const w = documents({ recorded, home: () => ({ id, name: 'New', parentId: 'top', projectKey: null, ownerAccountId: 'me', access: 'owner' }) });
+    await w.press('artifact.folders.shared.create', { name: 'New', parentId: 'top' });
+    expect(w.recorded().folders).toEqual([recorded.folders[0], { id: 'new', parentId: 'top', audience: audience() }]);
+
+    // A new folder can't be one the record already knows, so nothing recorded moves below the parent.
+    for (id of ['private', 'top', 'diary']) await w.press('artifact.folders.shared.create', { name: 'New', parentId: 'top' });
+    expect(allowed(w.recorded(), 'diary', ['ada'])).toEqual([]);
+    expect(w.recorded().folders).toHaveLength(2);
+    await w.press('artifact.folders.shared.create', { name: 'Alone' });
+    expect(w.recorded().folders).toHaveLength(2);
+  });
+
+  it('shares a folder with the items placed in it, and not with an item nobody placed there', async () => {
+    const w = documents({ recorded: { items: [{ id: 'placed', folderId: 'sub', audience: audience() }, { id: 'private', audience: audience(['ada']) }],
+      folders: [{ id: 'sub', parentId: 'top', audience: audience() }] } });
+    await w.press('artifact.folders.shared.grants.set', { folderId: 'top', principal: account('bob'), accessLevel: 'view' });
+    expect(allowed(w.delivered(), 'placed', ['bob', 'zoe'])).toEqual(['bob']);
+    expect(allowed(w.delivered(), 'private', ['ada', 'bob'])).toEqual(['ada']);
+    expect(admitSharedFolderRecipientsV1(w.delivered(), 'top')('bob')).toBe(true);
+    await w.press('artifact.folders.shared.grants.remove', { folderId: 'top', principal: account('bob') });
+    expect(w.events).toEqual(['home', 'record', 'record', 'home']);
+    expect(allowed(w.recorded(), 'placed', ['bob'])).toEqual([]);
+  });
+
+  it('moves a folder with the people the move named, and takes one of them out again with the parent', async () => {
+    const w = documents({ home: gains('ada', 'boss'),
+      recorded: { items: [{ id: 'doc', folderId: 'sub', audience: audience() }], folders: [{ id: 'sub', parentId: 'old', audience: audience() }, { id: 'old', audience: audience(['zoe']) }] } });
+    await w.press('artifact.folders.shared.reparent', { folderId: 'sub', parentId: 'new' });
+    expect(w.events).toEqual(['record', 'home', 'record']);
+    expect(allowed(w.recorded(), 'doc', ['ada', 'boss', 'zoe'])).toEqual(['ada', 'boss']);
+    await w.press('artifact.folders.shared.grants.remove', { folderId: 'new', principal: account('ada') });
+    expect(allowed(w.recorded(), 'doc', ['ada', 'boss'])).toEqual(['boss']);
+  });
+
+  it('still delivers to the chosen person where the record can\'t be held, and only ends shares while it is damaged', async () => {
+    const keyless = documents({ mode: 'needs_key' });
+    await keyless.press('artifact.access.grants.set', { artifactId: 'doc', principal: account('ada'), accessLevel: 'view' });
+    expect(keyless.events).toEqual(['home']);
+    expect(allowed(keyless.delivered(), 'doc', ['ada', 'bob'])).toEqual(['ada']);
+
+    const damaged = documents({ damaged: true });
+    await expect(damaged.press('artifact.access.grants.set', { artifactId: 'doc', principal: account('ada'), accessLevel: 'view' }))
+      .resolves.toMatchObject({ errorCode: 'share_record_unavailable' });
+    await damaged.press('artifact.access.grants.remove', { artifactId: 'doc', principal: account('ada') });
+    expect(damaged.events).toEqual(['home']);
+  });
+});
+
+describe('whom a folder brings along', () => {
+  const [bob, eve] = ['bob', 'eve'].map(accountId => ({ accountId, displayName: accountId }));
+  const answer = { prepare: [], accessGained: [bob!, eve!] };
+  const recorded = { ...empty, items: [{ id: 'doc', folderId: 'sub', audience: audience() }] };
+  const byPerson: ItemSharesV1 = { ...recorded, folders: [{ id: 'sub', parentId: 'top', audience: audience() }, { id: 'top', audience: audience(['bob']) }] };
+  const place = { artifactId: 'doc', folderId: 'sub' };
+
+  it('is only who the record names in the owner\'s own folder; the others wait', () => {
+    const split = { prepare: [], accessGained: [bob], accessWaiting: [eve] };
+    expect(splitFolderAudienceV1(answer, place, byPerson)).toEqual(split);
+    expect(splitFolderAudienceV1(answer, { folderId: 'sub', parentId: 'top' }, byPerson)).toEqual(split);
+    // A Team in the record stands for everybody the Home names for it.
+    expect(splitFolderAudienceV1(answer, place, { ...recorded, folders: [{ id: 'sub', audience: audience([], ['team']) }] })).toEqual(answer);
+  });
+
+  it('is the Home\'s answer below somebody else\'s folder and where no record is kept', () => {
+    expect(splitFolderAudienceV1({ ...answer, insideOthersFolder: true }, place, byPerson)).toEqual(answer);
+    expect(splitFolderAudienceV1(answer, place, undefined)).toEqual(answer);
+  });
+});
+
+describe('for whom a folder press delivers keys', () => {
+  const shares: ItemSharesV1 = { ...empty, items: [{ id: 'own', audience: audience(['zoe']) }], folders: [{ id: 'folder', audience: audience() }] };
+  const press = { actionId: 'artifact.folders.shared.grants.set' as const, gained: [], input: { folderId: 'folder', principal: account('bob'), accessLevel: 'view' } };
+  const people = (census: { artifactId: string; callerDataEncryptionKey: string }, ownerAccountId?: string) =>
+    ['bob', 'zoe'].filter(admitFolderPressRecipientsV1(shares, press, 'me')(census, { artifactId: census.artifactId, ...(ownerAccountId ? { ownerAccountId } : {}) }));
+  const envelope = (tag: typeof ENCRYPTED_DATA_KEY_SELF_TAG | typeof ENCRYPTED_DATA_KEY_OTHER_TAG) =>
+    Buffer.alloc(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[tag].bytes).fill(tag, 0, 1).toString('base64');
+
+  it('lets the folder decide only for an item whose own header names another owner', () => {
+    expect(people({ artifactId: 'theirs', callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_OTHER_TAG) }, 'them')).toEqual(['bob']);
+    // Whatever owner the Home names, these follow the owner's entry for the item, and it names nobody from the folder.
+    expect(people({ artifactId: 'own', callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_OTHER_TAG) }, 'me')).toEqual(['zoe']);
+    expect(people({ artifactId: 'own', callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_OTHER_TAG) })).toEqual(['zoe']);
+    expect(people({ artifactId: 'own', callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_SELF_TAG) }, 'them')).toEqual(['zoe']);
   });
 });

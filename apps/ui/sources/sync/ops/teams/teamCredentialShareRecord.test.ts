@@ -11,7 +11,7 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { encodeBase64 } from '@/encryption/base64';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { openTeamCredentialShareRecord, readTeamCredentialShareAvailability, readTeamCredentialShareStates } from './teamCredentialShareRecord';
 
 installApprovalCommonModuleMocks();
@@ -58,7 +58,7 @@ describe('the App record of shared accounts', () => {
         const resources = [shared('recorded'), shared('old'), shared('someone-else', 'other')];
         expect([...(await readTeamCredentialShareStates(scope, resources)).values()].map(state => state.kind)).toEqual(['share_again', 'share_again']);
 
-        const account = await captureActionAccountTransport(scope);
+        const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
         const host = await openTeamCredentialShareRecord(account);
         if (host.mode !== 'e2ee') throw new Error(`Unexpected record host: ${host.mode}`);
         const entry: TeamCredentialShareEntryV1 = { statement: { v: 1, teamIds: ['team'] }, resourceId: 'recorded',

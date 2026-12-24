@@ -18,6 +18,8 @@ import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority'
 import { admitHomeCredential, publishRecoveredHomeCredential, readHomeAccountDepartures, retainsHomeAccountCredential, retainsObservedHomeCredential, subscribeHomeCredentialChange, type HomeCredentialMutationEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { ArtifactHttpReadV1Schema, type ArtifactAccessGrantMutationResponseV1, type ArtifactAccessGrantsListResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { completeArtifactAccessMutationPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import { admitItemRecipientsV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import type { ReadArtifactShareAdmissions } from '@/sync/engine/artifacts/syncArtifacts';
 import { readArtifactPublicLinksV1, type ArtifactPublicLinkReadProjectionV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { createArtifactPublicLinkRequest } from '@/sync/api/artifacts/artifactPublicLinkRequest';
 import { artifactKindRequiresSharedAudienceV1, readArtifactAudienceFactsV1, workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -59,8 +61,9 @@ import { waitForServerReachable } from '@/sync/runtime/connectivity/serverReacha
 import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { parseToken } from '@/utils/auth/parseToken';
+import { prepareArtifactHeaderForRevisionV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { createArtifactWithHeaderViaApi, decryptArtifactListItems, fetchArtifactDetailFromApi, openArtifactForCarriedAskFromApi, fetchArtifactDetailsFromApi, fetchArtifactsWithBodiesFromApi, openArtifactsWithBodiesFromApi, resolveArtifactDataKey, updateArtifactWithHeaderViaApi,
-    fetchArtifactBodyRevisionsFromApi, fetchArtifactBinaryFromApi, prepareOpenedArtifactViewFromApi, restoreArtifactBodyRevisionViaApi, retainOpenedArtifactBinaryRead, selectOpenedArtifactBodyRevision, type ArtifactBinaryReadContinuation, type ArtifactDataKeyCache, type ArtifactViewRead, type OpenedArtifactDetail } from '@/sync/engine/artifacts/syncArtifacts';
+    fetchArtifactBodyRevisionsFromApi, fetchArtifactBinaryFromApi, lacksArtifactName, prepareOpenedArtifactViewFromApi, restoreArtifactBodyRevisionViaApi, retainOpenedArtifactBinaryRead, selectOpenedArtifactBodyRevision, type ArtifactBinaryReadContinuation, type ArtifactDataKeyCache, type ArtifactViewRead, type OpenedArtifactDetail } from '@/sync/engine/artifacts/syncArtifacts';
 import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { createArtifactAccessApi, deleteArtifact as deleteArtifactApi, fetchArtifactListPage, fetchArtifactReadBatch, fetchArtifactRevisionHeaders, fetchStorageInventory, trimArtifactRevisions, encodeArtifactListCursor } from '@/sync/api/artifacts/apiArtifacts';
 import { HappyError } from '@/utils/errors/errors';
@@ -144,7 +147,7 @@ export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinit
 }>;
 type ArtifactPublicLinkReadOptions = Readonly<{ prepareRecipientKeys?: boolean; projection?: ArtifactPublicLinkReadProjectionV1 }>;
 type ArtifactHtmlBundleRead = Readonly<{ bundle: ArtifactHtmlBundleV1; revision: Readonly<{ headerVersion: number; bodyVersion: number }> }>;
-type ArtifactReadOptions = ProjectSourceArtifactReadOptionsV1 & Readonly<{ prepareRecipientKeys?: boolean; fresh?: boolean; ownerOnly?: boolean;
+type ArtifactReadOptions = ProjectSourceArtifactReadOptionsV1 & Readonly<{ prepareRecipientKeys?: boolean; fresh?: boolean; ownerOnly?: boolean; readShareAdmissions?: ReadArtifactShareAdmissions;
     revision?: ArtifactActionInputV1<'artifact.get'>['revision'] }>;
 type ActionEffectClass = ReturnType<typeof getActionSpec>['sideEffectClass'];
 
@@ -289,7 +292,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             updateArtifact: async (_artifactId: string, _header: ArtifactHeader, _body: string, _basis?: DecryptedArtifact, _onIssued?: () => void, _options?: Readonly<{ savedBy?: ArtifactSavedByV1 | null }>): Promise<DecryptedArtifact | null> => unavailable(),
             retainApprovalClaim: async (_artifactId: string): Promise<BrowserApprovalClaim['header'] | undefined> => undefined,
             clearApprovalClaim: (_artifactId: string) => {},
-            workflowArtifacts, artifactAccessGrants, encodeArtifactListCursor,
+            workflowArtifacts, artifactAccessGrants, nameArtifact: async (_artifactId: string, _signal?: AbortSignal): Promise<void> => artifactUnavailable(), encodeArtifactListCursor,
             homeHubArtifactTransport: { read: artifactUnavailable, create: artifactUnavailable, update: artifactUnavailable } satisfies HomeHubArtifactTransportV1,
             listArtifacts: async (_options: Parameters<WorkflowDefinitionArtifactOperations['list']>[0]) => artifactUnavailable(),
             listArtifactRevisions: async (_input: ArtifactActionInputV1<'artifact.revisions.list'>, _signal?: AbortSignal) => artifactUnavailable(),
@@ -810,7 +813,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const params = { ...await artifactParams(), artifactId, signal: borrowerSignal,
                     projectSourceId: options?.projectSourceId,
                     projectSourcePatch: options?.projectSourcePatch,
-                    prepareRecipientKeys: options?.prepareRecipientKeys, fresh: options?.fresh, ownerOnly: options?.ownerOnly };
+                    prepareRecipientKeys: options?.prepareRecipientKeys, fresh: options?.fresh, ownerOnly: options?.ownerOnly,
+                    readShareAdmissions: options?.readShareAdmissions };
                 const reading = fetchArtifactDetailFromApi(params);
                 const key = !options?.fresh && !options?.revision && !options?.ownerOnly
                     && !options?.projectSourceId && !options?.projectSourcePatch ? artifactTitleReadKey(artifactId) : undefined;
@@ -949,9 +953,27 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         };
         const accessApi = createArtifactAccessApi(credentials, { request, readTransport, serverId });
         const requestPublicLink = createArtifactPublicLinkRequest({ credentials, request, assertCurrent });
-        const prepareArtifact = async (artifactId: string, operationSignal?: AbortSignal) => {
+        /** A header made before items named themselves gets its name through an ordinary save, with the version it then has where its kind states one. Answers whether it saved. */
+        const saveArtifactName = async (artifact: DecryptedArtifact, operationSignal?: AbortSignal): Promise<boolean> => {
+            if (!artifact.rawHeader || artifact.bodyVersion === undefined || !await lacksArtifactName(artifact, artifactDataKeys)) return false;
+            const expectedRevision = { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
+            const header = prepareArtifactHeaderForRevisionV1({ artifactId: artifact.id, header: artifact.rawHeader, body: artifact.body ?? null, expectedRevision,
+                nextRevision: { ...expectedRevision, headerVersion: expectedRevision.headerVersion + 1 } });
+            const saved = await updateArtifactDocument({ artifactId: artifact.id, header, signal: operationSignal, expectedRevision }, artifact);
+            if (!saved.ok) throw createActionExecuteFailureError({ ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' });
+            return true;
+        };
+        const nameArtifact = async (artifactId: string, operationSignal?: AbortSignal): Promise<void> => {
+            const artifact = await fetchArtifact(artifactId, { signal: operationSignal, fresh: true, prepareRecipientKeys: false });
+            if (artifact) await saveArtifactName(artifact, operationSignal);
+        };
+        const prepareArtifact = async (artifactId: string, onKeyRefusal: 'fail' | 'keep_receipt', operationSignal?: AbortSignal, shares?: ItemSharesV1) => {
             // A held pre-operation census cannot witness the resulting audience.
-            const artifact = await fetchArtifact(artifactId, { signal: operationSignal, fresh: true });
+            const read = () => fetchArtifact(artifactId, { signal: operationSignal, fresh: true,
+                ...(shares ? { readShareAdmissions: async () => census => admitItemRecipientsV1(shares, census.artifactId) } : {}) });
+            let artifact = await read();
+            // An item without its name was sealed for nobody. A share gives it the name and delivers then.
+            if (artifact && onKeyRefusal === 'fail' && await saveArtifactName(artifact, operationSignal)) artifact = await read();
             if (!artifact) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
             // The key this device has to pass on can't be opened, so the recipient got none.
             if (artifact.availability?.kind === 'locked') {
@@ -960,7 +982,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             readableArtifactHeader(artifact);
             assertCurrent();
         };
-        const withArtifactPreparation = async (onKeyRefusal: 'fail' | 'keep_receipt', artifactId: string, mutate: () => Promise<ArtifactAccessGrantMutationResponseV1>, operationSignal?: AbortSignal) => {
+        const withArtifactPreparation = async (onKeyRefusal: 'fail' | 'keep_receipt', artifactId: string, mutate: () => Promise<ArtifactAccessGrantMutationResponseV1>, operationSignal?: AbortSignal, shares?: ItemSharesV1) => {
             assertCurrent();
             throwIfAborted(operationSignal);
             const result = await mutate();
@@ -971,7 +993,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 if (canPublish()) storage.getState().deleteArtifact(artifactId, 'unavailable');
                 return result;
             }
-            return completeArtifactAccessMutationPreparationV1({ result, onKeyRefusal, prepare: () => prepareArtifact(artifactId, operationSignal) });
+            return completeArtifactAccessMutationPreparationV1({ result, onKeyRefusal, prepare: () => prepareArtifact(artifactId, onKeyRefusal, operationSignal, shares) });
         };
         const artifactAccessGrants: ArtifactAccessActionTransportV1 = {
             list: async (input, operationSignal) => {
@@ -982,8 +1004,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 assertCurrent();
                 return result;
             },
-            set: (input, operationSignal) => withArtifactPreparation('fail', input.artifactId, () => accessApi.set(input, operationSignal), operationSignal),
-            remove: (input, operationSignal) => withArtifactPreparation('keep_receipt', input.artifactId, () => accessApi.remove(input, operationSignal), operationSignal),
+            set: (input, operationSignal, shares) => withArtifactPreparation('fail', input.artifactId, () => accessApi.set(input, operationSignal), operationSignal, shares),
+            remove: (input, operationSignal, shares) => withArtifactPreparation('keep_receipt', input.artifactId, () => accessApi.remove(input, operationSignal), operationSignal, shares),
         };
         const projectArtifactListItem = (artifact: Pick<Artifact, 'id' | 'bodyVersion' | 'headerVersion' | 'seq' | 'createdAt' | 'updatedAt' | 'owner' | 'ownerAccountId' | 'canManageGrants' | 'canDelete' | 'ownerDisplayName' | 'access' | 'sharedTeamIds' | 'sharedWithTeamScope' | 'publicAudience' | 'storedSizeBytes' | 'hasBinaryBody'>,
             opened: DecryptedArtifact | null | undefined, includeBody?: boolean, availability?: ArtifactLockedListItem['availability']) => ({
@@ -1489,7 +1511,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 if (!parsed.success) throw Object.assign(new Error('growth_worker_recipient_unavailable'), { code: 'growth_worker_recipient_unavailable' });
                 return parsed.data;
             },
-            workflowArtifacts, homeHubArtifactTransport, artifactAccessGrants, encodeArtifactListCursor, listArtifacts,
+            workflowArtifacts, homeHubArtifactTransport, artifactAccessGrants, nameArtifact, encodeArtifactListCursor, listArtifacts,
             listArtifactRevisions: async (input: ArtifactActionInputV1<'artifact.revisions.list'>, operationSignal?: AbortSignal,
                 retained?: NonNullable<import('@happier-dev/protocol/actions/executor/types').ActionExecutorContext['artifactBinaryTransfer']>['retained']) => {
                 assertCurrent();

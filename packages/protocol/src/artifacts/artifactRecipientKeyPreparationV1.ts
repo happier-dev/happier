@@ -1,5 +1,10 @@
 import type { ArtifactSharedFolderKeyPreparationV1, SharedFolderKeyPreparationOutcome } from './artifactSharedFolderV1.js';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
+import { UNRECORDED_ITEM_RECIPIENTS_V1, type ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
+import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projects/projectSetupV1.js';
+import { isDeploymentArtifactKindV1 } from './deploymentArtifactKindsV1.js';
+import { ArtifactPrivateRevisionMetadataV1StoredSchema } from './artifactBinaryV1.js';
+import type { ArtifactHeaderRecordV1, ArtifactSealedForV1 } from './artifactSealedForV1.js';
 import { AccountRecipientKeyUnavailableError, resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey, isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, prepareVerifiedResourceRecipientEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type {
   ArtifactAccessRecipientCensusResponseV1,
@@ -58,14 +63,15 @@ export function prepareArtifactRecipientKeyEnvelopesV1(params: Readonly<{
   });
 }
 
-/** Prepare both Artifact channels from one verified, admitted recipient. */
+/** Prepare both Artifact channels from one verified, admitted recipient. Somebody the owner didn't choose stays owed. */
 export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typeof prepareArtifactRecipientKeyEnvelopesV1>[0]
-  & Readonly<{ homeId?: string; contentPurpose?: 'artifact' | 'account-notice' }>): Promise<ArtifactRecipientKeyEnvelopeInputV1[]> {
+  & Readonly<{ admits: ItemRecipientAdmissionV1; homeId?: string; contentPurpose?: 'artifact' | 'account-notice' }>): Promise<ArtifactRecipientKeyEnvelopeInputV1[]> {
   const prepared: ArtifactRecipientKeyEnvelopeInputV1[] = [];
   for (const row of params.recipients) {
     if (row.contentKey.status === 'unavailable' && !row.signedXWingRecipient) continue;
     // A row that owes no envelope emits nothing. Missing or inconsistent proofs are detected when it next owes one.
     if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(row, { provenance: !!params.provenanceDataKey })) continue;
+    if (!params.admits(row.recipientAccountId)) continue;
     if (!params.homeId || !row.signedXWingRecipient || !row.recipientEd25519Pk) {
       throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
     }
@@ -85,11 +91,66 @@ export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typ
   return prepared;
 }
 
+/** For whom this device may seal an item's key now, and whether the key of its private save details may go along. */
+export type ArtifactRecipientAdmissionV1 = Readonly<{ admits: ItemRecipientAdmissionV1; privateDetails: boolean }>;
+
+/** Asked at most once per item, and only when somebody is owed a key. */
+export type ReadArtifactRecipientAdmissionV1 = (census: ArtifactAccessRecipientCensusResponseV1) =>
+  ArtifactRecipientAdmissionV1 | Promise<ArtifactRecipientAdmissionV1>;
+
+const NOBODY: ArtifactRecipientAdmissionV1 = { admits: () => false, privateDetails: false };
+
+/** What the item says about itself, opened with exactly the keys that would be sealed. */
+export type OpenedArtifactForSealingV1 = Readonly<{
+  header: ArtifactHeaderRecordV1;
+  sealedFor: ArtifactSealedForV1 | null;
+  /** The stored private save details, opened with their own key; null when there are none or they can't be opened. */
+  privateDetails: unknown;
+}>;
+
+/** An envelope names no item, so the private save details have to name the one their key belongs to. */
+export const artifactPrivateDetailsNameItemV1 = (opened: unknown, artifactId: string): boolean => {
+  const parsed = ArtifactPrivateRevisionMetadataV1StoredSchema.safeParse(opened);
+  return parsed.success && parsed.data.artifactId === artifactId;
+};
+
+/** Somebody created this item for a Team. The Home owns the Team's roster. */
+const TEAM_ARTIFACT_RECIPIENTS: ItemRecipientAdmissionV1 = () => true;
+
+/** Who may get this item's key without the owner's record: what the sealed header itself says. Null means the record decides. */
+function admitSealedArtifactRecipientsV1(opened: Readonly<{ header: ArtifactHeaderRecordV1; sealedFor: ArtifactSealedForV1 }>): ItemRecipientAdmissionV1 | null {
+  if (opened.sealedFor.teamId) return TEAM_ARTIFACT_RECIPIENTS;
+  // Project Setup and deployment content follow their Project Source, which has no record yet.
+  const { kind } = opened.header;
+  return typeof kind === 'string' && (kind === PROJECT_SETUP_ARTIFACT_KIND_V1 || isDeploymentArtifactKindV1(kind))
+    ? UNRECORDED_ITEM_RECIPIENTS_V1 : null;
+}
+
+/**
+ * The one decision before an Artifact's key is sealed for somebody else. A key envelope doesn't say which item it
+ * belongs to, so the item is opened with that key first: its header has to name this item. Then the header's Team
+ * decides, or else the owner's record. An item that can't be opened, belongs elsewhere or carries no name yet is
+ * sealed for nobody.
+ */
+export async function admitArtifactRecipientsV1(census: ArtifactAccessRecipientCensusResponseV1, source: Readonly<{
+  /** Null when the item can't be opened with this key or names another item. A failed read rejects. */
+  readOpenedItem(): Promise<OpenedArtifactForSealingV1 | null>;
+  readRecorded(): Promise<(census: ArtifactAccessRecipientCensusResponseV1, sealedFor: ArtifactSealedForV1) => ItemRecipientAdmissionV1>;
+}>): Promise<ArtifactRecipientAdmissionV1> {
+  if (!census.recipients.some(row => isResourceRecipientEnvelopeOwedV1(row, { provenance: !!census.provenanceDataEncryptionKey }))) return NOBODY;
+  const opened = await source.readOpenedItem();
+  if (!opened?.sealedFor) return NOBODY;
+  const { header, sealedFor } = opened;
+  return { admits: admitSealedArtifactRecipientsV1({ header, sealedFor }) ?? (await source.readRecorded())(census, sealedFor),
+    privateDetails: artifactPrivateDetailsNameItemV1(opened.privateDetails, census.artifactId) };
+}
+
 /** Process-local census → verified seal → fenced commit, shared by key-holding hosts. */
 export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
   artifactId: string;
   dataKey: Uint8Array | null;
   openedDataEncryptionKey: string | null;
+  readAdmission: ReadArtifactRecipientAdmissionV1;
   /** Folder mutations schedule only newly admitted pairs. The current census still owns authorization. */
   recipientAccountIds?: readonly string[];
   provenanceDataKey?: Uint8Array | null;
@@ -106,15 +167,17 @@ export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
       if (census.artifactId !== params.artifactId) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
     },
     dataKeyChangedError: () => Object.assign(new Error('artifact_data_key_changed'), { code: 'artifact_data_key_changed' }),
-    prepare: (input, census) => {
+    prepare: async (input, census) => {
       if (params.provenanceDataKey && (!census.provenanceDataEncryptionKey || !census.callerProvenanceDataEncryptionKey
         || census.callerProvenanceDataEncryptionKey !== params.openedProvenanceDataEncryptionKey)) {
         throw Object.assign(new Error('artifact_data_key_changed'), { code: 'artifact_data_key_changed' });
       }
       const recipients = selectedRecipients === undefined ? input.recipients
         : input.recipients.filter(recipient => selectedRecipients.has(recipient.recipientAccountId));
-      return sealArtifactRecipientKeyEnvelopesV1({ ...input, recipients,
-        provenanceDataKey: params.provenanceDataKey, randomBytes: params.randomBytes, homeId: params.homeId });
+      if (!recipients.some(row => isResourceRecipientEnvelopeOwedV1(row, { provenance: !!params.provenanceDataKey }))) return [];
+      const { admits, privateDetails } = await params.readAdmission(census);
+      return sealArtifactRecipientKeyEnvelopesV1({ ...input, recipients, admits,
+        provenanceDataKey: privateDetails ? params.provenanceDataKey : null, randomBytes: params.randomBytes, homeId: params.homeId });
     },
     commit: (input, census) => params.commit({ artifactId: params.artifactId, ...input,
       ...(census.provenanceDataEncryptionKey ? { expectedProvenanceDataEncryptionKey: census.provenanceDataEncryptionKey } : {}) }),
@@ -133,6 +196,7 @@ export async function prepareOwedArtifactRecipientKeysV1(params: Readonly<{
   readOwedPage: (cursor: string | null) => Promise<ArtifactOwedRecipientCensusPageV1>;
   openKeys: (census: ArtifactAccessRecipientCensusResponseV1) => Promise<Readonly<{ dataKey: Uint8Array; provenanceDataKey: Uint8Array | null }> | null>;
   randomBytes: (length: number) => Uint8Array;
+  readAdmission: ReadArtifactRecipientAdmissionV1;
   commit: (input: ArtifactRecipientKeyEnvelopeCommitInputV1) => Promise<ArtifactRecipientKeyEnvelopeCommitResponseV1>;
   signal?: AbortSignal;
 }>): Promise<void> {
@@ -142,7 +206,7 @@ export async function prepareOwedArtifactRecipientKeysV1(params: Readonly<{
       if (!keys) return;
       await runArtifactRecipientKeyPreparationV1({ artifactId: census.artifactId, dataKey: keys.dataKey,
         openedDataEncryptionKey: census.callerDataEncryptionKey, provenanceDataKey: keys.provenanceDataKey,
-        openedProvenanceDataEncryptionKey: census.callerProvenanceDataEncryptionKey ?? null,
+        openedProvenanceDataEncryptionKey: census.callerProvenanceDataEncryptionKey ?? null, readAdmission: params.readAdmission,
         randomBytes: params.randomBytes, homeId: params.homeId, readCensus: async () => census, commit: params.commit, signal: params.signal });
     } });
 }
@@ -150,11 +214,12 @@ export async function prepareOwedArtifactRecipientKeysV1(params: Readonly<{
 
 export type SharedFolderKeyPreparationProgress = Readonly<{ completed: number; total: number }>;
 
-/** The mutation already committed. Deliver keys only for the pairs Home returned. */
+/** The mutation already committed. Deliver keys only for the pairs Home returned and the owner chose. */
 export async function prepareChangedSharedFolderArtifactKeysV1(params: Readonly<{
   changes: readonly ArtifactSharedFolderKeyPreparationV1[];
   readCensus: (artifactId: string) => Promise<ArtifactAccessRecipientCensusResponseV1>;
   openKeys: (census: ArtifactAccessRecipientCensusResponseV1) => Promise<Readonly<{ dataKey: Uint8Array; provenanceDataKey?: Uint8Array }> | null>;
+  readAdmission: ReadArtifactRecipientAdmissionV1;
   commit: (input: ArtifactRecipientKeyEnvelopeCommitInputV1) => Promise<ArtifactRecipientKeyEnvelopeCommitResponseV1>;
   randomBytes: (length: number) => Uint8Array;
   homeId?: string;
@@ -172,6 +237,7 @@ export async function prepareChangedSharedFolderArtifactKeysV1(params: Readonly<
   let preparedPairs = 0;
   let skippedPlain = 0;
   const failedArtifactIds: string[] = [];
+  const waitingArtifactIds: string[] = [];
   let nextIndex = 0;
   let completed = 0;
   if (entries.length > 0) params.onProgress?.({ completed, total: entries.length });
@@ -194,14 +260,18 @@ export async function prepareChangedSharedFolderArtifactKeysV1(params: Readonly<
           failedArtifactIds.push(artifactId);
           continue;
         }
+        const admission = await params.readAdmission({ ...census, recipients: census.recipients.filter(row => recipientAccountIds.has(row.recipientAccountId)) });
         const result = await runArtifactRecipientKeyPreparationV1({
-          ...keys, artifactId, homeId: params.homeId, randomBytes: params.randomBytes,
+          ...keys, readAdmission: () => admission, artifactId, homeId: params.homeId, randomBytes: params.randomBytes,
           recipientAccountIds: [...recipientAccountIds],
           openedDataEncryptionKey: census.callerDataEncryptionKey ?? census.dataEncryptionKey,
           openedProvenanceDataEncryptionKey: census.callerProvenanceDataEncryptionKey ?? census.provenanceDataEncryptionKey,
           readCensus: () => Promise.resolve(census), commit: params.commit, signal: params.signal,
         });
         preparedPairs += result.appliedRecipientAccountIds.length;
+        // Trying again gives nothing to somebody the owner didn't choose. Only the owner's own share does.
+        if (census.recipients.some(row => recipientAccountIds.has(row.recipientAccountId) && isResourceRecipientEnvelopeOwedV1(row)
+          && !admission.admits(row.recipientAccountId))) waitingArtifactIds.push(artifactId);
       } catch {
         failedArtifactIds.push(artifactId);
       } finally {
@@ -210,7 +280,7 @@ export async function prepareChangedSharedFolderArtifactKeysV1(params: Readonly<
       }
     }
   }));
-  return { preparedPairs, skippedPlain, failedArtifactIds };
+  return { preparedPairs, skippedPlain, failedArtifactIds, ...(waitingArtifactIds.length ? { waitingArtifactIds } : {}) };
 }
 
 export async function completeSharedFolderMutationV1<T extends Readonly<{ prepare: readonly ArtifactSharedFolderKeyPreparationV1[] }>>(

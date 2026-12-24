@@ -82,7 +82,7 @@ export function prepareArtifactHeaderForBodyV1(header: Readonly<Record<string, u
   return header;
 }
 
-/** Key-holding restore preparation; content-kind owners define their header projections. */
+/** Key-holding preparation of a header for the revision a restore or a save of the header alone makes; content-kind owners define their header projections. */
 export function prepareArtifactHeaderForRevisionV1(input: Readonly<{
   artifactId: string;
   header: Readonly<Record<string, unknown>>;

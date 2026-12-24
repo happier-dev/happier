@@ -15,7 +15,9 @@ import {
   type ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { encodeHex } from '@/encryption/hex';
 import { createAccountTokenForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { captureFixtureServerCredentialScope, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { serveItemShareRecord } from '@/dev/testkit/harness/itemShareRecordHome';
+import { recordItemShare } from '@/sync/ops/teams/shareRecordTransport';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { openArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { createWorkBoardV1} from '@happier-dev/protocol/boards/workBoardV1';
@@ -134,9 +136,11 @@ describe('updateArtifactWithHeaderViaApi', () => {
     const callerSecret = callerId === 'owner' ? ownerSecret : editorSecret;
     const credentials = { token: createAccountTokenForTests(callerId, { currentAccount: true }),
       secret: encodeBase64(callerSecret, 'base64url') };
-    const serverId = await homes.addHome({ name: 'Artifact provenance', serverUrl: 'https://legacy-artifact-provenance.test',
-      serverIdentityId: homeId, accountId: callerId, accountEncryptionMode: 'e2ee', credentials, active: false });
-    await captureFixtureServerCredentialScope(serverId);
+    const { serverId } = await addSealingAccountHomeForTests(homes, { name: 'Artifact provenance', serverUrl: 'https://legacy-artifact-provenance.test',
+      serverIdentityId: homeId, accountId: callerId, credentials, active: false });
+    const { scope } = await captureFixtureServerCredentialScope(serverId);
+    serveItemShareRecord(homes, serverId, 'artifact');
+    if (callerId === 'owner') await recordItemShare(scope, 'artifact', { id: artifactId, audience: { accountIds: ['editor'], teamIds: [], groupIds: [] } });
     const dataKey = new Uint8Array(32).fill(17);
     const codec = new ArtifactEncryption(dataKey);
     const ownerContentEnvelope = encodeBase64(await ownerEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }));

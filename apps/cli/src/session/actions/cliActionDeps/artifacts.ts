@@ -236,7 +236,7 @@ export function createCliArtifactsActionDeps(
         ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => execute({ ...args, context }))
         : execute({ ...args, context });
     },
-    sharedArtifactFolderAction: async ({ actionId, input, context }) => {
+    sharedArtifactFolderAction: async ({ actionId, input, context, shares }) => {
       const wrongHome = await projectHomeAdmission(context.serverId ?? undefined, context);
       if (wrongHome) return wrongHome;
       const authorization = context.externalActionExecutionAuthorization;
@@ -254,7 +254,7 @@ export function createCliArtifactsActionDeps(
         return { ...headers };
       } : undefined;
       const execute = () => store.executeSharedFolderAction(actionId, input, {
-        signal: context.signal, authorizationHeaders,
+        signal: context.signal, authorizationHeaders, shares,
         keyholder: requesterStore !== null || requester === homeAccountId,
       });
       return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, execute) : execute();
@@ -298,8 +298,8 @@ export function createCliArtifactsActionDeps(
         },
         transport: {
           list: (input, signal) => roleArtifactStore.accessGrants.list(input, signal, options),
-          set: (input, signal) => roleArtifactStore.accessGrants.set(input, signal, options),
-          remove: (input, signal) => roleArtifactStore.accessGrants.remove(input, signal, options),
+          set: (input, signal, shares) => roleArtifactStore.accessGrants.set(input, signal, { ...options, shares }),
+          remove: (input, signal, shares) => roleArtifactStore.accessGrants.remove(input, signal, { ...options, shares }),
         },
       });
       return params.serverHttpBaseUrl

@@ -995,10 +995,12 @@ describe("isolated public viewer browser boundary", () => {
         const header = { title: 'Pricing page refresh', kind: 'design_preview.v1' };
         const payload = { ...plain, encryptionMode: mode, encryptedDataKey: mode === 'plain' ? null
             : sealPublicShareDataKeyV1({ dataKey: key, secret, randomBytes: length => new Uint8Array(length).fill(4) }),
-            content: { ...plain.content, header: mode === 'plain' ? encodePlainArtifactStoredContent(header) : await seal(header),
+            content: { ...plain.content, header: mode === 'plain' ? encodePlainArtifactStoredContent(header) : await seal({ ...header, sealedFor: { artifactId: plain.subject.id } }),
                 body: mode === 'plain' ? encodePlainArtifactStoredContent({ body: 'frames' }) : await seal({ body: 'frames' }) } };
         const result = await loadPublicShareViewerContent({ location, fetch: vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response(JSON.stringify(payload))) });
         expect(result).toMatchObject({ status: 'ready', encrypted });
+        // What the header was sealed for never reaches a viewer.
+        expect(result).toHaveProperty('artifact.header', header);
         const { root, elements } = createBrowserBoundary('isolated-origin');
         const mount = vi.fn(() => () => {});
         renderPublicShareViewer(root as unknown as HTMLElement, result, undefined, { loadArtifactViewer: () => Promise.resolve({ mount }) });

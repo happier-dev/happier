@@ -7,6 +7,7 @@ import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnv
 import { ReviewVerdictContentV1Schema } from '../reviews/reviewHumanV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AutomationStoredContentEnvelopeV1Schema } from '../automations/automationStoredContentEnvelopeV1.js';
+import { ItemSharesV1Schema } from '../teams/itemShareRecordV1.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../automations/automationTriggerIdentity.js';
 
 /** Workflow-keyed Action definitions follow the Artifact, regardless of author. */
@@ -62,6 +63,8 @@ export const ArtifactAccountEncryptionMigrationRowV1Schema = z.strictObject({
 });
 export const ArtifactAccountEncryptionMigrationInventoryV1Schema = z.strictObject({
   ownerAccountId: z.string().check(z.minLength(1)), encryptionMode: z.enum(['plain', 'e2ee']),
+  /** On the first page of a Plain Account: the placements and grants of everything the owner shares, for their first own record. */
+  shares: z.optional(ItemSharesV1Schema),
   items: z.array(ArtifactAccountEncryptionMigrationRowV1Schema), nextCursor: z.nullable(z.string().check(z.minLength(1))),
 });
 export type ArtifactAccountEncryptionMigrationInventoryV1 = z.infer<typeof ArtifactAccountEncryptionMigrationInventoryV1Schema>;

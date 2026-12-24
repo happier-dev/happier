@@ -1,0 +1,230 @@
+import axios from 'axios';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
+import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
+import { buildItemSharesKvKeyV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+
+import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
+import { editItemShares } from '@/api/client/readShareRecord';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createWorkflowDefinitionActions } from '@/session/actions/workflowDefinitions';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountArtifactStore } from './accountArtifactStore';
+import { createEnrolledArtifactReader, createKeepingArtifactHome } from './accountArtifactStore.testkit';
+
+const carol = { kind: 'account' as const, accountId: 'carol' };
+const homeId = 'srv_artifact_item_shares';
+const savedBy = { kind: 'person' as const, accountId: 'owner' };
+const header = { kind: 'prompt_doc.v2', title: 'Plan' };
+const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`,
+  encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) } };
+
+/** HTTP is the boundary: the store, its codecs and the owner's encrypted record stay real. */
+async function fixture() {
+  const [carol, dave] = await Promise.all([createEnrolledArtifactReader(homeId, 'carol', new Uint8Array(32).fill(91)),
+    createEnrolledArtifactReader(homeId, 'dave', new Uint8Array(32).fill(92))]);
+  const home = createKeepingArtifactHome('owner', { carol, dave });
+  const currentness = await createAccountSealCurrentnessFixture(credentials, homeId);
+  vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
+    const { pathname } = new URL(url);
+    if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+    if (pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [...home.rows.values()]) };
+    return home.handle('GET', pathname, undefined, config);
+  });
+  vi.spyOn(axios, 'put').mockImplementation(async (url: string, body: unknown, config) => home.handle('PUT', new URL(url).pathname, body, config));
+  vi.spyOn(axios, 'post').mockImplementation(async (url: string, body: unknown, config) => home.handle('POST', new URL(url).pathname, body, config));
+  const storeOf = (signedIn: typeof credentials) => createAccountArtifactStore({ credentials: signedIn, serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' });
+  const store = storeOf(credentials);
+  const dataKey = async (id: string) => (await openResourceDataKeyEnvelope({ credentials, dataEncryptionKey: String(home.rows.get(id)!.dataEncryptionKey), purpose: 'artifact' }))!;
+  /** Shares the folder with carol, whose record holds these items. */
+  const folderShare = (items: readonly string[]) => store.executeSharedFolderAction(SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setGrant,
+    { folderId: 'retained', principal: { kind: 'account', accountId: 'carol' }, accessLevel: 'view' }, { keyholder: true,
+      shares: { ...emptyItemSharesV1('artifact'), items: items.map(id => ({ id, folderId: 'retained', audience: { accountIds: [], teamIds: [], groupIds: [] } })) } });
+  /** Every way a key goes out on this device. */
+  const deliver = {
+    background: async (id: string): Promise<unknown> => store.prepareRecipients([id]),
+    open: async (id: string): Promise<unknown> => store.read(id),
+    share: async (id: string): Promise<unknown> => store.accessGrants.set({ artifactId: id, principal: { kind: 'account', accountId: 'carol' }, accessLevel: 'view' }),
+    folder: async (id: string): Promise<unknown> => folderShare([id]),
+  };
+  return { home, store, carol, dave, storeOf, dataKey, folderShare, deliver,
+    create: async (title: string, team = false) => (await store.create({ header: { ...header, title }, body: title, savedBy,
+      ...(team ? { owner: { kind: 'team' as const, teamId: 'team-1' } } : {}) })).artifactId,
+    /** What the stored header holds for somebody with the item's key. */
+    sealed: async (id: string) => decryptWithDataKey(decodeBase64(String(home.rows.get(id)!.header)), await dataKey(id)) as Record<string, unknown>,
+    record: (change: Parameters<typeof editItemShares>[2]) => editItemShares({ credentials, serverBaseUrl: resolveServerHttpBaseUrl() }, 'artifact', change),
+    holders: (id: string) => [...home.envelopes.keys()].filter(key => key.startsWith(`${id}:`)).map(key => key.slice(id.length + 1)) };
+}
+
+describe('Artifacts and the owner\'s own record of whom they shared with', () => {
+  beforeEach(() => { vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }))); });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it('says inside every header it writes which item it belongs to, and never shows that to a reader', async () => {
+    const f = await fixture();
+    const id = await f.create('Plan');
+    expect(await f.sealed(id)).toMatchObject({ title: 'Plan', sealedFor: { artifactId: id, ownerAccountId: 'owner' } });
+    const read = (await f.store.read(id))!;
+    expect(read.header).not.toHaveProperty('sealedFor');
+    expect(await f.store.update({ artifactId: id, expectedRevision: read.revision, header: { ...read.header, title: 'Next' }, body: 'Next', savedBy })).toMatchObject({ ok: true });
+    expect(await f.sealed(id)).toMatchObject({ title: 'Next', sealedFor: { artifactId: id } });
+    expect(await f.store.revisions.restore({ artifactId: id, bodyVersion: 1, expectedRevision: { headerVersion: 2, bodyVersion: 2 }, savedBy })).toMatchObject({ ok: true });
+    expect(await f.sealed(id)).toMatchObject({ sealedFor: { artifactId: id } });
+  });
+
+  it('opens and saves a header an earlier version wrote without the field', async () => {
+    const f = await fixture();
+    const id = await f.create('Plan');
+    f.home.rows.set(id, { ...f.home.rows.get(id)!, header: encodeBase64(encryptWithDataKey(header, await f.dataKey(id))) });
+    const read = (await f.store.read(id))!;
+    expect(read).toMatchObject({ header, body: 'Plan' });
+    expect(await f.store.update({ artifactId: id, expectedRevision: read.revision, header, body: 'Next', savedBy })).toMatchObject({ ok: true });
+    expect(await f.sealed(id)).toMatchObject({ sealedFor: { artifactId: id } });
+  });
+
+  it('treats a header that belongs to another item as unreadable', async () => {
+    const f = await fixture();
+    const id = await f.create('Plan'), other = await f.create('Other');
+    f.home.rows.set(id, { ...f.home.rows.get(other)!, id });
+    await expect(f.store.read(id)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+    expect(await f.store.read(other)).toMatchObject({ body: 'Other' });
+  });
+
+  it('delivers later only to people in the record, with one record read for the whole pass', async () => {
+    const f = await fixture();
+    const ids = [await f.create('One'), await f.create('Two')];
+    f.home.grant('carol'); f.home.grant('dave');
+    await f.record(document => shareArtifactWithV1(document, ids[0]!, { kind: 'account', accountId: 'carol' }));
+    f.home.recordReads.length = 0;
+    await f.store.prepareRecipients(ids);
+    expect(ids.map(f.holders)).toEqual([['carol'], []]);
+    expect(f.home.recordReads).toEqual([buildItemSharesKvKeyV1('artifact')]);
+    expect(await f.storeOf(f.carol.credentials as typeof credentials).read(ids[0]!, { includeSharedAudience: false })).toMatchObject({ body: 'One' });
+    // A Team in the record stands for everybody the Home names; opening the item delivers too.
+    await f.record(document => shareArtifactWithV1(document, ids[1]!, { kind: 'team', teamId: 'team-1' }));
+    await f.store.read(ids[1]!);
+    expect(f.holders(ids[1]!)).toEqual(['carol', 'dave']);
+  });
+
+  it('delivers a share to the person it names now, not to everybody the Home lists', async () => {
+    const f = await fixture();
+    const id = await f.create('Plan');
+    f.home.grant('dave');
+    await f.store.accessGrants.set({ artifactId: id, principal: { kind: 'account', accountId: 'carol' }, accessLevel: 'view' });
+    expect(f.holders(id)).toEqual(['carol']);
+  });
+
+  it('keeps the Team of an item across a save, so a later member gets a key without an entry', async () => {
+    const f = await fixture();
+    f.home.grant('carol');
+    const id = await f.create('Team plan', true);
+    expect(await f.sealed(id)).toMatchObject({ sealedFor: { artifactId: id, teamId: 'team-1' } });
+    expect(f.holders(id)).toEqual(['carol']);
+    const read = (await f.store.read(id))!;
+    expect(await f.store.update({ artifactId: id, expectedRevision: read.revision, header: { ...read.header, title: 'Next' }, body: 'Next', savedBy })).toMatchObject({ ok: true });
+    expect(await f.sealed(id)).toMatchObject({ title: 'Next', sealedFor: { artifactId: id, teamId: 'team-1' } });
+    f.home.grant('dave');
+    await f.store.prepareRecipients([id]);
+    expect(f.holders(id)).toEqual(['carol', 'dave']);
+  });
+
+  it('delivers a folder share to the person the press names, for the items the record holds in that folder', async () => {
+    const f = await fixture();
+    const id = await f.create('Plan');
+    f.home.grant('dave');
+    expect(await f.folderShare([])).toHaveProperty('keyPreparation', { preparedPairs: 0, skippedPlain: 0, failedArtifactIds: [], waitingArtifactIds: [id] });
+    expect(f.holders(id)).toEqual([]);
+    expect(await f.folderShare([id])).toHaveProperty('keyPreparation', { preparedPairs: 1, skippedPlain: 0, failedArtifactIds: [] });
+    expect(f.holders(id)).toEqual(['carol']);
+  });
+
+  it('gives an item in an own folder only to people the record names, names the others as waiting, and reaches them once the owner shares the folder', async () => {
+    const f = await fixture();
+    const id = await f.create('Plan');
+    f.home.grant('carol'); f.home.grant('dave');
+    const sharedWith = (...accountIds: string[]) => ({ ...emptyItemSharesV1('artifact'), folders: [{ id: 'retained', audience: { accountIds, teamIds: [], groupIds: [] } }],
+      items: [{ id, folderId: 'retained', audience: { accountIds: [], teamIds: [], groupIds: [] } }] });
+    const input = { artifactId: id, folderId: 'retained' };
+    const options = { keyholder: true, shares: sharedWith('carol') };
+    const people = { accessGained: [{ accountId: 'carol', displayName: null }], accessWaiting: [{ accountId: 'dave', displayName: null }] };
+    expect(await f.store.executeSharedFolderAction(SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.previewPlacement, input, options)).toMatchObject(people);
+    expect(await f.store.executeSharedFolderAction(SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setPlacement, input, options))
+      .toMatchObject({ ...people, keyPreparation: { preparedPairs: 1, failedArtifactIds: [], waitingArtifactIds: [id] } });
+    expect(f.holders(id)).toEqual(['carol']);
+
+    await f.record(() => sharedWith('carol', 'dave'));
+    await f.store.read(id);
+    expect(f.holders(id)).toEqual(['carol', 'dave']);
+  });
+
+  it.each(['background', 'open', 'share', 'folder'] as const)('delivers no key of another item served under a recorded item\'s id (%s)', async road => {
+    const f = await fixture();
+    const recorded = await f.create('Recorded'), other = await f.create('Other');
+    await f.record(document => shareArtifactWithV1(document, recorded, carol));
+    f.home.grant('carol');
+    const own = f.home.rows.get(recorded)!, foreign = f.home.rows.get(other)!;
+    f.home.rows.set(recorded, { ...foreign, id: recorded });
+    await f.deliver[road](recorded).catch(() => undefined);
+    expect(f.home.keyCommits).toEqual([]);
+
+    // With its own content back, but the other item's private save details, only the content key goes out. A person's own open refuses such an item.
+    f.home.rows.set(recorded, { ...own, provenance: foreign.provenance, provenanceDataEncryptionKey: foreign.provenanceDataEncryptionKey });
+    await f.deliver[road](recorded).catch(() => undefined);
+    expect(foreign.provenanceDataEncryptionKey).toEqual(expect.any(String));
+    expect(f.home.keyCommits.flat().map(envelope => [envelope.recipientAccountId, envelope.encryptedProvenanceDataKey ?? null])).toEqual(road === 'open' ? [] : [['carol', null]]);
+  });
+
+  it('follows an own item\'s record in a folder press, whatever owner the Home names for it', async () => {
+    const f = await fixture();
+    const id = await f.create('Plan');
+    f.home.grant('carol');
+    f.home.rows.set(id, { ...f.home.rows.get(id)!, ownerAccountId: 'somebody-else' });
+    // The press names carol for the folder; this item was never placed there.
+    expect(await f.folderShare([])).toHaveProperty('keyPreparation', { preparedPairs: 0, skippedPlain: 0, failedArtifactIds: [], waitingArtifactIds: [id] });
+    expect(f.home.keyCommits).toEqual([]);
+  });
+
+  it.each(['share', 'placement'] as const)('names an item from an earlier version with the %s that hands out its key; a background pass leaves people waiting', async road => {
+    const f = await fixture();
+    const id = await f.create('Plan');
+    f.home.rows.set(id, { ...f.home.rows.get(id)!, header: encodeBase64(encryptWithDataKey({ ...header, custom: 'kept' }, await f.dataKey(id))) });
+    await f.record(document => shareArtifactWithV1(document, id, carol));
+    f.home.grant('carol');
+    await f.store.prepareRecipients([id]);
+    expect(f.holders(id)).toEqual([]);
+    const result = road === 'share' ? await f.deliver.share(id) : await f.store.executeSharedFolderAction(
+      SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setPlacement, { artifactId: id, folderId: 'retained' }, { keyholder: true, shares: shareArtifactWithV1(emptyItemSharesV1('artifact'), id, carol) });
+    // The placement's result says who can open the item now.
+    if (road === 'placement') expect(result).toMatchObject({ accessGained: [{ accountId: 'carol' }], keyPreparation: { preparedPairs: 1, failedArtifactIds: [] } });
+    expect(f.holders(id)).toEqual(['carol']);
+    expect(await f.sealed(id)).toMatchObject({ ...header, custom: 'kept', sealedFor: { artifactId: id, ownerAccountId: 'owner' } });
+    expect((await f.store.read(id))!.body).toBe('Plan');
+  });
+
+  it.each(['new', 'share', 'placement'] as const)('keeps a shared Workflow usable for its owner and its reader (%s)', async road => {
+    const f = await fixture();
+    const definitionId = '11111111-1111-4111-8111-111111111111';
+    const definition = { version: 1 as const, defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      blocks: [{ kind: 'step' as const, id: 'review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } }] };
+    const actionsOf = (store: typeof f.store) => createWorkflowDefinitionActions({ artifactStore: store });
+    const workflows = actionsOf(f.store);
+    const person = { surface: 'ui' as const, authority: 'present_user' as const };
+    await workflows.create({ definitionId, definition, metadata: { title: 'Nightly' } }, undefined, person);
+    // Only an item of an earlier version still needs a save to get its name.
+    if (road !== 'new') f.home.rows.set(definitionId, { ...f.home.rows.get(definitionId)!,
+      header: encodeBase64(encryptWithDataKey((({ sealedFor: _name, ...rest }) => rest)(await f.sealed(definitionId)), await f.dataKey(definitionId))) });
+    if (road === 'placement') {
+      f.home.grant('carol');
+      await f.store.executeSharedFolderAction(SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setPlacement, { artifactId: definitionId, folderId: 'retained' },
+        { keyholder: true, shares: shareArtifactWithV1(emptyItemSharesV1('artifact'), definitionId, carol) });
+    } else await f.deliver.share(definitionId);
+    const revision = { headerVersion: road === 'new' ? 1 : 2, bodyVersion: 1 };
+    expect(f.home.rows.get(definitionId)).toMatchObject(revision);
+    expect(await f.sealed(definitionId)).toMatchObject({ revision, sealedFor: { artifactId: definitionId, ownerAccountId: 'owner' } });
+    for (const store of [f.store, f.storeOf(f.carol.credentials as typeof credentials)])
+      expect(await actionsOf(store).get({ definitionId })).toMatchObject({ revision, metadata: { title: 'Nightly' }, definition: { blocks: [{ id: 'review' }] } });
+    await expect(workflows.update({ definitionId, definition, metadata: { title: 'Weekly' }, expectedRevision: revision }, undefined, person)).resolves.toMatchObject({ revision: { headerVersion: revision.headerVersion + 1, bodyVersion: 2 } });
+  });
+});

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { ArtifactSharedFolderGrantsV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import type { ArtifactSharedFolderGrantsV1, ArtifactSharedFolderPersonV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { ResourceContributedAccessLevelV1Schema, type ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
@@ -85,18 +85,34 @@ export function presentSharedFolderFailure(
   }
 }
 
+export const listSharedFolderPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []) =>
+  people.map(person => person.displayName?.trim() || person.accountId).join(', ');
+/** Names the people the Home lists for a folder although the owner hasn't shared it with them. */
+export const explainWaitingPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []): string[] =>
+  people.length ? [t('shareSheet.folders.errors.keysWaitingFor', { people: listSharedFolderPeople(people) })] : [];
+
 type PendingKeyPreparation = Readonly<{
   outcome: SharedFolderKeyPreparationOutcome;
   onRetried: (() => void) | undefined;
+  waiting: readonly string[];
   retrying?: true;
 }>;
+
+/** A failed delivery can be tried again. An item that waits needs its owner, so nothing here can finish it. */
+function readPendingKeyPreparation(outcome: SharedFolderKeyPreparationOutcome | undefined, onRetried: (() => void) | undefined, waiting: readonly string[]):
+  PendingKeyPreparation | { reason: ShareUiReason } | undefined {
+  if (outcome?.failedArtifactIds.length) return { outcome, onRetried, waiting };
+  const message = waiting[0] ?? (outcome?.waitingArtifactIds?.length ? t('shareSheet.folders.errors.keysWaiting') : undefined);
+  return message ? { reason: { code: 'artifact_folder_keys_waiting', message } } : undefined;
+}
 
 /** Present delivery recovery for a folder mutation that already committed. */
 export function useSharedFolderKeyPreparationNotice() {
   const [pending, setPending] = React.useState<PendingKeyPreparation | { reason: ShareUiReason }>();
   const explain = React.useCallback((reason: ShareUiReason) => setPending({ reason }), []);
-  const showKeyPreparation = React.useCallback((outcome?: SharedFolderKeyPreparationOutcome, onRetried?: () => void) => {
-    setPending(outcome?.failedArtifactIds.length ? { outcome, onRetried } : undefined);
+  const showKeyPreparation = React.useCallback((outcome?: SharedFolderKeyPreparationOutcome, onRetried?: () => void,
+    waiting?: readonly ArtifactSharedFolderPersonV1[]) => {
+    setPending(readPendingKeyPreparation(outcome, onRetried, explainWaitingPeople(waiting)));
   }, []);
   const notice = React.useMemo<ShareUiReason | undefined>(() => {
     if (!pending) return undefined;
@@ -105,7 +121,7 @@ export function useSharedFolderKeyPreparationNotice() {
     const retry = pending.outcome.retry;
     return {
       code: 'artifact_folder_keys_pending',
-      message: t('shareSheet.folders.errors.keysPending'),
+      message: [t('shareSheet.folders.errors.keysPending'), ...pending.waiting].join(' '),
       ...(retry ? { action: {
         label: t('common.retry'),
         onPress: async () => {
@@ -115,7 +131,7 @@ export function useSharedFolderKeyPreparationNotice() {
           pending.onRetried?.();
           setPending(current => {
             if (current !== retrying) return current;
-            return outcome.failedArtifactIds.length ? { ...pending, outcome } : undefined;
+            return readPendingKeyPreparation(outcome, pending.onRetried, pending.waiting);
           });
         },
       } } : {}),

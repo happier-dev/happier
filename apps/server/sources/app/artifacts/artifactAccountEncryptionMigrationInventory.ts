@@ -4,6 +4,7 @@ import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { qualifyPluginArtifactAccountEncryptionMigrationInTx } from '@/app/plugins/availability/operations';
 import { artifactClassificationFromRelations, artifactVisibleWhere } from './artifactClassification';
+import { readArtifactSharesInTx } from './artifactSharedFolderService';
 import { projectArtifactAccountEncryptionMigrationAudience, readArtifactAccountEncryptionMigrationRowsInTx,
     type ArtifactAccountEncryptionMigrationRow } from './artifactWriteService';
 import { isReleasedEncryptedAccountJsonKv } from '@/app/kv/migrateAccountJsonKvEncryptionInTx';
@@ -51,7 +52,8 @@ export async function readArtifactAccountEncryptionMigrationInventoryInTx(params
         if (item) items.push(item);
         else if (!params.released) return null;
     }
-    return { ownerAccountId: params.accountId, encryptionMode: contentMode, items,
+    const shares = contentMode === 'plain' && !params.afterId ? await readArtifactSharesInTx(params.tx, params.accountId) : null;
+    return { ownerAccountId: params.accountId, encryptionMode: contentMode, ...(shares ? { shares } : {}), items,
         nextCursor: census.length > params.limit ? page.at(-1)!.id : null };
 }
 

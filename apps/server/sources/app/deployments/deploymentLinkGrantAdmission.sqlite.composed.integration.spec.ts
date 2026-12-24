@@ -1,3 +1,4 @@
+import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
@@ -123,6 +124,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
         return () => prepareOwedArtifactRecipientKeysV1({
             homeId: serverId,
             randomBytes: tweetnacl.randomBytes,
+            readAdmission: () => ({ admits: UNRECORDED_ITEM_RECIPIENTS_V1, privateDetails: true }),
             readOwedPage: cursor => request('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
             openKeys: async census => {
                 const dataKey = census.dataEncryptionKey ? openEncryptedDataKeyEnvelopeV1({
@@ -895,6 +897,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                     homeId: serverId,
                     artifactId: grantInput.artifactId, openedDataEncryptionKey: ownerEnvelope, randomBytes: tweetnacl.randomBytes,
                     dataKey: openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(ownerEnvelope), recipientSecretKeyOrSeed: owner.secretKey }),
+                    readAdmission: () => ({ admits: UNRECORDED_ITEM_RECIPIENTS_V1, privateDetails: true }),
                     readCensus: async () => {
                         const census = await set('GET', `${artifactPath}/access/recipients`);
                         expect(census.statusCode, census.body).toBe(200);

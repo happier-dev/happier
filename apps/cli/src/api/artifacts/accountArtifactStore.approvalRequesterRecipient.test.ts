@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { createKeepingArtifactHome } from './accountArtifactStore.testkit';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -99,17 +100,20 @@ async function fixture(mode: 'plain' | 'e2ee', recipientAccessAccountId: string 
     executionOriginV1: signedOrigin(actionId, actionArgs, requesterConfirmation), requesterConfirmation,
   };
   const stored = { id: 'approval', ownerAccountId: 'alice', access: 'owner' as 'owner' | 'view', encryptionMode: mode,
-    publicAudience: 'none', header: encode(buildApprovalRequestArtifactHeaderV1(request)),
+    publicAudience: 'none', header: encode({ ...buildApprovalRequestArtifactHeaderV1(request),
+      ...(mode === 'e2ee' ? { sealedFor: { artifactId: 'approval', ownerAccountId: 'alice' } } : {}) }),
     body: encode({ body: JSON.stringify(request) }), headerVersion: 1, bodyVersion: 1,
     dataEncryptionKey: resource.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : resource.dataEncryptionKey,
     seq: 1, createdAt: 100, updatedAt: 100 };
   const grants: string[] = [];
+  const { handleKv } = createKeepingArtifactHome('alice', {});
   let recipientAccessLevel: 'edit' | 'view' | null = 'edit';
   let envelope: ArtifactRecipientKeyEnvelopeCommitInputV1['recipientKeyEnvelopes'][number] | undefined;
   get.mockImplementation(async (url: string, config: { headers: { Authorization: string } }) => {
     const accountId = config.headers.Authorization === `Bearer ${token('alice')}` ? 'alice'
       : config.headers.Authorization === `Bearer ${token('bob')}` ? 'bob' : 'carol';
     if (new URL(url).pathname === '/v1/account/encryption/currentness') return { status: 200, data: accountId === 'alice' ? ownerCurrentness : requesterCurrentness };
+    if (new URL(url).pathname.startsWith('/v1/kv/')) return handleKv('GET', new URL(url).pathname, undefined);
     if (url.endsWith('/recipients')) return { status: 200, data: { artifactId: stored.id, ownerAccountId: 'alice', access: accountId === 'alice' ? 'owner' : 'view',
       encryptionMode: mode, dataEncryptionKey: resource.mode === 'plain' ? null : stored.dataEncryptionKey,
       callerDataEncryptionKey: resource.mode === 'plain' ? null : accountId === 'alice' ? stored.dataEncryptionKey : envelope?.encryptedDataKey,
@@ -134,6 +138,7 @@ async function fixture(mode: 'plain' | 'e2ee', recipientAccessAccountId: string 
       grants: [{ principal: input.principal, accessLevel: input.accessLevel, createdByAccountId: 'alice', createdAt: 100, display: { name: null } }] } };
   });
   post.mockImplementation(async (url: string, input: ArtifactRecipientKeyEnvelopeCommitInputV1) => {
+    if (url.endsWith('/v1/kv')) return handleKv('POST', '/v1/kv', input);
     if (url.endsWith('/v2/sessions/access-grants/list')) {
       expect(input).toEqual({ sessionId: 'bot-session', recipientAccountId: 'bob' });
       return { status: 200, data: { visibility: 'complete', owner: { kind: 'account', accountId: 'alice', name: null,

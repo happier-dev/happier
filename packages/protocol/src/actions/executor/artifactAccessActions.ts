@@ -10,12 +10,13 @@ import {
   type ArtifactAccessGrantMutationResponseV1,
 } from '../../artifacts/artifactAccessV1.js';
 import { getArtifactUseTargetV1, type ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
+import type { ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '../actionExecutionResult.js';
 
 export type ArtifactAccessActionTransportV1 = Readonly<{
   list: (input: ArtifactAccessGrantsListInputV1, signal?: AbortSignal) => Promise<ArtifactAccessGrantsListResponseV1>;
-  set: (input: ArtifactAccessGrantSetInputV1, signal?: AbortSignal) => Promise<ArtifactAccessGrantMutationResponseV1>;
-  remove: (input: ArtifactAccessGrantRemoveInputV1, signal?: AbortSignal) => Promise<ArtifactAccessGrantMutationResponseV1>;
+  set: (input: ArtifactAccessGrantSetInputV1, signal?: AbortSignal, shares?: ItemSharesV1) => Promise<ArtifactAccessGrantMutationResponseV1>;
+  remove: (input: ArtifactAccessGrantRemoveInputV1, signal?: AbortSignal, shares?: ItemSharesV1) => Promise<ArtifactAccessGrantMutationResponseV1>;
 }>;
 
 /** Mutations validate private content; the authenticated storage owner authorizes roster reads. */
@@ -24,7 +25,7 @@ export function createArtifactAccessActionsV1(params: Readonly<{
   transport: ArtifactAccessActionTransportV1;
   prepareSharing?: (resource: ArtifactSharingResourceV1, signal?: AbortSignal) => Promise<void>;
 }>) {
-  return async (args: Readonly<{ actionId: ArtifactAccessActionIdV1; input: unknown; signal?: AbortSignal }>) => {
+  return async (args: Readonly<{ actionId: ArtifactAccessActionIdV1; input: unknown; signal?: AbortSignal; shares?: ItemSharesV1 }>) => {
     try {
       args.signal?.throwIfAborted();
       const input = ArtifactAccessActionInputSchemasV1[args.actionId].parse(args.input);
@@ -49,8 +50,8 @@ export function createArtifactAccessActionsV1(params: Readonly<{
         case 'artifact.access.grants.set':
           await params.prepareSharing?.(resource, args.signal);
           args.signal?.throwIfAborted();
-          result = await params.transport.set(ArtifactAccessActionInputSchemasV1[args.actionId].parse(input), args.signal); break;
-        case 'artifact.access.grants.remove': result = await params.transport.remove(ArtifactAccessActionInputSchemasV1[args.actionId].parse(input), args.signal); break;
+          result = await params.transport.set(ArtifactAccessActionInputSchemasV1[args.actionId].parse(input), args.signal, args.shares); break;
+        case 'artifact.access.grants.remove': result = await params.transport.remove(ArtifactAccessActionInputSchemasV1[args.actionId].parse(input), args.signal, args.shares); break;
       }
       return ArtifactAccessActionOutputSchemasV1[args.actionId].parse(result);
     } catch (error) {

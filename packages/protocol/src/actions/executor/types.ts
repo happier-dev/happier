@@ -1944,6 +1944,8 @@ export type ActionExecutorDeps = Readonly<{
     actionId: import('../../prompts/library/artifactFolderActionIdsV1.js').SharedArtifactFolderActionIdV1;
     input: unknown;
     context: ActionExecutorContext;
+    /** Whom this share names, for the keys it delivers. */
+    shares?: import('../../teams/itemShareRecordV1.js').ItemSharesV1;
   }>) => Promise<unknown>;
   artifactFolders?: import('../../prompts/library/promptFolderActionsV1.js').ArtifactFolderActionPortV1;
   promptStacks?: import('../../prompts/library/promptLibraryCatalogV1.js').PromptLibraryStackActionPortV1;
@@ -4499,6 +4501,8 @@ export type ActionExecutorDeps = Readonly<{
     input: unknown;
     context: ActionExecutorContext;
     signal?: AbortSignal;
+    /** Whom this share names, for the keys it delivers. */
+    shares?: import('../../teams/itemShareRecordV1.js').ItemSharesV1;
   }>) => Promise<unknown>;
 
   /** Ordinary Account content; authenticated storage and workspace copying remain host-owned. */

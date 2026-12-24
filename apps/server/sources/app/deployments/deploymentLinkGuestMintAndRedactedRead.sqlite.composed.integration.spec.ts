@@ -1,3 +1,4 @@
+import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
@@ -235,6 +236,7 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
             await prepareOwedArtifactRecipientKeysV1({
                 homeId: serverId,
                 randomBytes: tweetnacl.randomBytes,
+                readAdmission: () => ({ admits: UNRECORDED_ITEM_RECIPIENTS_V1, privateDetails: true }),
                 readOwedPage: cursor => wakeRequest('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
                 openKeys: async census => {
                     const dataKey = census.dataEncryptionKey ? openEncryptedDataKeyEnvelopeV1({

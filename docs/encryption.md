@@ -92,6 +92,28 @@ details; this list is the overview.
   it stored them before, and become the Account's own at that moment.
 - **Sharing a Run includes its steps.** The recipient gets the keys of the
   Sessions the Run's steps created.
+- **An item last saved with 0.2 can leave people waiting.** An encrypted Artifact says
+  inside itself which item it is, and its key goes to somebody else only after that
+  check. 0.2 doesn't write this. Sharing or placing such an item with 0.3 adds it first.
+  A later save with 0.2 may drop it again. Whoever is added after that, such as a new Team
+  member, waits until the item is saved or shared with 0.3. At the first share of such an
+  item, the Home can put another of your items that has no name yet in its place.
+- **In your own folder, only the people you chose get the key.** When you put an item into
+  your folder or move a folder there, a person or Team needs a share you made yourself.
+  Somebody else can be listed there too, because an admin of your folder shared it with them
+  or because you shared it through a token. The App and the CLI name them as waiting. Share
+  the item itself with them and they can open it at once. Changing their role on the folder
+  also counts as your share; the key then follows when your App or CLI next opens the item.
+- **Whose folder it is stays the Home's answer.** If the Home says that the new folder, or one
+  above it, belongs to somebody else, everybody it lists as gaining access gets the key of what
+  you put in, and you see their names. That is so even if the folder is really yours. The Home
+  also says that another person's item is in a folder you share. The people
+  you share that folder with then get that item's key too. Folder names also come from the
+  Home. It could show one of your folders under the name of another.
+- **A Team that joins through somebody else's folder is a snapshot.** When you put a document
+  into another person's folder that is shared with a Team, today's members get the key.
+  Somebody who joins the Team later can't open the document until you share the document
+  itself with the Team.
 - **Turning encryption on takes over what is stored.** Everything the Home had
   stored for the Account until then is encrypted as the person's own content.
 - **Whether an item belongs to a Team is the Home's answer.** Automatic

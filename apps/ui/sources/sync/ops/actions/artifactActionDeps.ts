@@ -35,6 +35,7 @@ import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptHostInputV1Schema, DocEdi
     DocEditDeclineTransportInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { openSealedArtifactHeader } from '@/sync/domains/artifacts/artifactSealedHeader';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { readArtifactWorkspaceSourceSessionId } from './artifactWorkspaceSource';
 import { storage } from '@/sync/domains/state/storage';
@@ -377,7 +378,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     if (read.content.kind !== 'artifact') throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
                     const codec = dataKey ? new ArtifactEncryption(dataKey) : null;
                     const header = read.encryptionMode === 'plain' ? decodePlainArtifactStoredContent(read.content.header)
-                        : await codec!.decryptHeaderRaw(read.content.header);
+                        : (await openSealedArtifactHeader(codec!, read.artifactId, read.content.header))?.header;
                     const body = ArtifactBodyEnvelopeV1StoredSchema.safeParse(read.encryptionMode === 'plain'
                         ? decodePlainArtifactStoredContent(read.content.body) : await codec!.decryptBody(read.content.body));
                     if (!header || typeof header !== 'object' || Array.isArray(header) || !body.success)

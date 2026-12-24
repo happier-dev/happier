@@ -9,6 +9,7 @@ import {
     WidgetDefinitionV1StoredSchema, getWidgetSharedInputIssuesV1, isWidgetDefinitionPubliclyRenderableV1, readWidgetDefinitionNetworkOverrideV1, type WidgetDefinitionV1,
     type PublicShareReviewOpenV1,
 } from "@happier-dev/protocol/sharing/public-viewer";
+import { openArtifactSealedHeaderV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
 import { createPublicShareReviewClient, PUBLIC_SHARE_GUEST_SECRET_HEADER } from './publicShareReviewClient';
 import { mountPublicShareReviewPanel, PUBLIC_SHARE_UNAVAILABLE_COPY } from './publicShareReviewPanel';
 import { createMarkdownReviewAnchorsV1 } from './markdownReviewAnchors';
@@ -111,7 +112,8 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
     };
     try {
         if (share.content.kind === "artifact") {
-            const header = record(await open(share.content.header));
+            const stored = record(await open(share.content.header));
+            const header = share.encryptionMode === 'plain' ? stored : openArtifactSealedHeaderV1(stored, share.subject.id)?.header;
             const body = record(await open(share.content.body));
             if (!header || !body) return { status: "invalid_content" };
             const review = share.review && guestSecret ? {

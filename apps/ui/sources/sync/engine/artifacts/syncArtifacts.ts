@@ -74,7 +74,8 @@ import type { ArtifactHeader } from '@/sync/domains/artifacts/artifactTypes';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactBodyV1Schema, ArtifactBodyEnvelopeV1StoredSchema, ArtifactSavedByV1Schema, type ArtifactBodyEnvelopeV1, type ArtifactSavedByV1, type ArtifactWorkspaceSourceV1, ArtifactBlobReferenceV1Schema, type ArtifactBlobReferenceV1, type ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { artifactKindRequiresSharedAudienceV1, artifactKindRequiresTextBodyV1, getArtifactUseTargetV1, isAddressedArtifactReadAllowedV1, readArtifactSharedAudienceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { runArtifactRecipientKeyPreparationV1, prepareArtifactRecipientKeyEnvelopesV1, sealArtifactRecipientKeyEnvelopesV1, prepareOwedArtifactRecipientKeysV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import { openArtifactForSealing, openSealedArtifactHeader, sealArtifactHeader } from '@/sync/domains/artifacts/artifactSealedHeader';
+import { admitArtifactRecipientsV1, runArtifactRecipientKeyPreparationV1, prepareArtifactRecipientKeyEnvelopesV1, sealArtifactRecipientKeyEnvelopesV1, prepareOwedArtifactRecipientKeysV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { withArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
@@ -90,6 +91,26 @@ import { ArtifactHttpReadV1Schema, canWriteArtifactRevisionProvenanceV1, type Ar
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
+
+/** The Account an authenticated token names, if it names one. */
+function readTokenAccountId(credentials: AuthCredentials): string | undefined {
+    try { return parseToken(credentials.token); }
+    catch { return undefined; }
+}
+
+/** What the stored header says it was sealed for, so a save keeps it. An owner's own save also says whose item it is. */
+async function readStoredSealedFor(codec: ArtifactEncryption, current: DecryptedArtifact, storedHeader: string | undefined, credentials: AuthCredentials) {
+    const sealedFor = storedHeader ? (await openSealedArtifactHeader(codec, current.id, storedHeader))?.sealedFor : null;
+    return current.access === 'owner' && !sealedFor?.teamId ? { ownerAccountId: readTokenAccountId(credentials), ...sealedFor } : sealedFor;
+}
+
+/** An encrypted item whose header was made before items named themselves. It gets its name with the next save. */
+export async function lacksArtifactName(artifact: DecryptedArtifact, artifactDataKeys: ArtifactDataKeyCache): Promise<boolean> {
+    const dataKey = artifactDataKeys.get(artifact.id)?.dataKey;
+    const header = artifact.storageIdentity?.header;
+    if (!artifact.isDecrypted || artifact.storageMode !== 'e2ee' || !dataKey || !header) return false;
+    return (await openSealedArtifactHeader(new ArtifactEncryption(dataKey), artifact.id, header))?.sealedFor === null;
+}
 
 function prepareArtifactBody(input: ArtifactBodyInput): ArtifactBodyV1 | null {
     if (input !== null && typeof input === 'object' && 'bytes' in input) return ArtifactBlobReferenceV1Schema.parse({
@@ -265,11 +286,9 @@ function requireArtifactEncryption(encryption: Encryption | null): Encryption {
 function artifactRevisionProvenance(credentials: AuthCredentials, savedBy?: ArtifactSavedByV1 | null,
     restoredFromBodyVersion?: number, source?: ArtifactWorkspaceSourceV1): ArtifactRevisionProvenanceV1 | undefined {
     if (savedBy === null) return undefined;
-    let actor = savedBy;
-    if (!actor) {
-        try { actor = ArtifactSavedByV1Schema.parse({ kind: 'person', accountId: parseToken(credentials.token) }); }
-        catch { /* No attributable Account without an authenticated token subject. */ }
-    }
+    // No attributable Account without an authenticated token subject.
+    const accountId = readTokenAccountId(credentials);
+    const actor = savedBy ?? (accountId ? ArtifactSavedByV1Schema.parse({ kind: 'person', accountId }) : undefined);
     return actor ? { savedBy: actor, ...(source ? { source } : {}), ...(restoredFromBodyVersion === undefined ? {} : { restoredFromBodyVersion }) } : undefined;
 }
 
@@ -322,6 +341,21 @@ async function readArtifactOwnerSealRecipient(params: Readonly<{
         readLocalXWingPublicKey: async () => await params.encryption?.readOwnAccountXWingPublicKey(),
         assertCurrent: () => { if (!isCurrent()) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent'); },
     });
+}
+
+/** Whom the person chose for an item, from the share being made now or from their own record. */
+export type ReadArtifactShareAdmissions = Parameters<typeof admitArtifactRecipientsV1>[1]['readRecorded'];
+
+/** The person's own record of the Artifacts they shared, read once for a whole pass and only when somebody waits for a key. */
+function readRecordedArtifactShares(params: Readonly<{ serverId?: string; signal?: AbortSignal }>): ReadArtifactShareAdmissions {
+    let recorded: ReturnType<ReadArtifactShareAdmissions> | undefined;
+    return () => recorded ??= (async () => {
+        const lifetime = readCurrentServerCredentialAccountScopeLifetime(params.serverId ?? getActiveServerSnapshot().serverId);
+        // The record's transport captures the same Account context that this module opens content for.
+        const { readItemShareAdmissions } = await import('@/sync/ops/teams/shareRecordTransport');
+        const admissions = lifetime ? await readItemShareAdmissions(lifetime.scope, 'artifact', params.signal) : null;
+        return census => admissions?.(census.artifactId) ?? (() => false);
+    })();
 }
 
 type ArtifactProvenanceWrite = Readonly<{
@@ -384,6 +418,8 @@ async function acknowledgeArtifactProvenanceWrite(params: Readonly<{
     artifactId: string; credentials: AuthCredentials; request?: ArtifactApiOptions['request']; signal?: AbortSignal;
     serverId?: string; readTransport?: ArtifactApiOptions['readTransport'];
     artifactDataKeys: ArtifactDataKeyCache;
+    /** The encrypted header this write stored. */
+    storedHeader: string;
 }>, prepared: Awaited<ReturnType<typeof prepareArtifactProvenanceWrite>>) {
     if (!prepared.candidate) return;
     const cached = params.artifactDataKeys.get(params.artifactId);
@@ -395,14 +431,18 @@ async function acknowledgeArtifactProvenanceWrite(params: Readonly<{
         if (census.artifactId !== params.artifactId || census.callerDataEncryptionKey !== cached.envelope
             || census.provenanceDataEncryptionKey !== prepared.initializedOwnerEnvelope || !census.dataEncryptionKey)
             throw Object.assign(new Error('Artifact data key changed'), { code: 'artifact_data_key_changed' });
-        const recipients = await sealArtifactRecipientKeyEnvelopesV1({ dataKey: cached.dataKey,
+        const callerId = parseToken(params.credentials.token);
+        // This device just made the private key for this item, so only the item's own key needs its name.
+        const { admits } = await admitArtifactRecipientsV1(census, { readRecorded: readRecordedArtifactShares(params),
+            readOpenedItem: () => openArtifactForSealing(cached.dataKey, null, { id: params.artifactId, header: params.storedHeader }) });
+        const recipients = await sealArtifactRecipientKeyEnvelopesV1({ dataKey: cached.dataKey, admits: id => id === callerId || admits(id),
             homeId: resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined,
             provenanceDataKey: prepared.candidate.provenanceDataKey,
             recipients: census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId), randomBytes: getRandomBytes });
         if (recipients.length) await api.commitKeyEnvelopes({ artifactId: params.artifactId,
             expectedDataEncryptionKey: census.dataEncryptionKey, expectedProvenanceDataEncryptionKey: prepared.initializedOwnerEnvelope,
             recipientKeyEnvelopes: recipients }, params.signal);
-        const caller = recipients.find(recipient => recipient.recipientAccountId === parseToken(params.credentials.token));
+        const caller = recipients.find(recipient => recipient.recipientAccountId === callerId);
         envelope = caller?.encryptedProvenanceDataKey ?? census.callerProvenanceDataEncryptionKey ?? envelope;
     }
     if (envelope) params.artifactDataKeys.set(params.artifactId, { ...cached, ...prepared.candidate, provenanceEnvelope: envelope });
@@ -497,7 +537,7 @@ async function openArtifactListHeader(params: Readonly<{
     const entry = artifactDataKeys.get(artifact.id);
     const retained = entry?.dataKey === dataKey ? entry.header : undefined;
     if (retained?.ciphertext === artifact.header) return retained.raw;
-    const raw = await new ArtifactEncryption(dataKey).decryptHeaderRaw(artifact.header);
+    const raw = (await openSealedArtifactHeader(new ArtifactEncryption(dataKey), artifact.id, artifact.header))?.header ?? null;
     // The entry's key identity proves it still belongs to this envelope; a rotated envelope replaced it.
     if (raw && entry?.dataKey === dataKey) artifactDataKeys.set(artifact.id, { ...entry, header: { ciphertext: artifact.header, raw } });
     return raw;
@@ -672,7 +712,7 @@ export async function decryptArtifactWithBody(params: {
         // Reuse only admitted header bytes; body and private attribution still
         // pass through their current selected-read admission below.
         const retained = readReusableArtifactHeader({ ...params, previous, dataKey: decryptedKey, storageMode: 'e2ee' });
-        const rawHeader = retained?.rawHeader ?? await artifactEncryption.decryptHeaderRaw(artifact.header);
+        const rawHeader = retained?.rawHeader ?? (await openSealedArtifactHeader(artifactEncryption, artifact.id, artifact.header))?.header ?? null;
         const header = retained?.header ?? (rawHeader ? projectArtifactHeaderForDisplay(rawHeader) : null);
         const body = artifact.body ? await artifactEncryption.decryptBody(artifact.body) : null;
 
@@ -1260,6 +1300,7 @@ type ArtifactBodyBatchReadParams = Readonly<{
     prepareRecipientKeys?: boolean;
     shouldContinue?: () => boolean;
     workClass?: CryptoWorkerWorkClass;
+    readShareAdmissions?: ReadArtifactShareAdmissions;
 }>;
 
 /** Audience facts belong to this opening and are kept outside the published Artifact row. */
@@ -1300,13 +1341,14 @@ async function openArtifactReadBatchFromApi(params: Omit<ArtifactBodyBatchReadPa
     const contentKeys = await resolveArtifactDataKeys({ artifacts, encryption, artifactDataKeys, provenanceKeys, workClass });
     throwIfAborted(params.signal);
     if (!shouldContinue()) return [];
+    const readShareAdmissions = params.readShareAdmissions ?? readRecordedArtifactShares(params);
     return Promise.allSettled(detailReads.map(async item => {
         if (!shouldContinue()) return null;
         if (!item.ok) {
             if (item.error === 'artifact_not_found') return null;
             throw new HappyError(item.error, item.retryable, { code: item.error, status: item.status });
         }
-        const artifact = await openArtifactWithRecipientKeyPreparation({ ...params, workClass, artifact: item.artifact,
+        const artifact = await openArtifactWithRecipientKeyPreparation({ ...params, readShareAdmissions, workClass, artifact: item.artifact,
             recipientCensus: item.recipientCensus, resolvedDataKey: contentKeys.get(item.artifactId) ?? null,
             resolvedProvenanceDataKey: provenanceKeys.get(item.artifactId) ?? null });
         return artifact ? { artifact, audience: item.audience } : null;
@@ -1329,6 +1371,8 @@ type ArtifactBodyReadParams = {
     signal?: AbortSignal;
     /** Signed decision preparation may read current content, never repair its audience. */
     prepareRecipientKeys?: boolean;
+    /** Whom the share being made now names. Omitted: the person's own record. */
+    readShareAdmissions?: ReadArtifactShareAdmissions;
 };
 
 export async function fetchArtifactWithBodyFromApi(params: ArtifactBodyReadParams): Promise<DecryptedArtifact | null> {
@@ -1415,6 +1459,7 @@ async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
     previousArtifacts?: Readonly<Record<string, DecryptedArtifact>>;
     recipientCensus?: ArtifactAccessRecipientCensusResponseV1 | null;
     prepareRecipientKeys?: boolean;
+    readShareAdmissions?: ReadArtifactShareAdmissions;
     workClass?: CryptoWorkerWorkClass;
     resolvedDataKey?: Uint8Array | null;
     resolvedProvenanceDataKey?: Uint8Array | null;
@@ -1442,6 +1487,9 @@ async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
             artifactId: artifact.id, dataKey: key.dataKey,
             provenanceDataKey: key.provenanceDataKey, openedProvenanceDataEncryptionKey: key.provenanceEnvelope,
             openedDataEncryptionKey: key.envelope, randomBytes: getRandomBytes, signal: params.signal,
+            readAdmission: current => admitArtifactRecipientsV1(current, {
+                readRecorded: params.readShareAdmissions ?? readRecordedArtifactShares(params),
+                readOpenedItem: () => openArtifactForSealing(key.dataKey, key.provenanceDataKey, artifact) }),
             readCensus: () => params.projectSourceId ? accessApi.readRecipients(artifact.id, params.signal) : Promise.resolve(census!),
             commit: input => accessApi.commitKeyEnvelopes(input, params.signal),
         });
@@ -1470,10 +1518,25 @@ export async function prepareOwedArtifactRecipientKeys(params: Readonly<{
 }>): Promise<void> {
     const { encryption, artifactDataKeys, signal } = params;
     const accessApi = createArtifactAccessApi(params.credentials, { request: params.request });
+    const readRecorded = readRecordedArtifactShares(params);
+    type StoredHeaders = ReadonlyMap<string, Parameters<typeof openArtifactForSealing>[2]>;
+    let readPageHeaders = async (): Promise<StoredHeaders> => new Map();
     await prepareOwedArtifactRecipientKeysV1({
         homeId: resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined,
         randomBytes: getRandomBytes, signal,
-        readOwedPage: cursor => accessApi.readOwedRecipients(cursor, signal),
+        readOwedPage: async cursor => {
+            const page = await accessApi.readOwedRecipients(cursor, signal);
+            let headers: Promise<StoredHeaders> | undefined;
+            readPageHeaders = () => headers ??= fetchArtifactReadBatch(params.credentials, page.items.map(item => item.artifactId),
+                { request: params.request, signal, projection: 'headers' }).then(reads => new Map(reads.flatMap(read =>
+                read.ok && !('availability' in read.artifact) ? [[read.artifactId, { ...read.artifact, id: read.artifactId }] as const] : [])));
+            return page;
+        },
+        readAdmission: census => admitArtifactRecipientsV1(census, { readRecorded, readOpenedItem: async () => {
+            const stored = (await readPageHeaders()).get(census.artifactId);
+            const key = artifactDataKeys.get(census.artifactId);
+            return stored && key ? await openArtifactForSealing(key.dataKey, key.provenanceDataKey, stored) : null;
+        } }),
         openKeys: async census => {
             if (!census.dataEncryptionKey) return null;
             const artifact = { id: census.artifactId, dataEncryptionKey: census.dataEncryptionKey,
@@ -1730,7 +1793,8 @@ export async function restoreArtifactBodyRevisionViaApi(params: ArtifactRevision
         shared: (await sharedArtifactWriteContext({ ...params, current, header: current.rawHeader, candidateBody: selected.body }))?.shared,
     }), selected.body);
     requireArtifactBodyKind(rawHeader, selected.body);
-    const header = codec ? await codec.encryptHeader(rawHeader) : encodePlainArtifactStoredContent(rawHeader);
+    const header = codec ? await sealArtifactHeader(codec, current.id, rawHeader,
+        await readStoredSealedFor(codec, current, current.storageIdentity?.header, params.credentials)) : encodePlainArtifactStoredContent(rawHeader);
     const envelope = { body: selected.body };
     const body = codec ? await codec.encryptBody(envelope) : encodePlainArtifactStoredContent(envelope);
     const provenance = preserveSkillCreatorV1({ header: rawHeader, isCreate: false, currentProvenance: current.provenance,
@@ -1741,7 +1805,7 @@ export async function restoreArtifactBodyRevisionViaApi(params: ArtifactRevision
     const { revision, persisted } = await restoreArtifactRevision(params.credentials, { artifactId: current.id,
         ...(kind === undefined ? {} : { kind }),
         bodyVersion: params.bodyVersion, expectedRevision: params.expectedRevision, header, body, ...privateMetadata.write }, params);
-    await acknowledgeArtifactProvenanceWrite(params, privateMetadata);
+    await acknowledgeArtifactProvenanceWrite({ ...params, storedHeader: header }, privateMetadata);
     throwIfAborted(params.signal);
     if (persisted) {
         const displayed = projectArtifactHeaderForDisplay(rawHeader);
@@ -1911,7 +1975,9 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         artifactEncryption = new ArtifactEncryption(dataEncryptionKey);
 
         // Encrypt header and body
-        storedHeader = await artifactEncryption.encryptHeader(rawHeader);
+        storedHeader = await sealArtifactHeader(artifactEncryption, artifactId, rawHeader,
+            params.owner?.kind === 'team' ? { teamId: params.owner.teamId }
+                : { ownerAccountId: params.owner?.accountId ?? readTokenAccountId(credentials) });
         storedBody = await artifactEncryption.encryptBody(envelope);
         storedDataEncryptionKey = encryptedKey;
     }
@@ -1922,7 +1988,8 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         ...(sealedTeamKey ? { initializeTeamKey: true } : {}) });
     // The Team's current members get their keys with the item, so none of them starts with a locked one.
     const recipientKeyEnvelopes = params.owner?.kind === 'team' && sealedTeamKey ? await sealArtifactRecipientKeyEnvelopesV1({
-        dataKey: sealedTeamKey.dataKey, provenanceDataKey: privateMetadata.candidate?.provenanceDataKey,
+        // The person creates the item for this Team; the Home owns who is in it.
+        admits: () => true, dataKey: sealedTeamKey.dataKey, provenanceDataKey: privateMetadata.candidate?.provenanceDataKey,
         recipients: await fetchTeamArtifactCreateRecipients(credentials, params.owner.teamId, { request: capturedRequest, signal: params.signal }),
         homeId: params.homeId ?? resolvePortableServerIdentityForRoutingId(sourceServerId ?? getActiveServerSnapshot().serverId) ?? undefined,
         contentPurpose: resolveArtifactDataKeyPurposeV1(rawHeader.kind), randomBytes: getRandomBytes,
@@ -1970,7 +2037,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         throw new HappyError('Artifact owner does not match', false, { code: 'artifact_owner_mismatch' });
     if (artifact.dataEncryptionKey === request.dataEncryptionKey
         && artifact.provenanceDataEncryptionKey === request.provenanceDataEncryptionKey)
-        await acknowledgeArtifactProvenanceWrite({ ...params, artifactId }, privateMetadata);
+        await acknowledgeArtifactProvenanceWrite({ ...params, artifactId, storedHeader }, privateMetadata);
 
     // Exact-id create can return a pre-existing row after a same-id race. Its
     // content and key are authoritative, not the plaintext we attempted to save.
@@ -2137,7 +2204,8 @@ export async function updateArtifactWithHeaderViaApi(params: {
     if (params.expectedRevision || shouldUpdateHeader) {
         updateRequest.header = storageMode === 'plain'
             ? encodePlainArtifactStoredContent(rawHeader)
-            : await artifactEncryption!.encryptHeader(rawHeader);
+            : await sealArtifactHeader(artifactEncryption!, artifactId, rawHeader, await readStoredSealedFor(artifactEncryption!, currentArtifact,
+                recoveredArtifact?.header ?? currentArtifact.storageIdentity?.header, credentials));
         if (headerOnly) updateRequest.expectedMetadataRevision = params.expectedRevision;
         else updateRequest.expectedHeaderVersion = headerVersion;
         Object.assign(updateRequest, deriveApprovalArtifactQueryHintsV1(rawHeader));
@@ -2202,7 +2270,8 @@ export async function updateArtifactWithHeaderViaApi(params: {
         }
         throw new Error('Failed to update artifact');
     }
-    if (privateMetadata) await acknowledgeArtifactProvenanceWrite(params, privateMetadata);
+    if (privateMetadata) await acknowledgeArtifactProvenanceWrite({ ...params,
+        storedHeader: updateRequest.header ?? recoveredArtifact?.header ?? currentArtifact.storageIdentity?.header ?? '' }, privateMetadata);
 
     // Update local storage
     const updatedArtifact: DecryptedArtifact = {
@@ -2318,7 +2387,7 @@ export async function decryptSocketNewArtifactUpdate(params: {
         const artifactEncryption = new ArtifactEncryption(decryptedKey);
 
         // Decrypt header
-        const rawHeader = await artifactEncryption.decryptHeaderRaw(header);
+        const rawHeader = (await openSealedArtifactHeader(artifactEncryption, artifactId, header))?.header ?? null;
         const decryptedHeader = rawHeader ? projectArtifactHeaderForDisplay(rawHeader) : null;
         if (!decryptedHeader) {
             return createLockedArtifactView({
@@ -2439,7 +2508,7 @@ export async function applySocketArtifactUpdate(params: {
     if (shouldApplyHeader && header) {
         const rawHeader = existingArtifact.storageMode === 'plain'
             ? decodePlainArtifactHeaderRaw(header.value)
-            : await artifactEncryption!.decryptHeaderRaw(header.value);
+            : (await openSealedArtifactHeader(artifactEncryption!, existingArtifact.id, header.value))?.header ?? null;
         const decryptedHeader = rawHeader ? projectArtifactHeaderForDisplay(rawHeader) : null;
         if (!decryptedHeader) return lockedUpdate('decryption_failed');
         updatedArtifact.header = decryptedHeader;

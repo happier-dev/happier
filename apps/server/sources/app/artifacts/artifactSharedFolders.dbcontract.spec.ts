@@ -269,7 +269,14 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect((await exact(reader)).json()).toMatchObject({ access: 'comment' });
             expect((await move(item.id, null)).statusCode).toBe(200);
             await expectRefusedEverywhere(reader);
-            expect((await move(item.id, child)).statusCode).toBe(200);
+            // The preview names whoever the move gives access, and the move's own result names the same people.
+            const moveInPreview = await request(owner, 'POST', `/v1/artifacts/${item.id}/folder/preview?includeAccessDowngrade=1`, { folderId: child });
+            const { accessGained } = ArtifactSharedFolderPlacementPreviewV1Schema.parse(moveInPreview.json());
+            expect(accessGained).toContainEqual({ accountId: reader.id, displayName: null });
+            expect(accessGained).not.toContainEqual(expect.objectContaining({ accountId: direct.id }));
+            const movedIn = await move(item.id, child);
+            expect(movedIn.statusCode).toBe(200);
+            expect(movedIn.json()).toMatchObject({ accessGained });
             expect((await request(owner, 'DELETE', `/v1/artifact-folders/${root}/access/grants`, { principal: teamPrincipal })).statusCode).toBe(200);
             await expectRefusedEverywhere(reader);
             expect(await reviewList(reader)).toMatchObject({ items: [] });
@@ -508,7 +515,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             const census = response.json<ArtifactAccessRecipientCensusResponseV1>();
             const completed = await runArtifactRecipientKeyPreparationV1({ ...prepare[0]!, dataKey, homeId,
                 openedDataEncryptionKey: census.callerDataEncryptionKey, randomBytes: tweetnacl.randomBytes,
-                readCensus: async () => census,
+                readAdmission: () => ({ admits: () => true, privateDetails: true }), readCensus: async () => census,
                 commit: async input => {
                     const commit = await request('POST', `/v1/artifacts/${item.id}/access/key-envelopes`, input);
                     expect(commit.statusCode, commit.body).toBe(200);

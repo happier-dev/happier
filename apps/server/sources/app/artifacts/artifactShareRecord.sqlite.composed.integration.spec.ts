@@ -1,0 +1,199 @@
+import tweetnacl from "tweetnacl";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createActionExecutor, type ActionExecutorDeps } from "@happier-dev/protocol/actions/actionExecutor";
+import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { openEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { deriveArtifactStoredKindV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
+import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
+import { buildItemSharesKvKeyV1 } from "@happier-dev/protocol/teams/itemShareRecordV1";
+
+import { readArtifactAccountEncryptionMigrationInventoryInTx } from "./artifactAccountEncryptionMigrationInventory";
+import { mutateArtifactSharedFolderGrantInTx } from "./artifactSharedFolderService";
+import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
+import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
+import { kvRoutes } from "@/app/api/routes/kv/kvRoutes";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { auth } from "@/app/auth/auth";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+
+type Credentials = Readonly<{ token: string; encryption: Readonly<{ type: "dataKey"; machineKey: Uint8Array; publicKey: Uint8Array; contentRoot: Uint8Array }> }>;
+type Cli = Readonly<{
+    createCliActionDeps(input: Readonly<Record<string, unknown>>): Partial<ActionExecutorDeps>;
+    createAccountServerActionDeps(input: Readonly<Record<string, unknown>>): Partial<ActionExecutorDeps>;
+    createUnavailableActionTransportDeps(): ActionExecutorDeps;
+    createCredentialedAccountArtifactStore(credentials: Credentials, options: Readonly<{ serverIdentityId: string }>): Readonly<{
+        create(input: Readonly<{ header: Record<string, unknown>; body: string }>): Promise<Readonly<{ artifactId: string }>> }>;
+    runWithServerHttpBaseUrl<T>(url: string, run: () => Promise<T>): Promise<T>;
+    openResourceDataKeyEnvelope(input: Readonly<{ credentials: Credentials; dataEncryptionKey: string; purpose: "artifact" }>): Promise<Uint8Array | null>;
+    encryptWithDataKey(value: unknown, dataKey: Uint8Array): Uint8Array;
+    decryptWithDataKey(value: Uint8Array, dataKey: Uint8Array): unknown;
+}>;
+// Crosses workspace source roots only at runtime, so the server typecheck stays local.
+const load = async (specifier: string): Promise<object> => await import(specifier) as object;
+const loadCli = async () => Object.assign({}, ...await Promise.all(["session/actions/createCliActionDeps", "testkit/actionTransportDeps",
+    "api/accountServerActionDeps", "api/artifacts/accountArtifactStore", "api/client/serverHttpBaseUrl", "api/encryption/resourceDataKey", "api/encryption.ts"].map(path => load(`../../../../cli/src/${path}`)))) as Cli;
+
+describe("the record of a shared Artifact (SQLite integration)", () => {
+    let harness: LightSqliteHarness;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: "artifact-share-record-", initAuth: true, initEncrypt: true,
+            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional", HAPPIER_FEATURE_TEAMS__ENABLED: "1" } });
+    }, 180_000);
+    afterAll(async () => harness.close());
+
+    it("lets the owner's computer name an item, record its share and its placement while it carries them out, and gives keys to those people only", async () => {
+        const secret = tweetnacl.randomBytes(32);
+        const { secretKey: machineKey, publicKey } = tweetnacl.box.keyPair();
+        const { id: ownerId } = await db.account.create({ data: { encryptionMode: "e2ee",
+            ...createSignedAccountContentBinding(publicKey, tweetnacl.sign.keyPair.fromSeed(secret)) } });
+        await enrollE2eeFixtureAccount(ownerId, secret);
+        const [chosen, inFolder, unchosen, above, throughAbove] = [await createRotatedE2eeAccount(), await createRotatedE2eeAccount(), await createRotatedE2eeAccount(),
+            await createRotatedE2eeAccount(), await createRotatedE2eeAccount()];
+        for (const { accountId } of [chosen, inFolder, unchosen, above, throughAbove])
+            await db.userRelationship.create({ data: { fromUserId: ownerId, toUserId: accountId, status: "friend" } });
+        const signingKey = tweetnacl.sign.keyPair();
+        const installationId = crypto.randomUUID();
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: ownerId, metadata: "encrypted-test-metadata",
+            active: true, installationId, installationPublicKey: new Uint8Array(signingKey.publicKey) } });
+        const token = await auth.createToken(ownerId, undefined, { kind: "account", authority: "present_user", signIn: { none: "readiness" } });
+        const app = createAuthenticatedTestApp({ authentication: "real" });
+        const kvRequests: string[] = [];
+        app.addHook("onResponse", async (request, reply) => {
+            if (request.url.startsWith("/v1/kv")) kvRequests.push(`${request.method}:${reply.statusCode}:${request.externalActionExecutionAuthorized === true}`);
+        });
+        registerAccountEncryptionRoutes(app);
+        artifactsRoutes(app);
+        kvRoutes(app);
+        const serverHttpBaseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+        try {
+            const cli = await loadCli();
+            const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+            const credentials: Credentials = { token, encryption: { type: "dataKey", machineKey, publicKey, contentRoot: deriveAccountContentRootV2(secret) } };
+            const home = { token, credentials, serverId: serverIdentityId, serverIdentityId, serverHttpBaseUrl,
+                externalActionMachineRequestPrivateKey: signingKey.secretKey, externalActionMachineInstallationId: installationId };
+            const deps = { ...cli.createUnavailableActionTransportDeps(), ...cli.createAccountServerActionDeps(home),
+                ...cli.createCliActionDeps({ ...home, sessionId: "cli-global", mode: "e2ee", ctx: null, runtimeActionMachineId: machine.id }) };
+            const readHeader = async (id: string) => {
+                const { header, dataEncryptionKey } = await db.artifact.findUniqueOrThrow({ where: { id }, select: { header: true, dataEncryptionKey: true } });
+                const dataKey = await cli.openResourceDataKeyEnvelope({ credentials, dataEncryptionKey: Buffer.from(dataEncryptionKey).toString("base64"), purpose: "artifact" });
+                if (!dataKey) throw new Error("Expected the owner's own key");
+                return { dataKey, header: cli.decryptWithDataKey(new Uint8Array(header), dataKey) as Record<string, unknown> };
+            };
+            /** An item whose header an earlier version wrote, so it doesn't say which item it belongs to. */
+            const createUnnamed = async (title: string) => {
+                const { artifactId: id } = await cli.runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+                    cli.createCredentialedAccountArtifactStore(credentials, { serverIdentityId }).create({ header: { kind: "markdown", title }, body: title }));
+                const { header: { sealedFor: _name, ...header }, dataKey } = await readHeader(id);
+                // A folder passes its people on only to items whose kind the Home knows.
+                await db.artifact.update({ where: { id }, data: { kind: deriveArtifactStoredKindV1({ kind: "markdown" }), header: new Uint8Array(cli.encryptWithDataKey(header, dataKey)) } });
+                return id;
+            };
+            const artifactId = await createUnnamed("Plan");
+            const placedOnly = await createUnnamed("Draft");
+            // The owner can't see this folder, but its people come along with everything placed below it.
+            const parent = await db.artifactSharedFolder.create({ data: { accountId: above.accountId, name: "Company" } });
+            await db.artifactSharedFolderGrant.create({ data: { folderId: parent.id, principalKind: "account", accountId: throughAbove.accountId, accessLevel: "view", createdByAccountId: above.accountId } });
+            const folder = await db.artifactSharedFolder.create({ data: { accountId: ownerId, name: "Plans", parentId: parent.id } });
+            await db.artifactSharedFolderGrant.create({ data: { folderId: folder.id, principalKind: "account", accountId: inFolder.accountId, accessLevel: "view", createdByAccountId: ownerId } });
+            // The Home alone says that this person may read the item. The owner never chose them.
+            await db.artifactGrant.create({ data: { artifactId, principalKind: "account", accountId: unchosen.accountId, accessLevel: "view", createdByAccountId: ownerId } });
+
+            const press = async (actionId: ActionId, input: object) => {
+                const target = { kind: "machine" as const, machineId: machine.id };
+                const requestId = crypto.randomUUID();
+                const owner = await db.account.findUniqueOrThrow({ where: { id: ownerId } });
+                const root = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId, accountId: ownerId,
+                    authentication: { kind: "account", tokenEpoch: owner.tokenEpoch }, actionId, machineId: machine.id, target, requestId,
+                    requestEnvelopeDigest: "a".repeat(43) }, { input });
+                return await createActionExecutor(deps).execute(actionId, input, { surface: "agent", bypassApprovals: true, actionRequestId: requestId,
+                    serverId: serverIdentityId, serverIdentityId, externalActionTarget: target, externalActionContinuation: true, externalActionExecutionAuthorization: root });
+            };
+            const shared = await press("artifact.access.grants.set", { artifactId, principal: { kind: "account", accountId: chosen.accountId }, accessLevel: "view" });
+            expect(shared, JSON.stringify({ shared, kvRequests })).toMatchObject({ ok: true });
+            expect((await readHeader(artifactId)).header).toMatchObject({ title: "Plan", sealedFor: { artifactId, ownerAccountId: ownerId } });
+            const preview = await press("artifact.folders.shared.placement.preview", { artifactId, folderId: folder.id });
+            const gained = [inFolder, above, throughAbove].map(person => person.accountId).sort();
+            expect(preview, JSON.stringify(preview)).toMatchObject({ ok: true, result: { accessGained: gained.map(accountId => ({ accountId })) } });
+            const placed = await press("artifact.folders.shared.placement.set", { artifactId, folderId: folder.id });
+            expect(placed, JSON.stringify({ placed, kvRequests })).toMatchObject({ ok: true, result: { accessGained: gained.map(accountId => ({ accountId })), keyPreparation: { preparedPairs: 3, failedArtifactIds: [] } } });
+            const second = await press("artifact.folders.shared.placement.set", { artifactId: placedOnly, folderId: folder.id });
+            expect(second, JSON.stringify(second)).toMatchObject({ ok: true, result: { keyPreparation: { preparedPairs: 3, failedArtifactIds: [] } } });
+            expect((await readHeader(placedOnly)).header).toMatchObject({ title: "Draft", sealedFor: { artifactId: placedOnly, ownerAccountId: ownerId } });
+            expect((await db.artifactKeyEnvelope.findMany({ where: { artifactId: placedOnly } })).map(key => key.recipientAccountId).sort()).toEqual(gained);
+            // A folder made inside another one is recorded with its parent, so sharing the parent later reaches what lies in it.
+            const inner = await press("artifact.folders.shared.create", { name: "Inside", parentId: folder.id });
+            const innerFolder = await db.artifactSharedFolder.findFirstOrThrow({ where: { name: "Inside", parentId: folder.id } });
+            expect(inner, JSON.stringify(inner)).toMatchObject({ ok: true, result: { id: innerFolder.id } });
+            const innerItem = await createUnnamed("Inner");
+            expect(await press("artifact.folders.shared.placement.set", { artifactId: innerItem, folderId: innerFolder.id })).toMatchObject({ ok: true });
+            expect(await press("artifact.folders.shared.grants.set", { folderId: folder.id, principal: { kind: "account", accountId: chosen.accountId }, accessLevel: "view" })).toMatchObject({ ok: true });
+            expect((await db.artifactKeyEnvelope.findMany({ where: { artifactId: innerItem } })).map(key => key.recipientAccountId).sort()).toEqual([chosen.accountId, ...gained].sort());
+
+            // An admin of the owner's folder shares it with somebody else. The owner learns that this person waits, and lets them in.
+            const team = await db.artifactSharedFolder.create({ data: { accountId: ownerId, name: "Together" } });
+            expect(await press("artifact.folders.shared.grants.set", { folderId: team.id, principal: { kind: "account", accountId: chosen.accountId }, accessLevel: "admin" })).toMatchObject({ ok: true });
+            await db.userRelationship.create({ data: { fromUserId: chosen.accountId, toUserId: unchosen.accountId, status: "friend" } });
+            expect(await inTx(tx => mutateArtifactSharedFolderGrantInTx(tx, { actorAccountId: chosen.accountId, folderId: team.id,
+                principal: { kind: "account", accountId: unchosen.accountId }, accessLevel: "view" }))).toMatchObject({ ok: true });
+            const joint = await createUnnamed("Joint");
+            const people = { accessGained: [{ accountId: chosen.accountId }], accessWaiting: [{ accountId: unchosen.accountId }] };
+            for (const step of ["preview", "set"] as const) {
+                const result = await press(`artifact.folders.shared.placement.${step}`, { artifactId: joint, folderId: team.id });
+                expect(result, JSON.stringify({ result, kvRequests })).toMatchObject({ ok: true, result: people });
+            }
+            const jointKeys = async () => await db.artifactKeyEnvelope.findMany({ where: { artifactId: joint } });
+            expect((await jointKeys()).map(key => key.recipientAccountId)).toEqual([chosen.accountId]);
+            expect(await press("artifact.access.grants.set", { artifactId: joint, principal: { kind: "account", accountId: unchosen.accountId }, accessLevel: "view" })).toMatchObject({ ok: true });
+            const opened = (await jointKeys()).find(key => key.recipientAccountId === unchosen.accountId)!.encryptedDataKey;
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope: new Uint8Array(opened), recipient: unchosen.currentRecipient, purpose: "artifact", kem: await loadXWingDraft11() }))
+                .toEqual((await readHeader(joint)).dataKey);
+            expect(kvRequests.every(entry => entry.endsWith(":true"))).toBe(true);
+
+            const row = await db.userKVStore.findFirstOrThrow({ where: { accountId: ownerId, key: buildItemSharesKvKeyV1("artifact") } });
+            for (const id of [chosen.accountId, inFolder.accountId, folder.id]) expect(Buffer.from(row.value!).toString("utf8")).not.toContain(id);
+            const keys = await db.artifactKeyEnvelope.findMany({ where: { artifactId } });
+            expect(keys.map(key => key.recipientAccountId).sort()).toEqual([chosen.accountId, ...gained].sort());
+            for (const person of [chosen, inFolder, throughAbove]) {
+                const envelope = keys.find(key => key.recipientAccountId === person.accountId)!.encryptedDataKey;
+                expect(openEncryptedDataKeyEnvelopeV1({ envelope: new Uint8Array(envelope), recipient: person.currentRecipient, purpose: "artifact", kem: await loadXWingDraft11() })).toHaveLength(32);
+            }
+        } finally {
+            await app.close();
+        }
+    }, 120_000);
+
+    it("gives the owner of a Plain Account what they share, for the record that starts when they turn encryption on", async () => {
+        const [owner, reader, stranger] = [await db.account.create({ data: { encryptionMode: "plain" } }), await db.account.create({ data: {} }), await db.account.create({ data: {} })];
+        const team = await db.team.create({ data: { name: "Team" } });
+        const plain = (value: object) => new Uint8Array(Buffer.from(encodePlainArtifactStoredContent(value), "base64"));
+        const item = async (accountId: string, sharedFolderId?: string) => (await db.artifact.create({ data: { id: crypto.randomUUID(), accountId, sharedFolderId,
+            header: plain({ title: "Plan" }), body: plain({ body: "Plan" }), dataEncryptionKey: new Uint8Array(Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64")) } })).id;
+        const folder = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: "Plans" } });
+        const child = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: "Drafts", parentId: folder.id } });
+        const [placed, granted] = [await item(owner.id, child.id), await item(owner.id)];
+        await item(owner.id);
+        await item(stranger.id, folder.id);
+        await db.artifactSharedFolderGrant.create({ data: { folderId: folder.id, principalKind: "account", accountId: reader.id, accessLevel: "view", createdByAccountId: owner.id } });
+        await db.artifactGrant.create({ data: { artifactId: granted, principalKind: "team", teamId: team.id, accessLevel: "view", createdByAccountId: owner.id } });
+        const read = (afterId?: string) => inTx(tx => readArtifactAccountEncryptionMigrationInventoryInTx({ tx, accountId: owner.id, limit: 10, afterId }));
+
+        const none = { accountIds: [], teamIds: [], groupIds: [] };
+        const shares = (await read())?.shares;
+        expect(shares?.items.toSorted((left, right) => left.id < right.id ? -1 : 1)).toEqual([
+            { id: placed, folderId: child.id, audience: none }, { id: granted, audience: { ...none, teamIds: [team.id] } }].sort((left, right) => left.id < right.id ? -1 : 1));
+        expect(shares?.folders?.toSorted((left, right) => left.id < right.id ? -1 : 1)).toEqual([
+            { id: folder.id, audience: { ...none, accountIds: [reader.id] } }, { id: child.id, parentId: folder.id, audience: none }].sort((left, right) => left.id < right.id ? -1 : 1));
+        // Only the first page carries it, and an encrypted Account has a record of its own.
+        expect(await read("0")).not.toHaveProperty("shares");
+        await db.artifactSharedFolder.deleteMany({ where: { accountId: owner.id } });
+        await db.artifactGrant.deleteMany({ where: { artifactId: granted } });
+        expect(await read()).not.toHaveProperty("shares");
+    });
+});

@@ -6,7 +6,7 @@ import { createTeamCredentialShareStoreV1, readTeamCredentialShareStateV1, TEAM_
 import type { TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { openShareRecordTransport, type ShareRecordAccount } from './shareRecordTransport';
 
 /** The App carries the Action out itself, so it can always record it or say why not. */
@@ -21,7 +21,7 @@ export async function openTeamCredentialShareRecord(account: ShareRecordAccount,
 
 async function withRecord<T>(scope: ServerAccountScope, signal: AbortSignal | undefined,
     use: (host: AppShareRecordHost, account: ShareRecordAccount) => Promise<T>): Promise<T> {
-    const account = await captureActionAccountTransport(scope, signal);
+    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     try { return await use(await openTeamCredentialShareRecord(account, signal), account); }
     finally { account.dispose(); }
 }

@@ -7,23 +7,26 @@ import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStor
 import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createAccountKvJsonTransport, type AccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTransport';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
-export type ShareRecordAccount = Pick<Awaited<ReturnType<typeof captureActionAccountTransport>>, 'accountLifetime' | 'credentials' | 'request'>;
+export type ShareRecordAccount = Pick<LazyActionAccountContext, 'accountLifetime' | 'credentials' | 'request' | 'resolveAccountEncryption'>;
 
-/** One of the person's own share records, for the captured Home and Account only. A Plain Account keeps none. */
+/** One of the person's own share records, for the captured Home and Account only, with that Account's own keys: the App may show
+ * another Home at the moment. A Plain Account keeps none. */
 export async function openShareRecordTransport(account: ShareRecordAccount, key: string, signal?: AbortSignal,
 ): Promise<Readonly<{ mode: 'plain' | 'needs_key' }> | Readonly<{ mode: 'e2ee'; transport: AccountKvJsonTransport }>> {
     const { credentials, accountLifetime } = account;
     const request: ShareRecordAccount['request'] = (path, init, options) => account.request(path, { ...init, signal }, options);
+    let encryption: Awaited<ReturnType<typeof account.resolveAccountEncryption>>['encryption'];
     try {
-        const storage = await resolveAccountStorageContext(credentials, { request, usage: 'identity', acceptsRotatedContentRoot: true });
+        ({ encryption } = await account.resolveAccountEncryption(signal));
+        const storage = await resolveAccountStorageContext(credentials, { request, usage: 'identity', acceptsRotatedContentRoot: true, encryption });
         if (storage.mode === 'plain') return { mode: 'plain' };
     } catch (error) {
         if (classifyAccountStorageReadFailure(error, signal) === 'encryption-material-unavailable') return { mode: 'needs_key' };
         throw error;
     }
-    return { mode: 'e2ee', transport: createAccountKvJsonTransport({ credentials, key, request,
+    return { mode: 'e2ee', transport: createAccountKvJsonTransport({ credentials, key, request, encryption,
         shouldContinue: () => !signal?.aborted && accountLifetime.isCurrent() }) };
 }
 
@@ -35,7 +38,7 @@ export async function openItemShareRecord(account: ShareRecordAccount, itemKind:
 
 async function withItemShareRecord<T>(scope: ServerAccountScope, itemKind: ItemShareKindV1, signal: AbortSignal | undefined,
     use: (host: ItemShareRecordHost) => Promise<T>): Promise<T> {
-    const account = await captureActionAccountTransport(scope, signal);
+    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     try { return await use(await openItemShareRecord(account, itemKind, signal)); }
     finally { account.dispose(); }
 }

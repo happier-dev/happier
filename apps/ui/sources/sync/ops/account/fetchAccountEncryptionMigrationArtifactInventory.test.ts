@@ -22,6 +22,15 @@ describe('Account transition Artifact inventory', () => {
         expect(await fetchAccountEncryptionMigrationArtifactInventory({ credentials, request, scope, encryptionMode: 'plain' })).toEqual(rows);
     });
 
+    it('hands over what the Account shares from the page that carries it', async () => {
+        const shares = { v: 1, kind: 'item_shares', itemKind: 'artifact', items: [{ id: row(0).id, folderId: 'folder', audience: { accountIds: [], teamIds: ['team'], groupIds: [] } }] };
+        const replies = [{ ...page([row(0)], row(0).id), shares }, page([row(1)], null)];
+        const onShares = vi.fn();
+        expect(await fetchAccountEncryptionMigrationArtifactInventory({ credentials, scope, encryptionMode: 'plain', onShares,
+            request: async () => Response.json(replies.shift()) })).toEqual([row(0), row(1)]);
+        expect(onShares.mock.calls).toEqual([[shares]]);
+    });
+
     it('refuses an older inventory that cannot establish the retained link audience', async () => {
         const { publicAudience: _publicAudience, ...legacyRow } = row(0);
         const request = async () => Response.json({ ...page([], null), items: [legacyRow] });

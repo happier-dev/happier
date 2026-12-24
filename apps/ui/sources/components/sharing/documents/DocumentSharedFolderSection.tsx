@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import type { SelectionListOption, SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
-import type { ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import type { ArtifactSharedFolderPersonV1, ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import type { ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -10,7 +10,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { sharedFolderKeyPreparationOption, showSharedFolderShareSheet } from '@/components/sharing/folders/showSharedFolderShareSheet';
-import { presentSharedFolderFailure, useSharedFolderKeyPreparationNotice } from '@/components/sharing/folders/useSharedFolderShareController';
+import { explainWaitingPeople, listSharedFolderPeople, presentSharedFolderFailure, useSharedFolderKeyPreparationNotice } from '@/components/sharing/folders/useSharedFolderShareController';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
   createArtifactSharedFolder,
@@ -38,12 +38,14 @@ function accessLevelLabel(access: ResourceContributedAccessLevelV1): string {
   }
 }
 
+const personName = (person: ArtifactSharedFolderPersonV1) => listSharedFolderPeople([person]);
+
 /**
  * The share sheet's "Shared folder" section: placement & inherited-access visibility for one Artifact (Plan B UB5),
  * as rows of the sheet's own list so they share its edge and rhythm:
  * - Readers see `Via <folder>` without move controls.
  * - Owners preview placement before moving, confirm named access loss when any person loses
- *   inherited access, commit changed-pair E2EE keys, and get a one-step Undo back to the prior folder.
+ *   inherited access, see who gains access in that preview or in the notice after the move, commit changed-pair E2EE keys, and get a one-step Undo back to the prior folder.
  * - Owners make the first shared folder here, and open the folder's own share sheet ("Change on folder").
  */
 export function useDocumentSharedFolderSections(
@@ -106,39 +108,43 @@ export function useDocumentSharedFolderSections(
   }, [accountId, editable, projectKey, serverId]);
 
   const moveTo = React.useCallback(
-    async function move(targetFolderId: string | null, options?: Readonly<{ skipPreview?: boolean }>) {
+    async function move(targetFolderId: string | null, undoing?: Readonly<{ restores: readonly string[] }>) {
       if (busy) return;
       retirePresentationNotice(noticeKey);
       setBusy(true);
       setErrorMessage(null);
       const previousFolderId = currentFolder?.id ?? null;
+      let gained: readonly ArtifactSharedFolderPersonV1[] = [];
+      let lost: readonly ArtifactSharedFolderPersonV1[] = [];
       try {
-        if (!options?.skipPreview) {
+        if (!undoing) {
           const preview = await previewArtifactSharedFolderPlacement(scope, artifactId, targetFolderId);
           if (!preview.ok) {
             setErrorMessage(presentSharedFolderFailure(preview.code).message);
             return;
           }
+          gained = preview.value.accessGained ?? [];
+          lost = preview.value.accessLost;
           const affectedPeople = [
-            ...preview.value.accessLost.map((person) => person.displayName?.trim() || person.accountId),
+            ...lost.map(personName),
             ...(preview.value.accessDowngraded ?? []).map((person) => {
-              const name = person.displayName?.trim() || person.accountId;
-              return `${name} (${accessLevelLabel(person.fromAccess)} → ${accessLevelLabel(person.toAccess)})`;
+              return `${personName(person)} (${accessLevelLabel(person.fromAccess)} → ${accessLevelLabel(person.toAccess)})`;
             }),
           ];
           if (affectedPeople.length > 0) {
             const names = affectedPeople.join(', ');
-            const retainedPeople = (preview.value.accessRetained ?? []).map((person) => person.displayName?.trim() || person.accountId);
+            const retainedPeople = (preview.value.accessRetained ?? []).map(personName);
             const confirmed = await Modal.confirm(
               currentFolder
                 ? t('shareSheet.folders.moveOut.title', { name: currentFolder.name })
                 : t('common.confirm'),
-              t('shareSheet.folders.moveOut.message'),
+              [t('shareSheet.folders.moveOut.message'), ...explainWaitingPeople(preview.value.accessWaiting)].join(' '),
               {
                 destructive: true,
                 confirmText: t('shareSheet.folders.moveOut.confirm'),
                 facts: [
                   { label: t('shareSheet.folders.moveOut.loses'), value: names },
+                  ...(gained.length > 0 ? [{ label: t('shareSheet.folders.moveOut.gains'), value: listSharedFolderPeople(gained) }] : []),
                   ...(retainedPeople.length > 0 ? [{ label: t('shareSheet.folders.moveOut.retains'), value: retainedPeople.join(', ') }] : []),
                 ],
               },
@@ -146,22 +152,24 @@ export function useDocumentSharedFolderSections(
             if (!confirmed) return;
           }
         }
-        const placed = await placeArtifactInSharedFolder(scope, artifactId, targetFolderId);
+        const placed = await placeArtifactInSharedFolder(scope, artifactId, targetFolderId,
+          { shownAccountIds: undoing ? undoing.restores : gained.map((person) => person.accountId) });
         if (!placed.ok) {
           setErrorMessage(presentSharedFolderFailure(placed.code).message);
           return;
         }
         const destination = placed.value.folder;
         setCurrentFolder(destination);
-        showKeyPreparation(placed.value.keyPreparation);
-        if (!options?.skipPreview && activeNoticeKey.current === noticeKey) {
+        showKeyPreparation(placed.value.keyPreparation, undefined, placed.value.accessWaiting);
+        if (!undoing && activeNoticeKey.current === noticeKey) {
           const subject = destination ?? currentFolder;
           if (subject) publishPresentationNotice({
             key: noticeKey,
             severity: 'info',
-            message: t(destination ? 'shareSheet.folders.movedInto' : 'shareSheet.folders.movedOut', { name: subject.name }),
+            message: [t(destination ? 'shareSheet.folders.movedInto' : 'shareSheet.folders.movedOut', { name: subject.name }),
+              ...(gained.length > 0 ? [t('shareSheet.folders.gained', { people: listSharedFolderPeople(gained) })] : [])].join(' · '),
             emphasis: subject.name,
-            undo: { label: t('common.undo'), run: () => void move(previousFolderId, { skipPreview: true }) },
+            undo: { label: t('common.undo'), run: () => void move(previousFolderId, { restores: lost.map((person) => person.accountId) }) },
           });
         }
       } finally {

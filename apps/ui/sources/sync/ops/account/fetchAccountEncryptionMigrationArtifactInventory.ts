@@ -1,5 +1,6 @@
 import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerFetch } from '@/sync/http/client';
 import { assertAccountEncryptionMigrationScopeCurrent, type AccountEncryptionMigrationScope } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -13,6 +14,8 @@ export async function fetchAccountEncryptionMigrationArtifactInventory(params: R
     encryptionMode: 'plain' | 'e2ee';
     /** Only what 0.2 left encrypted in a Plain Account; the Home leaves out a row that isn't intact. */
     released?: true;
+    /** What a Plain Account shares, for the owner's own record. */
+    onShares?: (shares: ItemSharesV1) => void;
 }>): Promise<readonly AccountEncryptionMigrationArtifactRow[]> {
     const rows: AccountEncryptionMigrationArtifactRow[] = [];
     const ids = new Set<string>();
@@ -33,6 +36,7 @@ export async function fetchAccountEncryptionMigrationArtifactInventory(params: R
         if (page.ownerAccountId !== params.scope.scope.accountId || page.encryptionMode !== params.encryptionMode) {
             throw new Error('Account Artifact migration inventory authority changed');
         }
+        if (page.shares && afterId === null) params.onShares?.(page.shares);
         for (const row of page.items) {
             const plain = params.encryptionMode === 'plain';
             const privateMetadata = [row.provenance, ...row.revisions.map(revision => revision.provenance)]

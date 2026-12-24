@@ -2359,7 +2359,8 @@ describe('scoped Account workflow Artifact operations', () => {
             const expectedHeader = withArtifactExcerptV1({ ...header, previewSteps: ['Review'],
                 previewAgents: [{ pluginId: 'happier.agent.claude', localId: 'claude' }], previewReviewScopes: [],
             }, body);
-            expect(storedHeader).toEqual(expectedHeader);
+            // Encrypted content also says inside which item it belongs to. Readers never see that.
+            expect(storedHeader).toEqual(mode === 'plain' ? expectedHeader : { ...expectedHeader, sealedFor: { artifactId, ownerAccountId: 'artifact-account' } });
             expect(await port.read(artifactId)).toEqual({ artifactId, ownerAccountId: 'artifact-account', access: 'owner', publicAudience: 'none',
                 header: expectedHeader, body, storageMode: mode, updatedAt: 9,
                 provenance: { savedBy: { kind: 'person', accountId: 'artifact-account' } }, revision: { headerVersion: 1, bodyVersion: 1 } });

@@ -125,7 +125,8 @@ vi.mock('@/configuration', async (importOriginal) => {
   return { ...actual, configuration: { ...actual.configuration, apiServerUrl: 'http://127.0.0.1:24599' } };
 });
 
-const OWNER_TOKEN = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+const accountToken = (accountId: string) => `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+const OWNER_TOKEN = accountToken('owner');
 const SEALING_HOME_ID = 'srv_artifact_home';
 
 /** The fixture Home names itself to the credential that asks. */
@@ -1962,11 +1963,13 @@ describe('createAccountArtifactStore', () => {
     });
     await store.create({ artifactId: 'selected', header, body: JSON.stringify(request) });
     mockPost.mockClear();
+    const contentKey = mode === 'plain' ? null : await openEnvelopeAs(deviceCustody(secret), wire.dataEncryptionKey);
     // Reuse the actual writer's envelopes at the HTTP boundary. The list
     // projection carries no body even when the retained body is unreadable.
     const rows = Array.from({ length: 704 }, (_, index) => ({
       id: `approval-${index}`, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: mode,
-      header: wire.header, dataEncryptionKey: wire.dataEncryptionKey, headerVersion: 1, bodyVersion: 1,
+      header: contentKey ? encodeBase64(encryptWithDataKey(header, contentKey)) : wire.header,
+      dataEncryptionKey: wire.dataEncryptionKey, headerVersion: 1, bodyVersion: 1,
       kind: 'other', kindHint: 'approval_request.v1', approvalState: 'open', approvalSessionId: 'session-1',
       seq: index, createdAt: 1, updatedAt: 704 - index,
     }));
@@ -2703,9 +2706,11 @@ describe('createAccountArtifactStore', () => {
     });
     await store.create({ artifactId: 'workflow-list', header: { kind: 'workflow-definition.v1', definitionId: 'workflow-list',
       revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Authored workflow' } }, body: workflowBody });
+    const contentKey = mode === 'plain' ? null : await openEnvelopeAs(deviceCustody(secret), stored.dataEncryptionKey);
+    const other = contentKey ? { ...stored, header: encodeBase64(encryptWithDataKey({ kind: 'workflow-definition.v1' }, contentKey)) } : stored;
     mockGet.mockResolvedValue({ status: 200, data: [stored,
-      { ...stored, id: 'missing-body', body: undefined, bodyVersion: undefined },
-      { ...stored, id: 'bad-body', body: 'not encoded content' },
+      { ...other, id: 'missing-body', body: undefined, bodyVersion: undefined },
+      { ...other, id: 'bad-body', body: 'not encoded content' },
     ] });
     const result = await store.list({ ...{ includeBody: true }, limit: 4 });
     expect(result.items[0]).toMatchObject({ body: workflowBody, bodyVersion: 1 });
@@ -3763,7 +3768,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
     });
     homeNamesItself();
-    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: deviceCustody(editorSecret) },
+    const store = createAccountArtifactStore({ credentials: { token: accountToken('editor'), encryption: deviceCustody(editorSecret) },
       getAccountEncryptionMode: async () => 'e2ee' });
     await expect(store.update({ artifactId: 'legacy', expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: { title: 'New' }, body: 'new', savedBy: actor }))
       .resolves.toMatchObject({ ok: true });
@@ -4274,7 +4279,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
           accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'), contentPublicKey: encodeBase64(recipientPublic),
           contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: recipientPublic })) } }],
     } } : { status: 200, data: { id: 'shared-1', ownerAccountId: 'owner', access: 'edit', encryptionMode: 'e2ee',
-      header: encodeBase64(encryptWithDataKey({ kind: 'role.v1' }, dataKey)), body: encodeBase64(encryptWithDataKey({ body: 'role' }, dataKey)),
+      header: encodeBase64(encryptWithDataKey({ kind: 'role.v1', sealedFor: { artifactId: 'shared-1', teamId: 'team-1' } }, dataKey)), body: encodeBase64(encryptWithDataKey({ body: 'role' }, dataKey)),
       dataEncryptionKey: callerEnvelope, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } });
     mockPost.mockResolvedValue({ status: 200, data: { appliedRecipientAccountIds: ['late-member'], skippedRecipientAccountIds: [] } });
     const authorizationHeaders = vi.fn<ArtifactRequestAuthorizationHeaders>(async () => ({ 'x-invocation-proof': 'captured-proof' }));
@@ -4283,7 +4288,10 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       expect(mockGet).not.toHaveBeenCalled();
     }
     await expect(store.read('shared-1', { authorizationHeaders })).resolves.toMatchObject({ body: 'role', access: 'edit' });
-    for (const [, config] of mockGet.mock.calls) expect(config.headers).toEqual({ 'x-invocation-proof': 'captured-proof' });
+    // The person's own record and key state are read with the computer's ordinary sign-in, not with the Artifact's proof.
+    const artifactReads = mockGet.mock.calls.filter(([url]) => String(url).includes('/v1/artifacts'));
+    expect(artifactReads.length).toBeGreaterThan(0);
+    for (const [, config] of artifactReads) expect(config.headers).toEqual({ 'x-invocation-proof': 'captured-proof' });
     expect(mockPost.mock.calls[0]?.[2].headers).toEqual({ 'x-invocation-proof': 'captured-proof' });
     const request = mockPost.mock.calls[0]?.[1];
     expect(authorizationHeaders).toHaveBeenCalledWith({ method: 'GET', path: '/v1/artifacts/shared-1/access/recipients' });
@@ -4339,7 +4347,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       if (path !== bodyPath) throw new Error(`Unexpected Artifact read: ${path}`);
       return { status: 200, data: { id: artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
         publicAudience: 'none', dataEncryptionKey: envelope, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-        header: encodeBase64(encryptWithDataKey({ kind: 'workflow-definition.v1', definitionId: artifactId,
+        header: encodeBase64(encryptWithDataKey({ kind: 'workflow-definition.v1', definitionId: artifactId, sealedFor: { artifactId },
           revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Workflow' } }, dataKey)),
         body: encodeBase64(encryptWithDataKey({ body: 'definition' }, dataKey)),
       } };

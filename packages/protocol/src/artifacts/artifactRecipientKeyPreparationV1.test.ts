@@ -8,8 +8,10 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 import { decodeBase64 } from '../crypto/base64.js';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
 import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCurrentBinding.js';
-import { prepareArtifactRecipientKeyEnvelopesV1, runArtifactRecipientKeyPreparationV1 } from './artifactRecipientKeyPreparationV1.js';
+import { admitArtifactRecipientsV1, prepareArtifactRecipientKeyEnvelopesV1, prepareChangedSharedFolderArtifactKeysV1, runArtifactRecipientKeyPreparationV1 } from './artifactRecipientKeyPreparationV1.js';
 import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvelopeCommitInputV1 } from './artifactAccessV1.js';
+
+const everybody = { admits: () => true, privateDetails: true };
 
 describe('Artifact key-holder preparation', () => {
   it('prepares missing and rotated recipient keys while retaining current envelopes and withholding unavailable bindings', () => {
@@ -58,7 +60,7 @@ describe('Artifact key-holder preparation', () => {
   it('never commits a key opened from an earlier caller envelope after the resource key changed', async () => {
     let committed = false;
     await expect(runArtifactRecipientKeyPreparationV1({
-      artifactId: 'artifact', dataKey: randomBytes(32), openedDataEncryptionKey: 'old-caller-envelope', randomBytes,
+      artifactId: 'artifact', dataKey: randomBytes(32), openedDataEncryptionKey: 'old-caller-envelope', randomBytes, readAdmission: () => everybody,
       readCensus: async () => ({ artifactId: 'artifact', ownerAccountId: 'owner', access: 'edit', encryptionMode: 'e2ee',
         dataEncryptionKey: 'new-owner-envelope', callerDataEncryptionKey: 'new-caller-envelope', recipients: [] }),
       commit: async () => { committed = true; return { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [] }; },
@@ -85,7 +87,9 @@ describe('Artifact key-holder preparation', () => {
         owner,
         peer,
       ] };
+    let admissionReads = 0;
     const params = { artifactId: 'artifact', homeId, dataKey, openedDataEncryptionKey: 'caller-envelope', randomBytes,
+      readAdmission: () => { admissionReads += 1; return everybody; },
       readCensus: async () => census,
       commit: async (input: ArtifactRecipientKeyEnvelopeCommitInputV1) => {
         commits += 1;
@@ -102,12 +106,63 @@ describe('Artifact key-holder preparation', () => {
     await expect(runArtifactRecipientKeyPreparationV1(params)).resolves.toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [] });
     expect(preparedIds).toEqual([]);
     expect(commits).toBe(1);
+    // An item that owes nobody a key costs no read of the owner's record.
+    expect(admissionReads).toBe(1);
+  });
+
+  it('leaves everybody the owner did not choose waiting, on an open and after a folder change', async () => {
+    const homeId = 'srv_artifact-admission';
+    const recipient = async (recipientAccountId: string) => {
+      const proof = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId: recipientAccountId, homeId, recoverySecret: randomBytes(32), randomBytes });
+      return { recipientAccountId, contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const },
+        signedXWingRecipient: proof, recipientEd25519Pk: proof.binding.ed25519Pk,
+        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(proof.binding)),
+        encryptedDataKey: null, recipientContentPublicKeyFingerprint: null };
+    };
+    // A person nobody chose can't fail the delivery to the others either.
+    const { signedXWingRecipient: _proof, ...unverified } = await recipient('stranger');
+    const census: ArtifactAccessRecipientCensusResponseV1 = { artifactId: 'artifact', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
+      dataEncryptionKey: 'owner-envelope', callerDataEncryptionKey: 'owner-envelope', recipients: [
+        { ...unverified, contentKey: { status: 'unavailable', reason: 'encryption_setup_required' } } as never, await recipient('peer')] };
+    const delivered: string[][] = [];
+    const commit = async (input: ArtifactRecipientKeyEnvelopeCommitInputV1) => {
+      const ids = input.recipientKeyEnvelopes.map(row => row.recipientAccountId);
+      delivered.push(ids);
+      return { appliedRecipientAccountIds: ids, skippedRecipientAccountIds: [] };
+    };
+    const dataKey = randomBytes(32);
+    await runArtifactRecipientKeyPreparationV1({ artifactId: 'artifact', homeId, dataKey, openedDataEncryptionKey: 'owner-envelope', randomBytes,
+      readAdmission: async () => ({ admits: accountId => accountId === 'peer', privateDetails: true }), readCensus: async () => census, commit });
+    expect(delivered).toEqual([['peer']]);
+
+    const folder = { homeId, randomBytes, commit, readCensus: async () => census, openKeys: async () => ({ dataKey }),
+      changes: [{ artifactId: 'artifact', recipientAccountIds: ['peer', 'stranger'] }] };
+    // Somebody the owner didn't choose waits for them. That isn't a failure that another try could finish.
+    await expect(prepareChangedSharedFolderArtifactKeysV1({ ...folder, readAdmission: () => ({ admits: () => false, privateDetails: true }) }))
+      .resolves.toEqual({ preparedPairs: 0, skippedPlain: 0, failedArtifactIds: [], waitingArtifactIds: ['artifact'] });
+    await expect(prepareChangedSharedFolderArtifactKeysV1({ ...folder, readAdmission: () => ({ admits: accountId => accountId === 'peer', privateDetails: true }),
+      changes: [{ artifactId: 'artifact', recipientAccountIds: ['peer'] }] })).resolves.toEqual({ preparedPairs: 1, skippedPlain: 0, failedArtifactIds: [] });
+    expect(delivered).toEqual([['peer'], ['peer']]);
+
+    // The recorded person waits too while the item doesn't open as this one, or doesn't say which item it is.
+    const recorded = async () => () => (accountId: string) => accountId === 'peer';
+    const open = (readOpenedItem: Parameters<typeof admitArtifactRecipientsV1>[1]['readOpenedItem']) => runArtifactRecipientKeyPreparationV1({
+      artifactId: 'artifact', homeId, dataKey, openedDataEncryptionKey: 'owner-envelope', randomBytes, readCensus: async () => census, commit,
+      readAdmission: current => admitArtifactRecipientsV1(current, { readRecorded: recorded, readOpenedItem }) });
+    await open(async () => null);
+    await open(async () => ({ header: {}, sealedFor: null, privateDetails: null }));
+    expect(delivered).toHaveLength(2);
+    await expect(open(async () => { throw new Error('unreachable'); })).rejects.toThrow('unreachable');
+    expect(delivered).toHaveLength(2);
+    await open(async () => ({ header: {}, sealedFor: { artifactId: 'artifact' }, privateDetails: null }));
+    expect(delivered.at(-1)).toEqual(['peer']);
+    expect(delivered).toHaveLength(3);
   });
 
   it('does no key work for a plain resource', async () => {
     let committed = false;
     await expect(runArtifactRecipientKeyPreparationV1({
-      artifactId: 'artifact', dataKey: null, openedDataEncryptionKey: null, randomBytes,
+      artifactId: 'artifact', dataKey: null, openedDataEncryptionKey: null, randomBytes, readAdmission: () => everybody,
       readCensus: async () => ({ artifactId: 'artifact', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
         dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] }),
       commit: async () => { committed = true; return { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [] }; },
@@ -117,7 +172,7 @@ describe('Artifact key-holder preparation', () => {
 
   it('keeps content preparation usable while the private grant key is not delivered, but rejects stale private preparation', async () => {
     let committed = false;
-    const params = { artifactId: 'artifact', dataKey: randomBytes(32), openedDataEncryptionKey: 'caller-envelope', randomBytes,
+    const params = { artifactId: 'artifact', dataKey: randomBytes(32), openedDataEncryptionKey: 'caller-envelope', randomBytes, readAdmission: () => everybody,
       readCensus: async (): Promise<ArtifactAccessRecipientCensusResponseV1> => ({ artifactId: 'artifact', ownerAccountId: 'owner', access: 'edit', encryptionMode: 'e2ee',
         dataEncryptionKey: 'owner-envelope', callerDataEncryptionKey: 'caller-envelope', provenanceDataEncryptionKey: 'private-owner-envelope',
         callerProvenanceDataEncryptionKey: null, recipients: [] }),

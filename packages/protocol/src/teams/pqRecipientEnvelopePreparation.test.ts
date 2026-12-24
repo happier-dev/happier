@@ -69,8 +69,8 @@ describe('PQ recipient envelope preparation', () => {
     { purpose: 'discussion' as const, select: (member: Awaited<ReturnType<typeof createRecipient>>) => member.row,
       seal: sealResourceRecipientKeyEnvelopesV1 },
     { purpose: 'artifact' as const, select: (member: Awaited<ReturnType<typeof createRecipient>>) => member.artifactRow,
-      seal: (params: Parameters<typeof sealArtifactRecipientKeyEnvelopesV1>[0]) =>
-        sealArtifactRecipientKeyEnvelopesV1({ ...params, provenanceDataKey }) },
+      seal: (params: Omit<Parameters<typeof sealArtifactRecipientKeyEnvelopesV1>[0], 'admits'>) =>
+        sealArtifactRecipientKeyEnvelopesV1({ ...params, admits: () => true, provenanceDataKey }) },
   ])('$purpose', ({ purpose, select, seal }) => {
     const params = { dataKey, homeId, purpose, randomBytes };
 
@@ -132,7 +132,7 @@ describe('PQ recipient envelope preparation', () => {
     const [member] = audience;
     const { artifactRow, proof, open } = member!;
     const row = { ...artifactRow, encryptedProvenanceDataKey: null };
-    const params = { dataKey, provenanceDataKey, homeId, randomBytes };
+    const params = { dataKey, provenanceDataKey, homeId, randomBytes, admits: () => true };
     const verification = vi.spyOn(nacl.sign.detached, 'verify');
     const [prepared] = await sealArtifactRecipientKeyEnvelopesV1({ ...params, recipients: [row] });
 

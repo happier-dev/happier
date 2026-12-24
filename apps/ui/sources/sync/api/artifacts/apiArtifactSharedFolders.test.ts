@@ -10,7 +10,10 @@ import {
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
 import { standardCleanup } from '@/dev/testkit';
-import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { namedArtifactHeadersResponse } from '@/dev/testkit/harness/artifactShareHome';
+import { createServedHomeAccountToken, serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 const {
   createArtifactSharedFolder,
@@ -88,6 +91,7 @@ describe('apiArtifactSharedFolders', () => {
           return Response.json({
             currentFolderId: 'folder-1',
             accessLost: [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }],
+            accessGained: [{ accountId: 'acct-carol', displayName: 'Carol Diaz' }],
             accessDowngraded: [],
           });
         }
@@ -113,7 +117,7 @@ describe('apiArtifactSharedFolders', () => {
     if (created.ok) expect(created.value.id).toBe('folder-2');
 
     const cycle = await reparentArtifactSharedFolder(scope, 'folder-1', 'folder-2');
-    expect(cycle).toEqual({ ok: false, code: 'artifact_folder_cycle' });
+    expect(cycle).toMatchObject({ ok: false, code: 'artifact_folder_cycle' });
 
     const preview = await previewArtifactSharedFolderPlacement(scope, 'art-1', null);
     expect(preview).toEqual({
@@ -121,6 +125,7 @@ describe('apiArtifactSharedFolders', () => {
       value: {
         currentFolderId: 'folder-1',
         accessLost: [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }],
+        accessGained: [{ accountId: 'acct-carol', displayName: 'Carol Diaz' }],
         accessDowngraded: [],
       },
     });
@@ -167,20 +172,23 @@ describe('apiArtifactSharedFolders', () => {
     const committed: ServedHomeRequest[] = [];
     const censusReads: string[] = [];
     const progress: Array<{ completed: number; total: number }> = [];
+    const kv = createAccountKvHttpFixture();
+    const secret = new Uint8Array(32).fill(19);
+    const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId: ownerAccountId, homeId, secret });
 
     served = await serveActionHomes({
-      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId: ownerAccountId, currentAccount: true, serverIdentityId: homeId }],
-      route: (request) => {
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId: ownerAccountId, currentAccount: true, serverIdentityId: homeId,
+        accountMode: 'e2ee', encryptionCurrentness: () => currentness,
+        credentials: { token: createServedHomeAccountToken(ownerAccountId, true), secret: encodeBase64(secret, 'base64url') } }],
+      route: async (request) => {
+        const recorded = await kv.handleFetch(request.url, { method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
+        if (recorded) return recorded;
+        const folder = { id: 'folder-1', name: 'Design Specs', parentId: null, projectKey: null, ownerAccountId, access: 'owner' };
+        if (request.path === '/v1/artifacts/read') return await namedArtifactHeadersResponse({ body: request.body, dataKey, dataEncryptionKey: ownerEnvelope, ownerAccountId });
+        if (request.path === '/v1/artifacts/art-e2ee/folder' && request.method === 'PUT') return Response.json({ folder, prepare: [] });
         if (request.path === '/v1/artifact-folders/folder-1/access/grants' && request.method === 'PUT') {
           return Response.json({
-            folder: {
-              id: 'folder-1',
-              name: 'Design Specs',
-              parentId: null,
-              projectKey: null,
-              ownerAccountId,
-              access: 'owner',
-            },
+            folder,
             grants: [],
             prepare: [{ artifactId: 'art-e2ee', recipientAccountIds: ['acct-bob'] }],
           });
@@ -242,6 +250,7 @@ describe('apiArtifactSharedFolders', () => {
     });
     const scope = { serverId: served.homes.home!.id, accountId: ownerAccountId };
 
+    await expect(placeArtifactInSharedFolder(scope, 'art-e2ee', 'folder-1')).resolves.toMatchObject({ ok: true });
     const granted = await setArtifactSharedFolderGrant(
       scope,
       'folder-1',
@@ -280,7 +289,7 @@ describe('apiArtifactSharedFolders', () => {
     expect(committed).toHaveLength(1);
   });
 
-  it('honors expected Account scope and catches encryption setup failures inside keyPreparation.failedArtifactIds after placement commits', async () => {
+  it('asks the Home for no placement while the person\'s own record of shares can\'t be read', async () => {
     let placementCalls = 0;
     let encryptionCalls = 0;
     served = await serveActionHomes({
@@ -310,22 +319,10 @@ describe('apiArtifactSharedFolders', () => {
     const scope = { serverId: served.homes.home!.id, accountId: ownerAccountId };
     invalidateAccountEncryptionModeCache(served.homes.home!.id);
 
-    // Placement commits on the server; encryption setup failure must NOT escape as an uncaught rejection.
     const placed = await placeArtifactInSharedFolder(scope, 'art-e2ee', 'folder-1');
-    expect(placementCalls).toBe(1);
     expect(encryptionCalls).toBeGreaterThanOrEqual(1);
-    expect(placed).toEqual({
-      ok: true,
-      value: {
-        folder: expect.objectContaining({ id: 'folder-1', name: 'Design Specs' }),
-        keyPreparation: {
-          preparedPairs: 0,
-          skippedPlain: 0,
-          failedArtifactIds: ['art-e2ee'],
-          retry: expect.any(Function),
-        },
-      },
-    });
+    expect(placementCalls).toBe(0);
+    expect(placed).toMatchObject({ ok: false, code: 'share_record_unavailable' });
   });
 
   it('refuses to open keys under a mismatched Account scope and records failedArtifactIds instead of opening wrong Account keys', async () => {
@@ -344,7 +341,7 @@ describe('apiArtifactSharedFolders', () => {
     const { prepareSharedFolderArtifactKeys } = await import('./apiArtifactSharedFolders');
     const outcome = await prepareSharedFolderArtifactKeys(wrongAccountScope, [
       { artifactId: 'art-e2ee', recipientAccountIds: ['acct-bob'] },
-    ]);
+    ], () => () => true);
     expect(censusReads).toEqual([]);
     expect(outcome).toEqual({
       preparedPairs: 0,
@@ -381,6 +378,7 @@ describe('apiArtifactSharedFolders', () => {
     served = await serveActionHomes({
       homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId: ownerAccountId, currentAccount: true, serverIdentityId: homeId }],
       route: async (request) => {
+        if (request.path === '/v1/artifacts/read') return await namedArtifactHeadersResponse({ body: request.body, dataKey, dataEncryptionKey: ownerEnvelope, ownerAccountId });
         const censusMatch = /^\/v1\/artifacts\/(art-\d+)\/access\/recipients$/u.exec(request.path);
         if (censusMatch && request.method === 'GET') {
           inFlightCensus += 1;
@@ -425,6 +423,7 @@ describe('apiArtifactSharedFolders', () => {
     const outcome = await prepareSharedFolderArtifactKeys(
       scope,
       artifactIds.map((artifactId) => ({ artifactId, recipientAccountIds: ['acct-bob'] })),
+      () => () => true,
       { openDataKey: async () => dataKey },
     );
     expect(outcome).toEqual({

@@ -7,6 +7,10 @@ import type { BotTemplateOpenInputV1, BotTemplateDraftResultV1, BotTemplateInsta
 import type { HomeHubArtifactV1 } from '@happier-dev/protocol/home/homeHubArtifactV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { executeItemShareActionV1 } from '@happier-dev/protocol/actions/executor/itemShares';
+import { ArtifactAccessActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -213,7 +217,12 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
         // Release already admitted this owner-held Artifact and these exact named operands.
         // The incumbent transport owns Account-mode admission and recipient-key preparation.
         grant: async (input, context) => {
-            const result = await account.artifactAccessGrants.set(input, context.signal);
+            const shared = await executeItemShareActionV1({ actionId: 'artifact.access.grants.set', input,
+                openRecord: itemKind => openItemShareRecord(account, itemKind, context.signal),
+                callHome: shares => account.artifactAccessGrants.set(input, context.signal, shares) });
+            const failure = readActionFailureEnvelope(shared);
+            if (failure) throw createActionExecuteFailureError(failure);
+            const result = ArtifactAccessActionOutputSchemasV1['artifact.access.grants.set'].parse(shared);
             if (result.preparation?.status === 'pending') unavailable('artifact_encryption_material_unavailable');
         },
         ...(delivery?.onPublicLinkIssued ? { signedInLink: async (input: Parameters<NonNullable<BotTemplateOperationPortV1['signedInLink']>>[0], context: ActionExecutorContext) => {

@@ -1,7 +1,9 @@
 import {
   ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1,
   ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1,
+  ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1,
   bindArtifactSharedFolderActionV1,
+  readGainedAccessV1,
   ArtifactSharedFolderFailureV1Schema,
   ArtifactSharedFolderGrantsV1Schema,
   ArtifactSharedFolderListResponseV1Schema,
@@ -12,15 +14,17 @@ import {
   type ArtifactSharedFolderFailureV1,
   type ArtifactSharedFolderGrantsV1,
   type ArtifactSharedFolderKeyPreparationV1,
+  type ArtifactSharedFolderPersonV1,
   type ArtifactSharedFolderV1,
 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import {
-  completeSharedFolderMutationV1, prepareChangedSharedFolderArtifactKeysV1, type SharedFolderKeyPreparationProgress,
+  admitArtifactRecipientsV1, completeSharedFolderMutationV1, prepareChangedSharedFolderArtifactKeysV1, type SharedFolderKeyPreparationProgress,
 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import {
   SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 as action, type SharedArtifactFolderActionIdV1,
 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { admitFolderPressRecipientsV1, splitFolderAudienceV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -30,7 +34,8 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import { HappyError } from '@/utils/errors/errors';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
-import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
+import { createArtifactAccessApi, fetchArtifactReadBatch } from '@/sync/api/artifacts/apiArtifacts';
+import { openArtifactForSealing } from '@/sync/domains/artifacts/artifactSealedHeader';
 import {
   buildHttpConditionalCacheKey,
   deleteConditionalHttpCacheEntry,
@@ -72,6 +77,8 @@ export type SharedFolderKeyPreparationOutcome = Readonly<{
   preparedPairs: number;
   skippedPlain: number;
   failedArtifactIds: readonly string[];
+  /** Items that wait for their owner to choose these people. Trying again changes nothing. */
+  waitingArtifactIds?: readonly string[];
   /** Reuses only the failed pairs supplied by the committed folder mutation. */
   retry?: () => Promise<SharedFolderKeyPreparationOutcome>;
 }>;
@@ -81,6 +88,8 @@ export type { SharedFolderKeyPreparationProgress };
 export type SharedFolderKeyPreparationOptions = Readonly<{
   signal?: AbortSignal;
   onProgress?: (progress: SharedFolderKeyPreparationProgress) => void;
+  /** The people a preview named to the person who presses. Nobody else is recorded with the placement. */
+  shownAccountIds?: readonly string[];
   /** Optional key opener override for tests or callers with an already-opened key cache. */
   openDataKey?: (artifactId: string, encryptedDataKey: string) => Promise<Uint8Array | null>;
   openProvenanceDataKey?: (artifactId: string, encryptedProvenanceDataKey: string) => Promise<Uint8Array | null>;
@@ -180,11 +189,12 @@ async function requestSharedFolder<T>(
 
 /**
  * Seals and fence-commits E2EE recipient key envelopes ONLY for the changed `(artifactId, recipientAccountIds)`
- * pairs returned by the server's shared-folder mutation routes. Zero client-side grant re-evaluation.
+ * pairs returned by the server's shared-folder mutation routes, and only to people the press names or already recorded.
  */
 export async function prepareSharedFolderArtifactKeys(
   scope: ServerAccountScope,
   changes: readonly ArtifactSharedFolderKeyPreparationV1[],
+  admitRecorded: ReturnType<typeof admitFolderPressRecipientsV1>,
   options: SharedFolderKeyPreparationOptions = {},
   account?: LazyActionAccountContext,
 ): Promise<SharedFolderKeyPreparationOutcome> {
@@ -193,6 +203,7 @@ export async function prepareSharedFolderArtifactKeys(
   }
   let acquired: Awaited<ReturnType<typeof captureActionAccountTransport>> | LazyActionAccountContext | undefined;
   const artifactDataKeys: ArtifactDataKeyCache = new Map();
+  const openedKeys = new Map<string, Readonly<{ dataKey: Uint8Array; provenanceDataKey?: Uint8Array }>>();
   let outcome: SharedFolderKeyPreparationOutcome;
   try {
     const keyholder = account ?? (options.openDataKey ? undefined
@@ -214,14 +225,27 @@ export async function prepareSharedFolderArtifactKeys(
           : await resolveArtifactDataKey({ artifact: { id: artifactId, dataEncryptionKey: envelope },
               encryption, artifactDataKeys, workClass: 'interactive' });
         if (!dataKey) return null;
+        openedKeys.set(artifactId, { dataKey });
         const provenanceEnvelope = census.callerProvenanceDataEncryptionKey ?? census.provenanceDataEncryptionKey;
         if (!provenanceEnvelope) return { dataKey };
         const provenanceDataKey = options.openProvenanceDataKey
           ? await options.openProvenanceDataKey(artifactId, provenanceEnvelope)
           : keyholder ? await resolveArtifactProvenanceDataKey({ artifact: { id: artifactId, provenanceDataEncryptionKey: provenanceEnvelope },
               encryption, artifactDataKeys, workClass: 'interactive' }) : null;
-        return { dataKey, ...(provenanceDataKey ? { provenanceDataKey } : {}) };
+        const keys = { dataKey, ...(provenanceDataKey ? { provenanceDataKey } : {}) };
+        openedKeys.set(artifactId, keys);
+        return keys;
       },
+      readAdmission: census => admitArtifactRecipientsV1(census, {
+        readRecorded: async () => admitRecorded,
+        readOpenedItem: async () => {
+          const [read] = await fetchArtifactReadBatch(transport.credentials, [census.artifactId],
+            { request: transport.request, signal: options.signal, projection: 'headers' });
+          const keys = openedKeys.get(census.artifactId);
+          return read?.ok && !('availability' in read.artifact) && keys
+            ? await openArtifactForSealing(keys.dataKey, keys.provenanceDataKey, { ...read.artifact, id: census.artifactId }) : null;
+        },
+      }),
       commit: input => accessApi.commitKeyEnvelopes(input, options.signal),
     });
   } catch {
@@ -234,21 +258,30 @@ export async function prepareSharedFolderArtifactKeys(
   if (outcome.failedArtifactIds.length === 0) return outcome;
   const failed = new Set(outcome.failedArtifactIds);
   const pending = changes.filter(change => failed.has(change.artifactId));
-  return { ...outcome, retry: () => prepareSharedFolderArtifactKeys(scope, pending, options, account) };
+  return { ...outcome, retry: () => prepareSharedFolderArtifactKeys(scope, pending, admitRecorded, options, account) };
 }
 
 export function createUiSharedArtifactFolderAction(account: LazyActionAccountContext, presentation?: SharedFolderKeyPreparationPresentation): NonNullable<ActionExecutorDeps['sharedArtifactFolderAction']> {
   const scope = account.accountLifetime.scope;
-  return async ({ actionId, input, context }) => {
+  return async ({ actionId, input, context, shares }) => {
     const operation = ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1[actionId];
     if (!operation.prepared) {
       const result = await requestSharedFolder<unknown>(scope, actionId, input, operation.response, context.signal, account);
-      return result.ok ? result.value : { ok: false, errorCode: result.code, error: result.code };
+      return result.ok ? splitFolderAudienceV1(result.value as object, input, shares) : { ok: false, errorCode: result.code, error: result.code };
     }
     const result = await requestSharedFolder<z.infer<typeof operation.response>>(scope, actionId, input, operation.response, context.signal, account);
     if (!result.ok) return { ok: false, errorCode: result.code, error: result.code };
-    return completeSharedFolderMutationV1(result.value, async changes => {
-      const outcome = await prepareSharedFolderArtifactKeys(scope, changes, {
+    const shown = presentation?.shownAccountIds;
+    const split = splitFolderAudienceV1(result.value, input, shares);
+    const committed = 'accessGained' in split && shown
+      ? { ...split, accessGained: split.accessGained?.filter(person => shown.includes(person.accountId)) } : split;
+    const press = { actionId, input, gained: readGainedAccessV1(committed) };
+    return completeSharedFolderMutationV1(committed, async changes => {
+      const placed = actionId === action.setPlacement ? ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) : null;
+      // A folder passes its people on to the item from now on, so the item gets its name with the placement.
+      // If that save fails, the people who wait are shown as waiting and the next placement or share names it.
+      if (shares && placed?.folderId) await account.nameArtifact(placed.artifactId, context.signal).catch(() => undefined);
+      const outcome = await prepareSharedFolderArtifactKeys(scope, changes, admitFolderPressRecipientsV1(shares, press, scope.accountId), {
         ...presentation, signal: context.signal,
         onProgress: progress => {
           context.operationProgress?.update({ current: progress.completed, total: progress.total });
@@ -262,7 +295,7 @@ export function createUiSharedArtifactFolderAction(account: LazyActionAccountCon
   };
 }
 
-/** Mounted mutations use the same Action admission as CLI and agent invocations. */
+/** Mounted mutations, and the preview that reads the owner's record, use the same Action admission as CLI and agent invocations. */
 async function executeSharedFolderMutation<T extends object>(
   scope: ServerAccountScope, actionId: SharedArtifactFolderActionIdV1, input: unknown,
   schema: z.ZodMiniType<T>, options: SharedFolderKeyPreparationOptions = {},
@@ -307,12 +340,15 @@ export function createArtifactSharedFolder(
   return executeSharedFolderMutation(scope, action.create, input, ArtifactSharedFolderV1Schema, { signal });
 }
 
+/** Who can open it now, and whom the Home lists although the owner hasn't shared it with them. */
+type SharedFolderAudienceChange = Readonly<{ accessGained?: readonly ArtifactSharedFolderPersonV1[]; accessWaiting?: readonly ArtifactSharedFolderPersonV1[] }>;
+
 export async function reparentArtifactSharedFolder(
   scope: ServerAccountScope,
   folderId: string,
   parentId: string | null,
   options: SharedFolderKeyPreparationOptions = {},
-): Promise<ArtifactSharedFolderResult<Readonly<{ folder: ArtifactSharedFolderV1; keyPreparation: SharedFolderKeyPreparationOutcome }>>> {
+): Promise<ArtifactSharedFolderResult<SharedFolderAudienceChange & Readonly<{ folder: ArtifactSharedFolderV1; keyPreparation: SharedFolderKeyPreparationOutcome }>>> {
   return executeSharedFolderMutation(scope, action.reparent, { folderId, parentId },
     ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1[action.reparent], options);
 }
@@ -359,7 +395,7 @@ export function previewArtifactSharedFolderPlacement(
   folderId: string | null,
   signal?: AbortSignal,
 ): Promise<ArtifactSharedFolderResult<z.infer<typeof ArtifactSharedFolderPlacementPreviewV1Schema>>> {
-  return requestSharedFolder(scope, action.previewPlacement, { artifactId, folderId }, ArtifactSharedFolderPlacementPreviewV1Schema, signal);
+  return executeSharedFolderMutation(scope, action.previewPlacement, { artifactId, folderId }, ArtifactSharedFolderPlacementPreviewV1Schema, { signal });
 }
 
 export async function placeArtifactInSharedFolder(
@@ -367,7 +403,7 @@ export async function placeArtifactInSharedFolder(
   artifactId: string,
   folderId: string | null,
   options: SharedFolderKeyPreparationOptions = {},
-): Promise<ArtifactSharedFolderResult<Readonly<{ folder: ArtifactSharedFolderV1 | null; keyPreparation: SharedFolderKeyPreparationOutcome }>>> {
+): Promise<ArtifactSharedFolderResult<SharedFolderAudienceChange & Readonly<{ folder: ArtifactSharedFolderV1 | null; keyPreparation: SharedFolderKeyPreparationOutcome }>>> {
   return executeSharedFolderMutation(scope, action.setPlacement, { artifactId, folderId },
     ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1[action.setPlacement], options);
 }

@@ -24,6 +24,7 @@ import { ArtifactAccessActionOutputSchemasV1, ArtifactRecipientKeyEnvelopeCommit
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createWidgetDefinitionArtifactPortV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
+import { admitItemRecipientsV1, emptyItemSharesV1, setItemShareAudiencesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { WidgetDefinitionV1 } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
 import NativeAbortController from 'abort-controller';
@@ -607,7 +608,7 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
         const retainedProvenance = await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 1,
             provenance, dataKey: provenanceDataKey });
         const artifact = { id: artifactId, ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'e2ee',
-            dataEncryptionKey, publicAudience: 'none', header: await codec.encryptHeader({ title: 'Shared document' }),
+            dataEncryptionKey, publicAudience: 'none', header: await codec.encryptHeader({ title: 'Shared document', sealedFor: { artifactId, ownerAccountId: 'account-a' } }),
             body: await codec.encryptBody({ body: 'Current content' }), headerVersion: 1, bodyVersion: 2, seq: 1, createdAt: 1, updatedAt: 1,
             provenanceDataEncryptionKey, provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId,
                 bodyVersion: 2, provenance, dataKey: provenanceDataKey }) };
@@ -691,7 +692,10 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
             await oldReadStarted.promise;
             expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id },
                 { ...writer.credentials, token: successorToken })).toBe(true);
-            grant = writer.artifactAccessGrants.set({ artifactId, principal: { kind: 'team', teamId: 'move-team' }, accessLevel: 'admin' });
+            // The press hands over what it recorded; a later read asks the record itself.
+            const shares = setItemShareAudiencesV1(emptyItemSharesV1('artifact'), [{ id: artifactId, audience: { accountIds: [], teamIds: ['move-team'], groupIds: [] } }]);
+            const readShareAdmissions = async () => () => admitItemRecipientsV1(shares, artifactId);
+            grant = writer.artifactAccessGrants.set({ artifactId, principal: { kind: 'team', teamId: 'move-team' }, accessLevel: 'admin' }, undefined, shares);
             await expect(grant).resolves.toMatchObject({ changed: true,
                 ...(preparationFails ? { preparation: { status: 'pending' } } : {}) });
             expect(reads).toBe(2);
@@ -701,9 +705,9 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
             expect(granted).toBe(true);
             if (preparationFails) {
                 // A committed grant does not make a failed content read authoritative.
-                await expect(writer.readArtifact(artifactId, { fresh: true })).rejects.toBeDefined();
+                await expect(writer.readArtifact(artifactId, { fresh: true, readShareAdmissions })).rejects.toBeDefined();
                 failPreparation = false;
-                await expect(writer.readArtifact(artifactId, { fresh: true })).resolves.toMatchObject({ isDecrypted: true });
+                await expect(writer.readArtifact(artifactId, { fresh: true, readShareAdmissions })).resolves.toMatchObject({ isDecrypted: true });
             }
             expect(prepared).toBe(1);
             expect(envelopeWrites.length).toBeGreaterThan(0);

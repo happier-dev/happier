@@ -29,6 +29,7 @@ import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serve
 import type { Artifact, ArtifactCreateRequest, ArtifactUpdateRequest } from '@/sync/domains/artifacts/artifactTypes';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -85,6 +86,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
         : createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
     vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(credentials);
     getStorage().setState({ settingsScope: { serverId: home.id, accountId: 'owner' } });
+    const shareRecord = createAccountKvHttpFixture();
     let stored: Artifact | undefined;
     let access: 'owner' | 'edit' = 'owner';
     let grantStatus = 200;
@@ -138,6 +140,8 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
         if (target.pathname === '/v1/features' || target.pathname === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
         expect(target.origin).toBe(home.serverUrl);
         expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+        const shareRecordResponse = await shareRecord.handleFetch(target, init);
+        if (shareRecordResponse) return shareRecordResponse;
         requests.push(`${init?.method ?? 'GET'} ${target.pathname}`);
         if (target.pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
         if (target.pathname === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });

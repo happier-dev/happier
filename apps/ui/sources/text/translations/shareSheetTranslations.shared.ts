@@ -94,12 +94,16 @@ export type ShareSheetTranslations = Readonly<{
         namePlaceholder: string;
         create: string;
         movedInto: (params: Readonly<{ name: string }>) => string;
+        /** After a move: who can open it only since then. */
+        gained: (params: Readonly<{ people: string }>) => string;
         movedOut: (params: Readonly<{ name: string }>) => string;
-        moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; message: string; loses: string; retains: string; confirm: string }>;
+        moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; message: string; loses: string; gains: string; retains: string; confirm: string }>;
         inside: string;
         topLevel: string;
         preparingKeys: (progress: { completed: number; total: number }) => string;
-        errors: Readonly<{ cycle: string; forbidden: string; notFound: string; subjectUnavailable: string; failed: string; keysPending: string }>;
+        errors: Readonly<{ cycle: string; forbidden: string; notFound: string; subjectUnavailable: string; failed: string; keysPending: string; keysWaiting: string;
+            /** Names the people the Home lists for a folder although its owner hasn't shared it with them. */
+            keysWaitingFor: (params: Readonly<{ people: string }>) => string }>;
     }>;
     documents: Readonly<{
         title: string;
@@ -254,12 +258,13 @@ export const shareSheetTranslationsEnglish = { en: {
             namePlaceholder: "Folder name",
             create: "Create",
             movedInto: ({ name }) => `Moved into ${name}`,
+            gained: ({ people }) => `Now with access: ${people}`,
             movedOut: ({ name }) => `Moved out of ${name}`,
-            moveOut: { title: ({ name }) => `Move out of ${name}?`, message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", retains: "Keeps access", confirm: "Move and remove access" },
+            moveOut: { title: ({ name }) => `Move out of ${name}?`, message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", gains: "Gains access", retains: "Keeps access", confirm: "Move and remove access" },
             inside: "Inside",
             topLevel: "Top level",
             preparingKeys: ({ completed, total }) => `Preparing keys · ${completed} of ${total}`,
-            errors: { cycle: "A folder can’t move into one of its own folders.", forbidden: "Only the folder’s owner or an admin can change this.", notFound: "This folder is no longer available.", subjectUnavailable: "This person, group, or Team can’t receive access.", failed: "Couldn’t update the folder. Try again.", keysPending: "Some items are still being sealed for new people. Try again to finish." },
+            errors: { cycle: "A folder can’t move into one of its own folders.", forbidden: "Only the folder’s owner or an admin can change this.", notFound: "This folder is no longer available.", subjectUnavailable: "This person, group, or Team can’t receive access.", failed: "Couldn’t update the folder. Try again.", keysPending: "Some items are still being sealed for new people. Try again to finish.", keysWaiting: "Some items stay locked for new people until their owner shares each item itself with them.", keysWaitingFor: ({ people }) => `Can’t open it yet: ${people}. Somebody else shared the folder with them, or it was shared through a token. Share the item itself with them to give them access now. If you change their role on the folder, they get access when you next open each item.` },
         },
         documents: {
             title: 'Sharing',

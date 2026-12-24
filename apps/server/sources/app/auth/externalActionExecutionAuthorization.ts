@@ -3449,6 +3449,13 @@ function isArtifactJsonUpdateHttpPurpose(proof: ExternalActionExecutionRequestPr
     } catch { return false; }
 }
 
+/** A share or placement saves the header of an item that doesn't name itself yet, and nothing else of it. */
+function isArtifactNameSaveHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
+    if (!isArtifactJsonUpdateHttpPurpose(proof, true)) return false;
+    const update = ArtifactJsonUpdateHttpInputV1Schema.safeParse(proof.body);
+    return update.success && update.data.header !== undefined && update.data.body === undefined && update.data.expectedMetadataRevision !== undefined;
+}
+
 /** Template transport phases retain their exact root and execution Machine. */
 async function readBotTemplateHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): Promise<boolean | null> {
@@ -5342,6 +5349,14 @@ function readShareRecordKvKey(actionId: string): string | null {
         case "secrets.shared.create":
         case "secrets.shared.promote":
         case "secrets.shared.grants.set": return buildItemSharesKvKeyV1("saved_secret");
+        case ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1:
+        case ARTIFACT_ACCESS_GRANTS_REMOVE_ACTION_ID_V1:
+        case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.create:
+        case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setGrant:
+        case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.removeGrant:
+        case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.previewPlacement:
+        case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setPlacement:
+        case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.reparent: return buildItemSharesKvKeyV1("artifact");
         default: return null;
     }
 }
@@ -5354,6 +5369,8 @@ function isShareRecordHttpPurpose(verified: VerifiedSignedChildRequest, proof: E
     if (isAccountEncryptionCurrentnessHttpRead(proof)) return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
     if (proof.method.toUpperCase() === 'GET') return proof.body === undefined && proof.path === `/v1/kv/${encodeURIComponent(key)}`
         && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { key }));
+    // A preview only reads the record.
+    if (binding.actionId === SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.previewPlacement) return false;
     if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/kv'
         || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, proof.body)) return false;
     const request = KvMutationRequestSchema.safeParse(proof.body);
@@ -5766,7 +5783,11 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (isSharedArtifactFolderActionIdV1(root)) {
         if (verified.effectActionId !== root) return false;
         // The folder transaction supplies the changed pairs; Artifact routes own key eligibility and currentness.
-        if (ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1[root].prepared && isArtifactRecipientKeyPreparationHttpPurpose(proof)) return true;
+        if (ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1[root].prepared
+            && (isArtifactRecipientKeyPreparationHttpPurpose(proof) || isArtifactHeadersBatchHttpPurpose(proof))) return true;
+        // Placing an item opens it and, when its header doesn't name it yet, saves that name.
+        if (root === SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setPlacement
+            && (isArtifactGrantPreparationHttpPurpose(proof) || isArtifactNameSaveHttpPurpose(proof))) return true;
         if (root === SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.previewPlacement && proof.routeInput) {
             // The canonical preview URL carries this fixed query switch, outside the Action intent.
             const { includeAccessDowngrade: _includeAccessDowngrade, ...routeInput } = proof.routeInput as Record<string, unknown>;
@@ -5776,7 +5797,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     }
     if (root === ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1 || root === ARTIFACT_ACCESS_GRANTS_REMOVE_ACTION_ID_V1) {
         return verified.effectActionId === root
-            && (isArtifactGrantPreparationHttpPurpose(proof) || isArtifactGrantMutationHttpPurpose(root, proof));
+            && (isArtifactGrantPreparationHttpPurpose(proof) || isArtifactGrantMutationHttpPurpose(root, proof)
+                || root === ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1 && isArtifactNameSaveHttpPurpose(proof));
     }
     if (root === 'artifact.access.grants.list' && verified.effectActionId === root
         || verified.signedChildPurpose.sibling.memory) {
@@ -5869,7 +5891,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         if (verified.effectActionId === 'artifact.get' || verified.effectActionId === 'artifact.access.grants.set') {
             if (proof.method.toUpperCase() === 'GET' && proof.body === undefined && proof.path === '/v1/features/authenticated') return true;
             return isArtifactGrantPreparationHttpPurpose(proof)
-                || (verified.effectActionId === ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1 && isArtifactGrantMutationHttpPurpose(verified.effectActionId, proof));
+                || (verified.effectActionId === ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1
+                    && (isArtifactGrantMutationHttpPurpose(verified.effectActionId, proof) || isArtifactNameSaveHttpPurpose(proof)));
         }
         return isAccountActionHttpOperation(verified.effectActionId, proof)
             || isDiscussionActionHttpPreparation(verified, proof)
