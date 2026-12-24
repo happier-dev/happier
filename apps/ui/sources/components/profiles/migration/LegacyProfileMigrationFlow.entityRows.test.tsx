@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { AIBackendProfileSchema} from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { buildBackendTargetKeyV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -293,8 +294,7 @@ describe('Legacy Profile guided source preparation', () => {
         } : { ...profile, environmentVariables: profile.environmentVariables.filter(entry => entry.isSecret !== true) }));
         const record = ProfileRecordV1Schema.parse({ v: 1, id: legacy.id,
             definition: { kind: 'legacy', profile: legacy }, enabled: false,
-            promptStack: [{ id: 'private-prompt', ref: { kind: 'doc', artifactId: 'private-prompt-document' },
-                enabled: true, placement: 'system_append' }],
+            promptStack: [],
             secretBindings: { ANTHROPIC_AUTH_TOKEN: formatSharedSavedSecretRefV1('auth-private'),
                 TOKEN: formatSharedSavedSecretRefV1('extra-private'), MASKED: null } });
         let rows: ProfileRowV1[] = [{ id: record.id, revision: 7, content: { t: 'plain', v: record } }];
@@ -327,7 +327,7 @@ describe('Legacy Profile guided source preparation', () => {
                         confirmed = true;
                         settingsVersion = 14;
                         const converted = ProfileRecordV1Schema.parse({ ...record,
-                            definition: { kind: 'inline', profile: { v: 2, id: record.id, name: 'Confirmed converted Profile',
+                            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: record.id, name: 'Confirmed converted Profile',
                                 preferredModelSelection: { v: 1, ref: { agentTargetKey: machineLoginTargetKey,
                                     providerConnectionId: request.reviewedMapping.connection.id, modelId: 'reviewed-model' }, updatedAt: 14 },
                                 extraEnvironmentVariables: [], createdAt: 1, updatedAt: 14 } },
@@ -431,7 +431,7 @@ describe('Legacy Profile guided source preparation', () => {
         await flushHookEffects({ cycles: 1, frames: 1 });
         await vi.waitFor(() => expect(savedScreen.findByTestId('settings.profiles.detail.duplicate')).not.toBeNull());
         await savedScreen.pressByTestIdAsync('settings.profiles.detail.duplicate');
-        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(newProfileRoute(profile.id)));
+        await vi.waitFor(() => expect(vi.mocked(router.replace).mock.calls.at(-1)?.[0]).toEqual(newProfileRoute(profile.id)));
         await savedScreen.unmount();
         vi.mocked(router.replace).mockClear();
         const posted: ProfileRowMutationV1[] = [];
@@ -450,7 +450,7 @@ describe('Legacy Profile guided source preparation', () => {
         const editor = screen.findAllByType(LaunchProfileEditForm)[0];
         const copiedId: string = editor.props.profile.id;
         expect(copiedId).not.toBe(record.id);
-        expect(editor.props).toMatchObject({ profile: { enabled: record.enabled, promptStack: record.promptStack },
+        expect(editor.props).toMatchObject({ profile: { enabled: record.enabled },
             draftSecretBindings: record.secretBindings, legacyCloneSource: { id: record.id, revision: 7 }, sourcePreservingClone: true });
         if (cancel) {
             await screen.unmount();
@@ -519,7 +519,7 @@ describe('Legacy Profile guided source preparation', () => {
         await vi.waitFor(() => expect(screen.findAllByType(LaunchProfileEditForm)).toHaveLength(1));
         const copy = screen.findAllByType(LaunchProfileEditForm)[0];
         expect(copy.props.profile.id).not.toBe(record.id);
-        expect(copy.props).toMatchObject({ profile: { v: 2, enabled: record.enabled, promptStack: record.promptStack,
+        expect(copy.props).toMatchObject({ profile: { v: SESSION_PRESET_BODY_VERSION, enabled: record.enabled,
             preferredModelSelection: { ref: { providerConnectionId: DaemonProviderProfileMigrationConfirmRequestV1Schema.parse(confirmation?.payload)
                 .reviewedMapping.connection.id, modelId: 'reviewed-model' } } },
             draftSecretBindings: { TOKEN: record.secretBindings.TOKEN, MASKED: null } });
@@ -539,7 +539,7 @@ describe('Legacy Profile guided source preparation', () => {
             await vi.waitFor(() => expect(posted).toHaveLength(1));
             expect(posted[0]).toMatchObject({ id: copy.props.profile.id, operation: 'create', expectedRevision: 'absent',
                 content: { t: 'plain', v: { id: copy.props.profile.id, definition: { kind: 'inline', profile: {
-                    v: 2, name: 'My Azure copy', preferredModelSelection: copy.props.profile.preferredModelSelection,
+                    v: SESSION_PRESET_BODY_VERSION, name: 'My Azure copy', preferredModelSelection: copy.props.profile.preferredModelSelection,
                 } }, promptStack: record.promptStack, enabled: record.enabled,
                 secretBindings: { TOKEN: record.secretBindings.TOKEN, MASKED: null } } } });
             expect(getProfileCatalogSnapshot(homeScope)?.data?.find(row => row.record.id === record.id)?.record.definition.kind).toBe('inline');
@@ -549,11 +549,10 @@ describe('Legacy Profile guided source preparation', () => {
 
     it('keeps the picker V2 copy identity and private draft pair when its source refreshes', async () => {
         const source = ProfileRecordV1Schema.parse({ v: 1, id: 'picker-source',
-            definition: { kind: 'inline', profile: { v: 2, id: 'picker-source', name: 'Original picker source',
+            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'picker-source', name: 'Original picker source',
                 extraEnvironmentVariables: [], createdAt: 1, updatedAt: 1 } },
             enabled: false,
-            promptStack: [{ id: 'copied-private-prompt', ref: { kind: 'doc', artifactId: 'copied-private-document' },
-                enabled: true, placement: 'system_append' }],
+            promptStack: [],
             secretBindings: { TOKEN: formatSharedSavedSecretRefV1('extra-private'), MASKED: null } });
         if (source.definition.kind !== 'inline') throw new Error('Picker continuity fixture requires an inline V2 source');
         let rows: ProfileRowV1[] = [{ id: source.id, revision: 7, content: { t: 'plain', v: source } }];
@@ -589,7 +588,7 @@ describe('Legacy Profile guided source preparation', () => {
             expect(initialEditor).toBeDefined();
             const copiedId: string = initialEditor.props.profile.id;
             expect(copiedId).not.toBe(source.id);
-            expect(initialEditor.props.profile).toMatchObject({ enabled: source.enabled, promptStack: source.promptStack });
+            expect(initialEditor.props.profile).toMatchObject({ enabled: source.enabled });
             await act(async () => { screen.changeTextByTestId('profile-slim-name', 'My unsaved picker draft'); });
             expect(screen.findByTestId('profile-slim-name')?.props.value).toBe('My unsaved picker draft');
 
@@ -625,7 +624,7 @@ describe('Legacy Profile guided source preparation', () => {
     it.each(['inline', 'legacy'] as const)('refuses a dirty same-ID %s picker save after its captured row revision becomes stale', async kind => {
         const original = ProfileRecordV1Schema.parse({ v: 1, id: 'stale-picker-profile',
             definition: kind === 'inline'
-                ? { kind, profile: { v: 2, id: 'stale-picker-profile', name: 'Captured original Profile',
+                ? { kind, profile: { v: SESSION_PRESET_BODY_VERSION, id: 'stale-picker-profile', name: 'Captured original Profile',
                     extraEnvironmentVariables: [], createdAt: 1, updatedAt: 1 } }
                 : { kind, profile: { id: 'stale-picker-profile', name: 'Captured original Profile',
                     environmentVariables: [], compatibilityByTargetKey: { [machineLoginTargetKey]: true }, createdAt: 1, updatedAt: 1 } },

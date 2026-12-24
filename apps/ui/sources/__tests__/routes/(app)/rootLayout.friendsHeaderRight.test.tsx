@@ -68,6 +68,13 @@ function getScreenNames(screen: Awaited<ReturnType<typeof renderScreen>>): strin
         .filter((name): name is string => typeof name === 'string');
 }
 
+/** Each table build makes its own Back renderer; two entries match when both or neither lead back. */
+function comparableOptions(options: object | undefined) {
+    if (!options) return options;
+    const { headerFallbackLeft, ...rest } = options as { headerFallbackLeft?: unknown };
+    return { ...rest, headerFallbackLeft: typeof headerFallbackLeft };
+}
+
 await initializeRootLayoutRuntimeForTests();
 
 afterEach(() => {
@@ -86,7 +93,7 @@ describe('RootLayout', () => {
             const options = friendsManage?.props?.options;
             expect(options).toMatchObject({ headerShown: true });
             expect(options.headerRight).toBeUndefined();
-            expect(options).toEqual(createRootStackRouteOptions('auto')['friends/manage']);
+            expect(comparableOptions(options)).toEqual(comparableOptions(createRootStackRouteOptions('auto')['friends/manage']));
         } finally {
             await tree?.unmount();
         }
@@ -135,7 +142,7 @@ describe('RootLayout', () => {
             ] as const) {
                 const registered = screens.find((node) => node.props?.name === name);
                 expect(registered, name).toBeTruthy();
-                expect(registered?.props?.options, name).toEqual(table[name]);
+                expect(comparableOptions(registered?.props?.options), name).toEqual(comparableOptions(table[name]));
             }
         } finally {
             await tree?.unmount();
