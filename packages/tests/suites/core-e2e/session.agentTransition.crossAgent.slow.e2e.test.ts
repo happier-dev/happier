@@ -16,6 +16,7 @@ import {
   readSessionAgentTransitionDividerFromStoredRecordV1,
 } from '@happier-dev/protocol';
 
+import { upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliDataKeyAuthForServer } from '../../src/testkit/cliAuth';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
@@ -369,7 +370,14 @@ describe('core e2e: same-Session cross-Agent transition', () => {
     server = null;
   });
 
-  it('keeps the Session, appends exactly one divider, and hands the target the admitted input WITH source context', async () => {
+  it.each([
+    { name: 'a built-in Agent', configuredBackendId: null },
+    { name: 'a configured ACP backend', configuredBackendId: 'e2e-custom' },
+  ])('keeps the Session, appends exactly one divider, and hands $name the admitted input WITH source context', async ({ configuredBackendId }) => {
+    const toBackendTarget = configuredBackendId
+      ? { kind: 'configuredAcpBackend' as const, backendId: configuredBackendId }
+      : null;
+    const toAgentId = toBackendTarget ? 'customAcp' : 'gemini';
     const testDir = run.testDir(`agent-transition-${randomUUID()}`);
     server = await startServerLight({ testDir, dbProvider: 'sqlite' });
     const auth = await createTestAuth(server.baseUrl);
@@ -394,6 +402,30 @@ describe('core e2e: same-Session cross-Agent transition', () => {
     const fakeGeminiPath = resolve(join(fakeBinDir, 'gemini'));
     const fakeGeminiLogPath = resolve(join(testDir, 'fake-gemini.jsonl'));
     await writeFakeGeminiAcpCli({ fakeGeminiPath });
+    if (configuredBackendId) {
+      // The same fake Agent, reached through an Account-defined backend instead of the built-in one.
+      await upsertEncryptedAccountSettingsV2({
+        baseUrl: server.baseUrl,
+        token: auth.token,
+        machineKey,
+        settings: {
+          acpCatalogSettingsV1: {
+            v: 2,
+            backends: [{
+              id: configuredBackendId,
+              name: configuredBackendId,
+              title: 'E2E Custom',
+              command: fakeGeminiPath,
+              args: ['--acp'],
+              env: { HAPPIER_E2E_GEMINI_LOG: { t: 'literal', v: fakeGeminiLogPath } },
+              capabilities: { supportsLoadSession: true },
+              createdAt: 1,
+              updatedAt: 1,
+            }],
+          },
+        },
+      });
+    }
 
     const providerEnv = createProviderEnv({
       daemonHomeDir,
@@ -497,7 +529,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         v: 1,
         sessionId,
         expectedCurrentAgentId: 'claude',
-        selection: { v: 1, agentId: 'gemini' },
+        selection: { v: 1, agentId: toAgentId, ...(toBackendTarget ? { backendTarget: toBackendTarget } : {}) },
         input: { text: transitionText, localId: submittedLocalId, meta: {} },
       },
       // One budget for both hops: the transition stops the source runtime and
@@ -523,7 +555,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
       decryptDataKeyBase64(afterTransition.metadata, sessionKey),
     );
     if (!isRecord(metadataAfter)) throw new Error('Failed to decrypt target session metadata');
-    expect(metadataAfter.flavor).toBe('gemini');
+    expect(metadataAfter.flavor).toBe(configuredBackendId ? `acp:${configuredBackendId}` : 'gemini');
 
     // Exactly one divider, at the deterministic reserved localId, carrying the
     // sidecar — read through the protocol's own canonical stored-record reader
@@ -544,7 +576,8 @@ describe('core e2e: same-Session cross-Agent transition', () => {
     expect(dividerSidecar).toEqual({
         v: 1,
         fromAgentId: 'claude',
-        toAgentId: 'gemini',
+        toAgentId,
+        ...(toBackendTarget ? { toBackendTarget } : {}),
         // The departure seq is part of the sidecar, not an optional extra: it is the
         // ONE input that survives the transition, and the bounded away-delta a
         // returning Agent is seeded with is derived from it. Asserting the payload

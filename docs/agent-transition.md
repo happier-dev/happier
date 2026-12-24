@@ -151,6 +151,13 @@ In development, configured continuation starts the selected runtime with the
 bounded activation brief. It never transfers an opaque vendor conversation ID
 from another configured target. Built-in native-return behavior is unchanged.
 
+The first launch has no provider session id, so it cannot meet the daemon's
+configured-resume gate. The daemon admits it only while the committed metadata
+names that exact backend and its `replaySeedV1` is still pending provider
+acceptance. The backend's `supportsLoadSession` declaration does not matter
+there. Any later launch without a provider session id is refused as before. A
+transition with nothing to hand over has no seed and is refused too.
+
 The UI partitions configured inspection onto the dedicated operation. The
 released CLI `0.2.15` / `0.2.15-preview.1` reader at
 `22ac8263cfdbcdb845441b9044ff18199cf7652e` strictly rejects the additive target
