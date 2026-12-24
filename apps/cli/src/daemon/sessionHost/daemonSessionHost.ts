@@ -14,6 +14,7 @@ import {
   SESSION_HOST_READY_LINE,
   addLocalSessionHostSession,
   endLocalSessionHostSession,
+  hasLocalSessionHostEndpoint,
   handOverLocalSessionHost,
   holdLocalSessionHost,
   listLocalSessionHostPids,
@@ -28,6 +29,8 @@ import {
   type SessionHostCommandEnd,
   type SessionHostAddRequest,
 } from '@/session/transport/rpc/localSessionRpcChannel';
+import { configuration } from '@/configuration';
+import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { logger } from '@/ui/logger';
 import type { HappyCliSubprocessLaunchOptions } from '@/utils/spawnHappyCLI';
 
@@ -35,6 +38,7 @@ import { buildDaemonOwnedSpawnChildEnv } from '../spawn/daemonOwnedSpawnChildEnv
 import { launchDetachedHappierProcess } from '../spawn/launchDetachedHappierProcess';
 import { buildChildExitBeforeWebhookFailure } from '../spawn/childStderrDiagnostic';
 import type { ChildExit } from '../sessions/onChildExited';
+import { waitForTrackedRunnerProcessesExit } from '../sessions/waitForTrackedRunnerProcessesExit';
 import type { TrackedSession } from '../types';
 import { SessionInputLiveWorkSchema } from '@/agent/runtime/session/input/sessionInputLiveWorkSchema';
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
@@ -57,7 +61,7 @@ export type HostedSessionHandle = Readonly<{
   ended: Promise<HostedSessionEnd>;
   /** False if Stop lost its observer. The Session itself may still be running. */
   waitForCommandEnd(): Promise<boolean>;
-  /** The exact Session command's end was reported over its host connection. */
+  /** The exact Session command's end was reported over its host connection, or its Stop ended a host nobody can reach. */
   hasReportedCommandEnd(): boolean;
   /** Physical host absence observed by the daemon's process census. */
   reportHostMissing(): void;
@@ -139,6 +143,8 @@ type HostLaunchResult = RunningHost | Extract<SpawnSessionResult, { type: 'error
 type HostLaunch = { outcome: Promise<HostLaunchResult>; host: RunningHost | null; shutdown?: AbortController };
 type RunningHost = Readonly<{
   pid: number;
+  /** The process birth of an adopted host, from its Sessions' markers. */
+  processStartTimeMs?: number;
   isRunning(): boolean;
   /** The owned launch's process exit; adopted hosts have no child to reap. */
   exited: Promise<HostExit> | null;
@@ -146,7 +152,8 @@ type RunningHost = Readonly<{
   reportMissing(): void;
 }>;
 
-function createRunningHost(pid: number, launch?: Readonly<{ pid: number; exited: Promise<HostExit> }>): RunningHost {
+function createRunningHost(pid: number, launch?: Readonly<{ pid: number; exited: Promise<HostExit> }>,
+  processStartTimeMs?: number): RunningHost {
   let awaitingChild = launch !== undefined;
   let observedMissing = false;
   let hostExit: HostExit | null | undefined;
@@ -166,6 +173,7 @@ function createRunningHost(pid: number, launch?: Readonly<{ pid: number; exited:
   });
   return {
     pid,
+    ...(processStartTimeMs === undefined ? {} : { processStartTimeMs }),
     exited: launch?.exited ?? null,
     isRunning: () => hostExit === undefined && (awaitingChild || isPidPresent(pid)),
     reportMissing: () => {
@@ -181,6 +189,34 @@ function createRunningHost(pid: number, launch?: Readonly<{ pid: number; exited:
       return () => { exitListeners.delete(listener); };
     },
   };
+}
+
+/** Wait for the host's exit as long as a Stop waits for a runner's. */
+function waitForHostExit(host: RunningHost): Promise<boolean> {
+  return waitForTrackedRunnerProcessesExit({
+    runners: [{ pid: host.pid }],
+    timeoutMs: configuration.daemonStopSessionWaitForExitMs,
+    pollIntervalMs: configuration.daemonStopSessionWaitForExitPollIntervalMs,
+  });
+}
+
+/**
+ * A host gives up its endpoint only to exit. One that stays behind (its hand-over hangs) can't be reached by anybody:
+ * it is ended by its exact process, like a crash, so its Sessions respawn and adopt the Agents their holders kept.
+ * True once the host is gone.
+ */
+async function endHostWithoutEndpoint(host: RunningHost): Promise<boolean> {
+  if (host.processStartTimeMs === undefined || !host.isRunning() || hasLocalSessionHostEndpoint(host.pid)) return false;
+  if (!await waitForHostExit(host)) {
+    logger.warn('[DAEMON RUN] Session host stayed behind after it gave up its endpoint; ending its process', { hostPid: host.pid });
+    // No first signal it could answer: that would end the Agents of its other Sessions.
+    const result = await terminateProcessTree({
+      targets: [{ pid: host.pid, start: { startTimeMs: host.processStartTimeMs } }], tree: false, policy: 'kill',
+    });
+    if (result.outcomes.some(({ outcome }) => outcome === 'refused' || outcome === 'survived')) return false;
+  }
+  host.reportMissing();
+  return true;
 }
 
 /** One Session's handle on its host, whatever daemon launched the host. */
@@ -237,9 +273,13 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
     hasReportedCommandEnd: () => reportedCommandEnd,
     ended: end.promise,
     reportHostMissing: host.reportMissing,
-    waitForCommandEnd: () => active?.completion ?? Promise.resolve(false),
+    waitForCommandEnd: () => active?.completion ?? Promise.resolve(hostExit !== undefined),
     end: async (lifecycleStateReason?: SessionLifecycleStateReason): Promise<LocalSessionHostEndResult> => {
       if (!active && !host.isRunning()) return { status: 'host_unavailable' };
+      if (await endHostWithoutEndpoint(host)) {
+        reportedCommandEnd = true;
+        return { status: 'termination_requested' };
+      }
       const { stream } = active ??= observe(watch());
       if (!await stream.admitted) {
         const refusal = await stream.ended;
@@ -645,11 +685,11 @@ export function createDaemonSessionHost(params: Readonly<{
     adoptReattachedSessions: ({ trackedSessions, observeExit, readPersistedLifecycle, stopReattachedSession, observeLiveWork, isCurrentRuntime }) => {
       type AdoptedHost = Readonly<{ host: RunningHost; current: boolean; reconciled: Array<Promise<boolean>> }>;
       const adoptedHosts = new Map<number, AdoptedHost>();
-      const adoptHost = (pid: number, processCommand: string): AdoptedHost => {
+      const adoptHost = ({ pid, processCommand = '', processStartTimeMs }: TrackedSession): AdoptedHost => {
         const known = adoptedHosts.get(pid);
         if (known) return known;
         const current = isCurrentRuntime?.(processCommand) ?? true;
-        const host = createRunningHost(pid);
+        const host = createRunningHost(pid, undefined, processStartTimeMs);
         usedHosts.add(host);
         const adoptedHost = { host, current, reconciled: [] };
         adoptedHosts.set(pid, adoptedHost);
@@ -660,7 +700,7 @@ export function createDaemonSessionHost(params: Readonly<{
       let adopted = 0;
       for (const tracked of trackedSessions) {
         if (!tracked.reattachedFromDiskMarker || tracked.hostedSession || !isSessionHostProcessCommand(tracked.processCommand)) continue;
-        const { host, reconciled } = adoptHost(tracked.pid, tracked.processCommand ?? '');
+        const { host, reconciled } = adoptHost(tracked);
         const watched = watchLocalSessionHostSession({ hostPid: host.pid, trackingKey: tracked.trackingKey });
         const handle = createHostedSessionHandle(host, tracked.trackingKey, watched);
         let resolveObserved!: () => void;
@@ -730,6 +770,8 @@ export function createDaemonSessionHost(params: Readonly<{
         void Promise.all(reconciled).then(async (admitted) => {
           if (!admitted.some(Boolean)) {
             await stopIdleLocalSessionHost(host.pid);
+            // A hand-over this daemon did not ask for may hang.
+            await endHostWithoutEndpoint(host);
             return;
           }
           if (current) return;
@@ -737,6 +779,8 @@ export function createDaemonSessionHost(params: Readonly<{
           // existing crash recovery path so the current host can adopt their held Agents.
           const handingOver = await handOverLocalSessionHost({ hostPid: host.pid });
           logger.debug('[DAEMON RUN] Session host of an older runtime asked to hand over', { hostPid: host.pid, handingOver });
+          // A host with running answers goes on and keeps its endpoint. One from before that rule ends at once, or hangs.
+          if (!await waitForHostExit(host)) await endHostWithoutEndpoint(host);
         }).catch((error: unknown) => {
           logger.warn('[DAEMON RUN] Session host reconciliation failed', {
             hostPid: host.pid, error: error instanceof Error ? error.message : String(error),

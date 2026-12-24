@@ -12,6 +12,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 const testHome = vi.hoisted(() => {
   const home = `${process.env.TMPDIR ?? '/tmp'}/happier-daemon-session-host-${process.pid}-${Date.now()}`;
   process.env.HAPPIER_HOME_DIR = home;
+  // A Stop's exit deadline; the host process of these tests never disappears by itself.
+  process.env.HAPPIER_DAEMON_STOP_SESSION_WAIT_FOR_EXIT_MS = '200';
   return home;
 });
 
@@ -90,6 +92,19 @@ vi.mock('node:child_process', mockChildProcess);
 vi.mock('child_process', mockChildProcess);
 
 const SUPERVISOR_PID = 2_000_001;
+/** Signals at the OS boundary: a launched host is this test process, so an end of its pid is recorded, never sent. */
+const endedHostProcesses = vi.hoisted(() => [] as unknown[]);
+vi.mock('@/processes/terminate/terminateProcessTree', async (original) => {
+  const actual = await original<typeof import('@/processes/terminate/terminateProcessTree')>();
+  return { ...actual, terminateProcessTree: (async (...args: [never, never]) => {
+    const input: unknown = args[0];
+    const target = input && typeof input === 'object' && 'targets' in input && Array.isArray(input.targets) ? input.targets[0] as { pid: number } : null;
+    if (target?.pid !== process.pid) return await actual.terminateProcessTree(...args);
+    endedHostProcesses.push(input);
+    for (const socket of hostSockets) socket.destroy();
+    return { status: 'complete', outcomes: [{ pid: target.pid, outcome: 'ended' }] };
+  }) as typeof actual.terminateProcessTree };
+});
 const peerHelper = vi.hoisted(() => ({ path: null as string | null }));
 vi.mock('@/subprocess/supervision/processCustody', async (original) => ({
   ...(await original<typeof import('@/subprocess/supervision/processCustody')>()),
@@ -119,7 +134,7 @@ import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '../spawn/waitForSessionWebho
 import type { TrackedSession } from '../types';
 import type { ChildExit } from '../sessions/onChildExited';
 
-import { bindHostedSessionLiveWork, readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { bindHostedSessionLiveWork, onHostedSessionHandover, readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SessionHost } from '@/agent/runtime/lifecycle/sessionHost';
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
 import { endLocalSessionHostSession, holdLocalSessionHost, SESSION_HOST_HANDOVER_EXIT_CODE, type SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
@@ -2224,6 +2239,69 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     answered.resolve();
     first.releaseAll();
     updated.releaseAll();
+  });
+
+  describe('a host whose hand-over hangs after it gave up its endpoint', () => {
+    const settled = { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: 1 } as const;
+    async function reattachToHostThatCannotSave() {
+      endedHostProcesses.length = 0;
+      const turns = Promise.withResolvers<void>();
+      const first = await createHarness(undefined, undefined, async () => {
+        // A transcript write that never answers.
+        onHostedSessionHandover(() => new Promise<void>(() => {}));
+        bindHostedSessionLiveWork(async () => settled);
+        await turns.promise;
+      });
+      const spawned = [await first.spawnSession('session-a'), await first.spawnSession('session-b')];
+      for (const socket of hostSockets) socket.destroy();
+      const restarted = await createHarness();
+      const reattached = spawned.map(({ record }) => ({ trackingKey: record.trackingKey, pid: record.pid,
+        happySessionId: record.happySessionId, startedBy: 'daemon' as const, processStartTimeMs: 1_000,
+        processCommand: HOST_COMMAND, reattachedFromDiskMarker: true, spawnOptions: { directory: testHome } }) as TrackedSession);
+      for (const session of reattached) restarted.tracked.set(session.trackingKey, session);
+      return { oldHost: first.hosts.at(-1)!, restarted, a: reattached[0]!, b: reattached[1]!,
+        release: () => turns.resolve() };
+    }
+    const exactHostEnd = expect.objectContaining({ targets: [{ pid: process.pid, start: { startTimeMs: 1_000 } }], tree: false });
+
+    it('is ended by a person\'s Stop, and its other Session takes the crash path', { timeout: 120_000 }, async () => {
+      const { oldHost, restarted, a, b, release } = await reattachToHostThatCannotSave();
+      restarted.setExitObserver(observeHostedStartupExit(restarted));
+      expect(restarted.adoptReattached([a, b])).toBe(2);
+      // Both Sessions are observed through the endpoint before the host gives it up.
+      const admission = holdLocalSessionHost({ hostPid: process.pid });
+      expect(await admission.held).toBe(true);
+      admission.release();
+      expect(oldHost.host.handOver()).toBe(true);
+      await vi.waitFor(async () => expect(await holdLocalSessionHost({ hostPid: process.pid }).held).toBe(false), { timeout: 20_000 });
+
+      const stop = createStopSession({ trackedSessionsByKey: restarted.tracked, onChildExited: restarted.onChildExited,
+        waitForTrackedRunnersExit: async () => true });
+      await expect(stop('session-a')).resolves.toEqual({ status: 'stopped' });
+      expect(endedHostProcesses).toEqual([exactHostEnd]);
+      expect(a.stopRequestedAtMs).toEqual(expect.any(Number));
+      await b.hostedSession!.observed;
+      expect(b.stopRequestedAtMs).toBeUndefined();
+      expect(restarted.exits.map(({ exit }) => [exit.trackingKey, exit.reason]).sort())
+        .toEqual([a, b].map(session => [session.trackingKey, 'process-missing']).sort());
+      release();
+    });
+
+    it.each([
+      ['asked by this daemon', false],
+      ['asked before this daemon started', true],
+    ] as const)('is ended without a person when it was %s, so its Sessions go on in a current host', { timeout: 120_000 }, async (_label, before) => {
+      const { oldHost, restarted, a, b, release } = await reattachToHostThatCannotSave();
+      if (before) {
+        expect(oldHost.host.handOver()).toBe(true);
+        await vi.waitFor(async () => expect(await holdLocalSessionHost({ hostPid: process.pid }).held).toBe(false), { timeout: 20_000 });
+      }
+      expect(restarted.adoptReattached([a, b], () => false)).toBe(2);
+      await vi.waitFor(() => expect(restarted.exits.map(({ exit }) => [exit.trackingKey, exit.reason]).sort())
+        .toEqual([a, b].map(session => [session.trackingKey, 'process-missing']).sort()), { timeout: 20_000 });
+      expect(endedHostProcesses).toEqual([exactHostEnd]);
+      release();
+    });
   });
 
   it('gives a restarted daemon each re-adopted Session\'s current live work once, without a runner push', { timeout: 120_000 }, async () => {

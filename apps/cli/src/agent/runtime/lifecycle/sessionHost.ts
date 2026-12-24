@@ -94,7 +94,18 @@ export async function startSessionHost(params: Readonly<{
   let idleReclaim: import('node:inspector').Session | null = null;
   let reclaimUnavailable = false;
   let retireEndpoint: (() => Promise<void>) | null = null;
-  const exit = params.exit ?? ((code: number) => process.exit(code));
+  // Sessions a hand-over has not saved yet.
+  const unsaved = new Set<string>();
+  let exited = false;
+  const exit = (code: number): void => {
+    if (exited) return;
+    exited = true;
+    if (unsaved.size > 0) {
+      logger.warn('[session-host] Ending a hand-over that could not save the last output of these Sessions', { trackingKeys: [...unsaved] });
+      logger.flushSync();
+    }
+    (params.exit ?? ((exitCode: number) => process.exit(exitCode)))(code);
+  };
   const disconnectIdleReclaim = (): void => {
     const session = idleReclaim;
     idleReclaim = null;
@@ -114,6 +125,7 @@ export async function startSessionHost(params: Readonly<{
       } finally {
         await retireEndpoint?.();
       }
+      if (event.kind === 'exit') await saveForHandover();
     },
   });
   const isIdle = (): boolean => sessions.size === 0 && holds === 0 && !closing;
@@ -269,22 +281,28 @@ export async function startSessionHost(params: Readonly<{
   // Update: the same path as a crash, without the loss. No Session is ended (ending one would end its
   // Agent); the host stops admitting, writes its holder acknowledgements and exits, and the newer
   // host adopts every holder, which replays only the output this host never delivered.
-  const exitForHandover = (): void => {
-    closing = true;
-    disconnectIdleReclaim();
-    void (async () => {
-      await retireEndpoint?.();
+  const saveForHandover = async (): Promise<void> => {
+    try {
+      for (const trackingKey of sessions.keys()) unsaved.add(trackingKey);
       const { handOverSessionHolderClients, pauseSessionHolderDelivery } = await import('@/subprocess/supervision/sessionHolder');
       // Agent output this host took is already acknowledged, so the newer host never replays it:
       // stop taking more (it stays in the holders for the newer host), then save what was taken.
       pauseSessionHolderDelivery();
-      await Promise.all([...sessions.values()].map(async session => {
+      await Promise.all([...sessions].map(async ([trackingKey, session]) => {
         if (session.scope) await saveHostedSessionForHandover(session.scope);
+        unsaved.delete(trackingKey);
       }));
       await handOverSessionHolderClients();
-    })().catch((error: unknown) => {
+    } catch (error) {
       logger.warn('[session-host] Handover flush failed', { error: error instanceof Error ? error.message : String(error) });
-    }).finally(() => exit(SESSION_HOST_HANDOVER_EXIT_CODE));
+    }
+  };
+  const exitForHandover = (): void => {
+    closing = true;
+    // The termination owner bounds the saves: a Session that can't save must not keep a host alive that nobody can reach.
+    termination.requestTermination({ kind: 'exit', code: SESSION_HOST_HANDOVER_EXIT_CODE });
+    // It ends a process with its last Session. Here they stay: ending one would end its Agent.
+    void termination.whenTerminated.then(() => exit(SESSION_HOST_HANDOVER_EXIT_CODE));
   };
   // Not every Agent has a holder, and no Run or open request does: a Session still at work goes on here.
   const isSettled = async ({ scope }: HostedCommand): Promise<boolean> => {

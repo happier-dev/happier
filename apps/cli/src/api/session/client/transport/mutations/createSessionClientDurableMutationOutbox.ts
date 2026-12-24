@@ -238,6 +238,8 @@ type RegisteredSessionStateFieldDeliveryResult =
 
 type CreateGenericSessionClientDurableMutationOutboxParams = Readonly<{
     signal?: AbortSignal;
+    /** Aborts when nobody waits for Home any more (this process hands over): stored transcript rows are enough, the next process sends them. */
+    localCustodySuffices?: AbortSignal;
     token: string;
     /** Whose sign-in a delivery uses, asked at each one, when that isn't settled for the outbox's whole life. */
     resolveToken?: () => Promise<string>;
@@ -941,6 +943,9 @@ function createGenericSessionClientDurableMutationOutbox(
                         handles,
                     ).signal;
                 },
+                get localCustodySuffices() {
+                    return [...handles.values()].find(handle => handle.localCustodySuffices)?.localCustodySuffices;
+                },
                 get token() {
                     return selectActiveGenericSessionClientDurableMutationOutboxHandle(
                         handles,
@@ -1173,6 +1178,8 @@ export type RuntimeSessionClientDurableMutationOutbox = Readonly<{
 export function createRuntimeSessionClientDurableMutationOutbox(params: Readonly<{
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
+    /** Aborts when nobody waits for Home any more (this process hands over): stored transcript rows are enough, the next process sends them. */
+    localCustodySuffices?: AbortSignal;
     token: string;
     sessionDetailProof?: Readonly<Record<string, string>>;
     serverUrl?: string;
@@ -3320,6 +3327,11 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         const acknowledgedDelivery = flushObservation
             ? waitForAcknowledgedDelivery(deliveryMutationId, { signal: flushObservation.signal })
             : null;
+        const handover = params.localCustodySuffices;
+        const storedSuffices = flushObservation && handover ? new Promise<void>(resolve => {
+            if (handover.aborted) resolve();
+            else handover.addEventListener('abort', () => resolve(), { once: true, signal: flushObservation.signal });
+        }) : null;
         const transcriptParkingReason = readTranscriptParkingReason(admittedMutation);
         if (transcriptParkingReason) reportParkedTranscript(transcriptParkingReason);
         // Observation negotiation wakes the journal when the relay can accept this format.
@@ -3338,7 +3350,8 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 await requiredDelivery;
             } else if (opts.awaitFlush === true) {
                 await (acknowledgedDelivery
-                    ? Promise.race([flushPromise, acknowledgedDelivery.catch(() => flushPromise)])
+                    ? Promise.race([flushPromise, acknowledgedDelivery.catch(() => flushPromise),
+                        ...(storedSuffices ? [storedSuffices] : [])])
                     : flushPromise);
             }
             const delivered = acknowledgedAwaitedDeliveryMutations.has(deliveryMutationId);

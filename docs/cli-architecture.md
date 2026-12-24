@@ -9570,7 +9570,17 @@ Session transcript writers before closing the channels
 (`handOverSessionHolderClients`). It exits with
 `SESSION_HOST_HANDOVER_EXIT_CODE` (75) and leaves the Agents running. The daemon
 spares and resumes the Sessions in a current host using the same adoption path
-as a crash. Primary ACP holders retain stdout until the transcript accepts its
+as a crash. The flush doesn't wait for the Home: from then on a transcript row that is
+stored in the Session's outbox on this computer is enough, and the next host sends it.
+The runner termination owner's deadline bounds the flush: a Session that
+can't save its last output by then is named in the host's log and the host exits
+anyway. The descriptor is gone at that point, so a host that still stays behind can't
+be reached. The daemon waits as long as a Stop waits for a runner's exit
+(`daemonStopSessionWaitForExitMs`), then ends that exact process
+(`endHostWithoutEndpoint`): after its own hand-over request, for such a host it finds
+at startup, and for a Stop or runner restart. That is the crash path for the host's
+other Sessions. A host that still has its descriptor is never ended this way.
+Primary ACP holders retain stdout until the transcript accepts its
 records into durable custody. On adoption, an already committed record can
 return its existing receipt by byte coverage. A Session can adopt an exited
 local Agent to deliver retained stdout and record the terminal turn before

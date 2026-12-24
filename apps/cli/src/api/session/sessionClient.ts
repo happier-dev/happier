@@ -6,7 +6,7 @@ import type { AccountCatalog } from '../client/accountCatalogChangePlan';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
-import { bindToHostedSessionScope, readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { bindToHostedSessionScope, onHostedSessionHandover, readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings, SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import type { PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { createSessionUsageLimitRecoveryRuntime } from '@/session/usageLimitRecoveryControls/createSessionUsageLimitRecoveryRuntime';
@@ -819,6 +819,9 @@ export class ApiSessionClient extends EventEmitter {
     // Ordinary writes drain during connected close; terminal input custody
     // retires earlier, before that drain begins.
     private readonly socketAckAbortController = new AbortController();
+    /** At a planned hand-over a silent Home must not hold up the save: rows stored on this computer are sent by the next host. */
+    private readonly handoverSaveAbortController = new AbortController();
+    private readonly disposeHandoverSave = onHostedSessionHandover(async () => this.handoverSaveAbortController.abort());
     private readonly cancelDisconnectedCloseWrites = () => this.socketAckAbortController.abort();
     private readonly pendingRegisteredSessionStateFieldUpdates = new Set<Promise<void>>();
     private readonly semanticSessionEndMutationId = `session-end:${randomUUID()}`;
@@ -1540,6 +1543,7 @@ export class ApiSessionClient extends EventEmitter {
         this.durableMutationOutbox = createRuntimeSessionClientDurableMutationOutbox({
             env: this.environment,
             signal: this.socketAckAbortController.signal,
+            localCustodySuffices: this.handoverSaveAbortController.signal,
             serverUrl: this.transport.serverUrl,
             token: this.token,
             ...(this.transport.sessionDetailProof ? { sessionDetailProof: this.transport.sessionDetailProof } : {}),
@@ -6047,6 +6051,7 @@ export class ApiSessionClient extends EventEmitter {
             this.socketAckAbortController.abort();
             await this.interactionApi.close();
             await this.durableMutationOutbox.close();
+            this.disposeHandoverSave();
             this.emit('local-closed');
         } finally {
             // Last: the closing writes above still go out on the renewed sign-in.

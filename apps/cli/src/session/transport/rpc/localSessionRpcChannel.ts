@@ -1314,6 +1314,11 @@ export async function removeExitedSessionHostDescriptor(hostPid: number): Promis
   await rm(resolveHostDescriptorPath(hostPid), { force: true });
 }
 
+/** Whether the session host `hostPid` still publishes its endpoint; it gives it up only to exit. */
+export function hasLocalSessionHostEndpoint(hostPid: number): boolean {
+  return readHostDescriptor(hostPid) !== null;
+}
+
 function readHostDescriptor(hostPid: number): LocalSessionHostDescriptorV1 | null {
   const parsed = readVerifiedDescriptorFile(resolveHostDescriptorPath(hostPid));
   if (!parsed || parsed.kind !== 'session_host' || parsed.pid !== hostPid) return null;

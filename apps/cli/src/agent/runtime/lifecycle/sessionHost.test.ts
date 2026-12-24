@@ -1046,6 +1046,34 @@ describe('session host', () => {
     turns.a.resolve(); turns.b.resolve();
   });
 
+  it('ends at its termination deadline when a save hangs during a planned hand-over, and names the Session it could not save', { timeout: 30_000 }, async () => {
+    vi.stubEnv('HAPPIER_RUNNER_TERMINATION_TIMEOUT_MS', '250');
+    const warn = vi.spyOn(logger, 'warn');
+    const turns = { hung: deferred(), saved: deferred() };
+    const saves: string[] = [];
+    try {
+      await startHost(async argv => {
+        const key = argv[0] as 'hung' | 'saved';
+        // A transcript write that never answers.
+        onHostedSessionHandover(key === 'hung' ? () => new Promise<void>(() => {}) : async () => { saves.push(key); });
+        bindHostedSessionLiveWork(async () => settledWork);
+        await turns[key].promise;
+      });
+      void add('hung'); void add('saved');
+      await settleTicks();
+
+      expect(host!.handOver()).toBe(true);
+      await vi.waitFor(() => expect(hostExit).toHaveBeenCalledExactlyOnceWith(75), { timeout: 5_000 });
+      expect(saves).toEqual(['saved']);
+      expect(warn.mock.calls.filter(([message]) => message.includes('hand-over')).map(([, fields]) => fields))
+        .toEqual([{ trackingKeys: ['hung'] }]);
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+      turns.hung.resolve(); turns.saved.resolve();
+    }
+  });
+
   it('ends only the Session whose runner command failed while another keeps its turn', { timeout: 30_000 }, async () => {
     const turnB = deferred();
     const commands: Record<string, () => Promise<void>> = {
