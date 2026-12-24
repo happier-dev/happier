@@ -82,7 +82,7 @@ export const LINEAR_ACCOUNT_ACTIONS = {
     [LINEAR_ACTIONS.create]: {
         execution: ACCOUNT_EXECUTION,
         title: 'Create a Linear issue', description: 'Create one issue in an included Linear team.', placementBindings: [],
-        surfaces: sources.operations.create.declaration.surfaces, dangerLevel: 'writesRemote',
+        surfaces: sources.operations.create.declaration.surfaces, dangerLevel: 'writesRemote', changesAccount: true,
         confirmation: {
           title: 'Create this Linear issue?',
           confirmLabel: 'Create issue',
@@ -147,7 +147,7 @@ export const LINEAR_ACCOUNT_ACTIONS = {
         approvalScope: issueSubject,
         execution: ACCOUNT_EXECUTION,
         title: 'Comment on a Linear issue', description: 'Publish one comment on this issue in Linear.', placementBindings: [],
-        surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'writesRemote',
+        surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'writesRemote', changesAccount: true,
         confirmation: {
           title: 'Publish this comment in Linear?',
           confirmLabel: 'Publish comment',

@@ -30,7 +30,7 @@ export function remoteRoles() {
                 { path: 'cloud', title: configurationLabel('cloud'), widget: 'text' as const, required: true },
             ] },
             async run(input: unknown, context: PluginInvocationContext) { return MachineProvisionerOptionsResultV1Schema.parse(await run('options', input, context)); } },
-        acquire: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-acquire', fallback: `Acquire Cua ${id} compute` }, dangerLevel: 'destructive' as const,
+        acquire: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-acquire', fallback: `Acquire Cua ${id} compute` }, dangerLevel: 'destructive' as const, changesAccount: true,
             confirmation: { title: `Create this Cua ${id} resource?`, body: 'Creates the reviewed paid native resource.' },
             inputSchema: schemas.acquireInput, resultSchema: schemas.acquireResult,
             async run(input: unknown, context: PluginInvocationContext) { return schemas.acquireResult.parse(await run('acquire', input, context)); } },

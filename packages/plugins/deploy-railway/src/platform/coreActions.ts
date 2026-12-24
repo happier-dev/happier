@@ -345,7 +345,7 @@ export const coreActions: Readonly<Record<
   ...railwayLifecycleActions,
   'service-create': { ...railwayAccountAction, title: 'Create a Railway service',
   description: "Create a Git-connected service for the reviewed repository in the selected Railway project and environment.", surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'],
-    dangerLevel: 'writesRemote', readOnly: false, confirmation: {
+    dangerLevel: 'writesRemote', changesAccount: true, readOnly: false, confirmation: {
       title: 'Create this Git-connected Railway service?',
       body: 'Railway creates this service in every non-fork environment if the selected environment is a non-fork. Selecting a fork keeps the service in that fork.',
     },

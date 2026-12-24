@@ -153,7 +153,7 @@ export const PLUGIN = definePlugin({
           return projectMachineProvisionerActionFailure(error, () => projectMachineProvisionerOptionsFailure(errorCode(error)));
         }
       } },
-    acquire: { ...defaults, title: label('confirmTitle'), confirmation, dangerLevel: 'writesRemote',
+    acquire: { ...defaults, title: label('confirmTitle'), confirmation, dangerLevel: 'writesRemote', changesAccount: true,
       inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
       async run(input, context) {
         if (!input.managedId) return { kind: 'rejected', code: 'invalid_request' };
@@ -171,7 +171,7 @@ export const PLUGIN = definePlugin({
           }) }));
         }
       } },
-    'prepare-build': { ...defaults, title: { key: 'plugins.machine.vercel.actions.prepare-build', fallback: 'Build Vercel prepared snapshot' }, dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.vercel.actions.prepare-build', fallback: 'Build Vercel prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Build this Vercel snapshot?', body: 'Provider charges apply for runtime and snapshot storage. See https://vercel.com/docs/sandbox/pricing for current pricing.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return (await preparationRuntime(context)).build(input); } },

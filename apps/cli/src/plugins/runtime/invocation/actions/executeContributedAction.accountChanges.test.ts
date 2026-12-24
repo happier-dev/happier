@@ -125,14 +125,12 @@ describe('which of our own plugin Actions say so', () => {
   it('sending a Saved Secret to an address, and saving a database connection', () => {
     expect(changes(machineServices, 'http/request', { headers: [{ name: 'Authorization', secret: { ref: 'secret', resourceRevision: 1 } }] })).toBe(true);
     for (const manifest of [neon, supabase]) expect(changes(manifest, 'connections-save')).toBe(true);
-    expect(changes(neon, 'branches-create', { name: 'preview', audience: { teamGrants: [] } })).toBe(true);
   });
 
   it('leaves database work itself, and previews, to everyone in the Session', () => {
     for (const id of ['statement/run', 'edits/apply', 'rows/read']) expect(changes(database, id), id).toBe(false);
     expect(changes(database, 'read-access/create', { mode: 'preview' })).toBe(false);
     expect(changes(database, 'read-access/create', { mode: 'apply' })).toBe(true);
-    expect(changes(neon, 'branches-create', { name: 'preview' })).toBe(false);
     expect(changes(machineServices, 'http/request', { destination: 'https://example.test', headers: [] })).toBe(false);
     expect(changes(machineServices, 'http/request', { destination: 'https://example.test' })).toBe(false);
     expect(changes(machineServices, 'health/setup', { mode: 'preview' })).toBe(false);

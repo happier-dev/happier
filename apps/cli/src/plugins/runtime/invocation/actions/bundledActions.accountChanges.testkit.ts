@@ -1,12 +1,12 @@
 /**
  * Actions of our own plugins that another person in the Session may still ask for, each read once. An Action that writes the
- * Account's own data, publishes in its name or deletes at a connected service says `changesAccount: true` at its declaration instead.
+ * Account's own data, publishes in its name, deletes at a connected service or creates there on its bill says `changesAccount: true` at its declaration instead.
  */
 export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   /** Creates or edits something at a service the Account connected. */
   atAnOutsideService: {
-    jira: 'issues/create issues/edit issues/transition issues/comment',
-    linear: 'linear/create linear/edit linear/transition linear/comment',
+    jira: 'issues/edit issues/transition',
+    linear: 'linear/edit linear/transition',
     posthog: 'posthog/resolve-issue posthog/suppress-issue posthog/unsuppress-issue posthog/assign-issue',
     'scm-azure-devops': 'pull-request-complete pull-request-abandon pull-request-reactivate pull-request-request-review pull-request-submit-review'
       + ' pull-request-thread-status pull-request-thread-comment-create pull-request-thread-reply',
@@ -40,33 +40,31 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
   },
   /** Creates, changes or runs something at a hosting, database or Machine provider; most are steps of a core Action that answers itself. */
   hostingAndMachines: {
-    'deploy-cloudflare': 'cloudflare-named/configure cloudflare-named/disable workers-link workers-deploy workers-cancel workers-promote workers-rollback pages-deploy'
-      + ' pages-rollback pages-domains-add workers-domains-add pages-variables-sync workers-variables-sync records-create pages-link pages-create'
-      + ' workers-create pages-upload workers-upload',
-    'deploy-railway': 'deploy rollback service-create service-link cancel project-create environment-create domains-add variables-sync',
-    'deploy-vercel': 'project-link project-create deploy promote rollback cancel variables-sync domains-add deploy-upload-v1',
-    'deployment-neon': 'projects-provision',
-    'deployment-railway': 'postgresql-provision mysql-provision',
-    'deployment-supabase': 'projects-provision branches-create',
-    'machine-agent37': 'acquire bootstrap power prepare-build exec put-file',
-    'machine-boat': 'prepare-build acquire bootstrap renew power',
-    'machine-cua': 'byoc-acquire byoc-bootstrap byoc-power byoc-exec byoc-put-file sandbox-stream space-stream sandbox-prepare-build sandbox-prepare-destroy'
-      + ' space-prepare-build space-prepare-destroy sandbox-acquire sandbox-bootstrap sandbox-power sandbox-destroy sandbox-exec sandbox-put-file'
-      + ' space-acquire space-bootstrap space-power space-destroy space-exec space-put-file',
-    'machine-daytona': 'acquire bootstrap power renew prepare-build exec put-file',
-    'machine-digitalocean': 'prepare-build snapshot acquire bootstrap power',
-    'machine-docker-sandboxes': 'prepare-build prepare-destroy cloud-prepare-build cloud-acquire cloud-bootstrap cloud-power cloud-exec cloud-put-file acquire bootstrap power'
-      + ' destroy exec stream put-file',
-    'machine-e2b': 'acquire bootstrap power renew prepare-build exec put-file',
-    'machine-fly': 'prepare-build acquire bootstrap power exec put-file',
-    'machine-freestyle': 'acquire bootstrap power prepare-build exec put-file',
-    'machine-hetzner': 'prepare-build snapshot acquire bootstrap power',
-    'machine-maritime': 'sandbox-acquire sandbox-bootstrap sandbox-power sandbox-exec sandbox-put-file prepare-build acquire bootstrap power exec put-file',
-    'machine-modal': 'acquire bootstrap prepare-build exec put-file',
-    'machine-railway': 'acquire bootstrap power prepare-build exec put-file',
-    'machine-superserve': 'acquire bootstrap power prepare-build exec put-file',
-    'machine-upstash-box': 'acquire bootstrap power prepare-build exec put-file',
-    'machine-vercel': 'acquire prepare-build bootstrap native-credential-apply power exec put-file',
+    'deploy-cloudflare': 'cloudflare-named/configure cloudflare-named/disable workers-link workers-deploy workers-cancel workers-promote'
+      + ' workers-rollback pages-deploy pages-rollback pages-domains-add workers-domains-add pages-variables-sync'
+      + ' workers-variables-sync records-create pages-link pages-upload workers-upload',
+    'deploy-railway': 'deploy rollback service-link cancel domains-add variables-sync',
+    'deploy-vercel': 'project-link deploy promote rollback cancel variables-sync domains-add deploy-upload-v1',
+    'machine-agent37': 'bootstrap power exec put-file',
+    'machine-boat': 'bootstrap renew power',
+    'machine-cua': 'byoc-bootstrap byoc-power byoc-exec byoc-put-file sandbox-stream space-stream sandbox-prepare-build'
+      + ' sandbox-prepare-destroy space-prepare-build space-prepare-destroy sandbox-acquire sandbox-bootstrap sandbox-power'
+      + ' sandbox-destroy sandbox-exec sandbox-put-file space-acquire space-bootstrap space-power space-destroy space-exec'
+      + ' space-put-file',
+    'machine-daytona': 'bootstrap power renew exec put-file',
+    'machine-digitalocean': 'snapshot bootstrap power',
+    'machine-docker-sandboxes': 'prepare-build prepare-destroy cloud-bootstrap cloud-power cloud-exec cloud-put-file acquire bootstrap power destroy'
+      + ' exec stream put-file',
+    'machine-e2b': 'bootstrap power renew exec put-file',
+    'machine-fly': 'bootstrap power exec put-file',
+    'machine-freestyle': 'bootstrap power exec put-file',
+    'machine-hetzner': 'snapshot bootstrap power',
+    'machine-maritime': 'sandbox-bootstrap sandbox-power sandbox-exec sandbox-put-file bootstrap power exec put-file',
+    'machine-modal': 'bootstrap exec put-file',
+    'machine-railway': 'bootstrap power exec put-file',
+    'machine-superserve': 'bootstrap power exec put-file',
+    'machine-upstash-box': 'bootstrap power exec put-file',
+    'machine-vercel': 'bootstrap native-credential-apply power exec put-file',
   },
   /** Works on the shared Session's files, services and drafts, only reads, or saves through a core Action that answers itself. */
   sharedWorkAndReads: {
@@ -100,8 +98,7 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
     'seo-dataforseo': 'keywords/metrics keywords/ideas serp/top backlinks/summary keywords/gap backlinks/broken ai/visibility',
     seo: 'search/sync cwv/sync cwv/crux-sync cwv/lab-run deploy-impact/learn crawls/run gsc/sync',
     social: 'write-weekly-learnings media/prepare',
-    telemetry: 'capture/clear events/delete-actor funnel/set capture/regressions/publish capture/exceptions/issues/refresh'
-      + ' automation/setup-issue-transition-v1',
+    telemetry: 'funnel/set capture/regressions/publish capture/exceptions/issues/refresh automation/setup-issue-transition-v1',
     triage: 'sessions/run-configured-v1 work-items/transition-v1 internal/tasks/configure-v1 internal/tasks/list-instances-v1 internal/tasks/scan-v1'
       + ' internal/tasks/get-v1 internal/tasks/create-v1 internal/tasks/edit-v1 internal/tasks/transition-v1 internal/tasks/link-session-v1'
       + ' tasks/create-v1 tasks/edit-v1 tasks/transition-v1 tasks/delete-v1 tasks/link-v1 sessions/link-entry-v1 sessions/unlink-entry-v1'

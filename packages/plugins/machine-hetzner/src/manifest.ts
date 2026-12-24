@@ -103,7 +103,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
   } },
   machineProvisioners: { [PROVISIONER_ID]: MACHINE_PROVISIONER },
   actions: {
-    'prepare-build': { ...defaults, title: { key: 'plugins.machine.hetzner.actions.prepare-build', fallback: 'Build Hetzner prepared image' }, dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.hetzner.actions.prepare-build', fallback: 'Build Hetzner prepared image' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Build this Hetzner image?', body: 'This creates a temporary paid Server and a Snapshot billed by compressed storage size. The Snapshot remains until deleted. See https://docs.hetzner.com/cloud/billing/faq/.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return (await preparationRuntime(context)).build(input, () => context.services.machineProvisioners.waitForNativeObservation()); } },
@@ -162,7 +162,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
         }); }
       },
     },
-    acquire: { ...defaults, title: { key: 'plugins.machine.hetzner.actions.acquire', fallback: 'Acquire Hetzner resource' }, dangerLevel: 'destructive',
+    acquire: { ...defaults, title: { key: 'plugins.machine.hetzner.actions.acquire', fallback: 'Acquire Hetzner resource' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Create this Hetzner Server?', body: 'This creates the reviewed paid resource. Powered-off Servers remain billable.' },
       inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: ROLE_SCHEMAS.acquireResult,
       async run(input, context) {

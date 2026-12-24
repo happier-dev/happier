@@ -100,7 +100,7 @@ export const PLUGIN = definePlugin({
             preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: SUPERSERVE_PREPARATION_HOME },
             image: { id: template, title: template } } }], location: [], network: [], duration: [] } };
       } },
-    acquire: { ...defaults, title: { key: 'plugins.machine.superserve.actions.acquire', fallback: 'Create Superserve sandbox' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
+    acquire: { ...defaults, title: { key: 'plugins.machine.superserve.actions.acquire', fallback: 'Create Superserve sandbox' }, confirmation, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
       async run(input, context) { return input.managedId ? runtime(context).acquire(input.launch, input.managedId) : { kind: 'rejected' as const, code: 'invalid_request' as const }; } },
     reconcile: { ...defaults, title: { key: 'plugins.machine.superserve.actions.reconcile', fallback: 'Recover Superserve sandbox' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,
       async run(input, context) { return runtime(context).recover('nativeOperation' in input ? input.nativeOperation : { kind: 'acquire', name: 'happier-' + input.correlation.managedId, managedId: input.correlation.managedId }); } },
@@ -112,7 +112,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return runtime(context).power(input.resource, input.intent); } },
     destroy: { ...defaults, title: { key: 'plugins.machine.superserve.actions.destroy', fallback: 'Delete Superserve sandbox' }, confirmation, dangerLevel: 'destructive', changesAccount: true, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { return runtime(context).destroy(input); } },
-    'prepare-build': { ...defaults, title: { key: 'plugins.machine.superserve.actions.prepare-build', fallback: 'Build Superserve prepared snapshot' }, dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.superserve.actions.prepare-build', fallback: 'Build Superserve prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Prepare this Superserve sandbox?', body: 'Provider compute and retained sandbox/snapshot storage charges apply. See https://www.superserve.ai/pricing/ for current pricing.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },

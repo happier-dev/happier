@@ -10105,13 +10105,32 @@ when the Run was accepted for that same person; a retry with the original text s
 Secrets. The shared readers are in `actions/specs/accountChangingInput.ts`.
 A step that a Workflow itself starts carries a host-only fact, so what the Workflow bound to it is not
 counted as the requester's change.
+Work that signs in at a code hosting service is refused for another person in the same place, with its own sentence
+(`readHostingAccountRefusalV1`): the Actions marked `hostingCredentials`, those that call a hosting provider on the
+way (`scmHostingActionIdsV1.ts`), and an Action of a hosting plugin that writes remotely. Local Git work stays open.
+A guest's own Session on the same computer uses the guest's own hosting account.
 A plugin Action answers with the optional `changesAccount` in its
 [declaration](plugin-platform.md); `executeContributedAction.ts` applies the same refusal. Our own plugins say `true`
-also where an Action publishes in the Account's name or deletes at a connected service, and
+also where an Action publishes in the Account's name, deletes at a connected service or creates something there on the
+Account's bill, and
 `bundledActions.accountChanges.test.ts` fails for an effect without an answer.
 Two owners apply the same answer where the Action's id alone doesn't tell. A parent is refused before it
 makes anything when a child it prepared would be refused. Memory writes are refused when their target is the Account's own memory, which
 every Session of the owner reads; Project and Bot memory stay open, and an Account that can't be read refuses.
+Reading that memory follows the same answer.
+
+**Reads for another person** follow `readsAccountContentV1` in `actions/executor/accountReads.ts`, at the same place and with
+the same sentence, before anything is read. A read placed on the Account answers with the Account's private content
+and is refused; one placed on a Session or Machine is about that one and stays open. The one table there holds the reads
+for which this isn't true, among them a computer's answers about the Account's sign-ins, settings, terminals and other work.
+So a new Account read is refused until it says otherwise. Work of another person keeps its Session, that Session's Runs,
+Reviews and approval requests, the computer and files it works on, and what Happier and its Agents can do.
+A read that names a Project is open for this Session's own (`defaultSessionProjectIds`, which the Session host holds
+already) and refused for others. What only the Home could place, such as an Environment, a deployment or a Project
+Source, is refused; no Action pays a Home read to find out. Where only a record names its Session, its owner checks that
+Session (`readOtherPersonRecordRefusal`): `review.get`, and every call on an existing Workflow Run. Detached Runs belong
+to no Session and are refused. Option sources that name the Account's own things are refused in `inputs/inputOptions.ts`.
+Lists are not filtered afterwards. The normal start of a Session, with its instructions and Skills, is not an Action and stays as it is.
 
 **`requiredAuthority`** — `account_automation` or `present_user`. It is deliberately independent
 of transport: a Personal Access Token and a trusted plugin both carry automation authority, while

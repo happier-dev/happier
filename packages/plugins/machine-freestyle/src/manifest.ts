@@ -101,7 +101,7 @@ export const PLUGIN = definePlugin({
             image: { id: snapshot, title: snapshot }, preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: FREESTYLE_PREPARATION_HOME },
           } }], location: [], network: [], duration: [] } };
       } },
-    acquire: { ...defaults, title: { key: 'plugins.machine.freestyle.actions.acquire', fallback: 'Create Freestyle VM' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
+    acquire: { ...defaults, title: { key: 'plugins.machine.freestyle.actions.acquire', fallback: 'Create Freestyle VM' }, confirmation, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
       async run(input, context) { return input.managedId ? runtime(context).acquire(input.launch, input.managedId) : { kind: 'rejected' as const, code: 'invalid_request' as const }; } },
     reconcile: { ...defaults, title: { key: 'plugins.machine.freestyle.actions.reconcile', fallback: 'Recover Freestyle VM' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,
       async run(input, context) { return runtime(context).recover('nativeOperation' in input ? input.nativeOperation : { kind: 'acquire', name: 'happier-' + input.correlation.managedId, managedId: input.correlation.managedId }); } },
@@ -113,7 +113,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return runtime(context).power(input.resource, input.intent); } },
     destroy: { ...defaults, title: { key: 'plugins.machine.freestyle.actions.destroy', fallback: 'Delete Freestyle VM' }, confirmation, dangerLevel: 'destructive', changesAccount: true, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { return runtime(context).destroy(input); } },
-    'prepare-build': { ...defaults, title: { key: 'plugins.machine.freestyle.actions.prepare-build', fallback: 'Build Freestyle prepared snapshot' }, dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.freestyle.actions.prepare-build', fallback: 'Build Freestyle prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Build this Freestyle snapshot?', body: 'Provider charges apply for build compute, storage and transfer. Snapshot retention depends on your plan. See https://www.freestyle.sh/docs/vms/pricing-and-limits for current pricing.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },

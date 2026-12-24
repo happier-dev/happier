@@ -42,7 +42,7 @@ export const projectCreateAction: AccountAction = {
   scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], placementBindings: [],
   hostAccess: ['vercel-api', 'deploy.manage'],
   connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
-  dangerLevel: 'writesRemote', readOnly: false,
+  dangerLevel: 'writesRemote', changesAccount: true, readOnly: false,
   confirmation: { title: 'Create this Vercel project? Provider billing may apply.' },
   inputSchema: deploymentTargetRoleWithNativeSelectorV1(inputs.create.jsonSchema, vercelSelectorSchema, projectCreateResourceField.nameRule),
   resultSchema: vercelRoleSchema(output.jsonSchema),

@@ -114,7 +114,7 @@ export const PLUGIN = definePlugin({
           preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: SANDBOX_HOME },
         } }, dimensions: { size: [], image: [], location: [], network: [], duration: [] } };
       } },
-    'sandbox-acquire': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-acquire', fallback: 'Create Maritime sandbox' }, dangerLevel: 'writesRemote', confirmation, inputSchema: SANDBOX_ROLES.acquireInput, resultSchema: SANDBOX_RECONCILIATION.result,
+    'sandbox-acquire': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-acquire', fallback: 'Create Maritime sandbox' }, dangerLevel: 'writesRemote', changesAccount: true, confirmation, inputSchema: SANDBOX_ROLES.acquireInput, resultSchema: SANDBOX_RECONCILIATION.result,
       async run(input, context) { return input.managedId ? sandboxRuntime(context).acquire(input.launch, input.managedId) : { kind: 'rejected' as const, code: 'invalid_request' as const }; } },
     'sandbox-reconcile': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-reconcile', fallback: 'Recover Maritime sandbox' }, dangerLevel: 'safe', inputSchema: SANDBOX_RECONCILIATION.input, resultSchema: SANDBOX_RECONCILIATION.result,
       async run(input, context) { return sandboxRuntime(context).recover('nativeOperation' in input ? input.nativeOperation : { kind: 'acquire', name: 'happier-' + input.correlation.managedId }); } },
@@ -130,7 +130,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return sandboxRuntime(context).exec(input); } },
     'sandbox-put-file': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-put-file', fallback: 'Write Maritime sandbox file' }, dangerLevel: 'writesRemote', confirmation, inputSchema: SANDBOX_ROLES.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
       async run(input, context) { return sandboxRuntime(context).putFile(input); } },
-    'prepare-build': { ...defaults, title: { key: 'plugins.machine.maritime.actions.prepare-build', fallback: 'Build Maritime prepared snapshot' }, dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.maritime.actions.prepare-build', fallback: 'Build Maritime prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Prepare this Maritime sandbox?', body: 'Maritime bills build compute and retained snapshot storage. See https://maritime.sh/docs/billing.' },
       inputSchema: SANDBOX_PREPARATION.buildInput, resultSchema: SANDBOX_PREPARATION.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },
@@ -175,7 +175,7 @@ export const PLUGIN = definePlugin({
           { when: { dimension: 'image', optionIds: ['linux-computer'] }, requires: { dimension: 'size', optionIds: ['computer-4096'] } },
         ] };
       } },
-    acquire: { ...defaults, title: { key: 'plugins.machine.maritime.actions.acquire', fallback: 'Create Maritime machine' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
+    acquire: { ...defaults, title: { key: 'plugins.machine.maritime.actions.acquire', fallback: 'Create Maritime machine' }, dangerLevel: 'writesRemote', changesAccount: true, confirmation, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
       async run(input, context) { if (!input.managedId) return { kind: 'rejected', code: 'invalid_request' };
         return runtime(context).acquire(input.launch, input.managedId); } },
     reconcile: { ...defaults, title: { key: 'plugins.machine.maritime.actions.reconcile', fallback: 'Recover Maritime machine' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,

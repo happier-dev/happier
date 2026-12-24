@@ -110,7 +110,7 @@ export const MODAL_PLUGIN = definePlugin({
           return projectMachineProvisionerActionFailure(error, () => projectMachineProvisionerOptionsFailure(reason));
         }
       } },
-    acquire: { ...defaults, ...effectConfirmation, title: { key: 'plugins.machine.modal.actions.acquire', fallback: 'Acquire finite Modal Sandbox' }, dangerLevel: 'writesRemote', inputSchema: MODAL_ROLE_SCHEMAS.acquireInput,
+    acquire: { ...defaults, ...effectConfirmation, title: { key: 'plugins.machine.modal.actions.acquire', fallback: 'Acquire finite Modal Sandbox' }, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: MODAL_ROLE_SCHEMAS.acquireInput,
       resultSchema: MODAL_RECONCILIATION_SCHEMAS.result, async run(input, context) {
         try { return MODAL_RECONCILIATION_SCHEMAS.result.parse(await invokeScopedModalRole('acquire', input, context)); }
         catch (error) { const reason = code(error);
@@ -142,7 +142,7 @@ export const MODAL_PLUGIN = definePlugin({
         try { return MODAL_RECONCILIATION_SCHEMAS.destroyResult.parse(await invokeScopedModalRole('destroy', input, context)); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: code(error) })); }
       } },
-    'prepare-build': { ...defaults, title: { key: 'plugins.machine.modal.actions.prepare-build', fallback: 'Prepare Modal image' }, dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.modal.actions.prepare-build', fallback: 'Prepare Modal image' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Prepare this Modal image?', body: 'Provider charges apply for compute and image storage. See https://modal.com/pricing. Exit images expire after 30 days.' },
       inputSchema: MODAL_PREPARATION_SCHEMAS.buildInput, resultSchema: MODAL_PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return MODAL_PREPARATION_SCHEMAS.buildResult.parse(await invokeScopedModalRole('prepareBuild', input, context)); } },

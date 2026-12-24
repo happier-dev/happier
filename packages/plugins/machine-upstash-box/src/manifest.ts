@@ -99,7 +99,7 @@ export const PLUGIN = definePlugin({
               preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: UPSTASH_BOX_PREPARATION_HOME },
             } }], location: [], network: [], duration: [] } };
       } },
-    acquire: { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.acquire', fallback: 'Create Upstash Box sandbox' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
+    acquire: { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.acquire', fallback: 'Create Upstash Box sandbox' }, confirmation, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
       async run(input, context) { return input.managedId ? runtime(context).acquire(input.launch, input.managedId) : { kind: 'rejected' as const, code: 'invalid_request' as const }; } },
     reconcile: { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.reconcile', fallback: 'Recover Upstash Box sandbox' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,
       async run(input, context) { return runtime(context).recover('nativeOperation' in input ? input.nativeOperation : { kind: 'acquire', name: 'happier-' + input.correlation.managedId, managedId: input.correlation.managedId }); } },
@@ -113,7 +113,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return runtime(context).destroy(input); } },
     'observe-cleanup': { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.observe-cleanup', fallback: 'Observe Upstash Box deletion' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.cleanupInput, resultSchema: RECONCILIATION.cleanupResult,
       async run(input, context) { return runtime(context).cleanup(input.nativeOperation); } },
-    'prepare-build': { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.prepare-build', fallback: 'Build Upstash Box prepared snapshot' }, dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.prepare-build', fallback: 'Build Upstash Box prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Build this Upstash Box snapshot?', body: 'Build CPU and retained storage charges apply. The paused build box is retained with the snapshot for recovery. Accounts with configured environment variables cannot prepare snapshots.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input, () => context.services.machineProvisioners.waitForNativeObservation()); } },

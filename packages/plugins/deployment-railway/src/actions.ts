@@ -50,7 +50,8 @@ function action<T>(title: string, description: string, fields: Record<string, Pl
     ...common, title, description, resultSchema, readOnly: !options.write,
     ...(options.write ? {} : { returnsContent: 'none' as const }),
     dangerLevel: options.write ? 'writesRemote' as const : 'safe' as const,
-    ...(options.write ? { confirmation: { title } } : {}),
+    // Its one write creates a billed database.
+    ...(options.write ? { changesAccount: true as const, confirmation: { title } } : {}),
     ...(options.fields ? { inputHints: { fields: options.fields } } : {}),
     inputSchema: deploymentTargetRoleWithNativeSelectorV1(closed({ ...fields, ...base.properties },
       [...(base.required ?? []), ...Object.keys(fields).filter(key => !options.optional?.includes(key) && !base.required?.includes(key))]), nativeSelectorSchema),

@@ -125,7 +125,7 @@ export const PLUGIN = definePlugin({
   ] },
   machineProvisioners: { [PROVISIONER_ID]: MACHINE_PROVISIONER },
   actions: {
-    'prepare-build': { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.prepare-build', fallback: 'Build DigitalOcean prepared snapshot' }, dangerLevel: 'writesRemote',
+    'prepare-build': { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.prepare-build', fallback: 'Build DigitalOcean prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Build this DigitalOcean snapshot?', body: 'This creates a billable temporary Droplet and retains a billable snapshot. See https://www.digitalocean.com/pricing for pricing.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return (await preparationRuntime(context)).build(input); } },
@@ -172,7 +172,7 @@ export const PLUGIN = definePlugin({
       inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerOptionsResultV1Schema,
       async run(_input, context) { return (await accountRuntime(context)).options(); },
     },
-    acquire: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.acquire', fallback: 'Acquire DigitalOcean resource' }, dangerLevel: 'destructive',
+    acquire: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.acquire', fallback: 'Acquire DigitalOcean resource' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Create this DigitalOcean Droplet?', body: 'This creates the reviewed paid resource. Stopped Droplets remain billable.' },
       inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: ROLE_SCHEMAS.acquireResult,
       async run(input, context) {

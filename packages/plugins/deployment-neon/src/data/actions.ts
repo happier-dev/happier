@@ -37,7 +37,7 @@ export const dataActions = {
     description: 'Verify the selected Neon project and branch and return the database target information required to link them.', inputSchema: schemas.inputSchema(schemas.linkInput), resultSchema: schemas.linkResult,
     inputHints: { fields: [hints.account, hints.project, hints.branch] },
     run: (input: JsonValue, ctx: PluginAccountActionContext) => provider.link(schemas.readInput(schemas.linkInput, input), context(ctx)) },
-  'projects-provision': { ...write, title: 'Create a Neon project',
+  'projects-provision': { ...write, changesAccount: true, title: 'Create a Neon project',
     description: 'Provision a Neon project in the reviewed organization and region and return the selected database target.', confirmation: { title: 'Create this Neon database project?' },
     inputHints: { fields: [hints.account, hints.region, ...hints.save.filter(field => field.path !== 'previous')] },
     inputSchema: schemas.inputSchema(schemas.provisionInput), resultSchema: schemas.mutationResult,
@@ -46,8 +46,7 @@ export const dataActions = {
     description: 'Read branches of the linked Neon project and identify branch operations still in progress.', inputSchema: schemas.inputSchema(schemas.branchListInput, true), resultSchema: schemas.branchListResult,
     run: (input: JsonValue, ctx: PluginAccountActionContext) => provider.branches(schemas.readInput(schemas.branchListInput, input), context(ctx)) },
   'branches-create': { ...write, title: 'Create a Neon preview branch',
-    // With an audience it also saves the connection, as `connections-save` does.
-    changesAccount: { op: 'truthy', path: 'audience' },
+    changesAccount: true,
     description: 'Create a preview branch from the reviewed parent branch in the linked Neon project.', confirmation: { title: 'Create this preview database branch?' },
     inputSchema: schemas.inputSchema(schemas.createBranchInput, true), resultSchema: schemas.mutationResult,
     run: (input: JsonValue, ctx: PluginAccountActionContext) => provider.createBranch(schemas.readInput(schemas.createBranchInput, input), context(ctx)) },

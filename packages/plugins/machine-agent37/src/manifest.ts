@@ -98,7 +98,7 @@ export const PLUGIN = definePlugin({
       async run(_input): Promise<MachineProvisionerOptionsResultV1> {
         return projectOptions();
       } },
-    acquire: { ...defaults, title: { key: 'plugins.machine.agent37.actions.acquire', fallback: 'Create Agent37 machine' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
+    acquire: { ...defaults, title: { key: 'plugins.machine.agent37.actions.acquire', fallback: 'Create Agent37 machine' }, dangerLevel: 'writesRemote', changesAccount: true, confirmation, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
       async run(input, context) { if (!input.managedId) return { kind: 'rejected', code: 'invalid_request' };
         return runtime(context).acquire(input.launch, input.managedId); } },
     reconcile: { ...defaults, title: { key: 'plugins.machine.agent37.actions.reconcile', fallback: 'Recover Agent37 machine' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,
@@ -115,7 +115,7 @@ export const PLUGIN = definePlugin({
     destroy: { ...defaults, title: { key: 'plugins.machine.agent37.actions.destroy', fallback: 'Delete Agent37 machine' }, dangerLevel: 'destructive', changesAccount: true, confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { try { return await runtime(context).destroy(input); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: errorCode(error) })); } } },
-    'prepare-build': { ...defaults, title: { key: 'plugins.machine.agent37.actions.prepare-build', fallback: 'Build Agent37 prepared template' }, dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.agent37.actions.prepare-build', fallback: 'Build Agent37 prepared template' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Build this Agent37 template?', body: 'Agent37 cloud builds are free. Provider charges apply to instances and retained storage; see https://www.agent37.com/docs/agents-api/billing. An active build continues after cancellation until Agent37 finishes it.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },

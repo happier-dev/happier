@@ -107,7 +107,7 @@ export const PLUGIN = definePlugin({
             image: { id: snapshot, title: snapshot },
           } }], location: [], network: [], duration: [] } };
       } },
-    acquire: { ...defaults, title: { key: 'plugins.machine.daytona.actions.acquire', fallback: 'Create Daytona sandbox' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
+    acquire: { ...defaults, title: { key: 'plugins.machine.daytona.actions.acquire', fallback: 'Create Daytona sandbox' }, confirmation, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
       async run(input, context) { return input.managedId ? runtime(context).acquire(input.launch, input.managedId, input.finiteRun === true) : { kind: 'rejected' as const, code: 'invalid_request' as const }; } },
     reconcile: { ...defaults, title: { key: 'plugins.machine.daytona.actions.reconcile', fallback: 'Recover Daytona sandbox' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,
       async run(input, context) { return runtime(context).recover('nativeOperation' in input ? input.nativeOperation : { kind: 'acquire', name: 'happier-' + input.correlation.managedId, managedId: input.correlation.managedId }); } },
@@ -125,7 +125,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return runtime(context).destroy(input); } },
     'observe-cleanup': { ...defaults, title: { key: 'plugins.machine.daytona.actions.observe-cleanup', fallback: 'Observe Daytona deletion' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.cleanupInput, resultSchema: RECONCILIATION.cleanupResult,
       async run(input, context) { return runtime(context).cleanup(input.nativeOperation); } },
-    'prepare-build': { ...defaults, title: { key: 'plugins.machine.daytona.actions.prepare-build', fallback: 'Build Daytona prepared snapshot' }, dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.daytona.actions.prepare-build', fallback: 'Build Daytona prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Build this Daytona snapshot?', body: 'Provider charges apply for build, storage, and runtime. See https://www.daytona.io/pricing for current pricing.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },

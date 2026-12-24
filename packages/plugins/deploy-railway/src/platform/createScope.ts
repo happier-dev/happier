@@ -14,7 +14,7 @@ const selectEnvironment = (projectId: string, environmentId: string) => ({ kind:
 const accountFields = { credentialRef: base.credentialRef!, credentialPrincipal: base.credentialPrincipal! };
 const accountKeys = Object.keys(accountFields);
 const common = {
-  ...railwayAccountAction, dangerLevel: 'writesRemote', readOnly: false,
+  ...railwayAccountAction, dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
   surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
 } as const;
 

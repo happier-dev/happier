@@ -265,7 +265,7 @@ export const workersCreateResourceField = { existingPath: 'providerEnvironment',
   nameRule: { maxLength: 63, pattern: String.raw`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?![\s\S])`,
     description: 'Use up to 63 letters, digits or dashes. Start and end with a letter or digit.' } } as const;
 
-export const pagesCreate: AccountAction = { ...common, title: 'Create a Cloudflare Pages project',
+export const pagesCreate: AccountAction = { ...common, changesAccount: true, title: 'Create a Cloudflare Pages project',
   description: "Create a Pages project in the selected Cloudflare account with the reviewed source method and production branch.",
   hostAccess: ['cloudflare-pages', 'deploy.manage'],
   inputSchema: cloudflareRoleSchema(inputs.create.jsonSchema, 'pages', pagesCreateResourceField.nameRule),
@@ -289,7 +289,7 @@ function nativeDiscriminator(path: string, title: string, value: string) {
     visibleWhen: { op: 'not', predicate: { op: 'eq', path, value } } } as const;
 }
 
-export const workersCreate: AccountAction = { ...common, title: 'Create a Cloudflare Worker',
+export const workersCreate: AccountAction = { ...common, changesAccount: true, title: 'Create a Cloudflare Worker',
   description: "Create a Worker in the selected Cloudflare account and configure Git builds if the reviewed source method uses them.",
   hostAccess: ['cloudflare-workers', 'deploy.manage'],
   inputSchema: cloudflareRoleSchema(inputs.create.jsonSchema, 'workers', workersCreateResourceField.nameRule),

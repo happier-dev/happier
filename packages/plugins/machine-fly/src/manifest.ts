@@ -144,7 +144,7 @@ export const PLUGIN = definePlugin({
     { locale: "ja", resourceId: "i18n-ja" },
   ] },
   actions: {
-    'prepare-build': { ...defaults, title: { key: 'plugins.machine.fly.actions.prepare-build', fallback: 'Build Fly prepared image' }, dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.fly.actions.prepare-build', fallback: 'Build Fly prepared image' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Build this Fly image?', body: 'Fly charges apply while the clean builder runs. See https://fly.io/docs/about/pricing/ for current prices.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) {
@@ -213,7 +213,7 @@ export const PLUGIN = definePlugin({
         } };
       },
     },
-    acquire: { ...defaults, title: { key: 'plugins.machine.fly.actions.acquire', fallback: 'Acquire Fly Machine' }, dangerLevel: 'destructive',
+    acquire: { ...defaults, title: { key: 'plugins.machine.fly.actions.acquire', fallback: 'Acquire Fly Machine' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Create this Fly Machine?', body: 'This creates the reviewed paid Machine and any selected owned app or volume.' },
       inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: reconciliation.result,
       async run(input, context) {

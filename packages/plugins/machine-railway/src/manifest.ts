@@ -119,7 +119,7 @@ export const PLUGIN = definePlugin({
           } }],
         } };
       } },
-    acquire: { ...defaults, title: { key: 'plugins.machine.railway.actions.acquire', fallback: 'Create Railway sandbox' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
+    acquire: { ...defaults, title: { key: 'plugins.machine.railway.actions.acquire', fallback: 'Create Railway sandbox' }, confirmation, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
       async run(input, context) { return input.managedId ? runtime(context).acquire(input.launch, input.managedId) : { kind: 'rejected' as const, code: 'invalid_request' as const }; } },
     reconcile: { ...defaults, title: { key: 'plugins.machine.railway.actions.reconcile', fallback: 'Recover Railway sandbox' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,
       async run(input, context) { return 'nativeOperation' in input ? runtime(context).recover(input.nativeOperation) : runtime(context).recoverCorrelation(input.correlation.managedId); } },
@@ -133,7 +133,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return runtime(context).destroy(input); } },
     'observe-cleanup': { ...defaults, title: { key: 'plugins.machine.railway.actions.observe-cleanup', fallback: 'Observe Railway deletion' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.cleanupInput, resultSchema: RECONCILIATION.cleanupResult,
       async run(input, context) { return runtime(context).cleanup(input.nativeOperation); } },
-    'prepare-build': { ...defaults, title: { key: 'plugins.machine.railway.actions.prepare-build', fallback: 'Build Railway prepared checkpoint' }, dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.railway.actions.prepare-build', fallback: 'Build Railway prepared checkpoint' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Build this Railway checkpoint?', body: 'This creates a paid temporary sandbox and a stored checkpoint. The checkpoint remains until deleted. See https://docs.railway.com/sandboxes#pricing.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input, () => context.services.machineProvisioners.waitForNativeObservation()); } },

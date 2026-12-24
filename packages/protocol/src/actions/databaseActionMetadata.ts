@@ -209,7 +209,7 @@ const databaseActionDeclarations = {
         description: 'Read aggregated endpoint activity within the requested source and time range, or inspect one named endpoint.' },
     [database.DATABASE_CAPTURE_CLEAR_ACTION_ID_V1]: {
         description: 'Delete the retained telemetry in the selected Environment or worktree capture partition.',
-        ...write, dangerLevel: 'destructive', title: 'Clear capture', placementBindings: ['contextMenu'], approvalScope: 'environment',
+        ...write, dangerLevel: 'destructive', changesAccount: true, title: 'Clear capture', placementBindings: ['contextMenu'], approvalScope: 'environment',
         // One wording for the act everywhere it is offered (menu "Clear capture…"); the body says its consequence once.
         confirmation: {
             title: 'Clear capture?',
@@ -244,7 +244,7 @@ const databaseActionDeclarations = {
     [database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read live product events' },
     [database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1]: { ...read, returnsContent: 'download', title: 'Export product events' },
     [database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1]: {
-        ...write, dangerLevel: 'destructive', approvalScope: 'environment', title: 'Delete an actor’s product events',
+        ...write, dangerLevel: 'destructive', changesAccount: true, approvalScope: 'environment', title: 'Delete an actor’s product events',
         confirmation: { title: 'Delete this actor’s product events?' },
     },
     [database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read the product funnel' },

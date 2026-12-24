@@ -116,7 +116,7 @@ export const PLUGIN = definePlugin({
           } }],
         } };
       } },
-    acquire: { ...defaults, title: { key: 'plugins.machine.e2b.actions.acquire', fallback: 'Create E2B sandbox' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
+    acquire: { ...defaults, title: { key: 'plugins.machine.e2b.actions.acquire', fallback: 'Create E2B sandbox' }, dangerLevel: 'writesRemote', changesAccount: true, confirmation, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
       async run(input, context) { if (!input.managedId) return { kind: 'rejected', code: 'invalid_request' };
         // Create leaves nothing to finish on a sandbox that exists.
         if (input.resource) return { kind: 'bound', resource: { ...reference(input.resource), origin: 'created' } };
@@ -140,7 +140,7 @@ export const PLUGIN = definePlugin({
     destroy: { ...defaults, title: { key: 'plugins.machine.e2b.actions.destroy', fallback: 'Delete E2B sandbox' }, dangerLevel: 'destructive', changesAccount: true, confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { try { return await runtime(context).destroy(input); }
         catch (error) { return projectE2bNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
-    'prepare-build': { ...defaults, title: { key: 'plugins.machine.e2b.actions.prepare-build', fallback: 'Build E2B prepared template' }, dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.e2b.actions.prepare-build', fallback: 'Build E2B prepared template' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Build this E2B template?', body: 'Provider charges apply for build, storage, and runtime. See https://e2b.dev/pricing for current pricing.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },

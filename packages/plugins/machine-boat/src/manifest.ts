@@ -180,7 +180,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
   } },
   machineProvisioners: { [PROVISIONER_ID]: MACHINE_PROVISIONER },
   actions: {
-    'prepare-build': { ...defaults, title: 'Build Boat prepared snapshot', dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: 'Build Boat prepared snapshot', dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Build this Boat snapshot?', body: 'Boat charges for the build guest and retained snapshot. See https://docs.boat.dev/pricing for current pricing.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },
@@ -245,7 +245,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
         } };
       },
     },
-    acquire: { ...defaults, title: 'Create Boat sandbox', dangerLevel: 'destructive',
+    acquire: { ...defaults, title: 'Create Boat sandbox', dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Create this Boat sandbox?', body: 'Boat bills running time per second. Stopping pauses compute billing; plans start at $20/month with the same amount of included usage.' },
       inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: ROLE_SCHEMAS.acquireResult,
       async run(input, context) {
