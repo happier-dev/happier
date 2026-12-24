@@ -69,8 +69,11 @@ export async function readSessionWorktreeScope(context: PluginInvocationContext)
     if (!accepted?.acceptedWorkspace || !accepted.acceptedProject) throw new PluginError({ code: 'database_target_unavailable',
         message: 'This Session’s folder isn’t in a Project that Happier knows, so its databases can’t be listed. Saved connections are still available.' });
     if (!requesterAccount || !chosenMachine) return unavailable();
+    const { checkout } = accepted.acceptedWorkspace;
+    const workspace = checkout.kind === 'managed' ? checkout : { serverId: checkout.serverId, machineId: checkout.machineId,
+        workspaceId: checkout.workspaceId, rootPath: checkout.rootPath };
     return { kind: 'worktree', accountId: requesterAccount.accountId, installationId: chosenMachine.installationId,
-        projectKey: accepted.acceptedProject.projectKey, workspace: accepted.acceptedWorkspace.checkout };
+        projectKey: accepted.acceptedProject.projectKey, workspace };
 }
 function scopeKey(scope: WorktreeScope): string { return createCanonicalJsonSigningInput(scope); }
 function accessFacts(target: DatabaseWorktreeTargetV1, requester: Request['requester'], agentAccess: DatabaseAgentAccessV1) {
