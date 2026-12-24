@@ -374,6 +374,7 @@
   "plugins.design.ui.askTheAgentAboutThis": "これについてエージェントに聞く",
   "plugins.design.ui.selectThisPart": "このパーツを選択",
   "plugins.design.ui.comment": "コメント",
+  "plugins.design.ui.commentShort": "コメント",
   "plugins.design.ui.keepUnchanged": "変更せずに残す",
   "plugins.design.ui.directEditsAndAgentProposals": "直接の編集やエージェントの提案では変更できません。テーマとトークンの変更は引き続き反映されます。",
   "plugins.design.ui.roundsOf": "{name} のラウンド",

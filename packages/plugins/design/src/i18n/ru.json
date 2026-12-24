@@ -374,6 +374,7 @@
   "plugins.design.ui.askTheAgentAboutThis": "Спросить об этом агента",
   "plugins.design.ui.selectThisPart": "Выбрать эту часть",
   "plugins.design.ui.comment": "Комментарий",
+  "plugins.design.ui.commentShort": "Коммент.",
   "plugins.design.ui.keepUnchanged": "Оставить без изменений",
   "plugins.design.ui.directEditsAndAgentProposals": "Прямые правки и предложения агентов не могут это изменить. Изменения темы и токенов по-прежнему действуют.",
   "plugins.design.ui.roundsOf": "Раунды: {name}",

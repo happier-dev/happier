@@ -374,6 +374,7 @@
   "plugins.design.ui.askTheAgentAboutThis": "Perguntar ao agente sobre isto",
   "plugins.design.ui.selectThisPart": "Selecionar esta parte",
   "plugins.design.ui.comment": "Comentário",
+  "plugins.design.ui.commentShort": "Comentário",
   "plugins.design.ui.keepUnchanged": "Manter sem alterações",
   "plugins.design.ui.directEditsAndAgentProposals": "Edições diretas e propostas de agentes não podem alterá-la. Mudanças de tema e de tokens ainda se aplicam.",
   "plugins.design.ui.roundsOf": "Rodadas de {name}",

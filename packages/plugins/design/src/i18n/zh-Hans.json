@@ -374,6 +374,7 @@
   "plugins.design.ui.askTheAgentAboutThis": "向智能体询问此内容",
   "plugins.design.ui.selectThisPart": "选择此部分",
   "plugins.design.ui.comment": "评论",
+  "plugins.design.ui.commentShort": "评论",
   "plugins.design.ui.keepUnchanged": "保持不变",
   "plugins.design.ui.directEditsAndAgentProposals": "直接编辑和智能体的提案都无法更改它。主题和令牌的更改仍会生效。",
   "plugins.design.ui.roundsOf": "{name} 的轮次",

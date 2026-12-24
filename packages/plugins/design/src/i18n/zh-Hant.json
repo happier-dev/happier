@@ -374,6 +374,7 @@
   "plugins.design.ui.askTheAgentAboutThis": "向代理詢問此內容",
   "plugins.design.ui.selectThisPart": "選取此部分",
   "plugins.design.ui.comment": "留言",
+  "plugins.design.ui.commentShort": "留言",
   "plugins.design.ui.keepUnchanged": "保持不變",
   "plugins.design.ui.directEditsAndAgentProposals": "直接編輯和代理的提案都無法變更它。主題和權杖的變更仍會生效。",
   "plugins.design.ui.roundsOf": "{name} 的輪次",

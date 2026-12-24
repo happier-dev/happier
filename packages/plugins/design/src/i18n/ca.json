@@ -374,6 +374,7 @@
   "plugins.design.ui.askTheAgentAboutThis": "Pregunta-ho a l’agent",
   "plugins.design.ui.selectThisPart": "Selecciona aquesta part",
   "plugins.design.ui.comment": "Comentari",
+  "plugins.design.ui.commentShort": "Comentari",
   "plugins.design.ui.keepUnchanged": "Mantén-ho sense canvis",
   "plugins.design.ui.directEditsAndAgentProposals": "Les edicions directes i les propostes dels agents no ho poden canviar. Els canvis de tema i de tokens s’hi continuen aplicant.",
   "plugins.design.ui.roundsOf": "Rondes de {name}",

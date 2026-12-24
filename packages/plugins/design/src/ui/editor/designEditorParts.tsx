@@ -309,7 +309,7 @@ export type DesignTouchSheet = 'layers' | 'inspector' | 'more' | 'history' | 'sh
 const PILL: ReadonlyArray<readonly [string, DesignIconName, string]> = [
   ['select', 'select', say('plugins.design.ui.select', 'Select')],
   ['insert', 'plus', say('plugins.design.ui.insert', 'Insert')],
-  ['comment', 'comment', say('plugins.design.ui.comment', 'Comment')],
+  ['comment', 'comment', say('plugins.design.ui.commentShort', 'Comment')],
   ['draw', 'draw', say('plugins.design.text.draw', 'Draw')],
   ['tokens', 'palette', say('plugins.design.ui.tokens2', 'Tokens')],
   ['layers', 'layers', say('plugins.design.ui.layers', 'Layers')],
