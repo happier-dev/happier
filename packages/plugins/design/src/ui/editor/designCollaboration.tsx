@@ -531,7 +531,7 @@ export function DesignCommentPopover(props: {
         }
     }
     const composer = useRef<HTMLTextAreaElement | null>(null);
-    // Default to the agent unless the person explicitly opened Comment.
+    // Default to the agent unless the person explicitly opened Comment, or can only look and comment.
     const [chosenTarget, setTarget] = useState<DesignFeedbackTarget>(props.initialTarget ?? 'agent');
     const target: DesignFeedbackTarget = !props.tell ? 'comment' : props.canComment ? chosenTarget : 'agent';
     const telling = target === 'agent';

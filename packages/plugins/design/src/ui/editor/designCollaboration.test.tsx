@@ -148,6 +148,32 @@ describe('Design collaboration', () => {
         await editor.unmount();
     });
 
+    it('addresses the first note of someone who can only look to the design, and leaves the agent as their other choice', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const onComment = vi.fn(async () => ({ accepted: true }));
+        const onAskAgent = vi.fn();
+        const thread: DesignCommentThread = {
+            id: 't1', frameId: 'pricing-page', nodeId: cta, where: 'Pricing › Start a Team', resolved: false, parent: { messageId: 'm1' },
+            messages: [{ id: 'm1', author: { name: 'Jules Ortega', initials: 'JO', color: '#E0862D', agent: false, relation: 'Friend' }, text: 'Can this carry more contrast?', at: '10:14' }],
+        };
+        const editor = await mount({ work, comments: [thread], onComment, onAskAgent, canEdit: false, initialSelection: null });
+        await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        await writeNote(editor.container.querySelector('.dce-thread')!, 'Yes please.');
+        await act(async () => editor.button('Send')!.click());
+        expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: cta }, 'Yes please.', { messageId: 'm1' });
+        expect(onAskAgent).not.toHaveBeenCalled();
+        await editor.unmount();
+
+        // Ask agent, on a phone, still asks the agent.
+        const phone = await mount({ work, chrome: 'touch', onComment, onAskAgent, canEdit: false, initialSelection: { frameId: 'pricing-page', layerId: cta } });
+        await act(async () => phone.button('Ask agent')!.click());
+        await writeNote(phone.container.querySelector('.dce-thread')!, 'Try a darker one.');
+        await act(async () => phone.button('Send')!.click());
+        expect(onAskAgent).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: cta }, 'Try a darker one.', null);
+        await phone.unmount();
+    });
+
     it('shows the pushed room without the viewer, and nobody once access is withdrawn', () => {
         const snapshot = { state: 'active' as const, viewers: [{ account: account('me', 'Lee Brun'), typing: false }, { account: account('mt', 'Mika Tanaka'), typing: true }] };
         expect(designPresenceViewers(snapshot, 'me').map((viewer) => [viewer.name, viewer.initials, viewer.typing])).toEqual([['Mika Tanaka', 'MT', true]]);

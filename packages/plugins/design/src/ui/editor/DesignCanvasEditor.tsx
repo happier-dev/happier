@@ -1608,7 +1608,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     <DesignCommentPopover
       key={`${thread.frameId}:${thread.openingThreadId ?? 'new'}:${thread.nodeId}`}
       thread={openedThread}
-      initialTarget={thread.audience === 'discussion' ? 'comment' : undefined}
+      initialTarget={(thread.audience ?? (canEditWork ? 'agent' : 'discussion')) === 'discussion' ? 'comment' : 'agent'}
       where={openedThread?.where ?? threadWhere}
       // Anchored beside its pin, kept inside the canvas; on a phone it is the bottom sheet's body.
       placement={chrome === 'touch' ? 'sheet' : 'anchored'}
@@ -1823,7 +1823,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       ? () => setSheet('more') : undefined;
     function askAboutSelection(frameId: string, nodeId: string) {
       const existing = comments.find(comment => !comment.resolved && comment.frameId === frameId && comment.nodeId === nodeId);
-      openThread(existing?.id ?? null, frameId, nodeId, null);
+      const threadId = existing?.id ?? null;
+      setThread({ threadId, openingThreadId: threadId, frameId, nodeId, at: null, audience: 'agent' });
     }
     return (
       <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance} data-main-page={mainPageOpen || undefined}
