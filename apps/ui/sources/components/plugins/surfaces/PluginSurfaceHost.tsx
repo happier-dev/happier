@@ -3424,11 +3424,12 @@ function PluginSurfaceHostMount(props: Readonly<(
         const notice = describeUnreachableMachine?.();
         if (!notice) return undefined;
         if (notice.addMachine) return { description: missingMachine.sentence ?? notice.sentence, action: missingMachine.action };
-        const action = openMachinePicker && sourceCause === 'required'
+        const action = everyMachineOff ? missingMachine.action
+            : openMachinePicker && sourceCause === 'required'
                 ? { label: t('settingsPlugins.targetSelection.chooseMachine'), onPress: openMachinePicker }
                 : machineRecovery?.retry;
         return { description: notice.sentence, action };
-    }, [describeUnreachableMachine, machineRecovery, missingMachine, openMachinePicker, sourceCause]);
+    }, [describeUnreachableMachine, everyMachineOff, machineRecovery, missingMachine, openMachinePicker, sourceCause]);
     const prepareMountedRenderScope = React.useCallback((): HostedMountedRenderScope | undefined => {
         if (!machineId || !accountLifetime?.isCurrent()) return;
         // The incumbent reverse RPC socket belongs to the applied Home. A
