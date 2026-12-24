@@ -250,7 +250,7 @@ describe('W31-M Global Search, Command Palette & Memory UI Pass 4 cost contracts
         await hook.unmount();
     });
 
-    it('useSessionSearchInventory uses O(1) key lookup when sourceScoped and keeps stable empty demand identity across settled store updates', async () => {
+    it('useSessionSearchInventory uses O(1) key lookup when sourceScoped and asks for no Session content across store updates', async () => {
         const serverRows: Record<string, ReturnType<typeof createSessionListRenderableSessionFixture>> = {};
         for (let i = 0; i < 500; i += 1) {
             serverRows[`sess-${i}`] = createSessionListRenderableSessionFixture({
@@ -280,10 +280,7 @@ describe('W31-M Global Search, Command Palette & Memory UI Pass 4 cost contracts
                 }),
                 { initialProps: { sessionId: 'sess-42' } },
             );
-            const firstDemandRef = demandCalls.at(-1);
-            expect(firstDemandRef).toEqual([]);
-
-            // Update an unrelated session in the store — must not scan Object.values(serverRows) or allocate a new [] demand array.
+            // Update an unrelated session in the store: must not scan Object.values(serverRows).
             await act(async () => {
                 storage.setState({
                     sessionListRowsByServerId: {
@@ -300,7 +297,8 @@ describe('W31-M Global Search, Command Palette & Memory UI Pass 4 cost contracts
             });
             const scansOfServerRows = valuesSpy.mock.calls.filter(([arg]) => arg === serverRows || (arg && typeof arg === 'object' && 'sess-42' in arg)).length;
             expect(scansOfServerRows).toBe(0);
-            expect(demandCalls.at(-1)).toBe(firstDemandRef);
+            // Reading the inventory asks for no Session content; only useSessionSearchContentDemand does.
+            expect(demandCalls).toEqual([]);
             await hook.unmount();
         } finally {
             valuesSpy.mockRestore();

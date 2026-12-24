@@ -13055,6 +13055,13 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
 
     it.each(['Settings', 'app-page', 'Machine-less Settings', 'retained Account Settings', 'explicit development Settings', 'explicit development app-page'] as const)('waits for an external %s requester Account origin before entering its Account read', async (surface) => {
         await primeGeneratedArtifact();
+        // Home's own answer for this plugin stays on its way until the case publishes it.
+        const availabilityAnswer = createDeferred<undefined>();
+        let availabilityAnswerHeld = false;
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId: 'account-a' }, path => availabilityAnswerHeld
+            && path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']
+            ? availabilityAnswer.promise.then(() => Response.json({ error: 'not_found' }, { status: 404 })) : undefined,
+        { serverIdentityId: 'srv_server_1' });
         const lifetime = pluginSurfaceAccountLifetime.value!;
         const pluginId = 'acme.browser';
         const base = createGeneratedProjection();
@@ -13158,6 +13165,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
         // The retained callee already exists. Only requester Availability goes
         // unobserved; no descriptor, Action, factory or custody changes on return.
         if (retainedAccountRequester || explicitDevelopmentRequester) await registerAccountRead();
+        availabilityAnswerHeld = true;
         clearPluginAccountAvailabilityProjection();
         let requesterMounted = false;
         function AccountRead() {
@@ -13253,7 +13261,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
                 await vi.waitFor(() => expect(requesterMounted).toBe(false));
             }
             expect(attempts).toEqual(['read']);
-        } finally { await screen.unmount(); await composition.unload(); }
+        } finally { availabilityAnswer.resolve(undefined); await screen.unmount(); await composition.unload(); }
     });
 
     it('keeps reachable Machine interaction ready while its projection settles without repeating demand or retiring generic Composer handlers', async () => {
