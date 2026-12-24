@@ -224,8 +224,9 @@ it.each(['unchanged', 'external-mcp', 'advanced-revision', 'account-mode-changed
       })]);
       expect(result).toMatchObject({ status: 'unavailable', code: 'approval_context_unavailable' });
       expect(effects).toBe(0);
+      // Nobody waits any more, so no other device may still offer the question.
       expect(await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsGet({ artifactId })))
-        .toMatchObject({ status: 'open' });
+        .toMatchObject({ status: 'canceled' });
       return;
     }
     if (mode === 'local-reject' || mode === 'presentation-failure') {

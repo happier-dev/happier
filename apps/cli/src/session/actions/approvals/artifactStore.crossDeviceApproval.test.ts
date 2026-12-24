@@ -199,7 +199,7 @@ describe('approval Artifact cross-device decision', () => {
 
     const reader = createStore();
     const receipt = await reader.approvalsGet(identity);
-    expect(receipt).toMatchObject({ status: 'rejected', decision, actionArgs: null,
+    expect(receipt).toMatchObject({ status: 'rejected', decision, actionArgs,
       origin: { toolCallId: 'tool-call' }, requestInputDigest: request.requestInputDigest });
     expect(receipt).not.toHaveProperty('preview');
     expect(receipt).not.toHaveProperty('origin.toolInput');
