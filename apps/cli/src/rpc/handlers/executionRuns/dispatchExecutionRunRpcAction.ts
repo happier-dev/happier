@@ -1633,16 +1633,18 @@ export function createExecutionRunRpcActionExecutor(
         || (actionId === 'execution.run.action' && input && typeof input === 'object'
           && 'actionId' in input && typeof input.actionId === 'string'
           && isReviewRunStartActionIdV1(input.actionId));
-      // A new Run needs the person's current choices; reading, continuing or stopping one goes on while Home is away.
-      const needsHomeSettings = createsRun || isAgentStartActionV1(actionId);
+      const startsWork = createsRun || isAgentStartActionV1(actionId);
+      // A start decided here needs the person's current choices. One its host already decided, and reading,
+      // continuing or stopping a Run, go on while Home is away.
+      const allowCacheFallback = !startsWork || callerContext?.bypassApprovals === true;
       // Account governance precedes Project custody/preparation. A disabled
       // Action must still report its own policy result without a launch context.
       try {
         if (!observesProtectedRun && !protectedSettings) {
-          await params.context.resolveAccountSettings?.(actionId, { allowCacheFallback: !needsHomeSettings });
+          await params.context.resolveAccountSettings?.(actionId, { allowCacheFallback });
         }
       } catch (error) {
-        if (!needsHomeSettings) throw error;
+        if (!startsWork) throw error;
         return {
           ...executionRunSetupFailure(error),
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated',

@@ -1954,7 +1954,7 @@ describe('executionRuns session RPC handlers', () => {
     expect((toolResult?.body as any)?.output?.status).toBe('cancelled');
   });
 
-  it('reads and stops a running Run while its Home does not answer, and refuses a new one', async () => {
+  it('reads and stops a running Run while its Home does not answer, and refuses a new one that still has to be decided', async () => {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_TTL_MS', '0');
     // The Home is another process; once it is away every request to it fails without a response.
     let away = false;
@@ -1993,6 +1993,17 @@ describe('executionRuns session RPC handlers', () => {
     expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId })).toMatchObject({ run: { runId, status: 'running' } });
     expect(await start()).toMatchObject({ ok: false, errorCode: 'server_unreachable',
       details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+    // A request can't call itself decided.
+    expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_START, { ...request, bypassApprovals: true }))
+      .toMatchObject({ ok: false, errorCode: 'server_unreachable' });
+    // The Session's own Agent asked through its host, which has already decided this start and says who asked.
+    const agentStartContext: AgentStartContextV1 = {
+      caller: { kind: 'session', sessionId: 'sess_1', starterDepth: 0, turnDepth: 0 },
+      baseline: { machineId: 'execution-run-machine', directory: process.cwd() },
+      roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'read-only',
+    };
+    expect(await client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, { ...request, sessionId: 'sess_1' },
+      { localActionContext: { surface: 'agent', bypassApprovals: true, agentStartContext } })).toMatchObject({ runId: expect.any(String) });
     expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId })).toMatchObject({ ok: true });
     expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId })).toMatchObject({ run: { status: 'cancelled' } });
   });

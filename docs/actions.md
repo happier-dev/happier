@@ -11680,9 +11680,10 @@ These source changes still require the composed creation/runtime validation.
 
 A Run request without an earlier admission loads the Account settings first and
 is decided by them, so a saved choice also holds for a Session's first request.
-When they have to be read again and the Home does not answer, a new Run is
-refused with `server_unreachable`; neither the defaults nor an outdated copy
-stands in for the choice. Reading, continuing or stopping a Run goes on.
+When they have to be read again and the Home does not answer, a new Run that
+still has to be decided is refused with `server_unreachable`; neither the
+defaults nor an outdated copy stands in for the choice. A start its host has
+already decided goes on. Reading, continuing or stopping a Run goes on.
 
 Profile rows are written by `actions.policy.set` `profileChange` (`create`,
 `update`, `delete`). Updates and deletes carry the expected Artifact header/body
