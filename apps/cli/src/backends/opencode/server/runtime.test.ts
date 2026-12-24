@@ -12047,7 +12047,7 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it.each(['live', 'history', 'retained'] as const)('preserves the original child sidechain for a promoted V1 task (%s)', async (evidence) => {
+  it.each(['live', 'history', 'retained', 'after foreground retirement'] as const)('preserves the original child sidechain for a promoted V1 task (%s)', async (evidence) => {
     const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
     const childId = 'ses_promoted_child';
     const task = { id: 'promoted-part', type: 'tool', sessionID: 'ses_1', messageID: 'parent-task-message', callID: 'promoted-task', tool: 'task' };
@@ -12072,6 +12072,9 @@ describe('createOpenCodeServerRuntime', () => {
       }
       await emitTask(part('running', { sessionId: childId }));
       if (evidence === 'live') await childBusy();
+      if (evidence === 'after foreground retirement') {
+        await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'foreground-child-message' });
+      }
       if (evidence === 'history') {
         const parentSettlement = promptPromise.catch(() => undefined);
         await runtime.cancel();
@@ -12096,7 +12099,7 @@ describe('createOpenCodeServerRuntime', () => {
       ]));
       const runs = sentAgentMessagesOfType(session, 'tool-call') as Array<{ callId: string; name: string; input: unknown }>;
       const childRuns = runs.filter(value => value.name === 'SubAgent');
-      if (evidence === 'history') {
+      if (evidence === 'history' || evidence === 'after foreground retirement') {
         expect(childRuns).toEqual([]);
         await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'promoted-child-message', completed: 1, finish: 'stop' });
         expect(sentAgentMessagesOfType(session, 'tool-call')).toEqual(runs);
@@ -12689,6 +12692,67 @@ describe('createOpenCodeServerRuntime', () => {
       await childStatus('busy');
       await settleChild('next-child-message', 1);
       await expect.poll(childOutcomes).toHaveLength(2);
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it.each(['before assistant creation', 'processor', 'processor after reconnect', 'processor after promotion', 'compaction'] as const)('routes V1 child cleanup and its observed outcome during %s', async (failure) => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const childId = 'legacy-failed-child';
+    const emit = (type: string, properties: Record<string, unknown>) =>
+      client.__emitAndWait({ directory: '/tmp', payload: { type, properties } });
+    const childStatus = (type: 'busy' | 'idle') => emit('session.status', { sessionID: childId, status: { type } });
+    const childResults = () => sentAgentMessagesOfType(session, 'tool-result')
+      .filter((result) => (result as { callId?: string }).callId !== 'failed-child-launch');
+    const error = { name: 'ProviderError', message: 'Could not finish the child' };
+    const assistant = { id: 'legacy-child-assistant', role: 'assistant', sessionID: childId };
+    const promoted = failure === 'processor after promotion';
+    const sidechainId = promoted ? 'failed-child-launch' : childId;
+    const emitTask = (status: 'running' | 'completed', metadata: Record<string, unknown>) => emit('message.part.updated', { part: {
+      id: 'launch-part', type: 'tool', sessionID: 'ses_1', messageID: 'parent', callID: 'failed-child-launch', tool: 'task',
+      state: { status, input: { prompt: 'Run child' }, metadata },
+    } });
+    try {
+      if (promoted) await emitTask('running', { sessionId: childId });
+      else await emitTask('completed', { sessionId: childId, background: true });
+      await childStatus('busy');
+      if (failure === 'before assistant creation') {
+        await emit('session.error', { sessionID: childId, error });
+      } else if (failure !== 'compaction') {
+        await emit('message.updated', { info: { ...assistant, time: { created: 1 } } });
+        if (promoted) {
+          const background = { sessionId: childId, background: true, jobId: childId };
+          await emitTask('running', background);
+          await emitTask('completed', background);
+        }
+        if (failure === 'processor after reconnect') await emit('server.connected', {});
+        await emit('session.error', { sessionID: childId, error });
+        await childStatus('idle');
+        await emit('session.idle', { sessionID: childId });
+        const lost = failure === 'processor after reconnect';
+        expect(childResults()).toHaveLength(lost ? 1 : 0);
+        await emit('message.part.updated', { part: {
+          id: 'legacy-child-cleanup-tool', type: 'tool', sessionID: childId, messageID: assistant.id,
+          callID: 'child-cleanup-tool', tool: 'bash', state: { status: 'error', input: { command: 'exit 1' }, error: 'Aborted' },
+        } });
+        expect(sentAgentMessagesOfType(session, 'tool-call')).toContainEqual(
+          expect.objectContaining({ callId: 'child-cleanup-tool', sidechainId }),
+        );
+        await emit('message.updated', { info: { ...assistant, time: { completed: 2 }, error } });
+      } else {
+        await emit('message.updated', { info: { ...assistant, time: { completed: 2 }, finish: 'stop' } });
+        const summary = { ...assistant, id: 'compaction-summary', summary: true };
+        await emit('message.updated', { info: { ...summary, time: { created: 3 } } });
+        await emit('message.updated', { info: { ...summary, time: { completed: 4 }, finish: 'error', error } });
+      }
+      await childStatus('idle');
+      await emit('session.idle', { sessionID: childId });
+      const outcomes = childResults().filter((result) => (result as { callId?: string }).callId !== 'child-cleanup-tool');
+      expect(outcomes).toEqual([expect.objectContaining(failure === 'processor after reconnect'
+        ? { output: { status: 'unknown', sidechainId } }
+        : { isError: true, output: { status: 'failed', sidechainId, content: 'Could not finish the child' } })]);
     } finally {
       await runtime.reset();
       await promptPromise.catch(() => undefined);

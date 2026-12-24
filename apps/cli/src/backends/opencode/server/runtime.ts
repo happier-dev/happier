@@ -2331,6 +2331,9 @@ export function createOpenCodeServerRuntime(params: {
     readonly parentSidechainId: string | null;
   };
   type NativeChildOutcome = { error?: unknown };
+  type LegacyChildAssistant =
+    | { kind: 'processing'; messageId: string; error?: unknown; idleBeforeCleanup?: true }
+    | { kind: 'finished'; outcome?: NativeChildOutcome };
   type NativeChildSession = {
     readonly remoteSessionId: string;
     readonly sidechainId: string;
@@ -2340,7 +2343,8 @@ export function createOpenCodeServerRuntime(params: {
     readonly description?: string;
     readonly calls: Map<string, NativeChildCall>;
     callRevision: number;
-    run?: { callId: string; observationLost: false; legacyOutcome?: NativeChildOutcome } | { observationLost: true };
+    run?: { callId: string; observationLost: false } | { observationLost: true };
+    legacyAssistant?: LegacyChildAssistant;
   };
   const nativeChildByRemoteSessionId = new Map<string, NativeChildSession>();
   const activeNativeChildren = new Set<NativeChildSession>();
@@ -2412,25 +2416,47 @@ export function createOpenCodeServerRuntime(params: {
     if (!child) return;
     activeNativeChildren.delete(child);
     if (!child.background) nativeChildByRemoteSessionId.delete(remoteSessionId);
+    child.legacyAssistant = undefined;
     child.callRevision += 1;
     retireNativeChildAttention(remoteSessionId);
     const error = outcome?.error;
     const status = !outcome ? 'unknown' : !error ? 'completed' : isAbortLikeError(error) ? 'cancelled' : 'failed';
     await finishNativeChildRun(child, status, error);
   };
-  const observeNativeChildAssistant = async (remoteSessionId: string, info: Record<string, unknown>, c: OpenCodeServerRuntimeClient | null): Promise<void> => {
+  const observeNativeChildAssistant = async (
+    remoteSessionId: string,
+    info: Record<string, unknown>,
+    c: OpenCodeServerRuntimeClient | null,
+    projection: Pick<ReturnType<typeof classifyOpenCodeMessageForProjection>, 'kind' | 'messageId'>,
+  ): Promise<void> => {
     const child = getActiveNativeChild(remoteSessionId);
-    if (!child || child.usesExecutionEvents || child.run?.observationLost) return;
+    if (!child || child.usesExecutionEvents) return;
+    const isCompaction = projection.kind === 'compaction_internal';
+    const previous = child.legacyAssistant;
+    const sameAssistant = previous?.kind === 'processing' && previous.messageId === projection.messageId;
+    if (asRecord(info.time)?.completed == null) {
+      // The active assistant may already be streaming when a foreground child
+      // is promoted. Keep its identity at the child owner across the transition.
+      if (projection.messageId && !sameAssistant) {
+        child.legacyAssistant = { kind: 'processing', messageId: projection.messageId };
+      }
+      return;
+    }
 
     // V1 may publish another busy or start a new assistant after a completed
     // message. For background runs only idle confirms that this work ended.
-    const run = child.run;
-    if (run) {
-      run.legacyOutcome = info.error ? { error: info.error }
-        : classifyOpenCodeAssistantCompletion(info).kind === 'terminal_success' ? {} : undefined;
+    if (child.background) {
+      if (!projection.messageId) return;
+      if (sameAssistant && previous.idleBeforeCleanup) {
+        return settleNativeChild(remoteSessionId, { error: info.error ?? previous.error });
+      }
+      const outcome = info.error ? { error: info.error }
+        : !isCompaction && classifyOpenCodeAssistantCompletion(info).kind === 'terminal_success' ? {} : undefined;
+      child.legacyAssistant = { kind: 'finished', outcome };
       return;
     }
-    if (child.background || asRecord(info.time)?.completed == null) return;
+    if (sameAssistant) child.legacyAssistant = undefined;
+    if (isCompaction || child.run?.observationLost) return;
     if (info.error) return settleNativeChild(remoteSessionId, { error: info.error });
     const completion = classifyOpenCodeAssistantCompletion(info);
     if (completion.kind !== 'terminal_success') return;
@@ -2446,6 +2472,7 @@ export function createOpenCodeServerRuntime(params: {
   const closeLostNativeChildObservations = async (): Promise<void> => {
     const interruptedObservations: Array<Promise<void>> = [];
     for (const child of nativeChildByRemoteSessionId.values()) {
+      if (child.legacyAssistant?.kind === 'finished') child.legacyAssistant = undefined;
       if (child.run?.observationLost) continue;
       if (child.run) {
         interruptedObservations.push(finishNativeChildRun(child, 'unknown'));
@@ -3526,7 +3553,8 @@ export function createOpenCodeServerRuntime(params: {
       // foreground task. Its initial busy may predate the background transition.
       const livePromotion = !child.background && metadata?.background === true && metadata.jobId === child.remoteSessionId;
       child.background = true;
-      if (!child.usesExecutionEvents && provenance.source === 'provider-live-subscription' && !isTerminalStatus) {
+      if (!child.usesExecutionEvents && provenance.source === 'provider-live-subscription' && !isTerminalStatus
+        && nativeChildByRemoteSessionId.get(child.remoteSessionId) === child) {
         activeNativeChildren.add(child);
         if (livePromotion) startNativeChildRun(child);
       }
@@ -4338,9 +4366,22 @@ export function createOpenCodeServerRuntime(params: {
       const legacyChild = !child.usesExecutionEvents;
       const legacyBackground = legacyChild && child.background;
       const legacyStatus = legacyChild && type === 'session.status' ? asRecord(eventRecord?.status)?.type : undefined;
+      const legacyAssistant = child.legacyAssistant;
+      if (legacyBackground && activeNativeChildren.has(child) && type === 'session.error' && eventRecord?.error) {
+        const error = eventRecord.error;
+        if (legacyAssistant?.kind === 'processing') legacyAssistant.error = error;
+        else child.legacyAssistant = { kind: 'finished', outcome: { error } };
+        return;
+      }
       if (legacyChild && (child.background || child.run?.observationLost)
         && (legacyStatus === 'idle' || type === 'session.idle')) {
-        const outcome = child.run?.observationLost ? undefined : child.run?.legacyOutcome;
+        // V1's processor can publish idle on error before its final transcript
+        // writes. Keep the child active until that assistant update arrives.
+        if (legacyAssistant?.kind === 'processing' && legacyAssistant.error) {
+          legacyAssistant.idleBeforeCleanup = true;
+          return;
+        }
+        const outcome = legacyAssistant?.kind === 'finished' ? legacyAssistant.outcome : undefined;
         if (activeNativeChildren.has(child)) return settleNativeChild(childSessionId, outcome);
         child.run = undefined;
         return;
@@ -4380,7 +4421,11 @@ export function createOpenCodeServerRuntime(params: {
       const infoSessionId = identity?.sessionId ?? '';
       if (!infoSessionId) return;
       if (infoSessionId !== sessionId) {
-        if (classifyOpenCodeMessageForProjection(info).kind !== 'assistant_transcript') return;
+        const projection = classifyOpenCodeMessageForProjection(info);
+        if (projection.kind === 'compaction_internal') {
+          return observeNativeChildAssistant(infoSessionId, info, client, projection);
+        }
+        if (projection.kind !== 'assistant_transcript') return;
         const child = asRecord(info.time)?.completed == null
           ? observeNativeChildActivity(infoSessionId) : getActiveNativeChild(infoSessionId);
         if (!child) return;
@@ -4389,7 +4434,7 @@ export function createOpenCodeServerRuntime(params: {
           enableDurableCommitsForLiveMessageProjection(infoSessionId, childMessageId);
           flushPendingInlineSnapshotsForMessage({ remoteSessionId: infoSessionId, messageID: childMessageId });
         }
-        return observeNativeChildAssistant(infoSessionId, info, client);
+        return observeNativeChildAssistant(infoSessionId, info, client, projection);
       }
       const projection = classifyOpenCodeMessageForProjection(info);
       const infoMessageId = projection.messageId || normalizeString(info.id);
