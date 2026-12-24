@@ -677,7 +677,8 @@ describe('mounted caller admission through the real contributed Action RPC', () 
                     loadedAtMs: 1, settingsSecretsReadKeys: [], settings: accountSettingsParse({ actionsSettingsV1: {
                         v: 1, actions: { 'com.acme.machine-source/actions/write': { enabled: false } },
                     } }) });
-                expect(await run(clientActionBinding, {}, 'write', 'confirmed'))
+                // Only an Action the person can find in Settings follows its Off; `write` is a plugin-only step otherwise.
+                if (mountedSurface) expect(await run(clientActionBinding, {}, 'write', 'confirmed'))
                     .toMatchObject({ ok: false, code: 'plugin_action_unavailable' });
                 resetActiveAccountSettingsSnapshotForTests();
                 expect(await run(clientActionBinding, {}, 'cli-only', 'confirmed'))
@@ -712,17 +713,20 @@ describe('mounted caller admission through the real contributed Action RPC', () 
                     loadedAtMs: index + 1, settingsSecretsReadKeys: [], settings: accountSettingsParse({ actionsSettingsV1: {
                         v: 1, actions: { 'com.acme.machine-source/actions/read': override },
                     } }) });
-                if (index < 2) expect(await run()).toMatchObject({ ok: false, code: 'plugin_action_unavailable' });
+                // Settings doesn't list a plugin-only step, so an Off saved for it could be neither seen nor undone.
+                expect(await run()).toMatchObject({ ok: true, result: { reads: index + 2 } });
             }
             expect(await run(clientActionBinding, { unknown: true })).toMatchObject({ ok: false });
             digest = `sha256:${'b'.repeat(64)}`;
             expect(await run()).toEqual({ ok: false, code: 'plugin_mounted_caller_unavailable' });
             digest = clientActionBinding.sourceCustody.archiveDigestSha256;
+            // The caller is admitted once: a call already let in finishes, the next one is refused.
             revokeAfterRead = true;
+            expect(await run()).toMatchObject({ ok: true, result: { reads: 5 } });
             expect(await run()).toMatchObject({ ok: false, code: 'plugin_mounted_caller_unavailable' });
             enabled = true;
             revokeAfterRead = false;
-            expect(await run()).toMatchObject({ ok: true, result: { reads: 2 } });
+            expect(await run()).toMatchObject({ ok: true, result: { reads: 6 } });
             if (executionSurface === 'ui') {
                 // A relayed press without child consent asks through the originating UI.
                 expect(await run(clientActionBinding, {}, 'write'))

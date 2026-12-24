@@ -8949,6 +8949,8 @@ describe('client Action declared SessionTarget admission', () => {
         const deniedSelection = picked === 'nonparticipant' || picked === 'otherAccount' || picked === 'unissued' || picked === 'wrongCaller' || picked === 'crossHomeConstrained'
             || picked === 'recentFabricated' || picked === 'recentWrongCaller' || picked === 'recentOtherLifetime' || picked === 'recentUnqualified';
         const expectConfirmation = !deniedSelection;
+        // A press on the host's own control is the yes; a call from the external plugin's page still asks.
+        const expectQuestion = expectConfirmation && !hostControl;
         const { PLUGIN_MANIFEST: AUTHORED_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');
         const { compactPluginJsonSchemaV2 } = await import('@happier-dev/protocol/plugins/actions/compactPluginJsonSchema');
         // The bundle publishes this Action's schema with its repeated parts shared. As authored it is six times as
@@ -9171,10 +9173,10 @@ describe('client Action declared SessionTarget admission', () => {
                     }, undefined));
                 } finally { control.dispose(); }
             })() : await api.handleRequest({ ...request, surface });
-            expect(confirmationSnapshots, JSON.stringify({ result, confirmations })).toEqual(expectConfirmation ? [{ sentCount: 0, resolutions: compose || picked ? 0 : 1, catalogueReads: 0 }] : []);
+            expect(confirmationSnapshots, JSON.stringify({ result, confirmations })).toEqual(expectQuestion ? [{ sentCount: 0, resolutions: compose || picked ? 0 : 1, catalogueReads: 0 }] : []);
             expect(resolutions, JSON.stringify({ result, sent })).toBe(compose || picked ? 0 : 1);
             expect(catalogueReads, JSON.stringify({ result, sent })).toBe(deniedSelection ? 0 : 1);
-            expect(confirmations).toBe(expectConfirmation ? 1 : 0);
+            expect(confirmations).toBe(expectQuestion ? 1 : 0);
             if (deniedSelection) {
                 expect(result).toMatchObject({ code: expect.stringMatching(/invalid_payload|unavailable/) });
                 if (recent) expect(result).toMatchObject({ code: 'invalid_payload', diagnostics: ['session_address_unsupported'] });
