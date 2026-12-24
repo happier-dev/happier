@@ -2904,7 +2904,8 @@ export async function startLocalDaemonWithAuth({
         const logPath = getLatestDaemonLogPath(cliHomeDir, daemonLogsBeforeStart);
         let log = '';
         try { if (logPath) log = readFileSync(logPath, 'utf8'); } catch {}
-        if (/registration unavailable/i.test(log)) return 'Machine registration unavailable';
+        // The daemon retries a registration the Home could not take yet; the later line decides.
+        if (log.lastIndexOf('registration unavailable') > log.lastIndexOf('Machine registered')) return 'Machine registration unavailable';
         if (!log.includes('Machine registered')) return 'Machine registered has not appeared in the replacement daemon log';
         try {
           const count = await readLoadedAgentCount();

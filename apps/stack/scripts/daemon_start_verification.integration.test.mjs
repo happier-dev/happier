@@ -455,7 +455,7 @@ server.listen(0, '127.0.0.1', () => {
   }]);
 });
 
-for (const readinessCase of ['ready', 'missing-registration', 'registration-unavailable', 'agent-drop', 'authenticated-read-failure']) {
+for (const readinessCase of ['ready', 'registered-after-retry', 'missing-registration', 'registration-unavailable', 'agent-drop', 'authenticated-read-failure']) {
 test(`source launch readiness ${readinessCase} retires unpublished generations and verifies its successor`, async (t) => {
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-source-daemon-supersede-'));
   const cliHomeDir = join(tmp, 'cli');
@@ -521,7 +521,7 @@ if (command === 'daemon' && action === 'start') {
   writeFileSync(${JSON.stringify(join(cliHomeDir, 'logs'))} + '/' + child.pid + '-daemon.log', 'Starting');
   await new Promise(resolve => setTimeout(resolve, 300));
   ` : ''}
-  writeFileSync(${JSON.stringify(join(cliHomeDir, 'logs'))} + '/' + child.pid + '-daemon.log', ${JSON.stringify(identity === 'source-b' && readinessCase === 'missing-registration' ? 'Starting' : identity === 'source-b' && readinessCase === 'registration-unavailable' ? 'Machine registered\nMachine registration unavailable' : 'Machine registered')});
+  writeFileSync(${JSON.stringify(join(cliHomeDir, 'logs'))} + '/' + child.pid + '-daemon.log', ${JSON.stringify(identity === 'source-b' && readinessCase === 'missing-registration' ? 'Starting' : identity === 'source-b' && readinessCase === 'registration-unavailable' ? 'Machine registered\nMachine registration unavailable' : identity === 'source-b' && readinessCase === 'registered-after-retry' ? 'Machine registration unavailable; retrying\nMachine registered' : 'Machine registered')});
   writeFileSync(${JSON.stringify(pidPath)}, String(child.pid));
 }
 process.exit(0);
@@ -552,7 +552,7 @@ process.exit(0);
   await recordSourceReloadRefusal({ stackBaseDir: tmp,
     error: Object.assign(new Error('server source remains unavailable'), { component: 'server' }), env: options.env });
   const serverRefusal = JSON.parse(await readFile(reloadPath, 'utf8'));
-  if (readinessCase !== 'ready') {
+  if (!['ready', 'registered-after-retry'].includes(readinessCase)) {
     await assert.rejects(startLocalDaemonWithAuth({ ...options,
       sourceRuntimeLaunchUpdate: { launch: { entrypoint: successorEntrypoint, cliDir: tmp }, identity: 'source-b' },
     }), readinessCase === 'authenticated-read-failure' ? /NOT_READY.*\/v2\/sessions.*500/ : /NOT_READY.*(?:Machine|Agent)/);
