@@ -70,6 +70,20 @@ describe('trigger Runs on', () => {
         expect(screen.getTextContent()).toContain(t('machineRequester.fullSignIn', { machine: 'tester.local', retention: 'trigger' }));
         expect(screen.getTextContent()).toContain(t('machineRequester.osVisibility', { owner: 'Machine owner', machine: 'tester.local' }));
     });
+    it('says before the save that a run cannot start a machine only the person\'s devices can start', async () => {
+        if (!home) throw new Error('Expected a bound Home');
+        const oneOff = createMachineFixture({ id: 'studio', activeAt: Date.now(),
+            managedInputRuntime: { nativeReady: true, wakeState: null, newSessionWake: { kind: 'unavailable', reason: 'no_controller' } } });
+        storage.getState().applyMachines([oneOff], false, { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+        const onChange = vi.fn();
+        const chosen = await renderScreen(<TriggerRunsOnRow testID="trigger-runs-on" target={{ machineId: 'studio', directory: '/repo' }}
+            onChange={onChange} description="Where this trigger runs" />);
+        expect(chosen.getTextContent()).toContain(t('workflows.triggers.composerSentence.startsFromYourDevices'));
+        await chosen.unmount();
+        const other = await renderScreen(<TriggerRunsOnRow testID="trigger-runs-on" target={{ machineId: 'linux', directory: '/repo' }}
+            onChange={onChange} description="Where this trigger runs" />);
+        expect(other.getTextContent()).not.toContain(t('workflows.triggers.composerSentence.startsFromYourDevices'));
+    });
     it('offers the Home Machine choices from New Session\'s Machine chip and chooses their canonical starting project', async () => {
         const onChange = vi.fn();
         const screen = await renderScreen(<TriggerRunsOnRow testID="trigger-runs-on" target={null}

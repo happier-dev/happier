@@ -17,14 +17,20 @@ export function resolvePendingActivationWakeOwner(input: Readonly<{
         : 'ui';
 }
 
+/** A one-off computer an app created: the Home can't start it, so once it's paused only a device of its person can. */
+export function isMachineStartedOnlyByOwnDevices(machine: Pick<Machine, 'managedInputRuntime'>): boolean {
+    const wake = machine.managedInputRuntime?.newSessionWake;
+    return wake?.kind === 'unavailable' && wake.reason === 'no_controller';
+}
+
 /**
  * A one-off computer that is away: the Home can't start it, only a device of its person can. Its record may still say
  * "running", because the provider paused it and nobody has asked since.
  */
 export function isMachineAwayUntilOwnDeviceStartsIt(scope: MachineReachabilityScope, machine: Machine): boolean {
     const runtime = machine.managedInputRuntime;
-    return runtime?.newSessionWake?.kind === 'unavailable' && runtime.newSessionWake.reason === 'no_controller'
-        && (runtime.nativeReady || runtime.wakeState === 'asleep')
+    return isMachineStartedOnlyByOwnDevices(machine)
+        && (runtime?.nativeReady === true || runtime?.wakeState === 'asleep')
         && resolveMachineReachability(scope, machine) === 'unreachable';
 }
 

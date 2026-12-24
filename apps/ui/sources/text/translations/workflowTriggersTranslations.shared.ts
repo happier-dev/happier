@@ -39,6 +39,7 @@ export const en = {
         addAnother: 'Add another',
         needsMachine: 'Choose a machine to run this automation on.',
         needsCloudRuns: 'This preset can’t start while your devices are off. Allow cloud runs for it, or choose another machine.',
+        startsFromYourDevices: 'If this machine is paused when a run is due, the run can’t start it. Start it from one of your devices first, or choose another machine.',
         needsAgent: 'Choose an agent to create this automation.',
         editorCannotOpen: 'The workflow editor can’t open this draft yet.',
         summaryNew: ({ when }: { when: string }) => `Creates an automation: a new session starts with this prompt ${when}. Nothing starts now.`,

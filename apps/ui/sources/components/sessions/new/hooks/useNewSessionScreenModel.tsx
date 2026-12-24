@@ -97,6 +97,7 @@ import type { NewSessionData } from '@/utils/sessions/tempDataStore';
 import { useNewSessionTargetRequest } from './screenModel/useNewSessionTargetRequest';
 import { navigateWithBlurOnWeb } from '@/utils/platform/deferOnWeb';
 import { useNewSessionAutomationCreation } from './screenModel/useNewSessionAutomationCreation';
+import { isMachineStartedOnlyByOwnDevices } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { NewSessionAutomationPreset } from '@/sync/domains/workflows/newSessionAutomationHandoffSeed';
 import { machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
@@ -4019,6 +4020,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         accountLifetime: temporaryComputerTargetBinding,
         buildAuthoringDraft: buildAutomationAuthoringDraft,
         preset: automationPreset,
+        startsFromYourDevices: automationPreset === null && selectedMachine != null && isMachineStartedOnlyByOwnDevices(selectedMachine),
         readComposer: newSessionComposerDocument.readCurrentDocumentSnapshot,
         composerDocument: newSessionComposerDocument,
         router,

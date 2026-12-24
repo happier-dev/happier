@@ -632,6 +632,7 @@ describe('multi-Home Session creation composition', () => {
         mountTemporaryController?: boolean;
         authoringOriginAtBirth?: boolean;
         projectContext?: NonNullable<Parameters<typeof useNewSessionScreenModel>[0]>['projectContext'];
+        managedInputRuntime?: import('@/sync/domains/state/storageTypes').Machine['managedInputRuntime'];
     }>) {
         const { createHydratedPlainMachineFixture, createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { storage } = await import('@/sync/domains/state/storageStore');
@@ -641,6 +642,7 @@ describe('multi-Home Session creation composition', () => {
         if (params.targetServerId) {
             const machine = createMachineFixture({
                 id: 'machine-b',
+                ...(params.managedInputRuntime ? { managedInputRuntime: params.managedInputRuntime } : {}),
                 ...(params.authoringOriginAtBirth ? { operationProtocolCapabilities: {
                     sessionSpawnAuthoringOrigin: { protocolVersions: [1] },
                 }, operationProtocolCapabilitiesRevision: 1 } : {}),
@@ -4853,7 +4855,7 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('creates an automation without a folder when the chosen Preset starts without one', async () => {
+    it.each([false, true])('creates an automation without a folder when the chosen Preset starts without one (on a machine only the person can start: %s)', async startedByPerson => {
         const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
         const { writeNewSessionDraftToRepository, readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
@@ -4885,7 +4887,9 @@ describe('multi-Home Session creation composition', () => {
                 triggers: [{ clientId, definition: { kind: 'schedule', enabled: true,
                     schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1-5', everyMs: null, timezone: 'Europe/Zurich' } } }] },
         } });
-        const hook = await renderProductionCreateCaller({ activeServerId: scope.serverId, targetServerId: scope.serverId, draftId });
+        const hook = await renderProductionCreateCaller({ activeServerId: scope.serverId, targetServerId: scope.serverId, draftId,
+            ...(startedByPerson ? { managedInputRuntime: { nativeReady: true, wakeState: null,
+                newSessionWake: { kind: 'unavailable', reason: 'no_controller' } } } : {}) });
         const readProps = () => {
             const model = hook.getCurrent();
             return model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
@@ -4894,6 +4898,8 @@ describe('multi-Home Session creation composition', () => {
             await vi.waitFor(() => expect(readProps().folderChipState).toEqual({ kind: 'none' }));
             expect(hook.getCurrent()).toMatchObject({ simpleProps: { selectedPath: '' } });
             await vi.waitFor(() => expect(readProps().automationSubmit?.disabled).toBe(false));
+            // Said before Create, which stays the person's decision.
+            expect(readProps().automationStatus?.status).toEqual(startedByPerson ? { kind: 'startsFromYourDevices' } : undefined);
             await act(async () => { await readProps().automationSubmit?.submit(); });
             await vi.waitFor(() => expect(readProps().automationStatus?.status).toMatchObject({ kind: 'created' }));
             // The Run still names its computer; the definition says it starts there without a folder.

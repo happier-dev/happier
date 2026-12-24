@@ -16,6 +16,8 @@ export type NewSessionAutomationStatus =
     | Readonly<{ kind: 'failed'; message: string; savedDefinition?: boolean }>
     /** Create automation can't start yet: names the missing choice before the press. */
     | Readonly<{ kind: 'needs'; missing: NewSessionAutomationPrerequisite }>
+    /** Create works; a Run just can't start this machine while it's paused. */
+    | Readonly<{ kind: 'startsFromYourDevices' }>
     | Readonly<{ kind: 'offline' }>;
 
 export type NewSessionAutomationStatusLineProps = Readonly<{
@@ -48,8 +50,9 @@ export const NewSessionAutomationStatusLine = React.memo(function NewSessionAuto
             : status.kind === 'needs' ? t(status.missing === 'agent_required' ? 'workflows.triggers.composerSentence.needsAgent'
                 : status.missing === 'cloud_runs_required' ? 'workflows.triggers.composerSentence.needsCloudRuns'
                 : 'workflows.triggers.composerSentence.needsMachine')
-                : t('workflows.triggers.composerSentence.offline');
-    const glyph = status.kind === 'created' ? 'check' : failed ? 'warning-circle' : status.kind === 'needs' ? 'info' : 'cloud-slash';
+                : t(status.kind === 'startsFromYourDevices' ? 'workflows.triggers.composerSentence.startsFromYourDevices'
+                    : 'workflows.triggers.composerSentence.offline');
+    const glyph = status.kind === 'created' ? 'check' : failed ? 'warning-circle' : status.kind === 'needs' || status.kind === 'startsFromYourDevices' ? 'info' : 'cloud-slash';
     return <ComposerAuxiliaryFrame>
         <RoundButtonSizeScope size="small" presentation="uniform">
             <View testID="new-session-automation-status" style={styles.line}

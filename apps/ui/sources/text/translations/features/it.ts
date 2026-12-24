@@ -23948,6 +23948,7 @@ const it: WorkflowTriggersCopy = {
         addAnother: 'Aggiungi un’altra',
         needsMachine: 'Scegli una macchina su cui eseguire questa automazione.',
         needsCloudRuns: 'Questo preset non può avviarsi mentre i tuoi dispositivi sono spenti. Consenti le esecuzioni nel cloud o scegli un’altra macchina.',
+        startsFromYourDevices: 'Se questa macchina è in pausa quando è prevista un’esecuzione, l’esecuzione non può avviarla. Avviala prima da uno dei tuoi dispositivi o scegli un’altra macchina.',
         needsAgent: 'Scegli un agente per creare questa automazione.',
         editorCannotOpen: 'L’editor dei workflow non può ancora aprire questa bozza.',
         summaryNew: ({ when }: { when: string }) => `Crea un’automazione: una nuova sessione inizia con questo prompt ${when}. Ora non parte nulla.`,

@@ -15,7 +15,11 @@ import { Text } from '@/components/ui/text/Text';
 import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
 import { WorkflowFieldPair } from '@/components/workflows/editor/WorkflowStepDataEditor';
 import { workflowEditorStyles } from '@/components/workflows/editor/workflowEditorStyles';
-import { useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useServerScopedMachine } from '@/sync/domains/state/storage';
+import { isMachineStartedOnlyByOwnDevices } from '@/sync/domains/session/input/pendingActivationWakeDecision';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useActiveServerAccountScope, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { isWorkflowTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
@@ -96,6 +100,17 @@ export function TriggerRunsOnRow(props: Readonly<{
     </>;
 }
 
+const selectStartedOnlyByOwnDevices = (machine: Machine | null) => machine !== null && isMachineStartedOnlyByOwnDevices(machine);
+
+/** Said before the save: a due Run can't start this machine while it's paused. */
+function TriggerStartsFromYourDevices(props: Pick<React.ComponentProps<typeof TriggerRunsOnRow>, 'testID' | 'target' | 'accountLifetime'>) {
+    const activeScope = useActiveServerAccountScope();
+    const serverId = props.accountLifetime?.scope.serverId ?? activeScope?.serverId;
+    const applies = useServerScopedMachine(serverId, props.target?.machineId, selectStartedOnlyByOwnDevices);
+    return applies ? <SurfaceStateCard kind="warning" size="line" testID={`${props.testID}-starts-from-your-devices`}
+        title={t('workflows.triggers.composerSentence.startsFromYourDevices')} /> : null;
+}
+
 function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof TriggerRunsOnRow>, 'cloudPlacement'> & Readonly<{ showTitle: boolean }>) {
     const viewportClass = useViewportClass();
     const machineLabel = useServerScopedMachineLabel(
@@ -114,6 +129,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
             </View>
         </WorkflowFieldPair>
         <WorkflowRequesterDisclosure machineId={props.target?.machineId} accountLifetime={props.accountLifetime} retention="trigger" />
+        <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
     </View>;
     return (
         <>
@@ -133,6 +149,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
         />
         <WorkflowRequesterDisclosure machineId={props.target?.machineId}
             accountLifetime={props.accountLifetime} retention="trigger" />
+        <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
         <TriggerPresetCustodyRow testID={`${props.testID}-custody`} target={props.target} accountLifetime={props.accountLifetime} />
         </>
     );

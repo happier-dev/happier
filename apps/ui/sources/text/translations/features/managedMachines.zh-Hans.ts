@@ -1104,6 +1104,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         startPrimaryOn: ({ provider }: { provider: string }) => `在 ${provider} 上启动`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `无需机器：此应用会用 ${account} 的 ${provider} 账户创建它。`,
         noMachineNeededYours: ({ provider }: { provider: string }) => `无需机器：此应用会用你的 ${provider} 账户创建它。`,
+        restartsFromYourDevices: "暂停后，只有你的某台设备才能再次启动它。",
         moreSettings: "更多设置",
         moreName: "名称",
         moreKeep: "保留",

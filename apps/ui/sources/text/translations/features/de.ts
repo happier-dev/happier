@@ -23444,6 +23444,7 @@ const de: WorkflowTriggersCopy = {
         addAnother: 'Weitere hinzufügen',
         needsMachine: 'Wähle einen Rechner, auf dem diese Automatisierung läuft.',
         needsCloudRuns: 'Diese Vorlage kann nicht starten, während deine Geräte aus sind. Erlaube Cloud-Läufe für sie oder wähle einen anderen Rechner.',
+        startsFromYourDevices: 'Wenn dieser Rechner pausiert ist, sobald ein Lauf ansteht, kann der Lauf ihn nicht starten. Starte ihn vorher von einem deiner Geräte oder wähle einen anderen Rechner.',
         needsAgent: 'Wähle einen Agent, um diese Automatisierung zu erstellen.',
         editorCannotOpen: 'Der Workflow-Editor kann diesen Entwurf noch nicht öffnen.',
         summaryNew: ({ when }: { when: string }) => `Erstellt eine Automatisierung: Eine neue Session startet mit diesem Prompt ${when}. Jetzt startet nichts.`,

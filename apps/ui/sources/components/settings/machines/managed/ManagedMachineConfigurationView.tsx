@@ -1782,6 +1782,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             {accountAcquire && !signInNeedsMachine ? <ManagedFlowFactLine testID="managed-config.flow.no-controller" text={billedAccount
                 ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })
                 : t('managedOneOff.noMachineNeededYours', { provider: title })} /> : null}
+            {accountAcquire && !signInNeedsMachine && !homeCreates && !finiteOnly ? <ManagedFlowFactLine
+                testID="managed-config.flow.starts-from-your-devices" text={t('managedOneOff.restartsFromYourDevices')} /> : null}
             {nothingToConfigure ? null : <>
             <ManagedFlowMoreSettings testID="managed-config.flow.more" hint={moreHint} open={flowMoreOpen || advancedNeedsYou} onToggle={setFlowMoreOpen}>
                 <View style={flowStyles.fields}>

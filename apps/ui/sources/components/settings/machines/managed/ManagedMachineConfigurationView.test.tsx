@@ -2730,6 +2730,15 @@ describe('mounted managed configurator', () => {
         expect(nativeBoundary.rpc).not.toHaveBeenCalled();
         expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
       } finally { await screen.unmount(); }
+      if (!presetOnly) {
+        // The step says who creates it, and that nothing but the person's devices starts it again.
+        const step = await renderScreen(<ManagedMachineConfigurationView serverId={serverId} onUse={onUse} startsSession
+          provisioner={buildQualifiedPluginContributionKey(selected.contribution)} sheetFooter={vi.fn()} flowHeading={() => undefined} onCancel={vi.fn()} />);
+        try {
+          const { t } = await import('@/text');
+          await waitForHomeGovernance(() => expect(step.getTextContent()).toContain(t('managedOneOff.restartsFromYourDevices')));
+        } finally { await step.unmount(); }
+      }
     } finally { await hook.unmount(); }
   });
   it.each(['automatic', 'named'] as const)('settles Account options on open and subscriber remount (%s controller, J58)', async controllerSelection => {

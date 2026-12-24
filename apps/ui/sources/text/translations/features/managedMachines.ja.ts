@@ -1104,6 +1104,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         startPrimaryOn: ({ provider }: { provider: string }) => `${provider} で開始`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `マシンは不要です：このアプリが ${account} の ${provider} アカウントで作成します。`,
         noMachineNeededYours: ({ provider }: { provider: string }) => `マシンは不要です：このアプリがあなたの ${provider} アカウントで作成します。`,
+        restartsFromYourDevices: "一時停止した後は、お使いのデバイスからのみ再び起動できます。",
         moreSettings: "その他の設定",
         moreName: "名前",
         moreKeep: "保持",

@@ -23965,6 +23965,7 @@ const ca: WorkflowTriggersCopy = {
         addAnother: 'Afegeix-ne una altra',
         needsMachine: 'Tria una màquina on executar aquesta automatització.',
         needsCloudRuns: 'Aquests valors predefinits no es poden iniciar mentre els teus dispositius estan apagats. Permet-hi execucions al núvol o tria una altra màquina.',
+        startsFromYourDevices: 'Si aquesta màquina està en pausa a l’hora d’una execució, l’execució no la pot iniciar. Inicia-la abans des d’un dels teus dispositius o tria una altra màquina.',
         needsAgent: 'Tria un agent per crear aquesta automatització.',
         editorCannotOpen: 'L’editor de fluxos encara no pot obrir aquest esborrany.',
         summaryNew: ({ when }: { when: string }) => `Crea una automatització: una sessió nova comença amb aquest prompt ${when}. Ara no comença res.`,

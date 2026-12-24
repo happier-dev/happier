@@ -1104,6 +1104,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         startPrimaryOn: ({ provider }: { provider: string }) => `Iniciar en ${provider}`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `No hace falta ninguna máquina: esta app la crea con la cuenta de ${provider} de ${account}.`,
         noMachineNeededYours: ({ provider }: { provider: string }) => `No hace falta ninguna máquina: esta app la crea con tu cuenta de ${provider}.`,
+        restartsFromYourDevices: "Cuando esté en pausa, solo uno de tus dispositivos puede volver a iniciarla.",
         moreSettings: "Más ajustes",
         moreName: "nombre",
         moreKeep: "conservar",

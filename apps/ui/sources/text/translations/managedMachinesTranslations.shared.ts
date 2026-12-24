@@ -1121,6 +1121,7 @@ export const managedMachinesEn = {
         startPrimaryOn: ({ provider }: { provider: string }) => `Start on ${provider}`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `No machine needed: this app creates it with ${account}’s ${provider} account.`,
         noMachineNeededYours: ({ provider }: { provider: string }) => `No machine needed: this app creates it with your ${provider} account.`,
+        restartsFromYourDevices: "Once it’s paused, only one of your devices can start it again.",
         moreSettings: "More settings",
         moreName: "name",
         moreKeep: "keep it",
