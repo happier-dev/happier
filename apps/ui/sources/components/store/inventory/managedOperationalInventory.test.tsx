@@ -256,6 +256,8 @@ function setupField(sources: readonly unknown[]) {
     return MachinePublishedMetadataV1Schema.parse({ ...createMachineFixture().metadata!,
         setup: { version: 1, revision: 1, exclusions: [], sources } }).setup!;
 }
+/** The Home's one Automation query route; the shared window also asks for its Site projection. */
+const isCatalogQuery = (request: Readonly<{ path: string }>) => request.path.split('?')[0] === '/v3/automations/query';
 const healthCheckSummary = (id: string, enabled = true) => createAutomationDefinitionSummary({ id, name: `Check ${id}`, description: null, enabled,
     targetType: 'existingSession', existingSessionId: 'session-1', templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
     triggers: [{ id: `33333333-3333-4333-8333-${id.padStart(12, '0')}`, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'pluginEvent',
@@ -373,8 +375,8 @@ it.each(['manual', 'complete'] as const)('shares one three-page window for 205 r
     let pageRequested = false;
     await account.restore({ serverIdentityId: 'srv_inventory_205_checks', machines: [], httpAnswers: {
         'POST /v3/automations/query': { select: input => {
-            const query = input as { cursor?: string; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean };
-            if (query.managedTargetUnindexed || query.legacySessionLifecycleSelections) return {
+            const query = input as { cursor?: string; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean; retainedPreviewEnrollments?: boolean };
+            if (query.managedTargetUnindexed || query.legacySessionLifecycleSelections || query.retainedPreviewEnrollments) return {
                 body: { automations: [], legacySessionLifecycleSelections: [], nextCursor: null },
             };
             const offset = Number(query.cursor ?? 0);
@@ -384,9 +386,10 @@ it.each(['manual', 'complete'] as const)('shares one three-page window for 205 r
         } },
     } });
     const scope = storage.getState().settingsScope!;
-    const reads = () => account.home.requests.filter(request => request.path === '/v3/automations/query');
+    const reads = () => account.home.requests.filter(request => isCatalogQuery(request));
     const catalogReads = () => reads().filter(request => !(request.input as { managedTargetUnindexed?: boolean }).managedTargetUnindexed
-        && !(request.input as { legacySessionLifecycleSelections?: boolean }).legacySessionLifecycleSelections);
+        && !(request.input as { legacySessionLifecycleSelections?: boolean }).legacySessionLifecycleSelections
+        && !(request.input as { retainedPreviewEnrollments?: boolean }).retainedPreviewEnrollments);
     const hook = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true,
         kinds: ['configuredCheck'], completeConfiguredChecks: coverage === 'complete' }), { wrapper: Boundary });
     if (coverage === 'manual') {
@@ -447,8 +450,8 @@ it.each(['manual', 'complete'] as const)('preserves Home Checks and pages only o
     const page = (cursor: string | null | undefined) => ({ body: pages[cursor ?? 'first'] });
     await account.restore({ serverIdentityId: 'srv_inventory_check_pages', machines: [], httpAnswers: {
         'POST /v3/automations/query': { select: (input) => {
-            const query = input as { cursor?: string; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean } | null;
-            return query?.managedTargetUnindexed || query?.legacySessionLifecycleSelections
+            const query = input as { cursor?: string; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean; retainedPreviewEnrollments?: boolean } | null;
+            return query?.managedTargetUnindexed || query?.legacySessionLifecycleSelections || query?.retainedPreviewEnrollments
                 ? { body: { automations: [], legacySessionLifecycleSelections: [], nextCursor: null } } : page(query?.cursor);
         } },
         'GET /v3/automations': { select: (_input, request) => page(new URL(request.url).searchParams.get('cursor')) },
@@ -457,11 +460,12 @@ it.each(['manual', 'complete'] as const)('preserves Home Checks and pages only o
     await act(async () => { storage.setState({ automations: { a: healthCheckSummary('a') }, isDataReady: true, automationDefinitionNextCursor: unrelatedCursors[0]! }); });
     const query = { scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const,
         completeConfiguredChecks: coverage === 'complete' };
-    const catalogReads = () => account.home.requests.filter(request => request.path === '/v3/automations/query'
+    const catalogReads = () => account.home.requests.filter(request => isCatalogQuery(request)
         && !(request.input as { managedTargetUnindexed?: boolean })?.managedTargetUnindexed
-        && !(request.input as { legacySessionLifecycleSelections?: boolean })?.legacySessionLifecycleSelections);
+        && !(request.input as { legacySessionLifecycleSelections?: boolean })?.legacySessionLifecycleSelections
+        && !(request.input as { retainedPreviewEnrollments?: boolean })?.retainedPreviewEnrollments);
     const migrationReads = (key: 'managedTargetUnindexed' | 'legacySessionLifecycleSelections') => account.home.requests.filter(request =>
-        request.path === '/v3/automations/query' && (request.input as Record<string, unknown> | undefined)?.[key] === true);
+        isCatalogQuery(request) && (request.input as Record<string, unknown> | undefined)?.[key] === true);
     const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });
     if (coverage === 'manual') {
         await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toEqual({ partial: 'automation_page' }));
@@ -470,7 +474,7 @@ it.each(['manual', 'complete'] as const)('preserves Home Checks and pages only o
         await sync.ensureAutomationsRead();
         expect(catalogReads()).toHaveLength(1);
         // Opening a manual list reads just its first definition page.
-        expect(account.home.requests.filter(request => request.path === '/v3/automations/query'
+        expect(account.home.requests.filter(request => isCatalogQuery(request)
             && (request.input as { cursor?: string } | undefined)?.cursor)).toHaveLength(0);
         const more = hook.getCurrent().operationalFamilies.configuredCheck.continuation as () => Promise<unknown>;
         await act(async () => { await more(); });
@@ -513,7 +517,7 @@ it('reads an addressed Check outside the loaded Automation page without traversi
     const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows.map(row => row.automationId)).toEqual(['c']));
     expect(account.home.requests.filter(request => request.path === '/v3/automations/c')).toHaveLength(1);
-    expect(account.home.requests.filter(request => request.path === '/v3/automations/query')).toHaveLength(0);
+    expect(account.home.requests.filter(request => isCatalogQuery(request))).toHaveLength(0);
     await hook.unmount();
 });
 
@@ -533,7 +537,7 @@ it.each([404, 503])('keeps an addressed Check refusal distinct from unavailable 
 });
 
 it('keeps an addressed Check storage failure visible beside cached facts and retries that address', async () => {
-    const { createAutomationDefinitionFromDetail } = await import('@/sync/domains/automations/automationDefinitionProjection');
+    const { createAutomationDefinitionFromDetail, createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
     const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
     await loadSyncSingletonForTests();
     const selected = await healthCheckDetail('retained');
@@ -546,6 +550,12 @@ it('keeps an addressed Check storage failure visible beside cached facts and ret
     });
     routerMock.module.router.setParams({ automation: selected.id, trigger: selected.triggers[0]!.id });
     const screen = await renderAccountScreen(<ServiceCheckPage />);
+    // The held definition opens without a read; its next revision is read once.
+    await vi.waitFor(() => expect(screen.findHostByTestId('services.check.page.header')).toBeTruthy());
+    expect(account.home.requests.filter(request => request.path === '/v3/automations/retained')).toHaveLength(0);
+    await act(async () => {
+        storage.getState().applyAutomations([createAutomationDefinitionSummary({ ...selected, templateVersion: selected.templateVersion + 1 })], 'unrelated-page');
+    });
     await vi.waitFor(() => expect(screen.findHostByTestId('services.check.page.coverage.unavailable.retry')).toBeTruthy());
     expect(screen.findHostByTestId('services.check.page.missing')).toBeNull();
     expect(screen.findHostByTestId('services.check.page.header')).toBeTruthy();
@@ -555,12 +565,12 @@ it('keeps an addressed Check storage failure visible beside cached facts and ret
     await vi.waitFor(() => expect(screen.findHostByTestId('services.check.page.coverage.unavailable.retry')).toBeNull());
     expect(screen.findHostByTestId('services.check.page.missing')).toBeNull();
     expect(account.home.requests.filter(request => request.path === '/v3/automations/retained')).toHaveLength(2);
-    expect(account.home.requests.filter(request => request.path === '/v3/automations/query')).toHaveLength(0);
+    expect(account.home.requests.filter(request => isCatalogQuery(request))).toHaveLength(0);
     await screen.unmount();
 });
 
 it('retains the exact cached Check definition during a storage refusal and replaces it on retry', async () => {
-    const { createAutomationDefinitionFromDetail } = await import('@/sync/domains/automations/automationDefinitionProjection');
+    const { createAutomationDefinitionFromDetail, createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
     const selected = await healthCheckDetail('a');
     await account.restore({ serverIdentityId: 'srv_inventory_addressed_owner_refusal', machines: [], httpAnswers: {
         'GET /v3/automations/a': { status: 503, body: { error: 'database_connection_unavailable' } },
@@ -571,6 +581,10 @@ it('retains the exact cached Check definition during a storage refusal and repla
     });
     const hook = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true,
         kinds: ['configuredCheck'], configuredCheck: { automationId: selected.id, triggerId: selected.triggers[0]!.id } }), { wrapper: Boundary });
+    await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toMatchObject([{ definitionFacts: { kind: 'available' } }]));
+    await act(async () => {
+        storage.getState().applyAutomations([createAutomationDefinitionSummary({ ...selected, templateVersion: selected.templateVersion + 1 })], 'unrelated-page');
+    });
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage)
         .toEqual({ unavailable: { code: 'database_connection_unavailable', status: 503 } }));
     expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toMatchObject([{ automationId: selected.id,
@@ -580,12 +594,12 @@ it('retains the exact cached Check definition during a storage refusal and repla
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows[0]?.native.name).toBe('Updated saved Check'));
     expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).not.toHaveProperty('unavailable');
     expect(account.home.requests.filter(request => request.path === '/v3/automations/a')).toHaveLength(2);
-    expect(account.home.requests.filter(request => request.path === '/v3/automations/query')).toHaveLength(0);
+    expect(account.home.requests.filter(request => isCatalogQuery(request))).toHaveLength(0);
     await hook.unmount();
 });
 
 it('removes an addressed Check cached row after its canonical read returns not found', async () => {
-    const { createAutomationDefinitionFromDetail } = await import('@/sync/domains/automations/automationDefinitionProjection');
+    const { createAutomationDefinitionFromDetail, createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
     const selected = await healthCheckDetail('retained');
     await account.restore({ serverIdentityId: 'srv_inventory_addressed_cached_missing', machines: [], httpAnswers: {
         'GET /v3/automations/retained': { status: 404, body: { error: 'automation_not_found' } },
@@ -597,6 +611,10 @@ it('removes an addressed Check cached row after its canonical read returns not f
     const query = { scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const,
         configuredCheck: { automationId: selected.id, triggerId: selected.triggers[0]!.id } };
     const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });
+    await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toHaveLength(1));
+    await act(async () => {
+        storage.getState().applyAutomations([createAutomationDefinitionSummary({ ...selected, templateVersion: selected.templateVersion + 1 })], null);
+    });
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toBe('available'));
     expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toEqual([]);
     await hook.unmount();
@@ -703,10 +721,10 @@ it.each(['plain', 'e2ee'] as const)('reads saved Check definitions through their
             pluginId: plugin.manifest.id, materializationId: 'health-installation' } } } : trigger) };
     account.home.answer(scope.serverId, 'POST /v3/automations/query', { body: { automations: [assigned], nextCursor: null } });
     const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
-    const beforeUnrelated = account.home.requests.filter(request => request.path === '/v3/automations/query').length;
+    const beforeUnrelated = account.home.requests.filter(request => isCatalogQuery(request)).length;
     await act(async () => publishHomeAccountChange(scope.serverId, ['unrelated'], { workflowTriggersAffect: false }));
     await flushHookEffects();
-    expect(account.home.requests.filter(request => request.path === '/v3/automations/query')).toHaveLength(beforeUnrelated);
+    expect(account.home.requests.filter(request => isCatalogQuery(request))).toHaveLength(beforeUnrelated);
     const { sync } = await import('@/sync/sync');
     await act(async () => { await sync.refreshAutomations(); });
     // The Machine that runs the check is named once it is assigned (Monitoring says when it stops checking).

@@ -7,12 +7,12 @@ import { buildDiffHunkTable } from './buildDiffHunkTable';
 const PATCH = '@@ -1,5 +1,5 @@ heading\n context\n-old\n+new\n between\n-other\n+changed\n end\n';
 
 describe('the diff review table', () => {
-    it('preserves canonical captured layer keys and rejects units from a different displayed patch', () => {
+    it('preserves canonical captured layer keys and rejects a unit whose change the displayed patch lacks', () => {
         const reviewUnits = buildReviewUnits('a.ts', 'staged', PATCH);
         const props = { mode: 'unified', filePath: 'a.ts', unifiedDiff: PATCH, reviewUnits } as const;
         expect(buildDiffHunkTable(props).hunks.map((hunk) => hunk.key)).toEqual(reviewUnits.map((unit) => unit.key));
-        expect(() => buildDiffHunkTable({ ...props, unifiedDiff: PATCH.replace('+new', '+newer') }))
-            .toThrow('Review units do not match displayed diff');
+        expect(() => buildDiffHunkTable({ ...props, unifiedDiff: '@@ -1,2 +1,2 @@\n context\n between\n' }))
+            .toThrow('Review unit has no matching diff line');
     });
     it('anchors separate change runs to their first changed line and the preceding context', async () => {
         const hook = await renderHook(() => useDiffHunkTable({ mode: 'unified', filePath: 'a.ts', unifiedDiff: PATCH }));

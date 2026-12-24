@@ -10,7 +10,7 @@ describe('cached Intl date/time formatters', () => {
         const formatSpy = vi.fn(() => 'formatted');
         const constructorSpy = vi
             .spyOn(Intl, 'DateTimeFormat')
-            .mockImplementation((() => ({ format: formatSpy })) as unknown as typeof Intl.DateTimeFormat);
+            .mockImplementation(function () { return { format: formatSpy }; } as unknown as typeof Intl.DateTimeFormat);
         const { formatWithCachedDateTimeFormatter } = await import('./cachedIntlFormatters');
 
         expect(formatWithCachedDateTimeFormatter(new Date(1), undefined, { timeStyle: 'short', dateStyle: 'medium' }))

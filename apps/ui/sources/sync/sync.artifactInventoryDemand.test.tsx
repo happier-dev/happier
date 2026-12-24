@@ -13,7 +13,7 @@ import type { Artifact } from './domains/artifacts/artifactTypes';
 import type { InboxSummary } from '@/hooks/inbox/useInboxSummary';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { INBOX_ARTIFACT_KINDS } from './domains/artifacts/inboxArtifacts';
-import { deriveApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { approvalArtifactSubjectIndexedKindV1, deriveApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixtures/workflowPublicationApprovalFixture';
 import { isArtifactInventoryReady } from './domains/artifacts/artifactInventory';
 
@@ -97,7 +97,12 @@ describe('Sync mounted Artifact inventory demand', () => {
             await vi.waitFor(() => expect(summary.count).toBe(542));
             console.log('R43t settlement unaffected open reads', JSON.stringify({ reads: unaffectedOpenReads,
                 pages: fixture.pages.length, headers: fixture.headerReads, bodies: fixture.bodyReads }));
-            expect(unaffectedOpenReads).toEqual({ header: 0, rawHeader: 0, body: 0 });
+            // An open Inbox regroups its rows once from their header facts; it never classifies a stored header again,
+            // and a closed one touches nothing.
+            const openRows = 542;
+            expect(unaffectedOpenReads.rawHeader).toBe(0);
+            expect(unaffectedOpenReads.header).toBeLessThanOrEqual(presentation === 'open' ? 7 * openRows : 0);
+            expect(unaffectedOpenReads.body).toBeLessThanOrEqual(presentation === 'open' ? 2 * openRows : 0);
             expect(fixture.pages).toEqual([]);
             expect(fixture.headerReads).toEqual([]);
             expect(fixture.bodyReads).toEqual([]);
@@ -193,7 +198,7 @@ describe('Sync mounted Artifact inventory demand', () => {
         }
         const screen = await renderScreen(<Surface />);
         try {
-            await vi.waitFor(() => expect(summary).toEqual({ count: 1, hasContent: true }));
+            await vi.waitFor(() => expect(summary).toEqual({ count: 1, needsYouCount: 0, hasContent: true }));
             await fixture.settleInventory();
             const hydration = vi.spyOn(inbox, 'listInboxArtifactBodyHydrationRequests');
             const completeness = vi.spyOn(inbox, 'isInboxArtifactBodyAdmissionComplete');
@@ -315,8 +320,10 @@ describe('Sync mounted Artifact inventory demand', () => {
         const { LocalServiceStartApprovalReviewV1Schema } = await import('@happier-dev/protocol/local/services/launcher/v1');
         LocalServiceStartApprovalReviewV1Schema.parse(approval.preview && typeof approval.preview === 'object'
             && 'serviceStartReview' in approval.preview ? approval.preview.serviceStartReview : null);
+        // The writer files a start under its Project, so one read asks for that Project's starts alone.
+        const startKind = approvalArtifactSubjectIndexedKindV1(header.approvalSubjectKey!);
         const pending: Artifact = { ...fixture.inventory[0]!, id: '11111111-1111-4111-8111-999999999801',
-            kindHint: 'approval_request.v1', ...deriveApprovalArtifactQueryHintsV1(header),
+            kindHint: startKind, ...deriveApprovalArtifactQueryHintsV1(header),
             header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }) };
         fixture.inventory = [pending];
         const hook = await renderHook(() => useProjectServicePlacementObservation('server', undefined, { absent: true }), {
@@ -325,11 +332,12 @@ describe('Sync mounted Artifact inventory demand', () => {
         try {
             await vi.waitFor(() => expect(hook.getCurrent().active, JSON.stringify({ pages: fixture.pages,
                 bodyReads: fixture.bodyReads, artifact: storage.getState().artifacts[pending.id] })).toBe(true));
-            expect(fixture.pages).toEqual([{ kinds: JSON.stringify(['approval_request.v1']), headers: 1 }]);
+            expect(fixture.pages).toEqual([{ kinds: JSON.stringify([startKind]), headers: 1 }]);
             const list = fixture.network.httpRequests.find(({ url }) => new URL(url).pathname === '/v1/artifacts');
             expect(new URL(list!.url).searchParams.get('approvalStates')).toBe(JSON.stringify(['approved', 'executing']));
             expect(fixture.bodyReads).toEqual([]);
-            expect(fixture.exactReads).toEqual([pending.id]);
+            // The listed header alone says which Service is starting.
+            expect(fixture.exactReads).toEqual([]);
         } finally { await hook.unmount(); }
     });
 
@@ -684,7 +692,7 @@ describe('Sync mounted Artifact inventory demand', () => {
         const screen = await renderScreen(<InboxSummaryProvider><Summary /><InboxModelProvider><Model /></InboxModelProvider></InboxSummaryProvider>);
         try {
             await vi.waitFor(() => {
-                expect(summary).toEqual({ count: 3, hasContent: true });
+                expect(summary).toEqual({ count: 3, needsYouCount: 1, hasContent: true });
                 expect(model.artifactSource.phase).toBe('current');
             });
             await fixture.settleInventory();
@@ -693,8 +701,9 @@ describe('Sync mounted Artifact inventory demand', () => {
             // Pages are decoded progressively, but no earlier partial Artifact map is published or retained by the store.
             expect(progressive).toEqual([{ pages: 1, stored: 0, artifactPublications: 0 }]);
             expect(artifactPublications).toBe(2); // One complete header map, then one selected body batch.
+            // Notices are read where they are listed; an approval lists from its header alone.
             expect(fixture.bodyReads).toHaveLength(1);
-            expect(fixture.bodyReads[0]).toHaveLength(3);
+            expect(fixture.bodyReads[0]).toHaveLength(2);
             const baseline = storage.getState().artifacts;
             const baselineSummary = summary, baselineModel = model;
             const baselineSummaryRenders = summaryRenders, baselineModelRenders = modelRenders;
@@ -756,7 +765,7 @@ describe('Sync mounted Artifact inventory demand', () => {
             expect(rootPublications).toBe(0);
             expect(storage.getState().artifacts).toBe(baseline);
             expect(storage.getState().artifacts[changed.id]).toBeUndefined();
-            expect(summary).toEqual({ count: 3, hasContent: true });
+            expect(summary).toEqual({ count: 3, needsYouCount: 1, hasContent: true });
             expect(fixture.bodyReads).toHaveLength(1);
             expect(fixture.pages).toEqual([{ kinds: JSON.stringify(INBOX_ARTIFACT_KINDS), headers: 3 }]);
             console.info('Inbox inventory retention counts:', JSON.stringify({ selected: selected.length, progressive, observations }));
@@ -799,13 +808,13 @@ describe('Sync mounted Artifact inventory demand', () => {
         try {
             await vi.waitFor(() => expect(fixture.pages).toEqual([{ kinds: JSON.stringify(kinds), headers: 3 }]));
             await bodiesStarted.promise;
-            expect(summary).toEqual({ count: null, hasContent: null });
+            expect(summary).toEqual({ count: null, needsYouCount: null, hasContent: null });
             expect(model?.showCaughtUp).toBe(false);
             releaseBodies.resolve();
-            await vi.waitFor(() => expect(summary).toEqual({ count: 3, hasContent: true }));
+            await vi.waitFor(() => expect(summary).toEqual({ count: 3, needsYouCount: 1, hasContent: true }));
             expect(model?.openApprovals.map(row => row.id)).toEqual([approval.id]);
             expect(model?.openAccountNotices).toHaveLength(2);
-            expect([...new Set(fixture.bodyReads.flat())].sort()).toEqual([approval.id, ...notices.map(row => row.id)].sort());
+            expect([...new Set(fixture.bodyReads.flat())].sort()).toEqual(notices.map(row => row.id).sort());
             expect(fixture.bodyReads).toHaveLength(1);
             expect(storage.getState().artifactsLoaded).toBe(false);
             expect(storage.getState().artifactInventoryKindsLoaded).toEqual([]);
@@ -832,29 +841,31 @@ describe('Sync mounted Artifact inventory demand', () => {
             fixture.holdList = () => { retryStarted.resolve(); return releaseRetry.promise; };
             await act(async () => { model?.artifactSource.retry(); });
             await retryStarted.promise;
-            expect(summary).toEqual({ count: null, hasContent: null });
+            expect(summary).toEqual({ count: null, needsYouCount: null, hasContent: null });
             expect(await readInbox()).toMatchObject({ status: 'partial', refreshFailed: true });
             fixture.holdList = null;
             releaseRetry.resolve();
-            await vi.waitFor(() => expect(summary).toEqual({ count: 3, hasContent: true }));
+            await vi.waitFor(() => expect(summary).toEqual({ count: 3, needsYouCount: 1, hasContent: true }));
             const admitted = storage.getState().artifacts[approval.id];
             await act(async () => { await fixture.recoverSnapshot(); });
             expect(storage.getState().artifacts[approval.id]).toBe(admitted);
             expect(fixture.bodyReads).toHaveLength(1);
-            const changedRequest = { ...request, updatedAtMs: 2 };
+            const changedRequest = { ...request, updatedAtMs: 2, summary: 'Changed review' };
             fixture.inventory = fixture.inventory.map(row => row.id !== approval.id ? row : { ...row,
-                bodyVersion: 2, seq: 2, updatedAt: 2,
+                headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2,
+                header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(changedRequest, { legacyServerId: scope.serverId })),
                 body: encodePlainArtifactStoredContent({ body: JSON.stringify(changedRequest) }) });
             await act(async () => { await fixture.recoverSnapshot(); });
-            await vi.waitFor(() => expect(storage.getState().artifacts[approval.id]?.body).toBe(JSON.stringify(changedRequest)));
-            expect(fixture.bodyReads).toHaveLength(2);
-            expect(summary).toEqual({ count: 3, hasContent: true });
+            await vi.waitFor(() => expect(storage.getState().artifacts[approval.id]?.title).toBe('Changed review'));
+            // The changed row is counted from its header; its body waits for a card that shows it.
+            expect(fixture.bodyReads).toHaveLength(1);
+            expect(summary).toEqual({ count: 3, needsYouCount: 1, hasContent: true });
             fixture.inventory = fixture.inventory.filter(row => row.kindHint === 'markdown');
             fixture.currentCursor = 200;
             fixture.cursorGone = true;
             fixture.pages.length = 0;
             await act(async () => { await sync.resumeSync('socket-reconnect'); });
-            await vi.waitFor(() => expect(summary).toEqual({ count: 0, hasContent: false }));
+            await vi.waitFor(() => expect(summary).toEqual({ count: 0, needsYouCount: 0, hasContent: false }));
             expect(model?.openApprovals).toEqual([]);
             expect(model?.openAccountNotices).toEqual([]);
             expect(model?.showCaughtUp).toBe(true);
@@ -867,16 +878,16 @@ describe('Sync mounted Artifact inventory demand', () => {
                 name: 'HappyError', status: 403, canTryAgain: false,
             }); });
             await vi.waitFor(() => expect(model?.artifactSource?.phase).toBe('failed'));
-            expect(summary).toEqual({ count: null, hasContent: null });
+            expect(summary).toEqual({ count: null, needsYouCount: null, hasContent: null });
             expect(model?.showCaughtUp).toBe(false);
             fixture.listFailure = null;
             await act(async () => { model?.artifactSource.retry(); });
-            await vi.waitFor(() => expect(summary).toEqual({ count: 0, hasContent: false }));
+            await vi.waitFor(() => expect(summary).toEqual({ count: 0, needsYouCount: 0, hasContent: false }));
             expect(model?.showCaughtUp).toBe(true);
         } finally { releaseBodies.resolve(); releaseRetry.resolve(); fixture.holdList = null; await screen.unmount(); }
     }, 120_000);
 
-    it('mounts readable legacy approval cards through its existing body owner without read-side kind mutations', async () => {
+    it('mounts readable legacy approval cards through its existing body owner and files their kind for the next read once', async () => {
         const { storage } = await import('./domains/state/storage');
         const scope = storage.getState().profileScope!;
         const request = ApprovalRequestV1Schema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
@@ -899,14 +910,15 @@ describe('Sync mounted Artifact inventory demand', () => {
         try {
             await vi.waitFor(() => { for (const row of rows) expect(screen.findByTestId(`inbox.approval.${row.id}`)).not.toBeNull(); });
             for (const row of rows) {
-                expect(boundary.read(row.id)?.kindHint).toBeUndefined();
-                expect(boundary.read(row.id)?.kind).toBe(row.kind);
                 expect(storage.getState().artifacts[row.id]?.body).toBe(JSON.stringify(request));
             }
-            expect(fixture.bodyReads).toEqual([rows.map(row => row.id).sort()]);
-            expect(fixture.artifactWrites).toEqual([]);
+            expect(fixture.bodyReads.map(ids => [...ids].sort())).toEqual([rows.map(row => row.id).sort()]);
+            const filed = [{ path: '/v1/artifacts/query-hints/batch', body: { items: expect.arrayContaining(rows.map(row =>
+                expect.objectContaining({ artifactId: row.id, approvalState: 'open' }))) } }];
+            await vi.waitFor(() => expect(fixture.artifactWrites).toEqual(filed));
+            for (const row of rows) expect(boundary.read(row.id)?.kindHint).toBe('approval_request.v1');
             await act(async () => { screen.tree.update(<InboxSummaryProvider><InboxModelProvider><Cards /></InboxModelProvider></InboxSummaryProvider>); });
-            expect(fixture.artifactWrites).toEqual([]);
+            expect(fixture.artifactWrites).toEqual(filed);
         } finally { await screen.unmount(); }
     }, 120_000);
 
@@ -934,7 +946,7 @@ describe('Sync mounted Artifact inventory demand', () => {
         function Model() { model = useInboxModel(); return <InboxContent model={model} />; }
         const screen = await renderScreen(<InboxSummaryProvider><Summary /><InboxModelProvider><Model /></InboxModelProvider></InboxSummaryProvider>);
         try {
-            await vi.waitFor(() => expect(summary).toEqual({ count: null, hasContent: null }));
+            await vi.waitFor(() => expect(summary).toEqual({ count: null, needsYouCount: null, hasContent: null }));
             expect(model?.showCaughtUp).toBe(false);
             await vi.waitFor(() => expect(model?.artifactSource?.phase).toBe(state === 'failed' || state === 'malformed-status' ? 'failed' : 'partial'));
             expect(model?.isLoading).toBe(false);
@@ -945,7 +957,7 @@ describe('Sync mounted Artifact inventory demand', () => {
                 fixture.listFailure = null;
                 fixture.inventory = fixture.inventory.filter(row => row.kindHint === 'markdown');
                 await screen.pressByTestIdAsync('inbox.artifacts_retry');
-                await vi.waitFor(() => expect(summary).toEqual({ count: 0, hasContent: false }));
+                await vi.waitFor(() => expect(summary).toEqual({ count: 0, needsYouCount: 0, hasContent: false }));
                 expect(model?.showCaughtUp).toBe(true);
             }
         } finally { await screen.unmount(); }

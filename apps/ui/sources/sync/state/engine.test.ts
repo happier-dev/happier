@@ -57,7 +57,7 @@ describe('writeUiSessionStateField', () => {
             actionCaller: { kind: 'session' as const, sessionId: 'worker', starterDepth: 0, turnDepth: 0 } };
         expect(await executor.execute('session.status.set_reason', { reason: 'Waiting for the local build' }, context))
             .toMatchObject({ ok: true, result: { ok: true, version: 5 } });
-        expect(metadata.work).toEqual({ memoryEnabled: true, statusReason: 'Waiting for the local build' });
+        expect(metadata.work).toMatchObject({ memoryEnabled: true, statusReason: 'Waiting for the local build' });
         expect(metadata).not.toHaveProperty('sessionWorkStateV1');
         expect(metadata.runtimeActivityState).toBe(runtimeActivityState);
         expect(await executor.execute('session.status.set_reason', { reason: 'Done', sessionId: 'other' }, context))

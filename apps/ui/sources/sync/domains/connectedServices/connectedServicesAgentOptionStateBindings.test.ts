@@ -63,14 +63,15 @@ describe('retained Agent-option Team bindings', () => {
         expect(read({ ...binding, deliveryMode: 'unknown' })).toEqual({});
     });
 
-    it('retains brokered resource identity but rejects a known disclosed-member mismatch', () => {
+    it('retains only the brokered resource identity, never a disclosed member beside it', () => {
         const read = (value: unknown) => parseConnectedServicesBindingsByServiceIdFromAgentOptionState({
             agentOptionState: { [CONNECTED_SERVICES_BINDINGS_KEY]: { service: value } },
         });
         const binding = { source: 'team_resource', resourceId: 'resource-1', deliveryMode: 'brokered', retired: true };
         expect(read(binding)).toEqual({ service: { source: 'team_resource', resourceId: 'resource-1', deliveryMode: 'brokered' } });
         expect(parseConnectedServicesServiceBinding(binding)).toBeNull();
-        expect(read({ ...binding, disclosedMember: { service: { pluginId: 'acme.provider', localId: 'gateway' }, accountId: 'work' } })).toEqual({});
+        expect(read({ ...binding, disclosedMember: { service: { pluginId: 'acme.provider', localId: 'gateway' }, accountId: 'work' } }))
+            .toEqual({ service: { source: 'team_resource', resourceId: 'resource-1', deliveryMode: 'brokered' } });
         expect(read({ ...binding, resourceId: '' })).toEqual({});
     });
 });

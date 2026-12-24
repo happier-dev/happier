@@ -7,7 +7,6 @@ import {
 import {
     DEFAULT_BUILT_IN_BACKEND_PROFILES,
     PROVIDER_MIGRATION_SOURCE_PROFILE_IDS} from '@happier-dev/protocol/profiles/builtInBackendProfiles';
-import { DEFAULT_AGENT_ID } from '@/agents/registry/registryCore';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import {
     settingsParse,
@@ -136,7 +135,7 @@ describe('settings', () => {
             const settings = settingsParse({});
             expect((settings as any).codingPromptBehaviorV1).toEqual({
                 v: 1,
-                sessionTitleUpdates: 'initial',
+                sessionTitleUpdates: 'background',
                 sessionCompactionNudge: false,
                 planStepsGuidance: true,
                 visualSuggestions: true,
@@ -467,7 +466,7 @@ describe('settings', () => {
             expect((parsed as any).scmReviewPrefetchConcurrency).toBeGreaterThan(0);
             expect((parsed as any).scmReviewPrefetchDebounceMs).toBeGreaterThanOrEqual(0);
             expect((parsed as any).scmCommitMessageGeneratorEnabled).toBe(true);
-            expect((parsed as any).scmCommitMessageGeneratorBackendId).toBe(DEFAULT_AGENT_ID);
+            expect(parsed.scmCommitMessageGeneratorRunnerV1).toBeNull();
             expect((parsed as any).scmCommitMessageGeneratorInstructions).toBe('');
             expect((parsed as any).scmIncludeCoAuthoredBy).toBeUndefined();
         });
@@ -504,6 +503,7 @@ describe('settings', () => {
             } as any);
             expect((parsed as any).actionsSettingsV1).toEqual({
                 v: 1,
+                defaultsMigration: DEFAULT_ACTIONS_SETTINGS_V1.defaultsMigration,
                 actions: {
                     'review.start': {
                         enabled: false,
@@ -544,6 +544,7 @@ describe('settings', () => {
 
             expect((parsed as any).actionsSettingsV1).toEqual({
                 v: 1,
+                defaultsMigration: DEFAULT_ACTIONS_SETTINGS_V1.defaultsMigration,
                 actions: {
                     'review.start': {
                         enabledPlacements: [],
@@ -571,6 +572,7 @@ describe('settings', () => {
 
             expect((parsed as any).actionsSettingsV1).toEqual({
                 v: 1,
+                defaultsMigration: DEFAULT_ACTIONS_SETTINGS_V1.defaultsMigration,
                 actions: {
                     'review.start': {
                         enabledPlacements: [],

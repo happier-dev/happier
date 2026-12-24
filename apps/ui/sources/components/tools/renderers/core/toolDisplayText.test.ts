@@ -6,6 +6,7 @@ describe('projectToolFindText', () => {
     it('projects a turn recap rather than the hidden Diff header and code body', () => {
         const tool = makeToolCall({ name: 'Diff', state: 'completed', input: {
             _happier: {
+                v: 2, protocol: 'claude', rawToolName: 'Diff', canonicalToolName: 'Diff',
                 sessionChangeScope: 'turn', turnId: 'turn-4', sessionId: 'session-1', provider: 'claude',
                 source: 'canonical_diff_tool', confidence: 'exact', turnStatus: 'completed',
                 seqRange: { startSeqInclusive: 10, endSeqInclusive: 20 },

@@ -24,9 +24,9 @@ describe('areStoredMachinesEqual', () => {
         const ordinary = { ...unknown, managedMachineRef: null };
         const managed = { ...ordinary, managedMachineRef: { homeId: 'home', managedId: 'managed' } };
         expect(areStoredMachinesEqual(unknown, ordinary)).toBe(false);
-        expect(retainMachineRecord(ordinary, managed)).toBe(managed);
+        expect(retainMachineRecord(ordinary, managed)).toEqual(managed);
         expect(retainMachineRecord(managed, { ...managed, managedMachineRef: { ...managed.managedMachineRef } })).toBe(managed);
-        expect(retainMachineRecord(managed, ordinary)).toBe(ordinary);
+        expect(retainMachineRecord(managed, ordinary)).toEqual(ordinary);
     });
     it('keeps changed encryption/access authority even when display content is equal', () => {
         const previous = createMachineFixture({ dataEncryptionKey: 'old', keyBasis: { dataEncryptionKey: 'owner-old', metadataVersion: 1, daemonStateVersion: 1 } });

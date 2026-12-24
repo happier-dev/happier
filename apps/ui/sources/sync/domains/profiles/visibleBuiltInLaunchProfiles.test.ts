@@ -4,13 +4,13 @@ import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids'
 import { resolveVisibleBuiltInLaunchProfiles } from './visibleBuiltInLaunchProfiles';
 
 describe('post-demotion built-in launch profile catalog', () => {
-    it('shows no provider-like or machine-login built-ins for a fresh account', () => {
+    it('shows only the built-in presets, and no provider-like or machine-login built-ins, for a fresh account', () => {
         expect(resolveVisibleBuiltInLaunchProfiles({
             lastUsedProfile: null,
             favoriteProfileIds: [],
             profileEnabledById: {},
             secretBindingsByProfileId: {},
-        }).map((profile) => profile.id)).toEqual([]);
+        }).map((profile) => profile.id)).toEqual(['builtin:code', 'builtin:work']);
     });
 
     it('retains only contracted evidence-backed Azure and Gemini compatibility profiles', () => {
@@ -20,7 +20,7 @@ describe('post-demotion built-in launch profile catalog', () => {
             profileEnabledById: { 'gemini-vertex': true, deepseek: true },
             secretBindingsByProfileId: { 'gemini-api-key': { GEMINI_API_KEY: 'secret-a' } },
         }).map((profile) => profile.id).sort()).toEqual([
-            'azure-openai', 'gemini-api-key', 'gemini-vertex',
+            'azure-openai', 'builtin:code', 'builtin:work', 'gemini-api-key', 'gemini-vertex',
         ]);
     });
 

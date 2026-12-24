@@ -7,6 +7,8 @@ const UI_SOURCES_ROOT = join(__dirname, '..', '..', '..');
 
 const ALLOWED_COMPATIBILITY_ONLY_FILES = new Set([
     'sync/domains/settings/parse/accountSettingsCompatibilityMigrations.ts',
+    // Names the retired keys only to send a document carrying one to those migrations.
+    'sync/domains/settings/settings.ts',
 ]);
 
 const COMPATIBILITY_ONLY_SETTING_KEY_PATTERN =

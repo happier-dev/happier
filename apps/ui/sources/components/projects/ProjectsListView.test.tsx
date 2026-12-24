@@ -1,4 +1,5 @@
 import { replacePersistentUiStateForTest, PersistedPaneScopesSchema } from '@/dev/testkit/harness/persistentUiState';
+import { AuthProvider } from '@/auth/context/AuthContext';
 import { t } from '@/text';
 import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import { projectLastMobileSurfaceState, projectLastActiveRootPathState, projectLastActiveWorktreeIdState } from '@/sync/domains/state/navigationUiState';
@@ -204,8 +205,12 @@ async function publishHomeProjectRows() {
     const socket = accountSocket;
     if (!socket) throw new Error('Project fixture has no connected Account socket');
 
+    // The list holds the Projects someone added; a checkout nobody added stays in "From your sessions".
+    const organizedKeys = new Set(organizationsMock.map(row => row.key.projectKey));
+    const addedKeys = [...new Set(workspaceRefsV1Mock.map(ref => ref.projectKey ?? ref.id))].filter(key => !organizedKeys.has(key));
     const { rows } = createPlainProjectAccountRowListFixture({
-        workspaceRefs: workspaceRefsV1Mock, relationships, organizations: organizationsMock,
+        workspaceRefs: workspaceRefsV1Mock, relationships, organizations: [...organizationsMock, ...addedKeys.map((projectKey): ProjectOrganizationRow => (
+            { key: { kind: 'project-organization', serverId, projectKey }, revision: 0, value: { hidden: false } }))],
     });
     const changed = rows.map(row => {
         const entityId = buildProjectAccountRowPhysicalKeyV1(row.key);
@@ -257,7 +262,13 @@ async function renderProjects(element: React.ReactElement) {
         scope: storage.getState().profileScope, rows: storage.getState().projectAccountRows, result,
         requests: homes.requestsFor('/v1/account/project-rows/list'),
     })).toEqual(workspaceRefsV1Mock.map(ref => ref.id));
-    return renderScreen(<AppPaneProvider>{element}</AppPaneProvider>);
+    // When a checkout was last opened is the Account's own memory, projected onto the rows by their owner.
+    const held = storage.getState().projectAccountRows!;
+    const openedAt = new Map(workspaceRefsV1Mock.flatMap(ref => ref.lastOpenedAtMs == null ? [] : [[ref.id, ref.lastOpenedAtMs] as const]));
+    if (openedAt.size > 0) storage.getState().applyProjectAccountRowsForScope(held.scope, { ...held, workspaceRefs: held.workspaceRefs
+        .map(ref => ({ ...ref, lastOpenedAtMs: openedAt.get(ref.id) ?? null })) }, 'projection');
+    // The phone's Home line reads the signed-in person, as it does under the app's own provider.
+    return renderScreen(<AuthProvider initialCredentials={null}><AppPaneProvider>{element}</AppPaneProvider></AuthProvider>);
 }
 
 function createMachine(params: Readonly<{
@@ -318,9 +329,9 @@ describe('ProjectsListView', () => {
         applyProjectAccountRowsFixture(storage, { workspaceRefs: workspaceRefsV1Mock, organizations: [
             { key: { kind: 'project-organization', serverId, projectKey: 'anchor' }, revision: 0, value: { hidden: false } },
         ] });
-        const screen = await renderScreen(<AppPaneProvider><PhoneTabNavRowProvider leading={null} trailing={null}>
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><AppPaneProvider><PhoneTabNavRowProvider leading={null} trailing={null}>
             <Choices /><ProjectsListView />
-        </PhoneTabNavRowProvider></AppPaneProvider>);
+        </PhoneTabNavRowProvider></AppPaneProvider></AuthProvider>);
         const titles = () => screen.root.findAll(node => typeof node.type === 'string')
             .flatMap(node => node.children.filter(child => typeof child === 'string'));
         expect(titles()).toContain('z-baseline');
@@ -560,13 +571,15 @@ describe('ProjectsListView', () => {
         workspaceRefsV1Mock = [{ id: 'wr_1', serverId, machineId: 'm1', rootPath: '/repo', label: 'Repo', createdAtMs: 1 }];
         homes.answer(serverId, `/v1/projects/sources?serverId=${encodeURIComponent(serverId)}&query=`, { body: {
             ok: true,
-            sources: [{ id: 'unrelated', revision: 1, name: 'Unrelated source', createdByAccountId: 'account-1', audience: [],
+            sources: [{ id: 'unrelated', revision: 1, name: 'Unrelated source', owner: { kind: 'account', accountId: projectsAccountId },
+                createdByAccountId: projectsAccountId, audience: [],
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'octocat/Hello-World' }, protocol: 'https' } }],
             coverage: { complete: true, nextCursor: null },
         } });
         const { ProjectsListView } = await import('./ProjectsListView');
         const screen = await renderProjects(<ProjectsListView />);
+        await screen.pressByTestIdAsync('projects-add:header');
         await vi.waitFor(() => expect(screen.findAllByType(DropdownMenu)
             .some(node => node.props.items?.some((item: { id: string }) => item.id === 'source:unrelated'))).toBe(true));
         const menu = screen.root.findAll((node) => typeof node.props?.onSaveAsSource === 'function' && node.props.workspaceRef?.id === 'wr_1')[0]!;
@@ -612,7 +625,7 @@ describe('ProjectsListView', () => {
         await act(async () => {
             replacePersistentUiStateForTest(projectLastMobileSurfaceState, mobileSurfaces());
         });
-        await screen.update(<AppPaneProvider><ProjectsListView /></AppPaneProvider>);
+        await screen.update(<AuthProvider initialCredentials={null}><AppPaneProvider><ProjectsListView /></AppPaneProvider></AuthProvider>);
 
         const secondDropdown = findRowMenu(screen);
         expect(secondDropdown?.props?.items).toBe(firstItems);

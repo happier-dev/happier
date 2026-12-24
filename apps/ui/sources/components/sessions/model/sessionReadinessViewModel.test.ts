@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { projectMachineAgent } from '@/agents/machineAgents/machineAgentModel';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { buildSessionReadinessViewModel, readSessionPersonalCredentialReadiness } from './sessionReadinessViewModel';
@@ -17,7 +18,7 @@ const agent = projectMachineAgent({ agentId: facts.agentId, title: facts.title, 
     checking: false, stale: false, connectedServices: [], job: null });
 const input: Parameters<typeof buildSessionReadinessViewModel>[0] = {
     configured: true, machine: { scope: { serverId: 'home', accountId: 'alice' }, selectedMachineId: 'machine-1',
-        machine: { id: 'machine-1', active: true }, requireExactSpawnReadiness: true, rpcAvailable: true, keyAvailable: true },
+        machine: createAnsweredMachineFixture({ id: 'machine-1' }), requireExactSpawnReadiness: true, rpcAvailable: true, keyAvailable: true },
     agent, selection: { credentialBindings: null }, inventory: { status: 'ready', lastCheckedAt: 10 },
     invocation: { v: 1, level: 'owner', sources: [], capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
     mayRepairAgent: true,

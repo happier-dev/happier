@@ -49,7 +49,7 @@ const PREVIOUSLY_UI_ONLY_ACCOUNT_KEYS = [
     'permissionPromptSurface',
     'preferredLanguage',
     'scm.diffSummary.enabled',
-    'scm.diffSummary.modelProfileOverride',
+    'scm.diffSummary.runnerV1',
     'scm.diffSummary.prefetch',
     'scmAskBeforeOverwritingBranchStash',
     'scmCommitMessageGeneratorEnabled',
@@ -128,24 +128,24 @@ const PREVIOUSLY_UI_ONLY_ACCOUNT_KEYS = [
 ] as const;
 
 describe('Protocol-owned Account Settings catalog', () => {
-    it('validates each current settings input once while accepting changes and recovering malformed values', () => {
+    it('reads a clean settings document without the full schema and gives a malformed one to it once', () => {
         // Measure the canonical schema boundary without replacing its validation.
         const parse = vi.spyOn(AccountSettingsSchema, 'parse');
         try {
             for (let index = 0; index < 40; index += 1) settingsParse({ filesEditorAutoSave: false });
-            expect(parse).toHaveBeenCalledTimes(40);
+            expect(parse).not.toHaveBeenCalled();
             expect(settingsParse({ filesEditorAutoSave: true }).filesEditorAutoSave).toBe(true);
             expect(settingsParse({ filesEditorAutoSave: 'invalid' }).filesEditorAutoSave)
                 .toBe(PROTOCOL_ACCOUNT_SETTING_ARTIFACTS.defaults.filesEditorAutoSave);
-            expect(parse).toHaveBeenCalledTimes(42);
+            expect(parse).toHaveBeenCalledTimes(1);
         } finally {
             parse.mockRestore();
         }
     });
     it('owns every formerly UI-only Account key and its canonical defaults', () => {
         for (const key of PREVIOUSLY_UI_ONLY_ACCOUNT_KEYS) {
-            expect(PROTOCOL_ACCOUNT_SETTING_ARTIFACTS.definitions).toHaveProperty(key);
-            expect(PROTOCOL_ACCOUNT_SETTING_ARTIFACTS.defaults).toHaveProperty(key);
+            expect(PROTOCOL_ACCOUNT_SETTING_ARTIFACTS.definitions).toHaveProperty([key]);
+            expect(PROTOCOL_ACCOUNT_SETTING_ARTIFACTS.defaults).toHaveProperty([key]);
         }
 
         expect(PROTOCOL_ACCOUNT_SETTING_ARTIFACTS.defaults).toMatchObject({

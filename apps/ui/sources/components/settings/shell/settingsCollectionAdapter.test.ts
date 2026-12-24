@@ -9,10 +9,10 @@ describe('Settings column slot and P6 field binding', () => {
         key: 'qualified-account', title: 'Personal', context: 'Code tools', status: null,
         fields: { service: ['plugin:service'], status: null },
     };
-    it('does not widen unknown or future narrowing, including negative selections', () => {
+    it('holds a row whose field is unknown, and narrows the list by nothing it cannot state', () => {
         expect(compileEntityListFilterV1(adapter.registry, { status: { include: ['connected'], exclude: [] } })(row)).toBe('unavailable');
         expect(compileEntityListFilterV1(adapter.registry, { status: { include: [], exclude: ['connected'] } })(row)).toBe('unavailable');
-        expect(compileEntityListFilterV1(adapter.registry, { future: { include: ['x'], exclude: [] } })(row)).toBe('unavailable');
+        expect(compileEntityListFilterV1(adapter.registry, { future: { include: ['x'], exclude: [] } })(row)).toBe('match');
     });
     it('uses the P6 include/exclude evaluator and preserves known empty facts', () => {
         const match = compileEntityListFilterV1(adapter.registry, { service: { include: ['plugin:service'], exclude: [] } });
@@ -40,12 +40,10 @@ describe('Settings column slot and P6 field binding', () => {
         const excluded = applyCollectionConditionEdit(adapter.registry, included, { type: 'add',
             condition: { fieldId: 'service', operator: 'is_not', values: ['other'] } });
         expect(excluded).toEqual({ ...initial, service: { include: ['plugin:service'], exclude: ['other'] } });
-        expect(compileEntityListFilterV1(adapter.registry, excluded)(row)).toBe('unavailable');
-        const unknown = conditionModelFromFilter(adapter.registry, excluded).rows.find(condition => condition.fieldId === 'unavailableFields')!;
-        const known = applyCollectionConditionEdit(adapter.registry, excluded, { type: 'remove', rowId: unknown.id });
-        expect(compileEntityListFilterV1(adapter.registry, known)(row)).toBe('match');
-        expect(applyCollectionConditionEdit(adapter.registry, known, { type: 'clear' })).toEqual({});
-        expect(() => applyCollectionConditionEdit(adapter.registry, known, { type: 'add',
+        expect(compileEntityListFilterV1(adapter.registry, excluded)(row)).toBe('match');
+        // The list states no condition for the kept key, since it narrows nothing here.
+        expect(conditionModelFromFilter(adapter.registry, excluded).rows.map(condition => condition.fieldId)).toEqual(['service', 'service']);
+        expect(() => applyCollectionConditionEdit(adapter.registry, excluded, { type: 'add',
             condition: { fieldId: 'status', operator: 'is', values: [123] } })).toThrow();
         expect(initial).toEqual({ future: { include: ['held'], exclude: [] } });
     });

@@ -1179,7 +1179,9 @@ describe('Environment → Database → Private console', () => {
 });
 
 function expectOpenedDatabaseConsole(view: Awaited<ReturnType<typeof renderDatabase>>) {
-  const [request] = view.opened;
+  // The database's own root goes under the console, so Back reaches its tables before leaving.
+  const [root, request] = view.opened;
+  expect(root?.searchParams.get('deploymentPluginPath')).toBe(request?.searchParams.get('deploymentPluginPath')?.replace(/\/console$/, ''));
   expect(request?.searchParams.get('deploymentPlugin')).toBe(DATABASE_PLUGIN_ID_V1);
   expect(request?.searchParams.get('deploymentPluginPage')).toBe('database-environment-workbench');
   expect(request?.searchParams.get('deploymentEnvironment')).toBe(view.environmentId);
@@ -1288,7 +1290,7 @@ describe('Environment → Database → Workbench', () => {
         await act(async () => {});
         const { Modal } = await import('@/modal');
         expect(view.opened, JSON.stringify({ effects: view.effects, alerts: vi.mocked(Modal.alert).mock.calls,
-          operations: [...actionOperationStore.getSnapshot().operationsByKey.values()] })).toHaveLength(1);
+          operations: [...actionOperationStore.getSnapshot().operationsByKey.values()] })).toHaveLength(2);
       });
       expectOpenedDatabaseConsole(view);
       expect(view.effects.filter(effect => effect.actionId === 'action.invoke')).toEqual([
@@ -1327,7 +1329,7 @@ describe('Environment → Database → Workbench', () => {
       await view.screen.pressByTestIdAsync(`${page}.query`);
       await waitForHomeGovernance(async () => {
         await act(async () => {});
-        expect(view.opened).toHaveLength(1);
+        expect(view.opened).toHaveLength(2);
       });
       expectOpenedDatabaseConsole(view);
       const envGets = homes.requests.filter(request =>
@@ -1367,7 +1369,7 @@ describe('Environment → Database → Workbench', () => {
       });
       await view.screen.pressByTestIdAsync(`${page}.query`);
       await waitForHomeGovernance(() => {
-        expect(view.opened).toHaveLength(1);
+        expect(view.opened).toHaveLength(2);
       });
       expectOpenedDatabaseConsole(view);
       expect(view.readRetainedReceipt).not.toHaveBeenCalled();
@@ -1478,7 +1480,13 @@ describe('Environment → Database → Workbench', () => {
       // The removal owner picks the start: a project Happier created starts on Delete, a linked one on Unlink.
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(screen.findByTestId(`project-deployments.disposition.choice:${starts}`)?.props.accessibilityState).toMatchObject({ selected: true }); });
-      if (starts === 'detach') await screen.pressByTestIdAsync('project-deployments.disposition.choice:remove');
+      if (starts === 'detach') {
+        // A project Happier only linked is never Happier's to delete.
+        expect(screen.findByTestId('project-deployments.disposition.choice:remove')).toBeNull();
+        expect(screen.findByTestId('project-deployments.disposition.resourceConfirmation')).toBeNull();
+        expect(removals).toEqual([]);
+        return;
+      }
       const resourceConfirmation = screen.findByTestId('project-deployments.disposition.resourceConfirmation');
       expect(resourceConfirmation).not.toBeNull();
       const { t } = await import('@/text');
@@ -1663,10 +1671,10 @@ describe('Environment → Database → Move', () => {
       expect(view.screen.findByTestId('project-deployments.move.destination:database-other-machine')).not.toBeNull();
       // A link the Home hid from this requester offers nothing.
       expect(view.screen.findByTestId('project-deployments.move.destination:database-hidden-link')).toBeNull();
-      // Opening the picker is one list page plus one batched Artifact read, whatever the Environment count.
+      // Opening the picker is one list page that carries its own names, whatever the Environment count.
       const pickerPaths = view.requests().slice(beforePicker).map(request => request.path.split('?')[0])
         .filter(path => path.startsWith('/v1/deployments/') || path.startsWith('/v1/artifacts/'));
-      expect(pickerPaths).toEqual(['/v1/deployments/environments', '/v1/artifacts/read']);
+      expect(pickerPaths).toEqual(['/v1/deployments/environments']);
       expect(view.movePickerQueries.at(-1)?.get('dataTargetLinks')).toBe('true');
       // The managed row explains itself where it is listed (the Move destination owner refuses its import) and
       // cannot be chosen; a native destination beside it stays selectable and says where it runs.
@@ -2063,7 +2071,7 @@ describe('Environment → Data → Add (P10)', () => {
     const serverUrl = `https://database-add-${firstRun ? 'first-run' : outcome}.test`;
     const catalogUrl = `${serverUrl}/apps.json`;
     const sourceId = deriveMarketplaceSourceId(catalogUrl);
-    const serverIdentityId = firstRun ? 'srv_database_add_first_run' : 'srv_database_add';
+    const serverIdentityId = `srv_database_add_${firstRun ? 'first_run' : outcome}`;
     const serverId = await homes.addHome({ name: 'Database Add', serverUrl, serverIdentityId,
       accountId: 'account-owner', currentAccount: true });
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: { v: 2,
@@ -2121,7 +2129,7 @@ describe('Environment → Data → Add (P10)', () => {
         stashCount: 0, hasConflicts: false, entries: [], totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0,
           includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 } });
       homes.answer(serverId, `/v1/projects/sources/${detail.environment.projectSourceId}`, { body: { ok: true, canManage: true,
-        source: { id: detail.environment.projectSourceId, revision: 2, name: 'App', audience: [], createdByAccountId: account.accountId,
+        source: { id: detail.environment.projectSourceId, revision: 2, name: 'App', audience: [], owner: { kind: 'account', accountId: account.accountId }, createdByAccountId: account.accountId,
           repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
             repository: { nameWithOwner: identity.repository }, protocol: 'https' } } } });
     }
@@ -2218,9 +2226,9 @@ describe('Environment → Data → Add (P10)', () => {
           catalogFilters: {}, lifetime: account.accountLifetime, onOpenRecovery: destination => opened.push(destination), onNavigate: navigate }));
       const rowId = `store.kind.app.row.app|${sourceId}|${itemId}`;
       if (repository) {
-        await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.add.workspace')).not.toBeNull());
-        const choice = screen.findAll(node => node.props.testID === 'project-deployments.add.workspace' && typeof node.props.onSelect === 'function')[0];
-        if (!choice) throw new Error('Expected checkout choice');
+        const readChoice = () => screen.findAll(node => node.props.testID === 'project-deployments.add.workspace' && typeof node.props.onSelect === 'function')[0];
+        await waitForHomeGovernance(() => expect(readChoice()?.props.items.map((item: { id: string }) => item.id)).toEqual([serverId + ':checkout']));
+        const choice = readChoice()!;
         await act(async () => { choice.props.onSelect(serverId + ':checkout'); });
       }
       if (!update) {

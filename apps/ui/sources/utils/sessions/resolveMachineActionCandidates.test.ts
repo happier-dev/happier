@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { resolveMachineActionCandidates } from './resolveMachineActionCandidates';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 
 const scope = { serverId: 'home-a', accountId: 'account-a' };
 const nowMs = 1_900_000_000_000;
-const machine = (id: string, activeAt = nowMs) => createMachineFixture({ id, activeAt });
+const machine = (id: string, activeAt = nowMs, facts: Parameters<typeof createAnsweredMachineFixture>[0] = {}) =>
+    createAnsweredMachineFixture({ id, activeAt, ...facts });
+const asleep = (id: string) => machine(id, nowMs - 120_000, { active: false });
 
 describe('resolveMachineActionCandidates', () => {
     beforeEach(() => clearMachineRequestReachabilityForTest());
@@ -19,10 +21,9 @@ describe('resolveMachineActionCandidates', () => {
             .toEqual([first.id, second.id]);
         // A newer heartbeat never reorders inside a group; going offline moves a Machine behind the online ones.
         expect(resolveMachineActionCandidates(scope, [
-            { ...second, activeAt: nowMs + 1, updatedAt: nowMs + 1 },
-            { ...first, active: false, activeAt: nowMs - 120_000 },
+            machine(second.id, nowMs + 1, { updatedAt: nowMs + 1 }),
+            asleep(first.id),
         ], options).map(candidate => candidate.id)).toEqual([second.id, first.id]);
-        const asleep = (id: string) => ({ ...machine(id, nowMs - 120_000), active: false });
         expect(resolveMachineActionCandidates(scope, [asleep('b-asleep'), first, asleep('a-asleep'), second], options)
             .map(candidate => candidate.id)).toEqual([first.id, second.id, 'a-asleep', 'b-asleep']);
     });
@@ -35,7 +36,7 @@ describe('resolveMachineActionCandidates', () => {
 
     it('filters offline Machines only when requested, including same-name Machines', () => {
         const online = machine('online');
-        const offline = { ...machine('offline', nowMs - 120_000), active: false };
+        const offline = asleep('offline');
         expect(resolveMachineActionCandidates(scope, [offline, online], { nowMs })).toEqual([online]);
         expect(resolveMachineActionCandidates(scope, [offline, online], { onlineOnly: false, nowMs }))
             .toEqual([online, offline]);

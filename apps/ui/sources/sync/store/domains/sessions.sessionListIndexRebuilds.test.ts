@@ -14,6 +14,7 @@ import type { StorageState } from '@/sync/store/types';
 import { createSessionsDomain } from './sessions';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
+import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import { snapshotToScmStatus } from '@/scm/scmRepositoryService';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import * as reachableTargets from '@/sync/domains/session/resolveSessionReachableMachineId';
@@ -102,6 +103,15 @@ function createHarness(initialState?: Record<string, unknown>) {
     const domain = store.getState();
     harnessCleanup.push(() => { unsubscribe(); domain.clearSessionLocalStateScope(); });
     return { get: store.getState, domain, set: store.setState, getSetCalls: () => notifications };
+}
+
+/** Source-control facts publish to their own scope's readers, never through the root store. */
+function countScmPublications(scope: { serverId: string; machineId: string; rootPath: string }): () => number {
+    let publications = 0;
+    const scopeKey = tryBuildWorkspaceCacheKey(scope);
+    if (!scopeKey) throw new Error('Expected a source-control scope');
+    harnessCleanup.push(projectManager.subscribeScmSnapshots(() => { publications += 1; }, new Set([scopeKey])));
+    return () => publications;
 }
 
 /** A list response publishes ordinary membership separately from detail hydration. */
@@ -290,15 +300,16 @@ describe('sessions domain: unchanged writes', () => {
 
 
     it('publishes only real workspace SCM selection and operation changes', () => {
-        const { domain, get, getSetCalls } = createHarness();
+        const { domain, get } = createHarness();
         const scope = { serverId: 'home', machineId: 'm1', rootPath: '/repo' };
+        const readPublications = countScmPublications(scope);
         domain.markWorkspaceScmCommitSelectionPaths(scope, ['a.ts'], 10);
         domain.upsertWorkspaceScmCommitSelectionPatch(scope, { path: 'a.ts', patch: 'patch' }, 10);
         const started = domain.beginWorkspaceScmOperation(scope, 'commit');
         if (!started.started) throw new Error('Expected operation');
         domain.updateWorkspaceScmOperationProgress(scope, started.operation.id, 'running');
         const settled = get();
-        const notifications = getSetCalls();
+        const notifications = readPublications();
         domain.markWorkspaceScmCommitSelectionPaths(scope, []);
         domain.markWorkspaceScmCommitSelectionPaths(scope, ['a.ts'], 10);
         domain.upsertWorkspaceScmCommitSelectionPatch(scope, { path: 'a.ts', patch: 'patch' }, 10);
@@ -309,12 +320,12 @@ describe('sessions domain: unchanged writes', () => {
         domain.beginWorkspaceScmOperation(scope, 'commit');
         domain.updateWorkspaceScmOperationProgress(scope, started.operation.id, 'running');
         expect(get()).toBe(settled);
-        expect(getSetCalls()).toBe(notifications);
+        expect(readPublications()).toBe(notifications);
         domain.markWorkspaceScmCommitSelectionPaths(scope, ['b.ts'], 11);
         domain.pruneWorkspaceScmCommitSelectionPaths(scope, new Set());
         domain.pruneWorkspaceScmCommitSelectionPatches(scope, new Set());
         domain.finishWorkspaceScmOperation(scope, started.operation.id);
-        expect(getSetCalls()).toBe(notifications + 4);
+        expect(readPublications()).toBe(notifications + 4);
         const cleared = get();
         domain.clearWorkspaceScmCommitSelectionPaths(scope);
         domain.clearWorkspaceScmCommitSelectionPatches(scope);
@@ -323,8 +334,9 @@ describe('sessions domain: unchanged writes', () => {
     });
 
     it.each(['session', 'workspace'] as const)('keeps equal %s project status and errors stable, including real freshness changes', (kind) => {
-        const { domain, get, getSetCalls } = createHarness();
+        const { domain, get } = createHarness();
         const scope = { serverId: getActiveServerSnapshot().serverId, machineId: 'm1', rootPath: '/repo' };
+        const readPublications = countScmPublications(scope);
         domain.applySessions([currentSession({ id: 's1', metadata: { machineId: 'm1', path: '/repo', host: 'pub.test' } })]);
         const updateStatus = (status: ScmStatus) => kind === 'session'
             ? domain.updateSessionProjectScmStatus('s1', status)
@@ -341,15 +353,15 @@ describe('sessions domain: unchanged writes', () => {
         updateStatus(status);
         updateError({ message: 'refresh failed', at: 1 });
         const settled = get();
-        const notifications = getSetCalls();
+        const notifications = readPublications();
         updateStatus({ ...status });
         updateError({ message: 'refresh failed', at: 1 });
         expect(get()).toBe(settled);
         expect(readStatus()).toBe(status);
-        expect(getSetCalls()).toBe(notifications);
+        expect(readPublications()).toBe(notifications);
         updateStatus({ ...status, lastUpdatedAt: 2 });
         updateError(null);
-        expect(getSetCalls()).toBe(notifications + 2);
+        expect(readPublications()).toBe(notifications + 2);
         const cleared = get();
         updateError(null);
         expect(get()).toBe(cleared);
@@ -412,13 +424,13 @@ describe('sessions domain: sessionListIndex rebuild gating', () => {
         const admitted = readSessionListRowForServerId(get().sessionListRowsByServerId, canonicalId, session.id);
         expect(admitted).toBeDefined();
         if (!admitted) throw new Error('Expected the promoted Home row');
-        // First hydration acquires content. Row-only receipts retain it while the
-        // exact-Home raw witness, not meaningful list recency, advances.
+        // First hydration acquires content. A row-only receipt retains it and proves no newer
+        // full document, so the exact-Home witness of full publications stays where it was.
         if (mode === 'hydration') expect(admitted.updatedAt).toBe(43);
         else {
             expect(admitted).toBe(baseline[session.id]);
             expect(admitted.updatedAt).toBe(2);
-            expect(captureSessionFullPublicationBaseline(canonicalId, [session.id])).toEqual({ [session.id]: 43 });
+            expect(captureSessionFullPublicationBaseline(canonicalId, [session.id])).toEqual({ [session.id]: undefined });
         }
         const other = buildSessionListRenderableFromSession(currentSession({ id: 'meaningfully-newer', meaningfulActivityAt: 20 }));
         expect(sortSessionListRenderableSessionsNewestUpdatedFirstIfNeeded([admitted, other]).map(row => row.id))
@@ -617,7 +629,7 @@ describe('sessions domain: sessionListIndex rebuild gating', () => {
         expect(domain.getSessionProjectScmSnapshot(session.id, 'another-home')).toBeNull();
     });
 
-    it('does not notify storage when SCM snapshot refreshes only change fetchedAt', async () => {
+    it('does not notify source-control readers when SCM snapshot refreshes only change fetchedAt', async () => {
         observeSessionListWarmCacheWrites();
         const { projectManager } = await import('../../runtime/orchestration/projectManager');
         projectManager.clear();
@@ -686,21 +698,23 @@ describe('sessions domain: sessionListIndex rebuild gating', () => {
             },
         };
 
-        const { domain, getSetCalls } = createHarness({
+        const { domain } = createHarness({
             sessions: { s1: session },
             machines: { m1: { id: 'm1', metadata: { homeDir: '/home/u' } } },
         });
 
+        const sessionReads = countScmPublications({ serverId: 'srv_active', machineId: 'm1', rootPath: '/home/u/repo' });
         domain.updateSessionProjectScmSnapshot('s1', snapshot);
-        expect(getSetCalls()).toBe(1);
+        expect(sessionReads()).toBe(1);
 
         domain.updateSessionProjectScmSnapshot('s1', {
             ...snapshot,
             fetchedAt: 456,
         });
-        expect(getSetCalls()).toBe(1);
+        expect(sessionReads()).toBe(1);
 
         const scope = { serverId: 'srv_active', machineId: 'm1', rootPath: '/home/u/other-repo' };
+        const workspaceReads = countScmPublications(scope);
         const workspaceSnapshot = {
             ...snapshot,
             projectKey: 'srv_active:m1:/home/u/other-repo',
@@ -712,13 +726,13 @@ describe('sessions domain: sessionListIndex rebuild gating', () => {
         } satisfies ScmWorkingSnapshot;
 
         domain.updateWorkspaceScmSnapshot(scope, workspaceSnapshot);
-        expect(getSetCalls()).toBe(2);
+        expect(workspaceReads()).toBe(1);
 
         domain.updateWorkspaceScmSnapshot(scope, {
             ...workspaceSnapshot,
             fetchedAt: 789,
         });
-        expect(getSetCalls()).toBe(2);
+        expect(workspaceReads()).toBe(1);
     });
 
     it('builds an empty sessionListIndex when the server snapshot returns zero sessions', async () => {

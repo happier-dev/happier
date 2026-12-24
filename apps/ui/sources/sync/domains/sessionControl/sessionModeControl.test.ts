@@ -29,9 +29,9 @@ describe('sessionModeControl', () => {
     expect(computeSessionModePickerControl({ agentId: 'acme.agent/opencode', metadata })).toBeNull();
   });
 
-  it('keeps CodeBuddy native Default separate from clearing its permission override after custom runtime publication', () => {
+  it('leaves CodeBuddy native Default to its permission selector and keeps it a mode for an Agent without one', () => {
     const native = [{ id: 'default', name: 'Native default' }];
-    expect(getSessionModePickerOptions(native, 'codebuddy').map(option => option.id)).toEqual(['', 'default']);
+    expect(getSessionModePickerOptions(native, 'codebuddy').map(option => option.id)).toEqual(['']);
     expect(getSessionModePickerOptions(native, 'droid').map(option => option.id)).toEqual(['default']);
   });
 
@@ -65,7 +65,7 @@ describe('sessionModeControl', () => {
       requestedModeId: null, isExplicitOverride: false });
     expect(ownStaticModes?.options.map(mode => mode.id)).toContain('plan');
   });
-  it.each(['antigravity', 'acp:fixture', 'opencode'])('infers legacy Plan only when %s advertises it, while preserving explicit intent', (agentId) => {
+  it.each(['cursor', 'acp:fixture', 'opencode'])('infers legacy Plan only when %s advertises it, while preserving explicit intent', (agentId) => {
     const metadata = createMetadata({
       permissionMode: 'plan',
       sessionModesV2: { v: 2, agentId, updatedAt: 1, currentModeId: 'default', availableModes: [

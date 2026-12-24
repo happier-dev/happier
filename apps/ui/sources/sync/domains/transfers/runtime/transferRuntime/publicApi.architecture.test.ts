@@ -34,6 +34,7 @@ describe('transferRuntime (public API)', () => {
             'claimComposerContent',
             'classifyTransferFailure',
             'copyPreparedFilesystemFile',
+            'createBufferedTransferDestination',
             'createSessionAttachmentTransferRouting',
             'createTransferFinalizeRecovery',
             'createTransferManifestHasher',
@@ -99,7 +100,11 @@ describe('transferRuntime (public API)', () => {
         expect(legacyReferences.sort()).toEqual([]);
     });
 
-    it('keeps plumbing imports scoped to transferRuntime/**', async () => {
+    it('lets outside code name only the plumbing leaves the public index shares', async () => {
+        // A leaf import keeps the whole index out of a small module's graph; everything else stays private.
+        const index = await readFile(new URL('./index.ts', import.meta.url), 'utf8');
+        const shared = new Set([...index.matchAll(/from '\.\/plumbing\/(\w+)'/g)].map(match => match[1]!));
+        shared.add('filesystemTransferAccountScope'); // The Account a direct download is admitted for.
         const sourcesPath = fileURLToPath(new URL('../../../../../', import.meta.url));
         const files = (await listFilesRecursively(sourcesPath)).filter((filePath) =>
             (filePath.endsWith('.ts') || filePath.endsWith('.tsx'))
@@ -120,7 +125,8 @@ describe('transferRuntime (public API)', () => {
             }
 
             const source = await readFile(filePath, 'utf8');
-            if (source.includes('/sync/domains/transfers/runtime/transferRuntime/plumbing/')) {
+            const named = [...source.matchAll(/\/sync\/domains\/transfers\/runtime\/transferRuntime\/plumbing\/(\w+)/g)];
+            if (named.some(match => !shared.has(match[1]!))) {
                 externalPlumbingImports.push(relative(sourcesPath, filePath));
             }
         }

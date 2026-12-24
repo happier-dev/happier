@@ -115,14 +115,11 @@ describe('settings registry completeness', () => {
         expect(LOCAL_SETTING_ARTIFACTS.definitions).not.toHaveProperty('sessionProviderUsageGaugeWindowMode');
     });
 
-    it('owns generic connected-service auth and provider state settings instead of the old Codex-only setting', async () => {
+    it('owns provider state sharing settings and no service-keyed account default', async () => {
         const { ACCOUNT_SETTING_ARTIFACTS } = await import('./settings');
 
-        expect(ACCOUNT_SETTING_ARTIFACTS.definitions).toHaveProperty('connectedServicesDefaultAuthByAgentIdV1');
-        expect(ACCOUNT_SETTING_ARTIFACTS.defaults).toHaveProperty('connectedServicesDefaultAuthByAgentIdV1', {
-            v: 1,
-            bindingsByAgentId: {},
-        });
+        // Default accounts live in their own purpose record; the released service-keyed default is only read into it.
+        expect(ACCOUNT_SETTING_ARTIFACTS.definitions).not.toHaveProperty('connectedServicesDefaultAuthByAgentIdV1');
         expect(ACCOUNT_SETTING_ARTIFACTS.definitions).toHaveProperty('connectedServicesProviderStateSharingSettingsV1');
         expect(ACCOUNT_SETTING_ARTIFACTS.defaults).toHaveProperty('connectedServicesProviderStateSharingSettingsV1', {
             v: 1,

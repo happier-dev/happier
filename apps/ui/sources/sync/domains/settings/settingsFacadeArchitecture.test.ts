@@ -18,6 +18,8 @@ const ALLOWED_SETTINGS_FACADE_IMPORTS = new Set([
     // UI-owned persistence catalog this guard exists to keep closed.
     'WritableSettingsKey',
     'applySettings',
+    // Whether the facade returned its shared default-based parse; no second catalog.
+    'isFastDefaultSettingsSnapshot',
     'settingsDefaults',
     'settingsParse',
 ]);
