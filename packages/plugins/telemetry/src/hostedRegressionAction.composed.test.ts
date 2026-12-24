@@ -76,7 +76,7 @@ it('compares the same Hosted release for an App and an Agent Session without a C
                 expect(value.operation).toBe('trend');
                 const selection = value.input as { since: number };
                 windows.push(selection);
-                return { ok: true, result: { totalEvents: selection.since === 1000 ? 2 : 5, uniqueActors: 1, buckets: [] } };
+                return { ok: true, result: { totalEvents: selection.since === 999 ? 2 : 5, uniqueActors: 1, buckets: [] } };
             }
             throw new Error(`Unexpected Home Action ${id}`);
         };
@@ -105,7 +105,7 @@ it('compares the same Hosted release for an App and an Agent Session without a C
         });
         await expect(invoke(requesterId, 'agent')).resolves.toEqual(await mounted);
         const filters = [{ kind: 'service', operator: 'is', value: 'checkout' }];
-        const before = { ...address, since: 1000, until: 2000, bucketMs: 1000, filters };
+        const before = { ...address, since: 999, until: 1999, bucketMs: 1000, filters };
         const after = { ...address, since: 3000, until: 4000, bucketMs: 1000, filters };
         expect(windows).toEqual([before, after, before, after]);
         expect(readReceipts.sort()).toEqual(['previous-release', 'previous-release', 'same-release', 'same-release', 'serving', 'serving']);

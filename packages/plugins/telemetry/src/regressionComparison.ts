@@ -6,7 +6,7 @@ import { pageview } from './analytics/attribution.js';
 import type { AnalyticsStore, AnalyticsWindow } from './analytics/types.js';
 
 type Receipt = Extract<PluginActionResultById['deployments.receipts.list'], { ok: true }>['items'][number];
-type SettledReceipt = Pick<Receipt, 'id'> & { settledAtMs: number };
+type SettledReceipt = Pick<Receipt, 'id' | 'startedAtMs'> & { settledAtMs: number };
 type ReceiptPage = { items: readonly Receipt[]; nextCursor?: string | null };
 type ReadPage = (cursor: string | undefined) => Promise<ReceiptPage>;
 type ReceiptSource = {
@@ -25,7 +25,7 @@ async function* successfulDeployments(readPage: ReadPage): AsyncGenerator<Settle
         const { items, nextCursor } = await readPage(cursor);
         for (const item of items) {
             if (item.operation !== 'teardown' && item.settledAtMs !== undefined
-                && deploymentSettledReceiptStateV1(item.state) === 'succeeded') yield { id: item.id, settledAtMs: item.settledAtMs };
+                && deploymentSettledReceiptStateV1(item.state) === 'succeeded') yield { id: item.id, startedAtMs: item.startedAtMs, settledAtMs: item.settledAtMs };
         }
         cursor = nextCursor ?? undefined;
     } while (cursor);
@@ -56,7 +56,8 @@ export async function resolveDeploymentRegression(input: {
     if (first.done) return inconclusiveRegression('previous_deployment_required');
     const live = first.value;
     let source: ReceiptSource | undefined;
-    let boundary = live.settledAtMs;
+    // While a rollout runs, the new release already answers or nothing does. The earlier window ends before it.
+    let release = live;
     let previous: SettledReceipt | undefined;
     let repositoryComparison: ResolvedDeploymentRegression['repositoryComparison'];
     // A repeat Receipt keeps the previous start of this release. Stop at the first different release.
@@ -86,15 +87,16 @@ export async function resolveDeploymentRegression(input: {
             }
             break;
         }
-        boundary = receipt.settledAtMs;
+        release = receipt;
     }
     if (!previous) return inconclusiveRegression('previous_deployment_required');
-    const duration = Math.min(windowMs, invokedAtMs - boundary);
+    const duration = Math.min(windowMs, invokedAtMs - release.settledAtMs);
+    const replacedAtMs = release.startedAtMs ?? release.settledAtMs;
     const basis = { liveDeploymentId: live.id, previousDeploymentId: previous.id };
     if (duration <= 0) return { ...basis, ...inconclusiveRegression('observation_window_empty') };
-    if (boundary - duration < previous.settledAtMs) return { ...basis, ...inconclusiveRegression('previous_window_incomplete') };
+    if (replacedAtMs - duration < previous.settledAtMs) return { ...basis, ...inconclusiveRegression('previous_window_incomplete') };
     const windows = [
-        { since: boundary - duration, until: boundary },
+        { since: replacedAtMs - duration, until: replacedAtMs },
         { since: invokedAtMs - duration, until: invokedAtMs },
     ] as const;
     return { basis, windows, ...(source?.projectSourceId === undefined ? {} : { projectSourceId: source.projectSourceId }),

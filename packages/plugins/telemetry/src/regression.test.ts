@@ -12,6 +12,7 @@ import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageMo
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows';
 import type { TelemetryKeyFlowMeasureV1 } from '@happier-dev/database-protocol';
 import { PUBLISH_COMPARISON_LOCAL_ID, SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
+import { resolveDeploymentRegression } from './regressionComparison.js';
 import { TELEMETRY_REGRESSION_WORKFLOW_V1 } from './regressionWorkflow.js';
 
 const collectorCompare = databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1);
@@ -229,6 +230,20 @@ describe('retained regression Actions', () => {
             expect(await compare()).toEqual({ status: 'inconclusive', reasons: ['app_llm_cost_disabled'] });
             expect(calls).toEqual([]);
         } finally { vi.useRealTimers(); await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
+    it('ends the earlier window when the rollout starts, so the new release never counts as the one before', async () => {
+        const release = (id: string, startedAtMs: number, settledAtMs: number) => ({ v: 1 as const, id, environmentId: 'env', targetLinkId: 'link',
+            revision: 1, operation: 'deploy' as const, state: 'succeeded' as const, requestKey: id, requestedByAccountId: 'account',
+            actionOperationId: 'operation', requestedAtMs: startedAtMs, startedAtMs, settledAtMs,
+            contentArtifactId: null, contentHeaderVersion: 1, contentBodyVersion: 1 });
+        const resolve = (previousSettledAtMs: number) => resolveDeploymentRegression({
+            readPage: async () => ({ items: [release('live', 2600, 2700), release('first', 1600, 2000), release('old', 100, previousSettledAtMs)], nextCursor: null }),
+            readSource: async id => ({ label: { kind: 'repository', sha: (id === 'old' ? 'a' : 'b').repeat(40) } }),
+            servingDeploymentId: 'live', windowMs: 1000, invokedAtMs: 3000,
+        });
+        expect(await resolve(500)).toMatchObject({ windows: [{ since: 600, until: 1600 }, { since: 2000, until: 3000 }] });
+        expect(await resolve(700)).toMatchObject({ status: 'inconclusive', reasons: ['previous_window_incomplete'] });
     });
 
     it('uses current paged deployment history and retained windows, without writing a baseline or scheduling from compare', async () => {
