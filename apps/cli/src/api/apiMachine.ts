@@ -1232,7 +1232,8 @@ export class ApiMachineClient {
         serviceLabel?: string;
     }>;
     private readonly lifecycleDependencies: ApiMachineClientLifecycleDependencies;
-    private readonly wakeMachineContentRootUpgrades: (own: 'enrolled' | 'delivered' | 'reconnect', signal: AbortSignal) => void;
+    private readonly wakeMachineContentRootUpgrades: (signal: AbortSignal,
+        options?: Readonly<{ startAfterInFlight?: boolean }>) => Promise<void>;
     private readonly prepareMachineRecipientEnvelopes: (machineIds: readonly string[], signal: AbortSignal,
         options?: Readonly<{ startAfterInFlight?: boolean }>) => Promise<void>;
     private readonly prepareSessionRecipientEnvelopes: (sessionIds: readonly string[], signal: AbortSignal) => Promise<void>;
@@ -1521,6 +1522,11 @@ export class ApiMachineClient {
         const accountId = context.externalActionExecutionAuthorization?.binding.accountId ?? context.runtimeAccountId;
         if (!accountId) return null;
         return acquireDeploymentRestoreUpload(this.fileSystemTransferSessionStore, { ...input, accountId });
+    }
+
+    /** Settles when this computer's key confirmation has run, joining the one in progress. Home decides whether it holds. */
+    async confirmOwnContentRoot(): Promise<void> {
+        await this.wakeMachineContentRootUpgrades(new AbortController().signal);
     }
 
     /** Installed content transport facts, independent of the invoking Account's mode. */
@@ -1940,9 +1946,9 @@ export class ApiMachineClient {
             const stillCurrent = isCurrent();
             return stillCurrent ? { credential, accountId, isCurrent, transportGeneration } : null;
         };
-        this.wakeMachineContentRootUpgrades = (wake, signal) => {
+        this.wakeMachineContentRootUpgrades = async (signal, options) => {
             if (this.machine.encryptionMode !== 'e2ee') return;
-            void (async () => {
+            await (async () => {
                 const authority = await captureRecipientPreparationAuthority(signal);
                 if (!authority || !await authority.isCurrent()) return;
                 // This daemon is being replaced; its successor confirms the key to the Home.
@@ -1961,7 +1967,7 @@ export class ApiMachineClient {
                 const installation = await readCurrentMachineInstallation();
                 if (installation?.machineId !== this.machine.id || !await authority.isCurrent()) return;
                 await runSessionDataKeyPreparationDetached(
-                    JSON.stringify([homeId, authority.accountId, 'machine-root-ack', this.machine.id, wake, authority.transportGeneration]),
+                    JSON.stringify([homeId, authority.accountId, 'machine-root-ack', this.machine.id, authority.transportGeneration]),
                     async () => {
                         await upgradeOwnMachineContentRoot({ ...input, installation });
                         const stored = await readStoredCredentialsForServerId(machineRuntimeServerId);
@@ -1969,6 +1975,7 @@ export class ApiMachineClient {
                             this.lifecycleDependencies.onAccountKeyReceived?.();
                         }
                     },
+                    options,
                 );
             })().catch(error => {
                 if (!signal.aborted) logger.warn('[API MACHINE] Machine content-root provisioning stopped', {
@@ -7845,7 +7852,7 @@ export class ApiMachineClient {
                         const nextEnrolled = witness?.mode === 'e2ee' && witness.pqEnrollmentAvailable === true;
                         const becameEnrolled = nextEnrolled && !enrolled;
                         enrolled = nextEnrolled;
-                        if (becameEnrolled) this.wakeMachineContentRootUpgrades('enrolled', lifetime.signal);
+                        if (becameEnrolled) void this.wakeMachineContentRootUpgrades(lifetime.signal);
                     }, () => lifetime.abort());
                 }
                 try {
@@ -8139,7 +8146,7 @@ export class ApiMachineClient {
         if (opts.reason !== 'live' && !transportRecovered && peekObservedAccountEncryptionCurrentness({
             token: this.token, serverBaseUrl: this.machineRuntimeServerHttpBaseUrl,
         })?.pqEnrollmentAvailable) {
-            this.wakeMachineContentRootUpgrades('reconnect', signal);
+            void this.wakeMachineContentRootUpgrades(signal);
         }
 
         const CHANGES_PAGE_LIMIT = ACCOUNT_CHANGES_PAGE_LIMIT_V1;
@@ -8341,7 +8348,8 @@ export class ApiMachineClient {
                 const enrollmentWake = changes.some(change => change.kind === 'account' && change.entityId === 'self'
                     && asRecord(change.hint)?.pqEnrollmentAvailable === true);
                 const deliveryWake = ownMachineChanges.some(change => asRecord(change.hint)?.contentRootUpgradePhase === 'delivered');
-                if (deliveryWake) this.wakeMachineContentRootUpgrades('delivered', signal);
+                // A pass already running may have read Home before this delivery.
+                if (deliveryWake) void this.wakeMachineContentRootUpgrades(signal, { startAfterInFlight: true });
                 if (enrollmentWake && !peekObservedAccountEncryptionCurrentness({
                     token: this.token, serverBaseUrl: this.machineRuntimeServerHttpBaseUrl,
                 })?.pqEnrollmentAvailable) {

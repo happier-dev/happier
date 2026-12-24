@@ -4,13 +4,23 @@ import { AccountRecipientKeyUnavailableError, readResourceBirthRecipientStateV1,
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 
 import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
-import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { createHttpStatusError, HttpStatusError } from '@/api/client/httpStatusError';
 import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { StoredCredentials } from '@/persistence';
 import { requireOwnAccountSelfBirthRoot } from '@/api/encryption/resourceDataKey';
+import { SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+
+/**
+ * The Account can move to the current key format while a start prepares a Session with the older one. Home then
+ * refuses that Session and stores nothing, so the creator may read the Account again and prepare it once more.
+ */
+export function isOlderSessionKeyRefusal(format: string, error: unknown): error is HttpStatusError {
+  return format === 'legacy' && error instanceof HttpStatusError
+    && 'code' in error && error.code === SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE;
+}
 
 export async function resolveSessionBirthEncryption(params: Readonly<{
   credentials: StoredCredentials;
@@ -19,6 +29,8 @@ export async function resolveSessionBirthEncryption(params: Readonly<{
   homeId: string | null | undefined;
   custody: 'local-root' | 'public-recipient';
   predecessorRejoinCandidate?: boolean;
+  /** Home's refusal of the older key format. The second preparation uses the current format or reports this. */
+  olderKeyRefusal?: HttpStatusError;
   signal?: AbortSignal;
 }>) {
   const { currentness } = params;
@@ -28,8 +40,10 @@ export async function resolveSessionBirthEncryption(params: Readonly<{
     custody: params.custody,
   });
   if (format.kind === 'unavailable') throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+  const keepsOlderKey = format.kind === 'self' && params.predecessorRejoinCandidate && !currentness.rotatedContentKeyFingerprint;
+  if (params.olderKeyRefusal && (format.kind === 'plain' || format.kind === 'legacy' || keepsOlderKey)) throw params.olderKeyRefusal;
   if (format.kind !== 'self') return { format: format.kind, credentials: params.credentials } as const;
-  if (params.predecessorRejoinCandidate && !currentness.rotatedContentKeyFingerprint) {
+  if (keepsOlderKey) {
     // The existing tag route can rejoin retained rows with a predecessor candidate.
     // Home applies the fresh birth rule before inserting a new envelope.
     return { format: 'legacy', credentials: params.credentials } as const;

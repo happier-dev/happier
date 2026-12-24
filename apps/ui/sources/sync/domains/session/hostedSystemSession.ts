@@ -334,6 +334,7 @@ export function createHostedSystemSessionEnsurer(deps: HostedSystemSessionEnsure
 
     const ensureOnce = async (
         input: EnsureHostedSystemSessionInput,
+        olderKeyRefusal?: HappyError,
     ): Promise<HostedSystemSessionEnsureResult> => {
         const assertCurrent = () => {
             if (!deps.isScopeCurrent(input.scopeKey)) throw new Error('Hosted system session account scope changed');
@@ -360,14 +361,28 @@ export function createHostedSystemSessionEnsurer(deps: HostedSystemSessionEnsure
             }
             assertCurrent();
         }
+        if (olderKeyRefusal && !ownDevicesOnly) throw olderKeyRefusal;
         const accountOwnerContent = await resolveSessionOwnerContentForWrite({ credentials: input.credentials,
             identity, encryption: input.encryption, serverId: input.serverBasis.serverId });
-        const created = await createSessionCreateOrLoad({
-            ...input, accountMode: identity.mode, randomBytes: deps.randomBytes, assertCurrent,
-            ...(ownDevicesOnly ? { ownDevicesOnly: true } : {}),
-            request: (path, init) => deps.request(path, init, { expectedActiveServer: input.serverBasis }),
-            accountOwnerContent,
-        }).finally(() => accountOwnerContent.release?.());
+        let created: SessionCreateOrLoadResult;
+        try {
+            created = await createSessionCreateOrLoad({
+                ...input, accountMode: identity.mode, randomBytes: deps.randomBytes, assertCurrent,
+                ...(ownDevicesOnly ? { ownDevicesOnly: true } : {}),
+                request: (path, init) => deps.request(path, init, { expectedActiveServer: input.serverBasis }),
+                accountOwnerContent,
+            });
+        } catch (error) {
+            // The Account can move to the current key format while this Session is prepared with the older one.
+            // Home then stores nothing, so read the Account again and prepare the Session once more.
+            if (!olderKeyRefusal && identity.mode === 'e2ee' && !ownDevicesOnly
+                && error instanceof HappyError && error.code === 'metadata_privacy_upgrade_required') {
+                return await ensureOnce(input, error);
+            }
+            throw error;
+        } finally {
+            accountOwnerContent.release?.();
+        }
         const sessionId = created.session.id;
         const hydration = await deps.hydrate(sessionId, input.authority);
         if (

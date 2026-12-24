@@ -6,10 +6,14 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { acquireRequesterAccountEncryptionCurrentness } from './client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { encodeBase64, encrypt } from './encryption';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag,
+  sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -46,6 +50,8 @@ import { initializeBackendApiContext } from '@/agent/runtime/initializeBackendAp
 import { projectSafeAuthError } from '@/cli/commands/auth/errorDiagnostic';
 import { commitMachineContentRootToCredentials, readStoredCredentialCustodyForServerId, writeCredentialsDataKey, type StoredCredentials } from '@/persistence';
 
+type SessionBirth = { tag: string; dataEncryptionKey: string; sharedMetadata: { ciphertext: string }; ownerMetadata: unknown };
+
 async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   const app = fastify();
   const channel = await createRequesterCurrentnessSocketHarness();
@@ -73,10 +79,12 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
     dataEncryptionKey: initialMode === 'plain' ? MACHINE_PLAIN_DATA_KEY_MARKER : null, contentPublicKeyFingerprint: null as string | null };
   app.get<{ Querystring: { recipient?: string } }>('/v1/account/encryption/currentness', async request => {
     identityReads++;
+    // Once the Account enrolled, the Home answers every read with its signed recipient.
+    if (mode === 'e2ee' && enrolled) {
+      return createAccountEncryptionCurrentnessFixture({ mode, pqEnrollmentAvailable: true, accountScopedWriteV2At: null, ...accountRecipient });
+    }
     if (mode === 'e2ee' && request.query.recipient === 'seal') {
-      return createAccountEncryptionCurrentnessFixture(enrolled
-        ? { mode, pqEnrollmentAvailable: true, accountScopedWriteV2At: null, ...accountRecipient }
-        : { mode, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } });
+      return createAccountEncryptionCurrentnessFixture({ mode, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } });
     }
     return createAccountEncryptionCurrentnessFixture({ mode });
   });
@@ -114,7 +122,13 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   app.post('/v1/machines/machine/content-root-upgrade', async request => {
     const operation = MachineContentRootUpgradeOperationV1Schema.parse(request.body);
     if (operation.op === 'request') rootUpgrade.slot = { phase: 'pending', request: operation };
-    return { phase: 'pending' };
+    return operation.op === 'acknowledge' ? await answerAcknowledgement() : { phase: 'pending' };
+  });
+  let answerAcknowledgement = async () => ({ phase: 'pending' });
+  let answerSessionBirth = async (_birth: SessionBirth): Promise<{ status: number; body: unknown }> => ({ status: 404, body: {} });
+  app.post<{ Body: SessionBirth }>('/v1/sessions', async (request, reply) => {
+    const answer = await answerSessionBirth(request.body);
+    return reply.code(answer.status).send(answer.body);
   });
   // An encrypted transition seals to the Account's own signed X-Wing recipient.
   const accountRecipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret: secret });
@@ -131,7 +145,9 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   return {
     api, metadata, channel, rootUpgrade, serverBaseUrl, accountId, secret, token, homeId,
     xWingPublicKey: Buffer.from(accountRecipient.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url'),
-    enroll() { enrolled = true; },
+    enroll() { enrolled = true; rootUpgrade.enrollment = accountRecipient.signedXWingRecipient; },
+    answerAcknowledgement(answer: typeof answerAcknowledgement) { answerAcknowledgement = answer; },
+    answerSessionBirth(answer: typeof answerSessionBirth) { answerSessionBirth = answer; },
     /** Saves the fixture Home as the active profile, so an unscoped transition knows its Home identity. */
     async useHomeProfile() {
       const home = await createTempDir('happier-machine-sealing-home-');
@@ -531,4 +547,82 @@ it('puts a new Machine\'s key on this computer\'s record at registration and kee
     await admit({ ...registered, encryptionKey: new Uint8Array(32).fill(3) });
     expect(replaceKey).toHaveBeenCalledTimes(1);
   });
+});
+
+it.each([
+  { when: 'already running', running: true, confirmed: true },
+  { when: 'not started yet', running: false, confirmed: true },
+  { when: 'refused', running: false, confirmed: false },
+])("a new Account's first start waits for this computer's key confirmation ($when)", async ({ running, confirmed }) => {
+  const f = await fixture();
+  await f.useHomeProfile();
+  f.answerFeatures(200, { ...CURRENT_HOME_CAPABILITIES,
+    encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'e2ee' } });
+  const claims = { sub: f.accountId, sid: 'first-sign-in', provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } };
+  const token = `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+  const machineKey = deriveAccountMachineKeyFromRecoverySecret(f.secret);
+  await writeCredentialsDataKey({ token, machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey),
+    contentRoot: deriveAccountContentRootV2(f.secret) });
+  const credentials = await readStoredCredentialCustodyForServerId(configuration.activeServerId);
+  if (!credentials) throw new Error('Expected the stored credential');
+  await readOrCreateInstallationIdentity();
+  await updateMachineRegistration(current => ({ ...current, machineId: 'machine', accountId: f.accountId, confirmedByServer: true }));
+  const api = await ApiClient.create(credentials);
+  api.setLocalMachineId('machine');
+  const machine = await f.run(() => api.machineSyncClient({ id: 'machine', encryptionMode: 'e2ee', encryptionKey: machineKey,
+    encryptionVariant: 'dataKey', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+  undefined, { resolveCurrentServerIdentityId: () => f.homeId }));
+
+  // The Home's rules for a new Session key, and its one row per creation tag.
+  let ready = false;
+  let acknowledgements = 0;
+  const rows = new Map<string, unknown>();
+  const births: Array<{ tag: string; format: number | null; answer: string }> = [];
+  const acknowledged = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const refusedOnce = Promise.withResolvers<void>();
+  f.answerAcknowledgement(async () => {
+    acknowledgements++;
+    acknowledged.resolve();
+    await release.promise;
+    ready = confirmed;
+    return { phase: ready ? 'ready' : 'pending' };
+  });
+  f.answerSessionBirth(async birth => {
+    const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(birth.dataEncryptionKey);
+    const format = envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope);
+    const answer = format !== ENCRYPTED_DATA_KEY_SELF_TAG ? 'older format' : ready ? 'created' : 'not confirmed';
+    births.push({ tag: birth.tag, format, answer });
+    if (answer === 'older format') {
+      // The Account enrolls between this start's read and its request.
+      f.enroll();
+      if (running) void f.run(() => machine.confirmOwnContentRoot());
+      return { status: 409, body: { error: 'Session metadata privacy upgrade required', code: 'metadata_privacy_upgrade_required' } };
+    }
+    if (answer === 'not confirmed') {
+      refusedOnce.resolve();
+      return { status: 409, body: { error: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } };
+    }
+    const session = createSessionRecordFixture({ id: 'first-session', encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+      metadata: birth.sharedMetadata.ciphertext, ownerMetadata: birth.ownerMetadata, dataEncryptionKey: birth.dataEncryptionKey });
+    rows.set(birth.tag, session);
+    return { status: 200, body: { created: true, session, machineAccessBindingCommittedFor: 'machine' } };
+  });
+
+  const start = f.run(() => api.getOrCreateSession({ tag: 'first-start', metadata: { path: '/work', host: 'private-host',
+    homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier', happyLibDir: '/lib', happyToolsDir: '/tools' }, state: null })).then(session => session?.id, (error: unknown) => error);
+  await Promise.race([start, Promise.all([acknowledged.promise, refusedOnce.promise])]);
+  expect(rows.size).toBe(0);
+  release.resolve();
+
+  const outcome = await start;
+  if (confirmed) expect(outcome).toBe('first-session');
+  else expect(outcome).toMatchObject({ code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE });
+  expect(births).toEqual([
+    { tag: 'first-start', format: ENCRYPTED_DATA_KEY_LEGACY_TAG, answer: 'older format' },
+    { tag: 'first-start', format: ENCRYPTED_DATA_KEY_SELF_TAG, answer: 'not confirmed' },
+    { tag: 'first-start', format: ENCRYPTED_DATA_KEY_SELF_TAG, answer: confirmed ? 'created' : 'not confirmed' },
+  ]);
+  expect(rows.size).toBe(confirmed ? 1 : 0);
+  expect(acknowledgements).toBe(1);
 });

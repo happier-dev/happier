@@ -910,6 +910,49 @@ describe('hosted system Session key format', () => {
         }
     });
 
+    it.each(['enrolled', 'unchanged'] as const)('prepares Voice history once more when Home refuses the older key format (Account then %s)', async then => {
+        const recoverySecret = new Uint8Array(32).fill(41);
+        const accountId = 'account-a';
+        const homeId = 'srv_hosted_history';
+        const token = createServedHomeAccountToken(accountId, true);
+        const { encryption: keys } = createDataKeyCredentials(token) as Extract<AuthCredentials, { encryption: unknown }>;
+        const credentials = { token, encryption: { ...keys, contentRoot: encodeBase64(deriveAccountContentRootV2(recoverySecret)) } };
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const older = { mode: 'e2ee' as const, accountScopedWriteV2At: null };
+        const enrolled = { ...older, pqEnrollmentAvailable: true,
+            contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(keys!.publicKey, 'base64')),
+            signedXWingRecipient: await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+                homeId, accountId, recoverySecret, randomBytes: tweetnacl.randomBytes }) };
+        const births: Array<{ tag: string; format: number | null }> = [];
+        const ensurer = createHostedSystemSessionEnsurer({
+            fetchAccountEncryptionCurrentness: async () => births.length > 0 && then === 'enrolled' ? enrolled : older,
+            randomBytes: tweetnacl.randomBytes,
+            request: async (_path, init) => {
+                const body = JSON.parse(String(init.body));
+                const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(body.dataEncryptionKey);
+                const format = envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope);
+                births.push({ tag: body.tag, format });
+                if (format !== ENCRYPTED_DATA_KEY_SELF_TAG) return Response.json({
+                    error: 'Session metadata privacy upgrade required', code: 'metadata_privacy_upgrade_required',
+                }, { status: 409 });
+                return sessionResponse({ id: 'voice-history', metadata: body.sharedMetadata.ciphertext,
+                    ownerMetadata: body.ownerMetadata, encryptionMode: 'e2ee', dataEncryptionKey: body.dataEncryptionKey });
+            },
+            hydrate: async sessionId => ({ kind: 'available' as const, sessionId }),
+            isScopeCurrent: () => true,
+        });
+        try {
+            const ensured = ensurer.ensure({ scopeKey: 'server-a/account-a', credentials, encryption, serverBasis: SERVER_BASIS,
+                authority: ACCOUNT_A_AUTHORITY, homeIdentityId: homeId, tag: 'voice-history', metadata: HISTORY_METADATA });
+            if (then === 'enrolled') await expect(ensured).resolves.toEqual({ sessionId: 'voice-history' });
+            else await expect(ensured).rejects.toMatchObject({ status: 409, code: 'metadata_privacy_upgrade_required' });
+            expect(births).toEqual([{ tag: 'voice-history', format: ENCRYPTED_DATA_KEY_LEGACY_TAG },
+                ...(then === 'enrolled' ? [{ tag: 'voice-history', format: ENCRYPTED_DATA_KEY_SELF_TAG }] : [])]);
+        } finally {
+            encryption.retireAccountMaterial();
+        }
+    });
+
     it('keeps the predecessor format until enrollment and rejoins retained Voice history on a predecessor-only device', async () => {
         const accountId = 'account-a';
         const homeId = 'srv_hosted_history';
