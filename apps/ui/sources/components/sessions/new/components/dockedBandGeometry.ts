@@ -13,9 +13,11 @@ export const DOCKED_BAND_RAMP_HEIGHT = 240;
 /**
  * The ramp over the page the dock stands on. Where the page keeps its own bottom bar, that bar stands directly on the
  * dock: the frost stays within the dock (`cardTop`, the card's offset in it), so the page's actions read sharp.
+ * A tall stack (a machine being created, with its steps) lengthens the ramp: its top row stands no farther than halfway.
  */
 export function dockedBandRampHeight(cardTop: number, pageBarShown: boolean): number {
-    return pageBarShown ? cardTop + SCRIM_RAMP_UNDERLAP : DOCKED_BAND_RAMP_HEIGHT;
+    return pageBarShown ? cardTop + SCRIM_RAMP_UNDERLAP
+        : Math.max(DOCKED_BAND_RAMP_HEIGHT, 2 * (cardTop + SCRIM_RAMP_UNDERLAP));
 }
 
 /** How far the frost rises above the dock's top edge. */
