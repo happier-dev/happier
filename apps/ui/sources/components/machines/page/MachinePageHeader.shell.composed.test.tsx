@@ -175,13 +175,17 @@ it.each([
 it.each([
     { ok: false, errorCode: 'terminal_cwd_denied', error: 'requester_root_unavailable' },
     undefined,
-])('keeps Shell unavailable when terminal listing has no admitted requester root: %j', async machineShell => {
+    { ok: true, cwd: '/home/box' },
+])('offers Shell only for an admitted requester root: %j', async machineShell => {
     const machineId = 'unavailable-shell';
-    const serverUrl = `https://unavailable-shell-${machineShell ? 'denied' : 'old'}.test`;
-    const serverIdentityId = machineShell ? 'srv_shell_denied' : 'srv_shell_old';
-    const list = vi.fn(() => ({ ok: true, terminals: [], ...(machineShell ? { machineShell } : {}) }));
+    const serverUrl = `https://unavailable-shell-${machineShell?.ok ? 'late' : machineShell ? 'denied' : 'old'}.test`;
+    const serverIdentityId = machineShell?.ok ? 'srv_shell_late' : machineShell ? 'srv_shell_denied' : 'srv_shell_old';
+    // Its first answer comes while the Machine's own terminals are still starting.
+    const list = vi.fn((): Record<string, unknown> => ({ ok: true, terminals: [], ...(machineShell ? { machineShell } : {}) }));
+    if (machineShell?.ok) list.mockReturnValueOnce({ ok: false, errorCode: 'RPC_METHOD_NOT_AVAILABLE', error: 'RPC_METHOD_NOT_AVAILABLE' });
     const boundary = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'bob',
-        machineId, actionId: 'machines.terminal.list', tokenEpoch: 0, requesterInvocation: 'credentials', execute: list });
+        machineId, actionId: 'machines.terminal.list', tokenEpoch: 0, requesterInvocation: 'credentials', execute: list,
+        failure: result => (result as { ok?: unknown }).ok === false ? result as { errorCode: string; error: string } : null });
     const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'bob', machine: {
         activeAt: Date.now(), access: boundary.machine.access, installationId: boundary.machine.installationId,
         installationPublicKey: boundary.machine.installationPublicKey,
@@ -205,6 +209,12 @@ it.each([
         expect(list.mock.calls[0]).toEqual([expect.objectContaining({ serverId, machineId, machineShell: true }), expect.anything()]);
         await flushHookEffects();
         expect(screen.findByTestId('machine-detail-open-terminal')).toBeNull();
+        if (machineShell?.ok) {
+            expect(screen.findByTestId('machine-detail-shell-unavailable')).toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId('machine-detail-open-terminal')).not.toBeNull());
+            expect(list).toHaveBeenCalledTimes(2);
+            return;
+        }
         expect(rpc).not.toHaveBeenCalled();
         if (machineShell) {
             expect(screen.findByType(SurfaceFreshnessLine).props.reason).toBe(t('terminalEmbedded.errors.cwdDenied'));
