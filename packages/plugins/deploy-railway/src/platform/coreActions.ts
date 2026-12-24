@@ -56,7 +56,14 @@ const observeDeployment = `query ObserveDeployment($id: String!, $environmentId:
 }`;
 const readDeployment = `query ReadDeployment($id: String!) { deployment(id: $id) { ${deploymentFields} } }`;
 const cancelDeployment = `mutation CancelDeployment($id: String!) { deploymentCancel(id: $id) }`;
-// Railway's public GraphQL schema exposes a Boolean acknowledgement without the new deployment ID.
+const readRollbackSource = `query ReadDeploymentForRollback($id: String!, $environmentId: String!, $serviceId: String!) {
+  deployment(id: $id) { ${deploymentFields} snapshotId }
+  serviceInstance(environmentId: $environmentId, serviceId: $serviceId) { latestDeployment { id } }
+}`;
+const readLatestDeployment = `query ReadLatestDeployment($environmentId: String!, $serviceId: String!) {
+  serviceInstance(environmentId: $environmentId, serviceId: $serviceId) { ${serviceFields} latestDeployment { ${deploymentFields} snapshotId } }
+}`;
+// Railway acknowledges a rollback with a Boolean only. The deployment it creates names its cause and restores the same snapshot.
 const rollbackDeployment = `mutation RollbackDeployment($id: String!) { deploymentRollback(id: $id) }`;
 
 const preparation = railwayRoleInput(DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema);
@@ -275,11 +282,15 @@ async function deploy(input: DeploymentTargetDeployInputV1, context: RailwayAcco
 async function rollback(input: DeploymentTargetRollbackInputV1, context: RailwayAccountIo): Promise<DeploymentTargetRoleResultV1> {
   if (input.providerDeploymentId) return observe(input, context);
   const scope = readRailwayCoordinates(input);
+  const { environmentId, serviceId } = scope;
   const id = input.priorDeployment.providerDeploymentId;
   const graphql = railwayGraphql(context);
+  let snapshotId: unknown;
+  let latestId: unknown;
   try {
-    const { deployment } = await graphql(readDeployment, { id });
-    exactDeployment(deployment, scope, id);
+    const { deployment, serviceInstance } = await graphql(readRollbackSource, { id, environmentId, serviceId });
+    snapshotId = exactDeployment(deployment, scope, id).snapshotId;
+    latestId = object(object(serviceInstance)?.latestDeployment)?.id;
   } catch (error) {
     return projectRailwayFailure(error, context, 'rollback.read');
   }
@@ -287,7 +298,19 @@ async function rollback(input: DeploymentTargetRollbackInputV1, context: Railway
     const result = await graphql(rollbackDeployment, { id });
     if (result.deploymentRollback === false) throw new PluginError({ code: 'provider_request_failed', retryable: false });
     if (result.deploymentRollback !== true) throw new PluginError({ code: 'outcome_unknown', retryable: false });
-    return { v: 1, state: 'outcome_unknown', observedAtMs: context.now?.() ?? Date.now() };
+    const observedAtMs = context.now?.() ?? Date.now();
+    if (typeof snapshotId === 'string' && typeof latestId === 'string') try {
+      const { serviceInstance } = await graphql(readLatestDeployment, { environmentId, serviceId });
+      const latest = object(exactService(serviceInstance, scope).latestDeployment);
+      if (typeof latest?.id === 'string' && latest.id !== latestId && latest.snapshotId === snapshotId
+        && object(latest.meta)?.reason === 'rollback') {
+        return projectDeployment(exactDeployment(latest, scope, latest.id), latest.id, { observedAtMs });
+      }
+    } catch {
+      // Railway accepted the rollback; a failed read leaves its result unknown.
+      context.signal.throwIfAborted();
+    }
+    return { v: 1, state: 'outcome_unknown', observedAtMs };
   } catch (error) {
     return projectRailwayFailure(error, context, 'rollback.send', true);
   }

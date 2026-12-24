@@ -58,25 +58,35 @@ async (kit, requests) => {
   expect(requests[0]?.variables).toEqual({ environmentId: coordinates.environmentId, serviceId: coordinates.serviceId, commitSha: reviewedSha });
 }));
 
-it.each([true, false])('uses Railway’s scoped Boolean rollback acknowledgment (%s) without guessing a new native id', async accepted => {
+it.each(['restored', 'refused', 'another deployment', 'nothing new'] as const)('names the deployment a Railway rollback created only when Railway proves it (%s)', async outcome => {
   const requests: GraphqlRequest[] = [];
+  const latest = {
+    refused: null,
+    restored: { ...providerObservation, id: 'restored', status: 'DEPLOYING', snapshotId: 'snapshot', meta: { commitHash: reviewedSha, reason: 'rollback' } },
+    'another deployment': { ...providerObservation, id: 'pushed', status: 'BUILDING', snapshotId: 'other', meta: { commitHash: 'b'.repeat(40), reason: 'deploy' } },
+    // An earlier rollback to the same version was already the latest one.
+    'nothing new': { ...providerObservation, id: 'current', snapshotId: 'snapshot', meta: { commitHash: reviewedSha, reason: 'rollback' } },
+  }[outcome];
   const http = createPluginHttpFixture({ async request(request) {
     expect(request.credentialBinding).toMatchObject({ purpose: 'cloud-api' });
     const payload = JSON.parse(new TextDecoder().decode(request.body)) as GraphqlRequest;
     requests.push(payload);
-    const data = payload.query.includes('ReadDeployment') ? { deployment: providerObservation } : { deploymentRollback: accepted };
+    const data = payload.query.includes('deploymentRollback') ? { deploymentRollback: outcome !== 'refused' }
+      : payload.query.includes('ReadDeployment') ? { deployment: { ...providerObservation, snapshotId: 'snapshot' },
+          serviceInstance: { ...railwayServiceInstance, latestDeployment: { id: 'current' } } }
+        : { serviceInstance: { ...railwayServiceInstance, latestDeployment: latest } };
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ data })) };
   } });
   const input = { ...lifecycle, priorDeployment: { environmentId: 'environment', deploymentId: 'prior',
     expectedRevision: 1, providerDeploymentId: nativeDeploymentId } };
   const io = { http, signal: new AbortController().signal, now: () => 42 };
   const result = runRailwayHostedDeployment('rollback', input, io);
-  if (accepted) await expect(result).resolves.toEqual({ v: 1, state: 'outcome_unknown', observedAtMs: 42 });
-  else await expect(result).rejects.toMatchObject({ code: 'provider_request_failed', retryable: false });
-  expect(requests).toEqual([
-    { query: expect.stringContaining('ReadDeployment'), variables: { id: nativeDeploymentId } },
-    { query: expect.stringContaining('deploymentRollback(id: $id)'), variables: { id: nativeDeploymentId } },
-  ]);
+  if (outcome === 'refused') await expect(result).rejects.toMatchObject({ code: 'provider_request_failed', retryable: false });
+  else if (outcome === 'restored') await expect(result).resolves.toEqual({ v: 1, state: 'running', providerDeploymentId: 'restored',
+    builtSha: reviewedSha, observedAtMs: 42 });
+  else await expect(result).resolves.toEqual({ v: 1, state: 'outcome_unknown', observedAtMs: 42 });
+  expect(requests.filter(({ query }) => query.startsWith('mutation'))).toEqual([
+    { query: expect.stringContaining('deploymentRollback(id: $id)'), variables: { id: nativeDeploymentId } }]);
 });
 
 it('refuses rollback of a Railway deployment from another service before sending a mutation', () => withVendor(() => ({
@@ -84,7 +94,7 @@ it('refuses rollback of a Railway deployment from another service before sending
 }), async (kit, requests) => {
   await expect(kit.invokeAction('rollback', { ...lifecycle, priorDeployment: { environmentId: 'environment', deploymentId: 'prior',
     expectedRevision: 1, providerDeploymentId: nativeDeploymentId } })).rejects.toMatchObject({ code: 'target_mismatch' });
-  expect(requests).toEqual([{ query: expect.stringContaining('ReadDeployment'), variables: { id: nativeDeploymentId } }]);
+  expect(requests).toEqual([{ query: expect.stringContaining('ReadDeployment'), variables: expect.objectContaining({ id: nativeDeploymentId }) }]);
 }));
 
 it.each([
