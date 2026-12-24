@@ -54,8 +54,7 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
         }
         cellLayoutsRef.current = { items: args.cellLayoutItems, cells };
     }
-    const cellLayouts = cellLayoutsRef.current;
-    const revealedCellLayoutsRef = React.useRef(cellLayouts);
+    const revealedCellLayoutsRef = React.useRef(cellLayoutsRef.current);
     const revealedCellRef = React.useRef<Readonly<{ key: string | null; y: number }> | null>(null);
     // Only a move from one row to another travels. The row a list opens on, and a row kept in sight while the viewport
     // changes size, are placed: an animated reveal there holds the rows off their places until it ends.
@@ -101,14 +100,16 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
     }, [args.listRef, args.reducedMotion]);
 
     const registerCellLayout = React.useCallback<SelectionListRegisterBlockCellLayout>((optionId, cell, block) => () => {
+        // Read at layout time: a registration per data change would redraw every recycled cell.
+        const cellLayouts = cellLayoutsRef.current;
         cellLayouts.cells.set(optionId, { cell, block });
         // The focused cell, or one that can push it within their block, laid out after the focus reveal: finish that
         // reveal at the measured place, while data-only reorders retain the reader's current scroll position.
         if (cellLayouts.cells.get(focusedKeyRef.current ?? '')?.block === block
-            && cellLayouts === cellLayoutsRef.current && cellLayouts === revealedCellLayoutsRef.current) {
+            && cellLayouts === revealedCellLayoutsRef.current) {
             revealFocusedItem('travel', true);
         }
-    }, [cellLayouts, revealFocusedItem]);
+    }, [revealFocusedItem]);
 
     const revealedKeyRef = React.useRef<string | null>(null);
     React.useEffect(() => {

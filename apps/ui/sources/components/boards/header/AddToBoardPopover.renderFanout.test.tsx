@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { RUN_STORAGE_PATH, boardRunStoragePage, installBoardLibraryTestHarness } from '../boardLibraryTestHarness';
@@ -64,9 +64,9 @@ describe('AddToBoardPopover render fan-out', () => {
     it('redraws no row for a heartbeat and only the changed row for a Machine rename, a presence flip or a Session write', async () => {
         const now = Date.now();
         // Past the list's virtualization threshold, as on a busy Account (GAPS-B: 112 Machines).
-        const machines = Array.from({ length: 60 }, (_, index) => createMachineFixture({
+        const machines = Array.from({ length: 60 }, (_, index) => createAnsweredMachineFixture({
             id: `fanout-machine-${index}`, active: true, activeAt: now, updatedAt: now,
-            metadata: { ...createMachineFixture().metadata!, displayName: `Machine ${index}`, host: `host-${index}` },
+            metadata: { ...createAnsweredMachineFixture().metadata!, displayName: `Machine ${index}`, host: `host-${index}` },
         }));
         const { createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const session = createSessionListRenderableSessionFixture({ id: 'fanout-session', metadata: { name: 'Fan-out session', path: '/repo', host: 'host' } });
@@ -94,11 +94,11 @@ describe('AddToBoardPopover render fan-out', () => {
                 metadata: { ...machines[3]!.metadata!, displayName: 'Renamed 3' }, updatedAt: now + 2_000 }], false, { sourceServerId: serverId }));
             const renamed = { cells: counts.cells, label: machineOptions()[3]?.label };
 
-            // A disconnect inside the online grace still reads Online: nothing to redraw.
+            // The Home says one Machine disconnected: only that Machine's presence line changes.
             counts.cells = 0;
             await act(async () => storage.getState().applyMachineActivityUpdates(
                 [{ id: machines[5]!.id, active: false, activeAt: now + 3_000 }], { sourceServerId: serverId }));
-            const withinGrace = { cells: counts.cells, same: machineOptions()[5]?.subtitle === before[5]?.subtitle };
+            const disconnected = { cells: counts.cells, changed: machineOptions()[5]?.subtitle !== before[5]?.subtitle };
 
             // This Home's request to one Machine fails: only that Machine's presence line changes.
             counts.cells = 0;
@@ -113,9 +113,9 @@ describe('AddToBoardPopover render fan-out', () => {
             } } }));
             const sessionWrite = { cells: counts.cells };
 
-            expect({ heartbeat, renamed, withinGrace, flipped, sessionWrite }).toEqual({
+            expect({ heartbeat, renamed, disconnected, flipped, sessionWrite }).toEqual({
                 heartbeat: { cells: 0, sameOptions: true },
-                withinGrace: { cells: 0, same: true },
+                disconnected: { cells: 1, changed: true },
                 renamed: { cells: 1, label: 'Renamed 3' },
                 flipped: { cells: 1, changed: true },
                 sessionWrite: { cells: 1 },
