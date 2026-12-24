@@ -34,6 +34,16 @@ export function readReviewFindingsMaterializationError(
   return { code: 'review_comment_materialization_failed', message: 'Review findings could not all be persisted' };
 }
 
+/**
+ * Some review tools give one paragraph and no title, so a finding arrives with that whole text as both. Its first
+ * sentence then names it and the rest explains it, as for a finding a reviewer titled.
+ */
+function titleFindingByFirstSentence<T extends Readonly<{ title: string; summary: string }>>(finding: T): T {
+  if (!finding.summary.startsWith(finding.title)) return finding;
+  const [, sentence, rest] = /^([^\n]+?)[.!?]\s+(?=[\p{Lu}`'"(])([\s\S]+)$/u.exec(finding.summary) ?? [];
+  return sentence && rest && sentence.length < finding.title.length ? { ...finding, title: sentence, summary: rest } : finding;
+}
+
 /** Both bounded completion and retained turns persist through the incumbent ReviewComment owner. */
 export async function materializeReviewFindings(args: Readonly<{
   run: ExecutionRunState;
@@ -70,12 +80,13 @@ export async function materializeReviewFindings(args: Readonly<{
       } },
     };
   }
+  const reported = parsed.data.findings.map(titleFindingByFirstSentence);
   const materialization: ReviewRunMaterialization = args.reviewComments
-    ? await args.reviewComments.materialize({ run: args.run, findings: parsed.data.findings, reviewedFingerprint,
+    ? await args.reviewComments.materialize({ run: args.run, findings: reported, reviewedFingerprint,
       ...(args.workflowRunId ? { workflowRunId: args.workflowRunId } : {}),
       ...(args.workflowScope ? { workflowScope: args.workflowScope } : {}) })
-    : { engineId: args.run.backendId, status: parsed.data.findings.length ? 'failed' : 'materialized',
-      commentIds: [], comments: [], failures: parsed.data.findings.map((finding) => ({ findingId: finding.id,
+    : { engineId: args.run.backendId, status: reported.length ? 'failed' : 'materialized',
+      commentIds: [], comments: [], failures: reported.map((finding) => ({ findingId: finding.id,
         errorCode: 'review_comment_materialization_unavailable' })) };
   const reviewOutcome = materialization.status === 'failed' || ('reviewOutcome' in parsed.data && parsed.data.reviewOutcome === 'failed')
       ? 'failed' as const : materialization.status === 'partial' || ('reviewOutcome' in parsed.data && parsed.data.reviewOutcome === 'partial')
@@ -90,7 +101,7 @@ export async function materializeReviewFindings(args: Readonly<{
       outcome: materialization.status === 'materialized' && reviewOutcome !== 'failed' ? 'completed' : 'failed' }],
   };
   const commentsByFinding = new Map(materialization.comments.map((entry) => [entry.findingId, entry.comment]));
-  const findings = parsed.data.findings.map((finding) => {
+  const findings = reported.map((finding) => {
     const comment = commentsByFinding.get(finding.id);
     return comment ? { ...finding, comment } : finding;
   });
