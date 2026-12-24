@@ -57,7 +57,7 @@ export async function handlePluginsRegistryCommand(
   const mutationId = `registry-${action}-${randomUUID()}`;
   if (action === 'add') {
     const origin = positional(args, 1);
-    if (!origin) throw new Error('Registry add requires an HTTPS origin');
+    if (!origin) throw new Error('Registry add requires a registry address');
     const profileId = readValue(args, '--id') ?? `registry_${randomUUID()}`;
     const result = requireSuccess(await deps.service.mutate({
       action: 'add',

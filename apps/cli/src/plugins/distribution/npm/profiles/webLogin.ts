@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { NpmRegistryHttpsClient } from '../httpsClient';
-import { assertSafeNpmHttpsUrl } from '../networkPolicy';
+import { assertNpmRegistryUrl } from '../networkPolicy';
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -10,10 +10,14 @@ function record(value: unknown): value is Record<string, unknown> {
 export async function startNpmWebLogin(client: NpmRegistryHttpsClient, registryOrigin: string): Promise<Readonly<{ loginUrl: string; doneUrl: string }>> {
   const response = await client.requestJsonResponse({ url: `${registryOrigin}/-/v1/login`, method: 'POST', body: {}, headers: { accept: 'application/json' } });
   if (!record(response.body) || typeof response.body.loginUrl !== 'string' || typeof response.body.doneUrl !== 'string') throw new Error('npm_web_login_invalid_response');
-  const login = assertSafeNpmHttpsUrl(response.body.loginUrl);
-  const done = assertSafeNpmHttpsUrl(response.body.doneUrl);
+  const login = assertNpmRegistryUrl(response.body.loginUrl);
+  const done = assertNpmRegistryUrl(response.body.doneUrl);
   // npm's canonical completion URL must follow the selected mirror's login session.
-  if (done.hostname === 'registry.npmjs.org') done.host = new URL(registryOrigin).host;
+  if (done.hostname === 'registry.npmjs.org') {
+    const registry = new URL(registryOrigin);
+    done.protocol = registry.protocol;
+    done.host = registry.host;
+  }
   if (done.origin !== registryOrigin) throw new Error('npm_web_login_invalid_response');
   return { loginUrl: login.href, doneUrl: done.href };
 }

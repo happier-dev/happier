@@ -11,6 +11,7 @@ import { PluginIdSchema } from '../plugins/pluginId.js';
 import { PluginBotTemplateContributionV1Schema } from '../plugins/contributions/botTemplates.js';
 import { parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { PluginEnginesV2Schema } from '../plugins/manifest/engines.js';
+import { isCatalogWebUrlV1 } from './marketplaceSourceRegistryV1.js';
 import { NpmRegistryOriginV1Schema } from '../rpc/npmRegistryProfiles.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 import { PluginUpdatePolicyV1Schema } from './pluginUpdatePolicyV1.js';
@@ -29,6 +30,10 @@ const HttpsUrl = z.string().check(z.trim(), z.url(), z.refine((value) => {
   const parsed = new URL(value);
   return parsed.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.hash;
 }, 'Expected a credential-free HTTPS URL'));
+const CatalogUrl = z.string().check(z.trim(), z.url(), z.refine((value) => {
+  const parsed = new URL(value);
+  return isCatalogWebUrlV1(parsed) && !parsed.hash;
+}, 'Expected a credential-free catalog URL'));
 const ManifestDigest = z.string().check(z.trim(), z.regex(/^sha256:[a-f0-9]{64}$/));
 const NpmIntegrity = z.string().check(z.trim(), z.regex(/^sha512-[A-Za-z0-9+/]{86}==$/, 'Expected a complete SHA-512 SRI value'));
 const ExactNpmVersion = z.string().check(z.trim(), z.minLength(1), z.refine((value) => semverValid(value) === value, 'Expected an exact canonical npm semver version'));
@@ -302,7 +307,7 @@ export const MarketplaceCatalogDiscoveryV1Schema = lazyZodSchema(() => z.strictO
 export type MarketplaceCatalogDiscoveryV1 = z.infer<typeof MarketplaceCatalogDiscoveryV1Schema>;
 
 export const MarketplaceIndexSourceSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
-  source: z.strictObject({ id: z.union([OpaqueId, z.string().check(z.refine(value => parseQualifiedPluginContributionKey(value) !== null, 'Expected a canonical qualified plugin contribution key'))]), title: NonEmptyText, kind: MarketplaceIndexSourceKindV1Schema, sourceUrl: HttpsUrl }),
+  source: z.strictObject({ id: z.union([OpaqueId, z.string().check(z.refine(value => parseQualifiedPluginContributionKey(value) !== null, 'Expected a canonical qualified plugin contribution key'))]), title: NonEmptyText, kind: MarketplaceIndexSourceKindV1Schema, sourceUrl: CatalogUrl }),
   freshness: z.strictObject({
     state: z.enum(['fresh', 'stale', 'stale-offline', 'unavailable', 'auth-unavailable', 'corrupt']),
     fetchedAtMs: z.nullable(z.number().check(z.int(), z.nonnegative())),

@@ -5,7 +5,7 @@ import { t } from '@/text';
 export function describeRegistrySourceInputFailure(error: unknown): string {
     const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
     switch (code) {
-        case 'registry_url_https_required': return t('capabilities.registries.add.httpsRequired');
+        case 'registry_url_web_required': return t('capabilities.registries.add.webLinkRequired');
         case 'registry_url_credentials_forbidden': return t('capabilities.registries.add.credentialsInLink');
     }
     const result = error && typeof error === 'object' && 'result' in error ? error.result : null;

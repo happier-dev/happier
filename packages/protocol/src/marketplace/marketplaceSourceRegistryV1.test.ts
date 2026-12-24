@@ -18,11 +18,11 @@ const MARKETPLACE_BROWSER_EXPORTS = [
 
 describe('marketplace source identity and URL boundary', () => {
   it.each([
-    'http://catalog.example/index.json',
+    'ftp://catalog.example/index.json',
     'https://token@catalog.example/index.json',
     'https://catalog.example/index.json#secret',
   ])('rejects unsafe marketplace source URL %s', (sourceUrl) => {
-    expect(() => normalizeMarketplaceSourceUrlV1(sourceUrl)).toThrow(/credential-free HTTPS/i);
+    expect(() => normalizeMarketplaceSourceUrlV1(sourceUrl)).toThrow(/credential-free HTTP/i);
   });
 
   it('normalizes safe URLs without truncating source configuration', () => {

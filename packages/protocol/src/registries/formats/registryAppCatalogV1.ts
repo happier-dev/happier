@@ -1,3 +1,4 @@
+import { isCatalogWebUrlV1 } from '../../marketplace/marketplaceSourceRegistryV1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { computeGitTreeShaV1, computeGitTreeShaFromEntriesV1 } from '../registryGitTreeV1.js';
@@ -25,7 +26,7 @@ export async function resolveAppCatalogLocationV1(ctx: RegistryFetchContextV1, s
   }
   let url: URL;
   try { url = new URL(source.url); } catch { throw new RegistryFetchErrorV1({ state: 'invalid_source' }); }
-  if (url.protocol !== 'https:' || url.username || url.password) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+  if (!isCatalogWebUrlV1(url)) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
   const path = registryRelativePathV1(source.path ?? '');
   const indexUrl = path ? new URL(path.endsWith('.json') ? path : `${path}/${defaultIndex}`, `${source.url.replace(/\/$/, '')}/`)
     : url.pathname.endsWith('.json') ? url : new URL(defaultIndex, `${source.url.replace(/\/$/, '')}/`);

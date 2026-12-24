@@ -25868,10 +25868,10 @@ const enSettingsPlugins = {
   registriesAdd: 'Add registry',
   registriesAddTitle: 'Add private registry',
   registriesOriginTitle: 'Registry origin',
-  registriesAddOriginBody: 'Enter the credential-free HTTPS registry origin.',
+  registriesAddOriginBody: 'Enter the credential-free registry origin.',
   registriesInvalidOriginTitle: 'Invalid registry origin',
   registriesInvalidOriginBody:
-    'Use a credential-free HTTPS origin without a path, query, or fragment.',
+    'Use a credential-free origin without a path, query, or fragment.',
   registriesNameTitle: 'Registry name',
   registriesNameBody: 'Choose a name shown only in Happier settings.',
   registriesScopesTitle: 'Package scopes',

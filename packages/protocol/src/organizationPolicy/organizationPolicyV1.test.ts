@@ -104,7 +104,7 @@ describe('organization policy v1', () => {
 
     expect(read({ ...policy, plugins: { required: ['example.audit'], blocked: ['example.audit'] } }))
       .toEqual({ status: 'invalid', error: { path: 'plugins.blocked', code: 'custom' } });
-    for (const url of ['http://plugins.example.org/catalog.json', 'https://name:pass@plugins.example.org/catalog.json']) {
+    for (const url of ['ftp://plugins.example.org/catalog.json', 'https://name:pass@plugins.example.org/catalog.json']) {
       expect(read({ ...policy, plugins: { catalog: { url } } })).toMatchObject({ status: 'invalid', error: { path: 'plugins.catalog.url' } });
     }
   });

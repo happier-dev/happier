@@ -14,8 +14,8 @@ export function normalizeNpmRegistryOrigin(value: string): string {
   } catch {
     throw new Error('Invalid npm registry origin');
   }
-  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('Expected a canonical HTTPS npm registry origin without credentials, path, query, or fragment');
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('Expected a canonical npm registry origin without credentials, path, query, or fragment');
   }
   return url.origin;
 }

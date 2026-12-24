@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { assertSafeNpmHttpsUrl } from './networkPolicy';
+import { assertNpmRegistryUrl } from './networkPolicy';
 
 describe('npm network policy', () => {
-  it.each(['http://registry.example.test/x', 'https://user:secret@registry.example.test/x'])('rejects unsafe request URL %s', (url) => {
-    expect(() => assertSafeNpmHttpsUrl(url)).toThrow(/https|credentials/i);
+  it.each(['file:///registry/x', 'https://user:secret@registry.example.test/x'])('rejects unsafe request URL %s', (url) => {
+    expect(() => assertNpmRegistryUrl(url)).toThrow(/HTTP|credentials/i);
   });
 });

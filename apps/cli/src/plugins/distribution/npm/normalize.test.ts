@@ -51,7 +51,7 @@ describe('normalizeNpmArtifactRequest', () => {
   });
 
   it.each([
-    'http://registry.example.test',
+    'ftp://registry.example.test',
     'https://user:token@registry.example.test',
     'https://registry.example.test/path',
     'https://registry.example.test?x=1',

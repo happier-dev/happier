@@ -227,7 +227,7 @@ describe('MarketplaceIndexV1', () => {
     expect(result.diagnostics).toEqual([diagnostic]);
   });
 
-  it.each(['http://catalog.example/index.json', 'javascript:alert(1)', 'https://token@catalog.example/index.json'])(
+  it.each(['ftp://catalog.example/index.json', 'javascript:alert(1)', 'https://token@catalog.example/index.json'])(
     'rejects unsafe source URL %s',
     (sourceUrl) => {
       expect(MarketplaceIndexSourceSnapshotV1Schema.safeParse({

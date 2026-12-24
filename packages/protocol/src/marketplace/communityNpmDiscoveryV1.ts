@@ -73,7 +73,7 @@ export function readCommunityNpmPackumentVersionV1(packument: unknown, input: Re
   }
   try {
     const url = new URL(dist.tarball);
-    if (url.protocol !== 'https:' || url.origin !== input.registryOrigin || url.username || url.password) {
+    if (url.origin !== input.registryOrigin || url.username || url.password) {
       return { ok: false, reason: 'dist_invalid' };
     }
     return { ok: true, versionMetadata: metadata, integrity: dist.integrity.trim(), tarballUrl: url.toString() };

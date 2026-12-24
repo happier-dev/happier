@@ -207,7 +207,7 @@ function parseProvenance(value: unknown, registryOrigin: string): NpmProvenanceD
     const predicateType = requiredString(provenance.predicateType, 'provenance predicate type');
     if (urlValue.length > 2048 || predicateType.length > 512) throw new Error('Invalid npm provenance declaration limits');
     const url = new URL(urlValue);
-    if (url.protocol !== 'https:' || url.origin !== registryOrigin || url.username || url.password) throw new Error('Npm provenance URL origin mismatch');
+    if (url.origin !== registryOrigin || url.username || url.password) throw new Error('Npm provenance URL origin mismatch');
     return { status: 'declared', url: url.toString(), predicateType };
   } catch {
     return { status: 'unavailable', code: 'declaration_invalid' };

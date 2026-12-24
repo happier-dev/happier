@@ -5,11 +5,11 @@ import { RegistryKindV1Schema,RegistryFormatV1Schema } from './registrySourcesV1
 import { RegistryItemV1Schema,RegistrySkillContentRefV1Schema } from './registryItemsV1.js';
 import { RegistryListPageV1Schema, RegistrySourceStatusV1Schema, RegistryContributionFamilyV1Schema } from './registryListV1.js';
 const identity=()=>z.string().check(z.minLength(1));
-export type RegistrySourceUrlErrorCodeV1 = 'registry_url_https_required' | 'registry_url_credentials_forbidden';
+export type RegistrySourceUrlErrorCodeV1 = 'registry_url_web_required' | 'registry_url_credentials_forbidden';
 const sourceUrl=()=>z.string().check(z.url(), z.check<string>(ctx=>{
   if(ctx.issues.length)return;
   const url=new URL(ctx.value);
-  const code:RegistrySourceUrlErrorCodeV1|null=url.protocol!=='https:'?'registry_url_https_required'
+  const code:RegistrySourceUrlErrorCodeV1|null=url.protocol!=='https:'&&url.protocol!=='http:'?'registry_url_web_required'
     :url.username||url.password?'registry_url_credentials_forbidden':null;
   if(code)ctx.issues.push({code:'custom',input:ctx.value,params:{registrySourceUrlErrorCode:code}});
 }));
@@ -20,7 +20,7 @@ export function readRegistrySourceUrlErrorCodeV1(error:unknown):RegistrySourceUr
   for(const issue of error.issues){
     if(issue.code!=='custom')continue;
     const code=issue.params?.registrySourceUrlErrorCode;
-    if(code==='registry_url_https_required'||code==='registry_url_credentials_forbidden')return code;
+    if(code==='registry_url_web_required'||code==='registry_url_credentials_forbidden')return code;
   }
   return null;
 }

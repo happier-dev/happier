@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { isCatalogWebUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
 import { RegistryPackageContentSourceV1Schema } from './registrySourcesV1.js';
 
 /** Pinned references stay independent of registry listing/manifest projections. */
@@ -9,7 +10,7 @@ export const RegistryGitTreeRefV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export const WellKnownSkillRefV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('wellKnown'),
-  indexUrl: z.string().check(z.url(), z.refine(raw => { const url = new URL(raw); return url.protocol === 'https:' && !url.username && !url.password; })),
+  indexUrl: z.string().check(z.url(), z.refine(raw => isCatalogWebUrlV1(new URL(raw)))),
   name: z.string().check(z.regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/)),
   /** Materialized bundle digest, including every path, byte and executable bit. */
   digest: z.string().check(z.regex(/^sha256:[0-9a-f]{64}$/)),

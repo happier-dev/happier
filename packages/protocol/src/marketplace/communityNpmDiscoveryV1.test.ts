@@ -94,7 +94,7 @@ describe('community npm discovery protocol owner', () => {
     } } })).toEqual({ status: 'skipped', reason: 'unusable-metadata' });
   });
 
-  it('admits only the requested package version and an HTTPS tarball on its selected origin', () => {
+  it('admits only the requested package version and a tarball on its selected origin', () => {
     const metadata = publishedVersionMetadata();
     const input = { packageName, version, registryOrigin };
     const packument = { name: packageName, versions: { [version]: metadata } };

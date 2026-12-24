@@ -6,7 +6,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { isPortableRelativePath } from '../filesystem/portablePathSegment.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
 import type { DeploymentTemplateV1 } from '../plugins/contributions/deploymentTemplates.js';
-import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, PUBLIC_NPM_REGISTRY_ORIGIN_V1, DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId, normalizeMarketplaceSourceUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
+import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, PUBLIC_NPM_REGISTRY_ORIGIN_V1, DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId, isCatalogWebUrlV1, normalizeMarketplaceSourceUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
 
 export const RegistryFormatV1Schema = lazyZodSchema(() => z.enum([
   'skills-sh', 'git', 'design-md', 'claude-marketplace', 'mcp-registry', 'acp-registry', 'happier-catalog', 'happier-npm', 'coolify-templates', 'dokploy-templates', 'chrome-web-store', 'open-vsx', 'codex-pets', 'petdex',
@@ -50,7 +50,7 @@ export const RegistrySourceV1Schema = lazyZodSchema(() => z.strictObject({
   if (source.kinds.some(kind => !REGISTRY_FORMAT_KINDS_V1[source.format].includes(kind))) {
     ctx.addIssue({ code: 'custom', path: ['kinds'], message: 'Kind not supported by source format' });
   }
-  try { const url = new URL(source.url); if (url.username || url.password || source.format !== 'git' && url.protocol !== 'https:') throw new Error('credentials-or-scheme'); }
+  try { const url = new URL(source.url); if (url.username || url.password || source.format !== 'git' && !isCatalogWebUrlV1(url)) throw new Error('credentials-or-scheme'); }
   catch { if (source.format !== 'git' || source.url.includes('://') && !/^(ssh|git):\/\//.test(source.url)) {
     ctx.addIssue({ code: 'custom', path: ['url'], message: 'Invalid credential-free source URL' });
   } }
@@ -121,7 +121,7 @@ export const RegistrySourcesReadEnvelopeV1Schema=lazyZodSchema(()=>z.object({v:z
 
 export function normalizeRegistrySourceUrlV1(raw: string): string {
   const url = new URL(raw.trim());
-  if (url.protocol !== 'https:' || url.username || url.password) throw new Error('invalid_source');
+  if (!isCatalogWebUrlV1(url)) throw new Error('invalid_source');
   url.hash = ''; url.hostname = url.hostname.toLowerCase();
   url.pathname = url.pathname.replace(/\/+$/, '');
   if (url.hostname === 'github.com') url.pathname = url.pathname.replace(/\.git$/, '');

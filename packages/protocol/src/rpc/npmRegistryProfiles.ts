@@ -8,8 +8,8 @@ export const NpmRegistryProfileMutationIdV1Schema = lazyZodSchema(() => z.string
 export const NpmRegistryOriginV1Schema = lazyZodSchema(() => z.pipe(z.string().check(z.trim(), z.minLength(1)), z.transform((value, ctx) => {
   try {
     const url = new URL(value);
-    if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-      ctx.issues.push({ code: 'custom', message: 'Expected a credential-free HTTPS registry origin', input: ctx.value });
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+      ctx.issues.push({ code: 'custom', message: 'Expected a credential-free registry origin', input: ctx.value });
       return z.NEVER;
     }
     return url.origin;

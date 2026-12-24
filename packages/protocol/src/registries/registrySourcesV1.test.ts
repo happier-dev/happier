@@ -68,7 +68,10 @@ describe('registry source write contracts', () => {
     expect(RegistrySourceV1Schema.parse(configuredSource).npmRegistryProfileId).toBeUndefined();
     expect(RegistrySourceV1Schema.parse({ ...configuredSource, npmRegistryProfileId: 'registry_private' }))
       .toMatchObject({ npmRegistryProfileId: 'registry_private' });
-    for (const url of ['http://catalog.example/index.json', 'https://token@catalog.example/index.json']) {
+    // A Home or company server on its own network often has no certificate.
+    expect(RegistrySourceV1Schema.parse({ ...configuredSource, url: 'http://home.example:3005/v1/community-index/catalog.json' }).url)
+      .toBe('http://home.example:3005/v1/community-index/catalog.json');
+    for (const url of ['ftp://catalog.example/index.json', 'https://token@catalog.example/index.json', 'http://token@catalog.example/index.json']) {
       expect(RegistrySourceV1Schema.safeParse({ ...configuredSource, url }).success).toBe(false);
     }
   });

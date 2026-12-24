@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
-import type { ClientRequest, IncomingMessage } from 'node:http';
+import { createServer, type ClientRequest, type IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type { RequestOptions } from 'node:https';
 import { Readable } from 'node:stream';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createNpmRegistryHttpsClient, NpmRegistryHttpError } from './httpsClient';
+import { normalizeNpmRegistryOrigin } from './normalize';
 import { npmHttpResponse as response, npmHttpRequestBoundary as requestBoundary } from '../testkit/npmHttp';
 import { downloadResolvedNpmArtifact } from './download';
 import { resolveAndDownloadNpmArtifact } from './adapter';
@@ -77,6 +79,14 @@ describe('createNpmRegistryHttpsClient', () => {
       request: requestBoundary({ responses: Array.from({ length: 12 }, () => response('', { statusCode: 302, headers: { location: '/0' } })), seen: [] }),
     });
     await expect(loopClient.getJson({ url: 'https://registry.example.test/0', maxBytes: 1000, headers: {} })).rejects.toThrow(/redirect loop/);
+  });
+
+  it('does not let a registry with a certificate send a read to an address without one', async () => {
+    const client = createNpmRegistryHttpsClient({
+      registryOrigin: 'https://registry.example.test', lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      request: requestBoundary({ responses: [response('', { statusCode: 302, headers: { location: 'http://files.example.test/0' } }), response('{"ok":true}')], seen: [] }),
+    });
+    await expect(client.getJson({ url: 'https://registry.example.test/0', maxBytes: 1000, headers: {} })).rejects.toThrow(/HTTPS to HTTP/);
   });
 
   it('detects a redirect loop when only the non-requested URL fragment changes', async () => {
@@ -294,21 +304,45 @@ describe('createNpmRegistryHttpsClient', () => {
     })).resolves.toEqual({ ok: true });
   });
 
-  it('rejects a redirect that attempts to leave the selected registry origin', async () => {
+  it('reads from a registry on this computer that has no certificate', async () => {
+    const requests: (string | undefined)[] = [];
+    const server = createServer((request, reply) => {
+      requests.push(request.headers.authorization);
+      reply.setHeader('content-type', 'application/json').end('{"ok":true}');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const registryOrigin = normalizeNpmRegistryOrigin(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+      const client = createNpmRegistryHttpsClient({ registryOrigin, authorizationHeader: 'Bearer registry-token' });
+      await expect(client.getJson({ url: `${registryOrigin}/-/ping`, headers: { accept: 'application/json' } })).resolves.toEqual({ ok: true });
+      expect(requests).toEqual(['Bearer registry-token']);
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+
+  it('follows a registry to its file storage without taking the sign-in along', async () => {
     const seen: RequestOptions[] = [];
     const client = createNpmRegistryHttpsClient({
       registryOrigin: 'https://registry.example.test',
       lookup: async () => [{ address: '93.184.216.34', family: 4 }],
       request: requestBoundary({
-        responses: [response('', { statusCode: 302, headers: { location: 'https://evil.example.test/plugin' } })],
+        responses: [
+          response('', { statusCode: 302, headers: { location: 'https://files.example.test/plugin?signature=1' } }),
+          response('{"ok":true}'),
+        ],
         seen,
       }),
+      authorizationHeader: 'Bearer registry-token',
     });
 
     await expect(client.getJson({
       url: 'https://registry.example.test/plugin', maxBytes: 1000, headers: { accept: 'application/json' },
-    })).rejects.toThrow(/redirect changed origin/i);
-    expect(seen).toHaveLength(1);
+    })).resolves.toEqual({ ok: true });
+    expect(seen.map(({ hostname, headers }) => ({ hostname, headers }))).toEqual([
+      { hostname: 'registry.example.test', headers: { accept: 'application/json', authorization: 'Bearer registry-token' } },
+      { hostname: 'files.example.test', headers: { accept: 'application/json' } },
+    ]);
   });
 
   it('fails closed when metadata omits a JSON content type', async () => {

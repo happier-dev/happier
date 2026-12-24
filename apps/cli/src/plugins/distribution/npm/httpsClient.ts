@@ -1,11 +1,11 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { request as httpsRequest, type RequestOptions } from 'node:https';
-import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
+import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage } from 'node:http';
 
 import { resolveUrlConnectionIdentity } from '@/network/urlConnectionIdentity';
 import { awaitPluginAcquisition, createPluginAcquisitionLifetime, pluginAcquisitionAbortError } from '../acquisitionLifetime';
 
-import { assertSafeNpmHttpsUrl } from './networkPolicy';
+import { assertNpmRegistryUrl } from './networkPolicy';
 import type { NpmArtifactBodyClient } from './download';
 import type { NpmRegistryJsonClient } from './resolver';
 
@@ -70,18 +70,19 @@ async function defaultLookup(hostname: string): Promise<readonly Readonly<{ addr
   return answers.filter((answer): answer is { address: string; family: 4 | 6 } => answer.family === 4 || answer.family === 6);
 }
 
-async function openPinnedHttpsResponse(params: Readonly<{
+async function openRegistryResponse(params: Readonly<{
   url: string;
   headers: Readonly<Record<string, string>>;
   signal?: AbortSignal;
+  authorization: Readonly<Record<string, string>>;
   lookup: NpmDnsLookup;
-  request: typeof httpsRequest;
+  request?: typeof httpsRequest;
   requiredOrigin: string;
   method?: 'GET' | 'PUT' | 'POST';
   body?: string;
   onRequestSent?: () => void;
 }>): Promise<IncomingMessage> {
-  let current = assertSafeNpmHttpsUrl(params.url);
+  let current = assertNpmRegistryUrl(params.url);
   if (current.origin !== params.requiredOrigin) throw new Error('Npm registry request origin mismatch');
 
   const visitedUrls = new Set<string>();
@@ -98,9 +99,11 @@ async function openPinnedHttpsResponse(params: Readonly<{
     const selected = addresses[0];
     if (!selected) throw new Error('Npm registry DNS lookup returned no addresses');
     const options: RequestOptions = {
-      protocol: 'https:', hostname, port: current.port || undefined,
-      path: `${current.pathname}${current.search}`, method: params.method ?? 'GET', headers: params.headers,
-      ...(servername === undefined ? {} : { servername }),
+      protocol: current.protocol, hostname, port: current.port || undefined,
+      path: `${current.pathname}${current.search}`, method: params.method ?? 'GET',
+      // The sign-in belongs to the registry; the file storage it points at gets none.
+      headers: { ...params.headers, ...(current.origin === params.requiredOrigin ? params.authorization : {}) },
+      ...(servername === undefined || current.protocol === 'http:' ? {} : { servername }),
       lookup: (_hostname, lookupOptions, callback) => {
         if (typeof lookupOptions === 'object' && lookupOptions.all) {
           callback(null, addresses.map((answer) => ({ address: answer.address, family: answer.family })));
@@ -113,7 +116,8 @@ async function openPinnedHttpsResponse(params: Readonly<{
       params.signal?.throwIfAborted();
       const abort = () => request.destroy(pluginAcquisitionAbortError(params.signal!));
       const clear = () => params.signal?.removeEventListener('abort', abort);
-      const request = params.request(options, (message) => {
+      const send = params.request ?? (current.protocol === 'http:' ? httpRequest : httpsRequest);
+      const request = send(options, (message) => {
         clear();
         resolve(message);
       });
@@ -136,8 +140,9 @@ async function openPinnedHttpsResponse(params: Readonly<{
     const location = response.headers.location;
     response.destroy();
     if (!location) throw new Error('Npm registry redirect omitted location');
-    const next = assertSafeNpmHttpsUrl(new URL(location, current).toString());
-    if (next.origin !== params.requiredOrigin) throw new Error('Npm registry redirect changed origin');
+    const next = assertNpmRegistryUrl(new URL(location, current).toString());
+    // Over http a stranger on the network could swap a package together with its checksum.
+    if (current.protocol === 'https:' && next.protocol === 'http:') throw new Error('Npm registry redirected from HTTPS to HTTP');
     current = next;
   }
 }
@@ -150,14 +155,13 @@ export function createNpmRegistryHttpsClient(options: Readonly<{
   lookup?: NpmDnsLookup;
   request?: typeof httpsRequest;
 }>): NpmRegistryHttpsClient {
-  const requiredOrigin = assertSafeNpmHttpsUrl(options.registryOrigin).origin;
+  const requiredOrigin = assertNpmRegistryUrl(options.registryOrigin).origin;
   const timeoutMs = options.timeoutMs;
   if (timeoutMs != null && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1)) {
     throw new Error('Invalid npm registry network limits');
   }
   const lookup = options.lookup ?? defaultLookup;
-  const request = options.request ?? httpsRequest;
-  const baseHeaders: Readonly<Record<string, string>> = options.authorizationHeader ? { authorization: options.authorizationHeader } : {};
+  const authorization: Readonly<Record<string, string>> = options.authorizationHeader ? { authorization: options.authorizationHeader } : {};
 
   async function open(input: Readonly<{ url: string; maxBytes?: number | null; headers: Readonly<Record<string, string>>; deadlineAtMonotonicMs?: number; signal?: AbortSignal; method?: 'GET' | 'PUT' | 'POST'; body?: string; onRequestSent?: () => void }>): Promise<IncomingMessage> {
     if (input.maxBytes != null && (!Number.isSafeInteger(input.maxBytes) || input.maxBytes < 1)) throw new Error('Invalid npm registry response size limit');
@@ -168,9 +172,9 @@ export function createNpmRegistryHttpsClient(options: Readonly<{
       errorLabel: 'Npm registry request',
     });
     try {
-      const response = await openPinnedHttpsResponse({
-        url: input.url, requiredOrigin, signal: lifetime.signal, lookup, request,
-        headers: { ...input.headers, ...baseHeaders },
+      const response = await openRegistryResponse({
+        url: input.url, requiredOrigin, signal: lifetime.signal, lookup, request: options.request,
+        headers: input.headers, authorization,
         method: input.method, body: input.body, onRequestSent: input.onRequestSent,
       });
       const abort = () => response.destroy(pluginAcquisitionAbortError(lifetime.signal!));

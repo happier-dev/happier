@@ -161,11 +161,11 @@ describe('RegistrySourcesView through real registry Actions', () => {
     });
 
     it.each([
-        ['http://registry.acme.test/catalog.json', 'capabilities.registries.add.httpsRequired'],
         ['https://fixture-user:fixture-password@registry.acme.test/catalog.json', 'capabilities.registries.add.credentialsInLink'],
-        ['https://registry.acme.test/catalog.json?qa=jop84', 'promptLibrary.registriesStatus.invalidSource'],
+        ['http://registry.acme.test/catalog.json?qa=jop84', 'promptLibrary.registriesStatus.invalidSource'],
     ])('shows the registry URL refusal for %s and recovers with an accepted link', async (refusedUrl, reason) => {
-        const url = 'https://registry.acme.test/catalog.json';
+        // A company catalog on its own network, without a certificate.
+        const url = 'http://registry.acme.test/catalog.json';
         const { home } = await createRegistrySourcesUiHome('detect-url-refusal', {
             external: async candidate => candidate === url || candidate === `${url}?qa=jop84`
                 ? Response.json(MarketplaceIndexSourceSnapshotV1Schema.parse({

@@ -10,6 +10,7 @@ import { readTarGzipEntriesV1 } from '../../archives/tarEntriesV1.js';
 import { computeGitBlobShaV1, type RegistrySkillFileBytesV1 } from '../registryGitTreeV1.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
 import { WellKnownSkillRefV1Schema, type RegistryContentRefV1, type RegistryProvenanceV1, type RegistrySkillItemV1, type WellKnownSkillRefV1 } from '../registryItemsV1.js';
+import { isCatalogWebUrlV1 } from '../../marketplace/marketplaceSourceRegistryV1.js';
 import { deriveRegistrySourceIdV1 } from '../registrySourcesV1.js';
 import type { RegistryFetchContextV1 } from './registryFormatAdapterV1.js';
 
@@ -26,10 +27,10 @@ type Index = Readonly<{ url: string; entries: readonly IndexEntry[]; names: Read
 type Materialized = Readonly<{ item: RegistrySkillItemV1; files: readonly RegistrySkillFileBytesV1[] }>;
 const fail = (): never => { throw new RegistryFetchErrorV1({ state: 'invalid_source' }); };
 
-/** Public HTTPS only; an index is content, never a command or credential destination. */
-function httpsUrl(raw: string, base?: string): string {
+/** The site the person named, or what its index points at, which may not leave HTTPS. Never a credential destination. */
+function siteUrl(raw: string, base?: string): string {
   const url = new URL(raw, base);
-  if (url.protocol !== 'https:' || url.username || url.password) return fail();
+  if (!isCatalogWebUrlV1(url) || url.protocol === 'http:' && base?.startsWith('https:')) return fail();
   url.hash = '';
   return url.href;
 }
@@ -49,7 +50,7 @@ export function couldReadWellKnownSkillsV1(raw: string): boolean {
 }
 
 async function readIndex(ctx: RegistryFetchContextV1, raw: string): Promise<Index | null> {
-  const url = new URL(httpsUrl(raw));
+  const url = new URL(siteUrl(raw));
   const explicit = /\/.well-known\/(?:agent-skills|skills)\/index\.json$/.test(url.pathname);
   // Like upstream discovery, a scoped site/pack never widens to the root catalog.
   const base = `${url.origin}${url.pathname.replace(/\/$/, '')}`;
@@ -82,7 +83,7 @@ async function readIndex(ctx: RegistryFetchContextV1, raw: string): Promise<Inde
 
 async function bytes(ctx: RegistryFetchContextV1, url: string): Promise<Uint8Array> {
   ctx.signal?.throwIfAborted();
-  const response = await ctx.http.getBytes(httpsUrl(url));
+  const response = await ctx.http.getBytes(siteUrl(url));
   if (!response.ok) throw new RegistryFetchErrorV1(response.status);
   return response.value;
 }
@@ -110,7 +111,7 @@ async function materialize(ctx: RegistryFetchContextV1, index: Index, entry: Ind
     files = await Promise.all(entry.files.map(async path => ({ path, unixMode: 0o644 as const,
       bytes: await bytes(ctx, new URL(`${encodeURIComponent(entry.name)}/${path.split('/').map(encodeURIComponent).join('/')}`, index.url).href) })));
   } else {
-    const content = await bytes(ctx, httpsUrl(entry.url, index.url));
+    const content = await bytes(ctx, siteUrl(entry.url, index.url));
     if (entry.digest !== undefined) {
       const actual = `sha256:${bytesToHex(sha256(content))}`;
       if (actual !== entry.digest) return fail();

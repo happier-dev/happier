@@ -56,7 +56,7 @@ export function createRegistryHttpV1(input:Readonly<{signal?:AbortSignal;fetch?:
           :await (input.fetch??fetch)(target,init);
       }
       catch(error){if(input.signal?.aborted||error instanceof CredentialRequestRedirectError)throw error;return {ok:false,status:{state:'unreachable'}};}
-      if(response.status>=300&&response.status<400&&response.status!==304){const location=response.headers.get('location');if(jsonPost||!location)return {ok:false,status:{state:'unreachable'}};target=new URL(location,target);if(target.protocol!=='https:'||target.username||target.password)return {ok:false,status:{state:'invalid_source'}};continue;}
+      if(response.status>=300&&response.status<400&&response.status!==304){const location=response.headers.get('location');if(jsonPost||!location)return {ok:false,status:{state:'unreachable'}};target=new URL(location,target);if(target.protocol!=='https:'&&(target.protocol!=='http:'||original.protocol==='https:')||target.username||target.password)return {ok:false,status:{state:'invalid_source'}};continue;}
       if(response.status===304&&cached)return {ok:true,value:cached.bytes,fetchedAt:cached.fetchedAt};
       const rateLimit=readRegistryHttpRateLimitV1({status:response.status,headers:response.headers,nowMs:Date.now()});
       if(rateLimit){if(rateLimit.retryAt!==undefined)rateLimitedUntil.set(quotaKey,rateLimit.retryAt);return {ok:false,status:rateLimit};}

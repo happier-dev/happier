@@ -68,6 +68,23 @@ describe('well-known format and integrity boundary', () => {
     expect(await host(await archive(kind, true)).registry.readLinkSkills(index)).toEqual([]);
   });
 
+  it('reads and pins the skills of a site that has no certificate', async () => {
+    const plain = 'http://skills.example.invalid/.well-known/skills/index.json';
+    const content = await archive('zip');
+    const read: string[] = [];
+    const registry = createRegistryHostV1({ host: 'node', readSources: async () => [], http: {
+      getJson: async url => { read.push(url); return url === plain ? { ok: true, fetchedAt: 1, value: {
+        $schema: 'https://schemas.agentskills.io/discovery/0.2.0/schema.json',
+        skills: [{ name: 'review', type: 'archive', url: './review.zip', digest: digest(content) }] } }
+        : { ok: false, status: { state: 'invalid_source' } }; },
+      getBytes: async url => { read.push(url); return { ok: true, fetchedAt: 1, value: content }; },
+      getText: async () => { throw new Error('Archive reads must preserve binary bytes'); },
+    } });
+    const [item] = await registry.readLinkSkills(plain);
+    expect(item?.payload.skill.ref).toMatchObject({ kind: 'wellKnown', indexUrl: plain, name: 'review' });
+    expect(read).toContain('http://skills.example.invalid/.well-known/skills/review.zip');
+  });
+
   it('probes preferred then legacy within the requested site scope', async () => {
     const f = host(await archive('zip'), { absentDigest: true });
     const items = await f.registry.readLinkSkills(root);
@@ -76,7 +93,7 @@ describe('well-known format and integrity boundary', () => {
     expect(f.requests.every(url => new URL(url).pathname.startsWith('/team/'))).toBe(true);
   });
 
-  it('fails closed for an unknown discovery schema and non-HTTPS artifact URLs', async () => {
+  it('fails closed for an unknown discovery schema and artifacts that leave HTTPS', async () => {
     const content = await archive('zip');
     await expect(host(content, { schema: 'https://skills.example.invalid/future' }).registry.readLinkSkills(index)).rejects.toBeDefined();
     expect(await host(content, { unsafeUrl: true }).registry.readLinkSkills(index)).toEqual([]);

@@ -20329,6 +20329,14 @@ new publications with publisher-local scheduling controls. Existing versions
 remain readable with those fields omitted, and the next conditional read
 refreshes any previously cached Workflow version response.
 
+## Registries on http addresses (unreleased 0.3)
+
+An npm registry, a catalog source and a skill site may use an `http` address.
+Stored addresses are not converted. An earlier development build that knows only
+`https` skips an `http` catalog source, but refuses the whole npm registry list
+of that computer, and the whole source list a Machine returns, until it is
+updated. It overwrites nothing. Version 0.2 has neither list.
+
 ## Community Index installed update checks (unreleased 0.3)
 
 The App and CLI check installed Community versions with one public

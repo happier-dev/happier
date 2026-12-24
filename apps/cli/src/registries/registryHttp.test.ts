@@ -109,6 +109,13 @@ describe('registry HTTP boundary',()=>{
       .resolves.toMatchObject({ok:true,value:'ok'});
     expect(observations).toEqual(['value','value']);
   });
+  it('follows a plain web catalog on its own network and never drops from https to http',async()=>{
+    const plain:RegistrySourceV1={id:'home',title:'Home',url:'http://home.example:3005/catalog.json',format:'happier-catalog',kinds:['prompt'],enabled:true,addedAt:0};
+    const http=createRegistryHttpV1({fetch:async url=>String(url).endsWith('/catalog.json')
+      ?new Response(null,{status:302,headers:{location:'http://home.example:3005/current'}}):new Response('ok')});
+    await expect(http.getText(plain.url,{source:plain})).resolves.toMatchObject({ok:true,value:'ok'});
+    await expect(http.getText('https://home.example/catalog.json')).resolves.toEqual({ok:false,status:{state:'invalid_source'}});
+  });
   it('never sends a custom credential to a redirected origin',async()=>{
     const observations:{url:string;credential:string|null}[]=[];
     const http=createRegistryHttpV1({resolveToken:async()=> 'value',fetch:async(url,init)=>{
