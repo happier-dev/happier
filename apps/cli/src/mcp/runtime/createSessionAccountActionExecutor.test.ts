@@ -80,7 +80,9 @@ describe('Session MCP Account routing', () => {
             definitionId: '1113a111-1113-4113-8113-111311131113', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
             ops: [{ kind: 'rename', name: 'Updated recipe' }],
           }), { surface: 'agent' });
-      expect(ActionExecuteFailureSchema.parse(result)).toEqual({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+      expect(ActionExecuteFailureSchema.parse(result)).toEqual({ ok: false, errorCode: 'target_unavailable',
+        // Only here can the person in the chat do something about it.
+        error: reason === 'turn_witness_absent' ? expect.stringContaining('send a message') : 'target_unavailable',
         details: { code: 'target_unavailable', diagnostic: { reason } } });
       expect(daemon.actionRequestCount).toBe(0);
     } finally {

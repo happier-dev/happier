@@ -17,7 +17,12 @@ export function createActionRefusalDetailsV1<C extends 'target_unavailable' | 'n
   return { code, diagnostic: { reason } } as const;
 }
 
+/** A reason the person in the chat can do something about gets a sentence the Agent can pass on. */
+const REFUSAL_SENTENCES: Partial<Record<ActionRefusalReasonV1, string>> = {
+  turn_witness_absent: 'Happier can\u2019t tell whose request this turn answers, so it didn\u2019t run this. Ask the person to send a message, then try again.',
+};
+
 export function actionTargetUnavailable(reason: ActionRefusalReasonV1) {
-  return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+  return { ok: false, errorCode: 'target_unavailable', error: REFUSAL_SENTENCES[reason] ?? 'target_unavailable',
     details: createActionRefusalDetailsV1('target_unavailable', reason) } as const satisfies ActionExecuteResult;
 }
