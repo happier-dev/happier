@@ -2468,12 +2468,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.historyOneRow'
     | 'plugins.database.console.historyRows'
     | 'plugins.database.console.historyScope'
+    | 'plugins.database.console.incompleteSql'
     | 'plugins.database.console.mode'
     | 'plugins.database.console.mysqlNote'
     | 'plugins.database.console.nextPage'
     | 'plugins.database.console.noRows'
     | 'plugins.database.console.nothingChanged'
     | 'plugins.database.console.oneRow'
+    | 'plugins.database.console.ownTransaction'
     | 'plugins.database.console.parameterInvalid'
     | 'plugins.database.console.parameterPlaceholder'
     | 'plugins.database.console.parameterType'
@@ -8773,6 +8775,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.crawlHistoryWillBeAvailable'
     | 'plugins.seo.ui.crawlHistoryWillBeAvailableWhen'
     | 'plugins.seo.ui.crawlNow'
+    | 'plugins.seo.ui.crawlPagesRead'
     | 'plugins.seo.ui.crawlStoppedAtThePage'
     | 'plugins.seo.ui.crawlTheSiteToCheck'
     | 'plugins.seo.ui.crawled'
@@ -9213,7 +9216,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.thereIsNoEarlierCrawl'
     | 'plugins.seo.ui.thisCrawl'
     | 'plugins.seo.ui.thisSiteCouldNotBe'
-    | 'plugins.seo.ui.thisSiteHasNoSitemap'
     | 'plugins.seo.ui.timeToFirstByte'
     | 'plugins.seo.ui.title'
     | 'plugins.seo.ui.to'
@@ -14145,12 +14147,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.historyOneRow",
   "plugins.database.console.historyRows",
   "plugins.database.console.historyScope",
+  "plugins.database.console.incompleteSql",
   "plugins.database.console.mode",
   "plugins.database.console.mysqlNote",
   "plugins.database.console.nextPage",
   "plugins.database.console.noRows",
   "plugins.database.console.nothingChanged",
   "plugins.database.console.oneRow",
+  "plugins.database.console.ownTransaction",
   "plugins.database.console.parameterInvalid",
   "plugins.database.console.parameterPlaceholder",
   "plugins.database.console.parameterType",
@@ -20450,6 +20454,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.crawlHistoryWillBeAvailable",
   "plugins.seo.ui.crawlHistoryWillBeAvailableWhen",
   "plugins.seo.ui.crawlNow",
+  "plugins.seo.ui.crawlPagesRead",
   "plugins.seo.ui.crawlStoppedAtThePage",
   "plugins.seo.ui.crawlTheSiteToCheck",
   "plugins.seo.ui.crawled",
@@ -20890,7 +20895,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.thereIsNoEarlierCrawl",
   "plugins.seo.ui.thisCrawl",
   "plugins.seo.ui.thisSiteCouldNotBe",
-  "plugins.seo.ui.thisSiteHasNoSitemap",
   "plugins.seo.ui.timeToFirstByte",
   "plugins.seo.ui.title",
   "plugins.seo.ui.to",
