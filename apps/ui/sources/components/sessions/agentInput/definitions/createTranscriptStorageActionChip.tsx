@@ -14,7 +14,9 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE, AGENT_INPUT_MENU_ICON_SIZE_PX } from './agentInputChipIconMetrics';
 import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 
-function buildTranscriptStorageOptions(directAvailable: boolean): ReadonlyArray<AgentInputChipPickerOption> {
+type DirectUnavailable = 'agent' | 'computer' | null;
+
+function buildTranscriptStorageOptions(directUnavailable: DirectUnavailable): ReadonlyArray<AgentInputChipPickerOption> {
     return [
         {
             id: 'persisted',
@@ -24,10 +26,10 @@ function buildTranscriptStorageOptions(directAvailable: boolean): ReadonlyArray<
         {
             id: 'direct',
             label: t('sessionsList.storageDirectTab'),
-            subtitle: t(directAvailable
-                ? 'settingsSession.defaultStorage.directSubtitle'
-                : 'settingsSession.defaultStorage.directUnavailable'),
-            disabled: !directAvailable,
+            subtitle: t(directUnavailable === null ? 'settingsSession.defaultStorage.directSubtitle'
+                : directUnavailable === 'agent' ? 'settingsSession.defaultStorage.directUnavailable'
+                    : 'settingsSession.defaultStorage.directOwnComputerOnly'),
+            disabled: directUnavailable !== null,
         },
     ];
 }
@@ -39,10 +41,10 @@ function buildTranscriptStorageOptions(directAvailable: boolean): ReadonlyArray<
  * `presentation: 'list'` descriptors.
  */
 export function buildTranscriptStorageRootStep(params: Readonly<{
-    directAvailable: boolean;
+    directUnavailable: DirectUnavailable;
     onSelect?: (selectedId: NewSessionTranscriptStorage) => void;
 }>): SelectionListStep {
-    const options = buildTranscriptStorageOptions(params.directAvailable);
+    const options = buildTranscriptStorageOptions(params.directUnavailable);
     return {
         id: 'transcript-storage-root',
         title: t('newSession.composerSessionType'),
@@ -66,7 +68,7 @@ export function buildTranscriptStorageRootStep(params: Readonly<{
 
 type TranscriptStorageChipProps = Readonly<{
     transcriptStorage: NewSessionTranscriptStorage;
-    directAvailable: boolean;
+    directUnavailable: DirectUnavailable;
     onStorageChange: (next: NewSessionTranscriptStorage) => void;
     ctx: AgentInputExtraActionChipRenderContext;
 }>;
@@ -76,8 +78,8 @@ const TranscriptStorageChip = React.memo(function TranscriptStorageChip(props: T
     const anchorRef = React.useRef<React.ElementRef<typeof View> | null>(null);
     const isDirect = props.transcriptStorage === 'direct';
     const rootStep = React.useMemo(
-        () => buildTranscriptStorageRootStep({ directAvailable: props.directAvailable, onSelect: props.onStorageChange }),
-        [props.directAvailable, props.onStorageChange],
+        () => buildTranscriptStorageRootStep({ directUnavailable: props.directUnavailable, onSelect: props.onStorageChange }),
+        [props.directUnavailable, props.onStorageChange],
     );
 
     return (
@@ -131,11 +133,11 @@ const TranscriptStorageChip = React.memo(function TranscriptStorageChip(props: T
 export function createTranscriptStorageActionChip(params: Readonly<{
     transcriptStorage: NewSessionTranscriptStorage;
     /** Direct stays in the list, disabled and with its reason, while it cannot be started. */
-    directAvailable: boolean;
+    directUnavailable: DirectUnavailable;
     onStorageChange: (next: NewSessionTranscriptStorage) => void;
 }>): AgentInputExtraActionChip {
     const isDirect = params.transcriptStorage === 'direct';
-    const rootStep = buildTranscriptStorageRootStep({ directAvailable: params.directAvailable, onSelect: params.onStorageChange });
+    const rootStep = buildTranscriptStorageRootStep({ directUnavailable: params.directUnavailable, onSelect: params.onStorageChange });
 
     return {
         key: 'new-session-storage',
@@ -167,7 +169,7 @@ export function createTranscriptStorageActionChip(params: Readonly<{
         render: (ctx) => (
             <TranscriptStorageChip
                 transcriptStorage={params.transcriptStorage}
-                directAvailable={params.directAvailable}
+                directUnavailable={params.directUnavailable}
                 onStorageChange={params.onStorageChange}
                 ctx={ctx}
             />

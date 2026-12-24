@@ -528,6 +528,7 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
             id: resolvedSession.id,
             seq: applySessionTranscriptPublicationCeiling(resolvedSession.seq, resolvedSession),
             encryptionMode: resolvedSession.encryptionMode,
+            currentStorageState: resolvedSession.currentStorageState,
             ...metadataProjection,
             ...(metadataProjection.metadataLayoutVersion
                 === SESSION_METADATA_LAYOUT_VERSION_V1

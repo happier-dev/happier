@@ -382,6 +382,8 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
             });
             expect(response.statusCode, response.body).toBe(200);
             const id = response.json().session.id;
+            // The computer that starts the Agent learns here that the Home keeps no messages of it.
+            expect(response.json().session.currentStorageState).toBe("machine_only");
             const row = await db.session.findUniqueOrThrow({ where: { id } });
             expect(row.createdAt.getTime()).toBe(createdAtMs);
             expect(row.meaningfulActivityAt?.getTime()).toBe(updatedAtMs);
@@ -401,7 +403,7 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
                 payload: { ...layoutOneBody, tag, currentStorageState: "machine_only" },
             });
             expect(rejoined.statusCode, rejoined.body).toBe(200);
-            expect(rejoined.json()).toMatchObject({ created: false, session: { id, createdAt: createdAtMs } });
+            expect(rejoined.json()).toMatchObject({ created: false, session: { id, createdAt: createdAtMs, currentStorageState: "machine_only" } });
             const afterRejoin = await db.session.findUniqueOrThrow({ where: { id } });
             expect(afterRejoin.meaningfulActivityAt?.getTime()).toBeGreaterThan(updatedAtMs);
         });

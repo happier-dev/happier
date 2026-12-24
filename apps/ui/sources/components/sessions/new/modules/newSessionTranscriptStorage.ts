@@ -1,4 +1,4 @@
-import { NEW_SESSIONS_CAN_BE_DIRECT_V1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
+import { canStartDirectSessionV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 
 import { getAgentBehavior } from '@/agents/catalog/catalog';
 
@@ -7,8 +7,8 @@ export type NewSessionTranscriptStorage = 'persisted' | 'direct';
 type DirectTranscriptStorageSettings = Readonly<Record<string, unknown>>;
 
 /**
- * Whether New Session can offer Direct for this Agent. The start's owner decides whether any new
- * Session can be Direct (none can yet); only then does the Agent's own declaration count.
+ * Whether New Session can offer Direct for this Agent. The start's owner names the Agents whose
+ * new Sessions can be Direct; only for those does the Agent's own declaration count.
  *
  * `getAgentBehavior` reads that declaration: a bundled Agent's default behavior is built
  * from its own session-storage facts (and refined by its generated descriptor),
@@ -28,7 +28,7 @@ export function supportsDirectTranscriptStorageForNewSession(params: Readonly<{
     machineId?: string | null;
     settings: DirectTranscriptStorageSettings;
 }>): boolean {
-    if (!NEW_SESSIONS_CAN_BE_DIRECT_V1) return false;
+    if (!canStartDirectSessionV1(params.agentId)) return false;
     const supportsTranscriptStorageMode = getAgentBehavior(params.agentId, params.machineId).newSession?.supportsTranscriptStorageMode;
     return supportsTranscriptStorageMode?.({
         agentId: params.agentId,

@@ -1464,7 +1464,7 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
     } = resolveSessionAuthoringSpawnInput(params);
     const { creationKey, initialInput, ...otherCreation } = resolveSessionAuthoringCreationInput(params);
     if (sessionPlacement || checkoutCreationDraft || multiProviderPoolId || approvalProfileId
-        || resolveNewSessionTranscriptStorageV1(transcriptStorage) === 'direct' || !areSessionCapabilitySelectionsEquivalentV1(capabilitySelection, undefined)
+        || resolveNewSessionTranscriptStorageV1(transcriptStorage, agentTarget) === 'direct' || !areSessionCapabilitySelectionsEquivalentV1(capabilitySelection, undefined)
         || draft.automation?.enabled || draft.isolationOverride || Object.keys(draft.environmentVariables ?? {}).length
         || draft.instructionsDraft || draft.runtimeDescriptorV1
         || Object.values(otherAuthoring).some(value => value != null)

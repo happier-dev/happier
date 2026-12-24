@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
-import { projectSessionStartPresetV1, resolveSessionStartV1, type ResolveSessionStartV1Input } from './resolveSessionStartV1.js';
+import { capturePresetSecretBindingsV1 } from '../../profiles/secretReferenceOverlayV1.js';
+import { projectSessionStartPresetV1, resolveSessionStartV1, startsDirectBySavedChoiceV1, type ResolveSessionStartV1Input } from './resolveSessionStartV1.js';
 
 const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
 const routing = { target, key: buildBackendTargetKeyV2(target) };
@@ -18,16 +19,20 @@ function startStorage(choices: Partial<ResolveSessionStartV1Input>) {
 }
 
 describe('the transcript storage of a new Session', () => {
-  it.each<[string, Partial<ResolveSessionStartV1Input>]>([
-    ['the start itself', { composer: { target: routing, transcriptStorage: 'direct' } }],
-    ['a Preset', { preset: savedPreset }],
-    ['the parent Session', { parent: { target: routing, transcriptStorage: 'direct' } }],
-    ['the Account', { account: { transcriptStorage: 'direct' } }],
-  ])('is the Home when %s asks for Direct, which no Agent can do yet', (_source, choices) => {
-    expect(startStorage(choices)).toBe('persisted');
+  const cursor = { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } } as const;
+  const cursorRouting = { target: cursor, key: buildBackendTargetKeyV2(cursor) };
+
+  it('is what the start itself asks for, and stays open when only its Preset saved a choice', () => {
+    expect(startStorage({ composer: { target: cursorRouting, transcriptStorage: 'direct' }, routingFor: () => cursorRouting })).toBe('direct');
+    expect(startStorage({ preset: savedPreset })).toBeUndefined();
   });
 
-  it('stays open when nothing chose it', () => {
-    expect(startStorage({})).toBeUndefined();
+  it('is Direct by a saved choice only for the Agent it was saved for, when that Agent can do it', () => {
+    const captured = capturePresetSecretBindingsV1({ savedStorage: { [routing.key]: 'direct', [cursorRouting.key]: 'direct' } });
+    if (!captured.ok) throw new Error('Preset refused');
+    expect(['codex', 'claude', 'cursor', null].map(agentId => startsDirectBySavedChoiceV1(captured.admitted, agentId)))
+      .toEqual([true, false, false, false]);
+    const saysHome = capturePresetSecretBindingsV1({ savedStorage: { [routing.key]: 'persisted' } });
+    expect(saysHome).toEqual({ ok: true, admitted: { requirements: [], bindings: {} } });
   });
 });

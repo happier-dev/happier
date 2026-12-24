@@ -54,7 +54,7 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
     targetServerName: string;
     capabilitiesChip?: AgentInputExtraActionChip | null;
     externalSessionsFeatureEnabled: boolean;
-    supportsDirectTranscriptStorage: boolean;
+    directUnavailable: 'agent' | 'computer' | null;
     transcriptStorage: NewSessionTranscriptStorage;
     onTranscriptStorageChange: (next: NewSessionTranscriptStorage) => void;
     selectedMachineIsWindows: boolean;
@@ -98,13 +98,13 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
         if (!params.externalSessionsFeatureEnabled) return null;
         return createTranscriptStorageActionChip({
             transcriptStorage: params.transcriptStorage,
-            directAvailable: params.supportsDirectTranscriptStorage,
+            directUnavailable: params.directUnavailable,
             onStorageChange: params.onTranscriptStorageChange,
         });
     }, [
         params.externalSessionsFeatureEnabled,
         params.onTranscriptStorageChange,
-        params.supportsDirectTranscriptStorage,
+        params.directUnavailable,
         params.transcriptStorage,
     ]);
 

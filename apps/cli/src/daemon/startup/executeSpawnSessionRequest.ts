@@ -1434,6 +1434,7 @@ export async function executeSpawnSessionRequest(
                         ? null : params.machineId ?? optionsWithProviderIsolation.machineId,
                     onRestrictedBirthReadiness: params.onRestrictedBirthReadiness,
                     options: optionsWithProviderIsolation,
+                    agentId: catalogAgentId,
                     directory,
                     signal: optionsWithProviderIsolation.projectSetupOperation?.signal ?? params.signal,
                     readProjectPlacement: async () => {

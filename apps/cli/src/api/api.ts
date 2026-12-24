@@ -638,6 +638,8 @@ export class ApiClient {
     manager?: import('@happier-dev/protocol').SessionManagerV1,
     primaryTeamId?: string | null,
     teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1,
+    /** The Agent's own computer keeps the messages; the Home stores none. */
+    currentStorageState?: 'machine_only',
     /** A daemon launch can consume the authenticated fresh-only attach projection. */
     requestLaunchWitness?: boolean,
     initialProjectKey?: string | null,
@@ -887,6 +889,7 @@ export class ApiClient {
             ...pickSessionCreateOriginFields(opts),
             ...(managedCreation ? { managedCreation } : {}),
             ...(opts.manager !== undefined ? { manager: opts.manager } : {}),
+            ...(opts.currentStorageState ? { currentStorageState: opts.currentStorageState } : {}),
             ...materializedInitialAccessCreateFields,
             ...(opts.initialTriggers !== undefined ? { initialTriggers: opts.initialTriggers } : {}),
             ...(preparedFinalSessionId !== undefined ? { preparedFinalSessionId } : {}),
@@ -1015,6 +1018,7 @@ export class ApiClient {
             ...(projectKey !== undefined ? { projectKey } : {}),
             seq: raw.seq,
             ...(raw.archivedAt === undefined ? {} : { archivedAt: raw.archivedAt }),
+            ...(raw.currentStorageState ? { currentStorageState: raw.currentStorageState } : {}),
             workDepth: typeof raw.workDepth === 'number' ? raw.workDepth : 0,
             ...(manager.success ? { manager: manager.data } : {}),
             ...(origin.success ? { origin: origin.data } : {}),
@@ -1081,6 +1085,7 @@ export class ApiClient {
           ...(projectKey !== undefined ? { projectKey } : {}),
           seq: raw.seq,
           ...(raw.archivedAt === undefined ? {} : { archivedAt: raw.archivedAt }),
+          ...(raw.currentStorageState ? { currentStorageState: raw.currentStorageState } : {}),
           workDepth: typeof raw.workDepth === 'number' ? raw.workDepth : 0,
           ...(manager.success ? { manager: manager.data } : {}),
           ...(origin.success ? { origin: origin.data } : {}),

@@ -2473,7 +2473,8 @@ export function useCreateNewSession(params: Readonly<{
                         ...(inheritsStartDefaults ? { authoredFields: {
                             directory: current.inheritsPresetDirectory !== true,
                             permission: current.permissionModeExplicit === true,
-                            transcriptStorage: current.transcriptStorageExplicit === true,
+                            // Direct on the screen is what starts, also when it only comes from the Account's own default.
+                            transcriptStorage: current.transcriptStorageExplicit === true || current.transcriptStorage === 'direct',
                             engineOptions: current.engineOptionsInherited === undefined ? undefined : !current.engineOptionsInherited,
                             modelSelection: current.modelSelectionForPersistence === undefined
                                 && current.startDefaultsLeaveOpen?.model && !poolSuppliesLaunchRoute

@@ -1008,9 +1008,6 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   if (params.options.profileId !== undefined) {
     extraEnvForChild.HAPPIER_SESSION_PROFILE_ID = params.options.profileId;
   }
-  if (params.options.transcriptStorage === 'direct') {
-    extraEnvForChild.HAPPIER_TRANSCRIPT_STORAGE = 'direct';
-  }
   if (params.options.attachMetadataIdentityPolicy) {
     extraEnvForChild.HAPPIER_SESSION_ATTACH_METADATA_IDENTITY_POLICY = params.options.attachMetadataIdentityPolicy;
   }

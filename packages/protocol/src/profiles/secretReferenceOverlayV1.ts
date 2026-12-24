@@ -105,6 +105,8 @@ export const AdmittedPresetSecretBindingsV1Schema = lazyZodSchema(() => z.strict
   requirements: z.array(z.strictObject({ name: SecretRequirementNameSchema, required: z.boolean() })),
   bindings: z.record(SecretRequirementNameSchema, AdmittedSavedSecretBindingV1Schema),
   exactNames: z.optional(z.array(SecretRequirementNameSchema)),
+  /** The Agents this Preset or Crew row saved Direct for. Only the starting computer knows whether it can follow that. */
+  directTargets: z.optional(z.array(z.string())),
 }));
 export type AdmittedPresetSecretBindingsV1 = Readonly<z.infer<typeof AdmittedPresetSecretBindingsV1Schema>>;
 type PresetSecretRequirementV1 = Readonly<{ name: string; kind?: 'secret' | 'config'; required?: boolean }>;
@@ -122,6 +124,7 @@ export function capturePresetSecretBindingsV1(input: Readonly<{
   requirements?: readonly PresetSecretRequirementV1[];
   bindings?: Readonly<Record<string, string>>;
   overlay?: SecretReferenceOverlayV1;
+  savedStorage?: Readonly<Record<string, 'persisted' | 'direct'>>;
 }>): { ok: true; admitted: AdmittedPresetSecretBindingsV1 } | { ok: false; requirementName: string } {
   const requirements = (input.requirements ?? [])
     .filter(requirement => (requirement.kind ?? 'secret') === 'secret')
@@ -139,5 +142,7 @@ export function capturePresetSecretBindingsV1(input: Readonly<{
       bindings[name] = readSecretReferenceOverlayV1Reference(input.overlay, name)!;
     }
   }
-  return { ok: true, admitted: { requirements, bindings, ...(exactNames ? { exactNames } : {}) } };
+  const directTargets = Object.entries(input.savedStorage ?? {}).flatMap(([target, storage]) => storage === 'direct' ? [target] : []);
+  return { ok: true, admitted: { requirements, bindings, ...(exactNames ? { exactNames } : {}),
+    ...(directTargets.length ? { directTargets } : {}) } };
 }

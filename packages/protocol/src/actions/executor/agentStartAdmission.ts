@@ -54,7 +54,7 @@ import { executeCrewActionV1 } from '../../sessions/crews/executeCrewActionV1.js
 import { CrewActionOutputSchemasV1 } from '../../sessions/crews/crewActionsV1.js';
 import { snapshotSessionRolesAtSpawnV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { CREW_GET_ACTION_ID_V1 } from '../../sessions/crews/crewActionIdsV1.js';
-import { prepareSessionStartV1 } from '../../sessions/creation/resolveSessionStartV1.js';
+import { prepareSessionStartV1, type SessionStartRowV1 } from '../../sessions/creation/resolveSessionStartV1.js';
 import { readNonEmptyString } from '../../inputs/inputRecords.js';
 import { resolveManagedSessionDefaults } from '../../teams/managedDefaults.js';
 
@@ -177,7 +177,7 @@ export async function openSessionStartPresetV1(input: Pick<SessionSpawnNewAction
     const presetCrewId = !input.roleId && startsAs?.kind === 'crew' ? startsAs.crewId : undefined;
     if (!preset) return { ok: true as const, roleId, presetCrewId };
     const captured = capturePresetSecretBindingsV1({ requirements: preset.envVarRequirements,
-        bindings: preset.secretBindings, overlay: input.secretReferenceOverlay });
+        bindings: preset.secretBindings, overlay: input.secretReferenceOverlay, savedStorage: preset.defaultPersistenceModeByTargetKey });
     if (!captured.ok) return { ok: false as const, errorCode: 'provider_settings_invalid', error: 'provider_settings_invalid',
         details: { reason: 'undeclared_requirement', requirementName: captured.requirementName } };
     return { ok: true as const, preset, roleId, presetCrewId, admittedPresetSecretBindingsV1: captured.admitted };
@@ -433,14 +433,17 @@ export async function openCrewRunStartV1(
 
 /** A Preset the start names decides its launch values; otherwise the values come from the Preset of its Crew row. */
 export function captureRowPresetSecretBindingsV1(preset: AiLaunchProfile | undefined, rowPreset: AiLaunchProfile | undefined,
-    overlay: SessionSpawnNewActionAuthoringInputV2['secretReferenceOverlay'], context: ActionExecutorContext) {
+    overlay: SessionSpawnNewActionAuthoringInputV2['secretReferenceOverlay'], context: ActionExecutorContext,
+    row: Pick<SessionStartRowV1, 'defaultPersistenceModeByTargetKey'> | undefined = rowPreset) {
     const source = preset ?? rowPreset;
-    if (!source) return { ok: true as const, context };
-    const captured = capturePresetSecretBindingsV1({ requirements: source.envVarRequirements, bindings: source.secretBindings, overlay });
+    const savedStorage = { ...row?.defaultPersistenceModeByTargetKey, ...preset?.defaultPersistenceModeByTargetKey };
+    if (!source && !Object.values(savedStorage).includes('direct')) return { ok: true as const, context };
+    const captured = capturePresetSecretBindingsV1({ requirements: source?.envVarRequirements, bindings: source?.secretBindings,
+        ...(source ? { overlay } : {}), savedStorage });
     if (!captured.ok) return { ok: false as const, errorCode: 'provider_settings_invalid', error: 'provider_settings_invalid',
         details: { reason: 'undeclared_requirement', requirementName: captured.requirementName } };
     return { ok: true as const, context: { ...context,
-        admittedPresetSecretBindingsV1: preset ? captured.admitted : { ...captured.admitted, presetId: source.id } } };
+        admittedPresetSecretBindingsV1: preset || !source ? captured.admitted : { ...captured.admitted, presetId: source.id } } };
 }
 
 /** Direct roots prepare under the originating Account before sealing a Machine request. */
@@ -480,7 +483,7 @@ export async function openPersonAgentStartV1(input: Parameters<typeof openSessio
             });
             if (!crew.ok) return crew;
             const { role, row, rowPreset, crew: roster, startedCrewRow } = crew;
-            const secret = captureRowPresetSecretBindingsV1(preset, rowPreset, input.secretReferenceOverlay, context);
+            const secret = captureRowPresetSecretBindingsV1(preset, rowPreset, input.secretReferenceOverlay, context, row);
             if (!secret.ok) return secret;
             const admittedSessionRolesV1 = snapshotSessionRolesAtSpawnV1({ leadSessionId: parentSessionId, roleId: role?.roleId,
                 roles: role ? { ...roles, [role.roleId]: role } : roles, crew: roster, startedCrewRow });

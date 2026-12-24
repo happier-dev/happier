@@ -1,8 +1,9 @@
 import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type BackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import { DEFAULT_AGENT_ID } from '../../agents/defaultAgent.js';
-import { resolveBundledAgentRoutingIdForContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
+import { normalizeBundledAgentRoutingIdV1, resolveBundledAgentRoutingIdForContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import type { CodingPromptBehaviorOverridesV1 } from '../../prompts/codingPromptBehaviorV1.js';
+import type { AdmittedPresetSecretBindingsV1 } from '../../profiles/secretReferenceOverlayV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import type { SessionInitialTriggerV1 } from '../../workflows/triggers/workflowTriggerActionsV1.js';
@@ -78,12 +79,30 @@ export function projectSessionStartPresetV1(profile: AiLaunchProfile): SessionSt
   };
 }
 
-/** No Agent can keep a new Session's messages off the Home yet. Conversations opened from outside are not new Sessions. */
-export const NEW_SESSIONS_CAN_BE_DIRECT_V1: boolean = false;
+/** The Agents that can keep a new Session's messages off the Home. One joins when it passes `sessionKeptOutsideHome.slow.e2e`. */
+const AGENTS_WITH_DIRECT_SESSIONS: ReadonlySet<string> = new Set(['claude', 'codex']);
 
-/** What a new Session's saved or requested storage choice starts as. The saved choice itself stays as it is. */
-export function resolveNewSessionTranscriptStorageV1<Storage extends string | null | undefined>(requested: Storage): Storage | 'persisted' {
-  return requested === 'direct' && !NEW_SESSIONS_CAN_BE_DIRECT_V1 ? 'persisted' : requested;
+/** Whether a new Session of this Agent can be Direct. Conversations opened from outside are not new Sessions. */
+export function canStartDirectSessionV1(agentId: string | null | undefined): boolean {
+  return agentId != null && AGENTS_WITH_DIRECT_SESSIONS.has(normalizeBundledAgentRoutingIdV1(agentId));
+}
+
+/** Whether a start that names no storage itself is Direct, because its Preset or Crew row saved that for this Agent. */
+export function startsDirectBySavedChoiceV1(
+  admitted: Pick<AdmittedPresetSecretBindingsV1, 'directTargets'> | undefined, agentId: string | null | undefined,
+): boolean {
+  return agentId != null && canStartDirectSessionV1(agentId) && admitted?.directTargets?.some(key => {
+    const target = parseBackendTargetKeyV2(key);
+    return target.kind === 'agent' && resolveBundledAgentRoutingIdForContributionIdentityV1(target.identity) === normalizeBundledAgentRoutingIdV1(agentId);
+  }) === true;
+}
+
+/** What a saved storage choice starts as with this Agent. The saved choice itself stays as it is. */
+export function resolveNewSessionTranscriptStorageV1<Storage extends string | null | undefined>(
+  saved: Storage, target: AgentExecutionTargetV1 | null | undefined,
+): Storage | 'persisted' {
+  return saved === 'direct' && !canStartDirectSessionV1(resolveBundledAgentRoutingIdForContributionIdentityV1(target?.identity))
+    ? 'persisted' : saved;
 }
 
 type StartChoicesV1 = Readonly<{
@@ -272,9 +291,8 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       && active.placement.value.target.machineId === parent?.executionTarget?.machineId;
     const directory = composer.directory ?? resolveLaunchProfilePlacementDirectoryIntentV1(preset?.placement)
       ?? resolveLaunchProfilePlacementDirectoryIntentV1(row?.placement) ?? (startsOnParentMachine ? parent?.directory : undefined) ?? account.directory;
-    const transcriptStorage = resolveNewSessionTranscriptStorageV1(composer.transcriptStorage ?? preset?.defaultPersistenceModeByTargetKey?.[target.key]
-      ?? row?.defaultPersistenceModeByTargetKey?.[target.key] ?? (sameParentTarget ? parent?.transcriptStorage : undefined)
-      ?? account.transcriptStorage);
+    // Only what the start itself asks for: its Machine refuses that when it can't, and follows a saved choice when it can.
+    const { transcriptStorage } = composer;
     const configuration = choice(['composer', composer.configuration], ['preset', preset && namesTarget(preset) ? preset.configuration : undefined],
       ['row', row && namesTarget(row) ? row.configuration : undefined],
       ['parent', sameParentTarget ? parent?.configuration : undefined], ['account', account.configuration]);

@@ -3548,7 +3548,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return { ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable', details: { roleId } };
         }
         if (crewStart) {
-          const captured = captureRowPresetSecretBindingsV1(preset, crewStart.rowPreset, input.secretReferenceOverlay, ctx);
+          const captured = captureRowPresetSecretBindingsV1(preset, crewStart.rowPreset, input.secretReferenceOverlay, ctx, crewStart.row);
           if (!captured.ok) return captured;
           ctx = { ...captured.context, admittedSessionRolesV1: snapshotSessionRolesAtSpawnV1({
             leadSessionId: start.caller.kind === 'session' ? start.caller.sessionId : undefined,

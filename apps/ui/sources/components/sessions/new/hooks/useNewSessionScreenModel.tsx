@@ -3233,7 +3233,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         transcriptStorage,
         requestedTranscriptStorage,
         setTranscriptStorage,
-        supportsDirectTranscriptStorage,
+        directUnavailable,
         hasUserSelectedTranscriptStorageRef,
     } = useNewSessionTranscriptStorageState({
         hydratedTempAuthoringDraft,
@@ -3245,6 +3245,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         resolvedBackendTargets,
         agentType: agentPolicyType,
         selectedMachineId,
+        onOwnComputer: !selectedMachine?.isShared && !managedMachineSelection && !cloudSelected && executionTarget?.kind !== 'temporary_computer',
         backendTarget,
         externalSessionsFeatureEnabled,
     });
@@ -5262,7 +5263,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         targetServerName,
         capabilitiesChip,
         externalSessionsFeatureEnabled,
-        supportsDirectTranscriptStorage,
+        directUnavailable,
         transcriptStorage,
         hasUserSelectedTranscriptStorageRef,
         setTranscriptStorage,

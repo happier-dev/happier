@@ -1146,6 +1146,49 @@ describe('commitDaemonLaunchSession', () => {
     });
   });
 
+  it.each([
+    ['asked for: the Home stores no message', 'codex', 'own-machine', 'direct', false, ['machine_only']],
+    ['asked for with an Agent that cannot do it: refused', 'cursor', 'own-machine', 'direct', false, []],
+    ['asked for on a shared computer: refused', 'codex', null, 'direct', false, []],
+    ['asked for on a cloud computer: refused', 'codex', 'cloud', 'direct', false, []],
+    ['saved: the Home stores no message', 'codex', 'own-machine', undefined, true, ['machine_only']],
+    ['saved, with an Agent that cannot do it: an ordinary Session', 'cursor', 'own-machine', undefined, true, [undefined]],
+    ['saved, on a shared computer: an ordinary Session', 'codex', null, undefined, true, [undefined]],
+    ['saved, on a cloud computer: an ordinary Session', 'codex', 'cloud', undefined, true, [undefined]],
+    ['saved, but this start asks for the Home: an ordinary Session', 'codex', 'own-machine', 'persisted', true, [undefined]],
+    ['neither: an ordinary Session', 'codex', 'own-machine', undefined, false, [undefined]],
+  ] as const)('Direct %s', async (_case, agentId, startingMachineId, transcriptStorage, saved, asked) => {
+    const getOrCreateSession = vi.fn(async (_request: { currentStorageState?: 'machine_only' }) => {
+      throw new Error('creation reached the Home');
+    });
+    const result = await commitDaemonLaunchSession({
+      api: { getOrCreateSession } as never, credentials, agentId, startingMachineId,
+      options: { directory: '/repo', transcriptStorage,
+        ...(startingMachineId === 'cloud' ? { managedCreation: { homeId: 'home', managedId: 'cloud' } } : {}),
+        ...(saved ? { spawnActionContext: { surface: 'rpc' as const, admittedPresetSecretBindingsV1: { requirements: [], bindings: {},
+          directTargets: ['agent:happier.agent.codex/codex', 'agent:happier.agent.cursor/cursor'] } } } : {}) },
+      directory: '/repo', accountSettings: {},
+    }).catch((error: unknown) => ({ ok: false as const, error }));
+    expect(getOrCreateSession.mock.calls.map(([request]) => request.currentStorageState)).toEqual(asked);
+    if (asked.length === 0) expect(result).toMatchObject({ ok: false, result: {
+      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorDetail: { kind: 'launch_error', code: 'direct_session_unavailable' },
+    } });
+  });
+
+  it.each([['created', 'hosted'], ['rejoined', 'hosted'], ['created', undefined]] as const)(
+    'does not start a Direct Session that the Home %s with the storage %s', async (disposition, currentStorageState) => {
+    const onCommitted = vi.fn();
+    const result = await commitDaemonLaunchSession({
+      api: { getOrCreateSession: async () => ({ id: 'kept-by-home', ...(currentStorageState ? { currentStorageState } : {}),
+        sessionCreationOutcome: { disposition, organizationPlacement: { folderId: null, tagIds: [] } } }) } as never,
+      credentials, agentId: 'codex', startingMachineId: 'own-machine', onCommitted,
+      options: { directory: '/repo', transcriptStorage: 'direct' }, directory: '/repo', accountSettings: {},
+    });
+    expect(result).toMatchObject({ ok: false, result: { errorDetail: { kind: 'launch_error', code: 'direct_session_unavailable' } } });
+    // Its caller settles the row this start created, as after any other refused launch.
+    expect(onCommitted).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'kept-by-home', created: disposition === 'created' }));
+  });
+
   it('returns the exact creation refusal and creates nothing', async () => {
     const getOrCreateSession = vi.fn(async () => {
       throw new SessionInitialAccessServerError('session_access_forbidden', 403);

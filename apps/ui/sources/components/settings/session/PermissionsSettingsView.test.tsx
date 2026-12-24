@@ -93,7 +93,7 @@ describe('PermissionsSettingsView', () => {
         expect(screen.findRowByTitle('settingsSession.sessionCreation.rememberLastProjectSelectionsTitle')).toBeNull();
     });
 
-    it('greys out Direct and lets a person with a saved Direct default choose Happier again', async () => {
+    it('offers Direct where an Agent can start one, and Happier again', async () => {
         const { PermissionsSettingsView } = await import('./PermissionsSettingsView');
         const screen = await renderSettingsView(React.createElement(PermissionsSettingsView));
         const choice = (prefix: string) => screen.findAll((node) => node.props?.testIDPrefix === prefix)[0] ?? null;
@@ -101,14 +101,14 @@ describe('PermissionsSettingsView', () => {
 
         const global = choice('settings-permissions-storage-global');
         expect(global?.props.value).toBe('direct');
-        expect(segmentDisabled('settings-permissions-storage-global:direct')).toBe(true);
+        expect(segmentDisabled('settings-permissions-storage-global:direct')).toBe(false);
         expect(segmentDisabled('settings-permissions-storage-global:persisted')).toBe(false);
         global?.props.onChange('persisted');
         expect(setDefaultPersistenceMode).toHaveBeenCalledWith('persisted');
 
         const codex = choice('settings-permissions-storage-codex');
         expect(codex?.props.value).toBe('direct');
-        expect(segmentDisabled('settings-permissions-storage-codex:direct')).toBe(true);
+        expect(segmentDisabled('settings-permissions-storage-codex:direct')).toBe(false);
         codex?.props.onChange('global');
         expect(setDefaultPersistenceModeByTargetKey).toHaveBeenCalledWith({});
 

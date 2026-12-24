@@ -1,4 +1,3 @@
-import { resolveNewSessionTranscriptStorageV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import { LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1 } from '@happier-dev/protocol/profiles/v2/schema';
 import type { SessionAuthoringFieldId } from '@happier-dev/protocol/sessions/authoring/index';
 // Deep import: this owner is consumed by the picker and composer chips, which
@@ -8,7 +7,6 @@ import { isRunnerIsolationEnvironmentKeyV1 } from '@happier-dev/protocol/ephemer
 
 export type RunnerUnsupportedAuthoringField =
     | 'connectedServices'
-    | 'transcriptStorage'
     | 'environmentVariables'
     | 'windowsRemoteSessionLaunchMode'
     | 'windowsRemoteSessionConsole'
@@ -87,8 +85,6 @@ export function findRunnerUnsupportedAuthoringField(
     selectedAgentProviderOwnedEnvironmentKeys: readonly string[] = [],
 ): RunnerUnsupportedAuthoringField | null {
     if (hasUnportableConnectedServiceSelection(authoring.connectedServices)) return 'connectedServices';
-    if (authoring.transcriptStorage === 'direct'
-        && resolveNewSessionTranscriptStorageV1(authoring.transcriptStorage) === 'direct') return 'transcriptStorage';
     if (hasRunnerIsolationEnvironmentOverride(authoring.environmentVariables)) return 'environmentVariables';
     if (hasRunnerProviderOwnedEnvironmentOverride(
         authoring.environmentVariables,

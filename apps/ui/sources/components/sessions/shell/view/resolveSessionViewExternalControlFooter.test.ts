@@ -12,14 +12,15 @@ import { resolveSessionViewExternalControlFooter } from './resolveSessionViewExt
 type ResolverInput = Parameters<typeof resolveSessionViewExternalControlFooter>[0];
 type ResolverTestInput = Omit<
     ResolverInput,
-    'externalSessionRuntimePresentation' | 'externalSessionIdentity'
+    'externalSessionRuntimePresentation' | 'externalSessionIdentity' | 'takeoverRequired'
 > & Partial<Pick<
     ResolverInput,
-    'externalSessionRuntimePresentation' | 'externalSessionIdentity'
+    'externalSessionRuntimePresentation' | 'externalSessionIdentity' | 'takeoverRequired'
 >>;
 
 function resolveFooter(input: ResolverTestInput) {
     return resolveSessionViewExternalControlFooter({
+        takeoverRequired: true,
         externalSessionRuntimePresentation: null,
         externalSessionIdentity: {
             agentLabel: null,
@@ -43,6 +44,32 @@ function createRecoveryProgress(
 }
 
 describe('resolveSessionViewExternalControlFooter', () => {
+    it.each([
+        ['while its Agent runs', true, false],
+        ['once its Agent stopped', false, true],
+    ] as const)('never offers to take over a Session Happier itself ran, %s', (_when, runnerActive, importOffered) => {
+        const footer = resolveFooter({
+            takeoverRequired: false,
+            externalSessionLink: { machineId: 'own-machine' },
+            materializeNeeded: true,
+            materializeAvailable: true,
+            hasWriteAccess: true,
+            externalSessionRuntime: { status: {
+                machineOnline: true, runnerActive, activity: 'idle', canTakeOverDirect: true, canTakeOverPersist: true,
+            } },
+            externalSessionTakeover: {
+                writerSafety: 'native_prevention', takeoverInFlight: null, takeoverPreflightInFlight: false, requestTakeoverPreflight: vi.fn(),
+            },
+            externalSessionMaterialize: { materializeInFlight: false, requestMaterialize: vi.fn() },
+            externalSessionContinueInNewSession: { available: true, inFlight: false, requestContinue: vi.fn() },
+            isHiddenSystemSessionSession: false,
+        });
+
+        expect(footer?.onRequestTakeoverPreflight).toBeUndefined();
+        expect(footer?.continueInNewSession ?? null).toBeNull();
+        expect(Boolean(footer?.materialize)).toBe(importOffered);
+    });
+
     it('withholds takeover preflight when the linked Machine cannot supply writer safety', () => {
         const footer = resolveFooter({
             externalSessionLink: { machineId: 'offline-machine' },

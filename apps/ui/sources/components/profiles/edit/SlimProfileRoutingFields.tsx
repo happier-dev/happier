@@ -1,4 +1,4 @@
-import { NEW_SESSIONS_CAN_BE_DIRECT_V1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
+import { canStartDirectSessionV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import * as React from 'react';
 import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
@@ -124,7 +124,7 @@ export function SlimProfileAgentDefaultsFields(props: Readonly<{
                     items={[
                         { id: '__account__', title: t('profiles.defaultStorage.useAccountDefault') },
                         { id: 'persisted', title: t('sessionsList.storagePersistedTab') },
-                        { id: 'direct', title: t('sessionsList.storageDirectTab'), ...(NEW_SESSIONS_CAN_BE_DIRECT_V1 ? {} : {
+                        { id: 'direct', title: t('sessionsList.storageDirectTab'), ...(canStartDirectSessionV1(entry.builtInAgentId ?? entry.catalogAgentId ?? entry.agentId) ? {} : {
                             disabled: true, subtitle: t('settingsSession.defaultStorage.directUnavailable') }) },
                     ]}
                     onSelect={(id) => {

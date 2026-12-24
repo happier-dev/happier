@@ -88,7 +88,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     targetServerName: string;
     capabilitiesChip?: AgentInputExtraActionChip | null;
     externalSessionsFeatureEnabled: boolean;
-    supportsDirectTranscriptStorage: boolean;
+    directUnavailable: 'agent' | 'computer' | null;
     transcriptStorage: NewSessionTranscriptStorage;
     hasUserSelectedTranscriptStorageRef: React.MutableRefObject<boolean>;
     setTranscriptStorage: React.Dispatch<React.SetStateAction<NewSessionTranscriptStorage>>;
@@ -289,7 +289,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         targetServerName: params.targetServerName,
         capabilitiesChip: params.capabilitiesChip,
         externalSessionsFeatureEnabled: params.externalSessionsFeatureEnabled,
-        supportsDirectTranscriptStorage: params.supportsDirectTranscriptStorage,
+        directUnavailable: params.directUnavailable,
         transcriptStorage: params.transcriptStorage,
         onTranscriptStorageChange: handleTranscriptStorageChange,
         selectedMachineIsWindows: params.selectedMachineIsWindows,

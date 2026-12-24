@@ -17328,12 +17328,12 @@ const enSettingsSession = {
     footer:
       'Choose whether new sessions start as Happier sessions or direct provider-backed sessions.',
     globalTitle: 'Global default',
-    noDirectAgents: 'Direct isn’t available for new Sessions. This Session’s messages are stored on your Home.',
-    directUnavailable: 'Not available for new Sessions.',
+    noDirectAgents: 'Direct isn’t available here. This Session’s messages are stored on your Home.',
+    directUnavailable: 'This Agent can’t start Direct Sessions.',
+    directOwnComputerOnly: 'Only on your own computer.',
     persistedSubtitle:
       'Store new sessions in Happier and sync them across devices by default.',
-    directSubtitle:
-      'Start machine-bound direct sessions when the provider supports it.',
+    directSubtitle: 'Messages stay with the Agent on that computer. You can read them while it is on.',
     globalSubtitle: ({ label }: { label: string }) =>
       `Global default: ${label}`,
     useGlobalDefault: 'Use global default',

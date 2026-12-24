@@ -265,7 +265,6 @@ describe('resolveSpawnChildEnvironment provider overlay composition', () => {
     } as SpawnSessionOptions;
     const systemKeys = [
       'HAPPIER_SESSION_PROFILE_ID',
-      'HAPPIER_TRANSCRIPT_STORAGE',
       'HAPPIER_SESSION_ATTACH_METADATA_IDENTITY_POLICY',
       'HAPPIER_SESSION_CONFIG_OPTION_OVERRIDES_JSON',
       'HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_JSON',
@@ -294,7 +293,6 @@ describe('resolveSpawnChildEnvironment provider overlay composition', () => {
     if (!result.ok) return;
     expect(result.extraEnvForChild).toMatchObject({
       HAPPIER_SESSION_PROFILE_ID: 'work',
-      HAPPIER_TRANSCRIPT_STORAGE: 'direct',
       HAPPIER_SESSION_ATTACH_METADATA_IDENTITY_POLICY: 'replace_with_runtime_identity',
       HAPPIER_SESSION_CONFIG_OPTION_OVERRIDES_JSON: JSON.stringify(options.sessionConfigOptionOverrides),
       HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_JSON: JSON.stringify(options.connectedServices),
@@ -357,7 +355,6 @@ describe('resolveSpawnChildEnvironment provider overlay composition', () => {
         { name: 'EMPTY_VALUE', value: '', source: 'provider' },
         { name: 'TO_UNSET', value: null, source: 'provider' },
         { name: 'HAPPIER_HOME_DIR', value: '/provider-must-not-win', source: 'provider' },
-        { name: 'HAPPIER_TRANSCRIPT_STORAGE', value: 'provider-must-not-win', source: 'provider' },
         { name: 'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON', value: 'provider-must-not-win', source: 'provider' },
         { name: 'HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON', value: 'provider-must-not-win', source: 'provider' },
         { name: 'HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT', value: '/provider-must-not-win', source: 'provider' },
@@ -378,7 +375,6 @@ describe('resolveSpawnChildEnvironment provider overlay composition', () => {
       LITERAL_VALUE: '${DO_NOT_EXPAND}',
       EMPTY_VALUE: '',
       HOOK_SAW_PROVIDER_SECRET: 'no',
-      HAPPIER_TRANSCRIPT_STORAGE: 'direct',
       HAPPIER_SESSION_REQUESTED_DIRECTORY: '/repo',
       HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: 'canonical-selections',
       HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: '["COLLISION","CONNECTED_ONLY","EMPTY_VALUE","LITERAL_VALUE","PROVIDER_SECRET"]',

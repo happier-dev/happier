@@ -17,6 +17,8 @@ export type SessionViewExternalControlFooter = ChatFooterExternalControlState;
 type ExternalControlFooterState = NonNullable<SessionViewExternalControlFooter>;
 
 type Input = Readonly<{
+    /** False when Happier itself ran the Session: a message starts it again, so there is nothing to take over. */
+    takeoverRequired: boolean;
     externalSessionOperationRunning?: boolean;
     externalSessionOperationBlocksNewOperation?: boolean;
     externalSessionLink: Readonly<{ machineId: string }> | null;
@@ -104,7 +106,7 @@ function resolveContinueInNewSession(
     const owner = input.externalSessionContinueInNewSession;
     if (!owner || (!owner.available && !owner.inFlight)) return null;
     if (input.externalSessionOperationBlocksNewOperation === true) return null;
-    if (status == null || !externalSessionNeedsNewSession(status)) return null;
+    if (!input.takeoverRequired || status == null || !externalSessionNeedsNewSession(status)) return null;
     return {
         requestEnabled:
             input.hasWriteAccess === true
@@ -152,12 +154,15 @@ export function resolveSessionViewExternalControlFooter(input: Input): SessionVi
         takeoverPreflightInFlight: input.externalSessionTakeover.takeoverPreflightInFlight,
         takeoverInFlight: input.externalSessionTakeover.takeoverInFlight,
         onRequestTakeoverPreflight:
-            (status?.canTakeOverPersist === true || input.externalSessionTakeover.writerSafety === 'native_prevention')
+            input.takeoverRequired
+            && (status?.canTakeOverPersist === true || input.externalSessionTakeover.writerSafety === 'native_prevention')
             && input.externalSessionOperationBlocksNewOperation !== true
                 ? createTakeoverPreflightCallback(input)
                 : undefined,
         materialize:
             input.materializeNeeded === true && input.externalSessionMaterialize
+                // Its own running Agent keeps writing there; Import is offered once it stopped.
+                && (input.takeoverRequired || status?.runnerActive === false)
                 && input.externalSessionOperationBlocksNewOperation !== true
                 ? {
                     requestEnabled:

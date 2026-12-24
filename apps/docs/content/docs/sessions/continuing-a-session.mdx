@@ -25,7 +25,8 @@ Both keep durable history — "direct" does not mean unsaved. It means the agent
 own logs remain canonical and Happier is reading them rather than owning them.
 
 Which kind new sessions start as is up to you:
-**Settings → Session → Default session type**.
+**Settings → Permissions → Default session type** in 0.3 development builds, or
+**Settings → Session → Default session type** in released 0.2.
 
 <Callout type="info">
   Direct sessions are experimental. They also need the owning machine to stay
@@ -44,6 +45,9 @@ encrypted, it waits there sealed. Then its text is removed. A fingerprint of it
 stays, so the same message is never delivered twice. On an account without
 encryption, someone who can read the Home's database could use that fingerprint
 to confirm a guess of a short message.
+
+The same holds for a [Run](/extending/subagents) started in a direct session:
+your Home stores no messages of it. Its state and result stay on the computer.
 
 Sessions started as **Direct** in released 0.2 did store messages. See
 [Delete the messages released 0.2 stored on your Home](/sessions/direct-sessions#delete-the-messages-released-02-stored-on-your-home).

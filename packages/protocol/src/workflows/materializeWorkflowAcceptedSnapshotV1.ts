@@ -835,6 +835,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     if (profile && !profileAllowsWorkflowExecutionTarget(profile, target)) return unavailable(blockId);
     const captured = profile && target.kind === 'session' ? capturePresetSecretBindingsV1({
       requirements: profile.envVarRequirements, bindings: profile.secretBindings, overlay: secretReferenceOverlay,
+      savedStorage: profile.defaultPersistenceModeByTargetKey,
     }) : undefined;
     if (captured?.ok === false) return invalidInput(blockId);
     let role = existingRole;

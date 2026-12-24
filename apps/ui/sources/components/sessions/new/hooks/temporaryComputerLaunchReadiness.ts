@@ -23,7 +23,6 @@ export type TemporaryComputerLaunchBlock =
  */
 const LAUNCH_BLOCK_PRIORITY = [
     'authoring_connectedServices_unsupported',
-    'authoring_transcriptStorage_unsupported',
     'authoring_environmentVariables_unsupported',
     'authoring_windowsRemoteSessionLaunchMode_unsupported',
     'authoring_windowsRemoteSessionConsole_unsupported',

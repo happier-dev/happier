@@ -28,7 +28,7 @@ describe('createTranscriptStorageActionChip', () => {
 
         const chip = createTranscriptStorageActionChip({
             transcriptStorage: 'persisted',
-            directAvailable: true,
+            directUnavailable: null,
             onStorageChange: vi.fn(),
         });
 
@@ -44,7 +44,7 @@ describe('createTranscriptStorageActionChip', () => {
         const onStorageChange = vi.fn();
         const chip = createTranscriptStorageActionChip({
             transcriptStorage: 'persisted',
-            directAvailable: true,
+            directUnavailable: null,
             onStorageChange,
         });
 
@@ -58,19 +58,22 @@ describe('createTranscriptStorageActionChip', () => {
         expect(onStorageChange).toHaveBeenCalledWith('direct');
     });
 
-    it('keeps Direct in the list, disabled and with the reason, while no Agent can start it', async () => {
+    it.each([
+        ['agent', 'settingsSession.defaultStorage.directUnavailable'],
+        ['computer', 'settingsSession.defaultStorage.directOwnComputerOnly'],
+    ] as const)('keeps Direct in the list, disabled and with the reason, when the %s cannot do it', async (directUnavailable, reason) => {
         const { createTranscriptStorageActionChip } = await import('./createTranscriptStorageActionChip');
 
         const chip = createTranscriptStorageActionChip({
             transcriptStorage: 'persisted',
-            directAvailable: false,
+            directUnavailable,
             onStorageChange: vi.fn(),
         });
 
         const section = chip.collapsedOptionsPopover?.rootStep?.sections?.[0];
         if (!section || section.kind !== 'static') throw new Error('expected static section');
         expect(section.options.map(({ id, disabled }) => [id, disabled === true])).toEqual([['persisted', false], ['direct', true]]);
-        expect(section.options[1]?.subtitle).toBe('settingsSession.defaultStorage.directUnavailable');
+        expect(section.options[1]?.subtitle).toBe(reason);
     });
 
     it('descriptor-level onSelect is a documented close-only no-op (does NOT mutate storage state)', async () => {
@@ -79,7 +82,7 @@ describe('createTranscriptStorageActionChip', () => {
         const onStorageChange = vi.fn();
         const chip = createTranscriptStorageActionChip({
             transcriptStorage: 'persisted',
-            directAvailable: true,
+            directUnavailable: null,
             onStorageChange,
         });
 

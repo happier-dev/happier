@@ -7826,6 +7826,7 @@ export async function startDaemonSessionControlRuntime(
               api: requester?.api ?? params.api,
               credentials: requester?.bootstrap.credentials ?? params.credentials,
               directory,
+              agentId: request.agentId,
               signal: birthSignal,
               initialTriggerDrafts: prepared.prepared.initialTriggerDrafts,
               accountSettings: (requester?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())?.settings,

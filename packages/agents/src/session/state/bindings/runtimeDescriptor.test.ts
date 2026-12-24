@@ -29,6 +29,20 @@ describe('runtimeDescriptor session-state binding', () => {
     expect(readRuntimeDescriptorSessionState(restarted).value?.nativeExternalTranscriptSource).toBeUndefined();
   });
 
+  it.each(['externalSessionV1', 'directSessionV1'] as const)('lets go of a stored %s only when the conversation it names is no longer this runner\'s', (key) => {
+    const source = { kind: 'claudeConfig', configDir: '/isolated/.claude', projectId: '-repo' } as const;
+    const link = { v: 1, [key === 'externalSessionV1' ? 'agentId' : 'providerId']: 'claude', machineId: 'machine', source, linkedAtMs: 1 };
+    const write = (metadata: Record<string, unknown>, value: string) => writeProviderSessionIdSessionState(
+      metadata, { metadataKey: 'claudeSessionId', value, nativeExternalTranscriptSource: source });
+    const running = write({ machineId: 'machine', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }, 'before-clear');
+
+    const opened = { ...running, [key]: { ...link, remoteSessionId: 'before-clear' } };
+    expect(write(opened, 'before-clear')).toHaveProperty(key);
+    expect(write(opened, 'after-clear')).not.toHaveProperty(key);
+    // A link to another conversation is not this runner's to remove.
+    expect(write({ ...running, [key]: { ...link, remoteSessionId: 'other' } }, 'after-clear')).toHaveProperty(key);
+  });
+
   it('reads canonical runtimeDescriptorV1 before the legacy agentRuntimeDescriptorV1 fallback', () => {
     expect(readRuntimeDescriptorSessionState({
       runtimeDescriptorV1: {

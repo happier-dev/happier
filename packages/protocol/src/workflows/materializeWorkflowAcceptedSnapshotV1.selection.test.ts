@@ -788,8 +788,8 @@ describe('accepted Workflow selection bindings', () => {
     const accepted = await materialize({ definition: authored, context: chosenContext, effects });
     expect(accepted).toMatchObject({ ok: true, agentStartLeaves: [{ facts: { permissionMode: 'yolo' } }],
       snapshot: { materializedLeaves: [{ participant: { kind: 'model', launch: { permissionMode: 'yolo',
-        modelSelection: { ref: { modelId: 'profile-model' } }, transcriptStorage: 'persisted',
-      } } }] } });
+        modelSelection: { ref: { modelId: 'profile-model' } },
+      } }, admittedPresetSecretBindingsV1: { directTargets: ['agent:happier.agent.codex/codex'] } }] } });
     expect(await materialize({ definition: authored, context: chosenContext, effects,
       admission: { kind: 'agent', admitLeaf: async leaf => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
         { kind: 'workflow_run_leaf', leaf }, { caller: { kind: 'session', sessionId: 'origin', starterDepth: 1, turnDepth: 1 },

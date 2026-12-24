@@ -1,6 +1,7 @@
 import { AgentNativeResumeIdentityV1Schema } from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata, removeLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { ExternalSessionsSourceSchema, type ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { SessionMetadata } from '@happier-dev/protocol';
 
@@ -139,6 +140,21 @@ type NativeSessionIdentityUpdate<TMetadata> = Readonly<{
 }>;
 
 export function writeProviderSessionIdSessionState<TMetadata extends Record<string, unknown>>(
+  metadata: TMetadata,
+  update: NativeSessionIdentityUpdate<TMetadata>,
+): TMetadata {
+  const before = readRuntimeDescriptorV1FromMetadata(metadata)?.nativeExternalTranscriptSource;
+  const updated = writeNativeSessionAddress(metadata, update);
+  if (!isRecord(before)) return updated;
+  const after = readRuntimeDescriptorV1FromMetadata(updated)?.nativeExternalTranscriptSource;
+  if (isRecord(after) && after.remoteSessionId === before.remoteSessionId && after.machineId === before.machineId) return updated;
+  // Opening the Session stored a link to the conversation its runner has now left. The App reads that link first.
+  const link = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(updated);
+  return link && link.remoteSessionId === before.remoteSessionId && link.machineId === before.machineId
+    ? removeLinkedExternalSessionMetadataV1(updated) as TMetadata : updated;
+}
+
+function writeNativeSessionAddress<TMetadata extends Record<string, unknown>>(
   metadata: TMetadata,
   update: NativeSessionIdentityUpdate<TMetadata>,
 ): TMetadata {

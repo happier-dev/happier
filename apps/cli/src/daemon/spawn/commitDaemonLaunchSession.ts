@@ -7,6 +7,7 @@ import { pickDefinedSpawnSessionOptions, SpawnDaemonSessionRequestSchema } from 
 
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
+import { canStartDirectSessionV1, startsDirectBySavedChoiceV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 
 import type { ApiClient } from '@/api/api';
@@ -80,6 +81,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   api: Pick<ApiClient, 'getOrCreateSession'>;
   credentials: StoredCredentials;
   options: SpawnSessionOptions;
+  /** The Agent this launch runs. Only a Direct start needs it. */
+  agentId?: string | null;
   initialTriggerDrafts?: readonly SessionInitialTriggerV1[];
   directory: string;
   signal?: AbortSignal;
@@ -102,7 +105,13 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   | Readonly<{ ok: true; session: CommittedDaemonLaunchSession }>
   | Readonly<{ ok: false; result: SpawnError }>
 > {
-  const { options } = input;
+  const scoped = isScopedSessionLaunch({ token: input.credentials.token, options: input.options });
+  // Only the computer's own Account can read a conversation from it, and a cloud computer goes away with it.
+  const ownComputer = !scoped && input.startingMachineId !== null
+    && !input.options.managedCreation && !input.options.managedTargetPlacement;
+  const options: SpawnSessionOptions = input.options.transcriptStorage === undefined && ownComputer
+    && startsDirectBySavedChoiceV1(input.options.spawnActionContext?.admittedPresetSecretBindingsV1, input.agentId)
+    ? { ...input.options, transcriptStorage: 'direct' } : input.options;
   const signal = input.signal ?? options.projectSetupOperation?.signal;
   signal?.throwIfAborted();
   const offerBirthReceipt = (sessionId: string) => {
@@ -111,7 +120,12 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       acceptance.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId });
     }
   };
-  if (isScopedSessionLaunch({ token: input.credentials.token, options })) {
+  const direct = options.transcriptStorage === 'direct';
+  if (direct && !ownComputer) return { ok: false, result: projectSpawnValidationFailure(
+    'direct_session_unavailable', 'A Direct Session needs your own computer. Start this one with its messages stored on your Home.') };
+  if (direct && !canStartDirectSessionV1(input.agentId)) return { ok: false, result: projectSpawnValidationFailure(
+    'direct_session_unavailable', 'This Agent can\u2019t start a Direct Session. Start it with its messages stored on your Home, or choose another Agent.') };
+  if (scoped) {
     const refuse = () => ({ ok: false as const, result: projectSpawnValidationFailure('credential_scope_denied') });
     const authorization = readScopedSessionStart({ token: input.credentials.token, options });
     if (!authorization) return refuse();
@@ -260,6 +274,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(signal ? { signal } : {}),
       tag,
       requestLaunchWitness: true,
+      ...(direct ? { currentStorageState: 'machine_only' as const } : {}),
       ...(input.localBirthMachineId ? { localBirthMachineId: input.localBirthMachineId } : {}),
       ...(options.creationAuthorization ? { creationAuthorization: options.creationAuthorization } : {}),
       ...(project ? { initialProjectKey: project.projectKey } : {}),
@@ -311,6 +326,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   if (!committedStarting || !input.onCommitted) starting?.releasePreparation();
   await input.onCommitted?.({ sessionId, created: createdHere, starting: committedStarting });
   if (creationOutcome?.disposition === 'rejoined') await prepared?.releaseUnusedCustody?.();
+  if (direct && created.currentStorageState !== 'machine_only') return { ok: false, result: projectSpawnValidationFailure(
+    'direct_session_unavailable', 'This Home can\u2019t keep this Session\u2019s messages on your computer. Start it with its messages stored on your Home.') };
 
   const witness = createdHere ? created.launchWitness : undefined;
   const selectedTeamModel = options.modelSelection?.v === 2 && options.modelSelection.ref.source === 'team_resource'

@@ -59,8 +59,6 @@ export function describeTemporaryComputerLaunchBlock(block: TemporaryComputerLau
             return t('newSession.temporaryComputer.blocked.brokerUnavailable');
         case 'authoring_connectedServices_unsupported':
             return `${t('connectedServices.title')}: ${t('newSession.connectedServicesReasonNotPortable')}`;
-        case 'authoring_transcriptStorage_unsupported':
-            return `${t('settingsSession.defaultStorage.title')}: ${t('newSession.mcpReasonNotPortable')}`;
         case 'authoring_environmentVariables_unsupported':
             return `${t('profiles.environmentVariables.title')}: ${t('newSession.profileReasonNotPortable')}`;
         case 'authoring_windowsRemoteSessionLaunchMode_unsupported':

@@ -1,6 +1,5 @@
 import chalk from 'chalk';
 import { randomUUID } from 'node:crypto';
-import { resolveNewSessionTranscriptStorageV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import {
   readSessionSpawnNewActionResultV1,
@@ -162,9 +161,6 @@ export async function cmdSessionCreate(
   try {
     const normalizedSpawn = await normalizeSessionCreateSpawnRequest(spawnRequest);
     recordStartupPhase('normalization');
-    if (resolveNewSessionTranscriptStorageV1(spawnRequest.transcriptStorage) !== spawnRequest.transcriptStorage) {
-      console.error("Direct isn't available for new Sessions. This Session's messages are stored on your Home.");
-    }
     actionRes = await executor.execute(
       'session.spawn_new',
       normalizedSpawn.input,

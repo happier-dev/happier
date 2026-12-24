@@ -13,7 +13,7 @@ import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 const run = createRunDirs({ runLabel: 'session-kept-outside-home' });
 
 /**
- * A Session whose conversation only its computer keeps goes on like any other: messages are delivered, turns
+ * A Session started as Direct goes on like any other: messages are delivered, turns
  * finish, replies are seen live, it stops, wakes and survives a restart. The Home gets no message row.
  */
 describe('a Session whose conversation is kept outside the Home', () => {
@@ -38,17 +38,17 @@ describe('a Session whose conversation is kept outside the Home', () => {
     const say = (label: string, value: unknown) => console.log(`[kept-outside] ${encryptionMode} ${label}: ${JSON.stringify(value)}`);
     const requestLogPath = join(testDir, `requests-${encryptionMode}.jsonl`);
     await mkdir(join(testDir, encryptionMode), { recursive: true });
-    const script = await writeFakeCodexAppServerScript({ dir: join(testDir, encryptionMode), requestLogPath });
+    const script = await writeFakeCodexAppServerScript({ dir: join(testDir, encryptionMode), requestLogPath, persistThreadRollouts: true });
     const account = await fixture.createAccount(encryptionMode, encryptionMode === 'plain' ? { encryptionMode } : {});
     const machine = await fixture.enrollDaemon(account, { env: {
-      HAPPIER_CODEX_APP_SERVER_BIN: script, HAPPIER_CODEX_PATH: script, HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '60000' } });
+      CODEX_HOME: join(testDir, encryptionMode, 'codex'), HAPPIER_CODEX_APP_SERVER_BIN: script, HAPPIER_CODEX_PATH: script, HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '60000' } });
     const cli = (label: string, args: string[]) => runCliJson({ testDir, cliHomeDir: machine.homeDir, serverUrl: server.baseUrl,
       webappUrl: server.baseUrl, label: `${encryptionMode}-${label}`, env: { ...process.env, NODE_OPTIONS: sourceOptions },
       launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1], args, timeoutMs: 900_000 });
     const delivered = async (text: string) => (await readFakeCodexAppServerRequestLog(requestLogPath))
       .filter(entry => entry.method === 'turn/start' && JSON.stringify(entry.params).includes(text)).length;
 
-    const created = JSON.stringify(await fixture.createSessionFromArgv(machine, ['--agent', 'codex', '--message', `ASKED_FIRST_${encryptionMode}`], `create-${encryptionMode}`));
+    const created = JSON.stringify(await fixture.createSessionFromArgv(machine, ['--agent', 'codex', '--transcript-storage', 'direct', '--message', `ASKED_FIRST_${encryptionMode}`], `create-${encryptionMode}`));
     const sessionId = created.match(/"session":\{"id":"([^"]+)"/)?.[1];
     if (!sessionId) throw new Error(`No Session was created: ${created.slice(0, 400)}`);
     const facts = () => read(db => ({
@@ -74,22 +74,22 @@ describe('a Session whose conversation is kept outside the Home', () => {
     try {
       await waitFor(() => live.isConnected(), { timeoutMs: 60_000, context: 'person socket' });
       await settle('FIRST', () => facts().turn === 'completed' && facts().waiting === 0);
+      expect(facts()).toMatchObject({ state: 'machine_only', issue: null, rows: 0 });
+      expect(await delivered(`ASKED_FIRST_${encryptionMode}`)).toBe(1);
+      expect(kept(`ASKED_FIRST_${encryptionMode}`)).toEqual([]);
       expect((await cli('stop', ['session', 'stop', sessionId, '--json'])).ok).toBe(true);
       await settle('stopped', () => facts().active === 0);
 
-      // No start offers this storage yet; it is set while nothing runs, as every flow that changes it requires.
-      const db = new DatabaseSync(database);
-      try {
-        db.exec('pragma busy_timeout = 30000');
-        expect(db.prepare("update Session set currentStorageState = 'machine_only' where id = ?").run(sessionId).changes).toBe(1);
-      } finally { db.close(); }
       const before = facts();
       const sent: Array<{ localId: string; body: Record<string, unknown> }> = [];
-      let steps = 0;
+      // The first message of a new Session is an entry as well.
+      let steps = entries().length;
 
       const exchange = async (step: string) => {
         const words = `ASKED_${step}_${encryptionMode}`;
         steps += 1;
+        // Once into the running and once into the stopped Session, the sender waits for the end of the turn.
+        const waits = step === 'SECOND' || step === 'WOKEN';
         const [known, from, { turnId: turnBefore, active }] = [new Set(entries().map(entry => entry.localId)), Date.now(), facts()];
         let waiting: Record<string, string> | undefined;
         const settled = settle(step, async () => {
@@ -97,7 +97,7 @@ describe('a Session whose conversation is kept outside the Home', () => {
           const now = facts();
           return now.turnId !== turnBefore && now.turn !== 'in_progress' && now.waiting === 0 && await delivered(words) > 0;
         });
-        const [answer] = await Promise.all([cli(`send-${step}`, ['session', 'send', sessionId, words, '--json']), settled]);
+        const [answer] = await Promise.all([cli(`send-${step}`, ['session', 'send', sessionId, words, ...(waits ? ['--wait', '--timeout', '180'] : []), '--json']), settled]);
         expect(answer.ok, JSON.stringify(answer)).toBe(true);
         expect(facts()).toMatchObject({ state: 'machine_only', turn: 'completed', issue: null, waiting: 0, rows: before.rows, seq: before.seq });
         expect(await delivered(words)).toBe(1);
@@ -105,7 +105,13 @@ describe('a Session whose conversation is kept outside the Home', () => {
           && String(event.payload.type).startsWith('transcript-stream-segment'));
         say(`${step} live segments`, segments.length);
         expect(segments.length).toBeGreaterThan(0);
-        if (encryptionMode === 'plain') expect(JSON.stringify(segments)).toContain(`reply:${words}`);
+        if (encryptionMode === 'plain') expect(JSON.stringify(segments)).toContain(words);
+        // Without a row on the Home the finished answer itself makes the Session unread; an encrypted Account's note is sealed.
+        if (encryptionMode === 'plain') await waitFor(() => {
+          const observedAtMs = String(read(db => db.prepare('select ownerMetadata from Session where id = ?').get(sessionId)?.ownerMetadata))
+            .match(/"externalSessionAttentionV1":\{[^}]*"observedAtMs":(\d+)/)?.[1];
+          return Number(observedAtMs) >= from;
+        }, { timeoutMs: 30_000, context: `${step} counts as a new answer` });
         // The entry stays as proof of the delivery; its text is gone, everywhere on the Home.
         const entry = entries().find(({ localId }) => !known.has(localId));
         expect(entry).toMatchObject({ status: 'discarded' });

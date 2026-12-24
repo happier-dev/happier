@@ -12,7 +12,9 @@ afterEach(() => {
 });
 
 describe('Direct storage for a new Session', () => {
-    it.each(['claude', 'codex', 'opencode', 'kiro', 'acme.agent'])('is not offered for %s, whatever the Agent declares', (agentId) => {
+    it.each([
+        ['claude', true], ['codex', true], ['kiro', false], ['acme.agent', false],
+    ])('is offered for %s: %s, whatever the Agent declares', (agentId, offered) => {
         publishProjectedAgentUiBehaviorDescriptors({
             machineId: 'machine-a',
             descriptorsByAgentId: {
@@ -23,6 +25,6 @@ describe('Direct storage for a new Session', () => {
             },
         });
 
-        expect(supportsDirectTranscriptStorageForNewSession({ agentId, machineId: 'machine-a', settings: {} })).toBe(false);
+        expect(supportsDirectTranscriptStorageForNewSession({ agentId, machineId: 'machine-a', settings: {} })).toBe(offered);
     });
 });

@@ -255,17 +255,18 @@ describe('useCreateNewSession (embedded new chat)', () => {
     } finally { await hook.unmount(); }
   });
 
-  it('does not send remembered choices over the selected Work Preset', async () => {
+  it.each([['persisted', undefined], ['direct', 'direct']] as const)(
+    'does not send remembered choices over the selected Work Preset; %s on screen is sent as %s', async (shown, sent) => {
     const { useCreateNewSession, storageState, modalAlertSpy } = await setupHarness();
     const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
     const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
     const selectedProfileId = 'builtin:work';
     const authoringDraft = buildNewSessionAuthoringDraftFromResolvedInputs({
-      directory: '/tmp', prompt: 'Summarize the document', connectedServices: null, profileId: selectedProfileId,
+      directory: '/tmp', prompt: 'Summarize the document', connectedServices: null, profileId: selectedProfileId, transcriptStorage: shown,
     });
     const params = createRetryParams(storageState.settings, {
       selectedProfileId, authoringDraft, directoryKind: 'managed', inheritsPresetDirectory: true,
-      transcriptStorage: 'persisted', promptStore: createNewSessionPromptStore('Summarize the document'),
+      transcriptStorage: shown, promptStore: createNewSessionPromptStore('Summarize the document'),
     });
     const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({
       ok: true as const, result: { type: 'error' as const, code: 'machine_offline' as const, retryable: true },
@@ -280,7 +281,7 @@ describe('useCreateNewSession (embedded new chat)', () => {
       expect(input, String(modalAlertSpy.mock.lastCall?.[1] ?? '')).toBeDefined();
       expect(input?.profileId).toBe(selectedProfileId);
       expect({ agent: input?.agentTarget, permission: input?.permissionMode, directory: input?.directory,
-        storage: input?.transcriptStorage }).toEqual({ agent: undefined, permission: undefined, directory: undefined, storage: undefined });
+        storage: input?.transcriptStorage }).toEqual({ agent: undefined, permission: undefined, directory: undefined, storage: sent });
     } finally { await hook.unmount(); }
   });
 

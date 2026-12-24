@@ -39,6 +39,8 @@ export function useNewSessionTranscriptStorageState(params: Readonly<{
      * read from the machine that will actually run the Session.
      */
     selectedMachineId: string | null;
+    /** Somebody else's computer, or one Happier creates for this Session: its conversation could not be read here. */
+    onOwnComputer: boolean;
     backendTarget: PersistedBackendTargetRefV2;
     externalSessionsFeatureEnabled: boolean;
 }>): Readonly<{
@@ -47,10 +49,11 @@ export function useNewSessionTranscriptStorageState(params: Readonly<{
     /** What the person or a saved default asked for: the draft keeps it. */
     requestedTranscriptStorage: NewSessionTranscriptStorage;
     setTranscriptStorage: React.Dispatch<React.SetStateAction<NewSessionTranscriptStorage>>;
-    supportsDirectTranscriptStorage: boolean;
+    /** Why Direct can't be chosen; null when it can. */
+    directUnavailable: 'agent' | 'computer' | null;
     hasUserSelectedTranscriptStorageRef: React.MutableRefObject<boolean>;
 }> {
-    const supportsDirectTranscriptStorage = useSettingsSelector(React.useCallback((settings) => (
+    const agentSupportsDirect = useSettingsSelector(React.useCallback((settings) => (
         supportsDirectTranscriptStorageForNewSession({
             agentId: params.agentType,
             machineId: params.selectedMachineId,
@@ -61,6 +64,7 @@ export function useNewSessionTranscriptStorageState(params: Readonly<{
         machineId: params.selectedMachineId,
         domain: 'transcriptStorage',
     }));
+    const directUnavailable = !agentSupportsDirect ? 'agent' : !params.onOwnComputer ? 'computer' : null;
     const [requestedTranscriptStorage, setTranscriptStorage] = React.useState<NewSessionTranscriptStorage>(() => {
         const tempTranscriptStorage = params.hydratedTempAuthoringDraft?.transcriptStorage;
         if (tempTranscriptStorage === 'direct' || tempTranscriptStorage === 'persisted') {
@@ -126,10 +130,10 @@ export function useNewSessionTranscriptStorageState(params: Readonly<{
 
     return {
         transcriptStorage: requestedTranscriptStorage === 'direct'
-            && params.externalSessionsFeatureEnabled && supportsDirectTranscriptStorage ? 'direct' : 'persisted',
+            && params.externalSessionsFeatureEnabled && directUnavailable === null ? 'direct' : 'persisted',
         requestedTranscriptStorage,
         setTranscriptStorage,
-        supportsDirectTranscriptStorage,
+        directUnavailable,
         hasUserSelectedTranscriptStorageRef,
     };
 }

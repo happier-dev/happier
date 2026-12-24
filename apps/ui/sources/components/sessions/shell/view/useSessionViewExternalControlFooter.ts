@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionNativeImportTarget } from '@/agents/backendCatalog/currentAgentCapabilities';
 import type { NativeImportMissingCliPresentation } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import type { ExternalSessionTakeoverSourceIdentity } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
@@ -16,6 +17,7 @@ import type { useExternalSessionRuntime } from '@/components/sessions/model/useE
 import type { useExternalSessionTakeover } from '@/components/sessions/model/useExternalSessionTakeover';
 import type { readExternalSessionOperationPresentationFromMetadata } from '@/components/sessions/transcript/items/externalSessionOperationMetadata';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useSetting } from '@/sync/domains/state/storage';
 
@@ -158,10 +160,12 @@ export function useSessionViewExternalControlFooter(
     sourceMachineOnline: sourcePresence?.reachability === 'reachable',
     accountLifetime: params.sessionAccountLifetime,
   });
+  const takeoverRequired = isExternalSessionTakeoverRequiredV1(readSessionOwnerMetadataView(session));
   const importOnlyOffered = materializeNeeded && materializeAvailable && hasWriteAccess;
   return React.useMemo(
     () =>
       resolveSessionViewExternalControlFooter({
+        takeoverRequired,
         externalSessionOperationRunning: externalSessionOperationShell.running,
         externalSessionOperationBlocksNewOperation:
           externalSessionOperationShell.blocksNewOperation,
@@ -242,6 +246,7 @@ export function useSessionViewExternalControlFooter(
       isHiddenSystemSessionSession,
       requestExternalSessionImport,
       requestExternalSessionTakeoverPreflight,
+      takeoverRequired,
       takeoverWriterSafety,
     ],
   );

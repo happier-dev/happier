@@ -1,4 +1,3 @@
-import { resolveNewSessionTranscriptStorageV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import {
     RunnerPreparedAuthoringV1Schema,
     computeRunnerAuthoringCommitmentV1,
@@ -292,7 +291,8 @@ export async function prepareTemporaryComputerActivation(input: Readonly<{
             agentTarget: authoring.agentTarget,
             permissionMode: authoring.permissionMode,
             modelSelection: authoring.modelSelection,
-            transcriptStorage: resolveNewSessionTranscriptStorageV1(authoring.transcriptStorage),
+            // Its conversations go away with it, so a saved Direct starts with its messages on the Home.
+            transcriptStorage: authoring.transcriptStorage === 'direct' ? 'persisted' : authoring.transcriptStorage,
             profileId: authoring.profileId,
             environmentVariables: authoring.environmentVariables,
             capabilitySelection: authoring.capabilitySelection,
