@@ -4654,7 +4654,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
     }
     // The owner's Agents may name other computers in an input as far as its Action allows; another person's turn may not.
-    if (decidesReach && !sessionTargetGroup && !agentStartAction && isUnapprovedWorkForAnotherPersonV1(ctx)
+    // The computer that signed a start read them already. A Run's admission reads only where its steps' Agents start.
+    if (decidesReach && !sessionTargetGroup && (!admittedStart || ctx.actionCaller?.kind === 'workflowRun') && isUnapprovedWorkForAnotherPersonV1(ctx)
       && !isSourceAdmittedForwardedRootV1(actionId, ctx)) {
       for (const named of readAgentDriveNamedMachinesV1(actionId, admittedInput, ctx)) {
         const reach = await admitActionAgentMachineReachV1(deps, ctx, named);

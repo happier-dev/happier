@@ -22,6 +22,8 @@ const target = 'c123456789012345678901235';
 const targetKey = 'agent:happier.agent.codex/codex';
 const workflowStart = { runId: '11111111-1111-4111-8111-111111111111', source: { kind: 'saved' as const, definitionId: 'definition',
   revision: { headerVersion: 1, bodyVersion: 1 } } };
+const startHere = { executionTarget: { serverId: 'home', machineId: 'own' }, directory: { kind: 'path' as const, path: '/workspace' },
+  agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
 const caller = { kind: 'session' as const, sessionId: source, starterDepth: 0, turnDepth: 0 };
 const agent: ActionExecutorContext = {
   surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: source,
@@ -171,13 +173,19 @@ describe('Machine reach through existing Session Action targets', () => {
     { names: 'a folder on a managed Machine', actionId: 'workspace.files.exec', input: { command: 'ls', rootPath: '/repo', machineId: 'own', workspace: {
       v: 2, kind: 'managed', serverId: 'home', workspaceId: 'workspace', managedId: 'managed', rootPath: '/repo',
       controller: { machineId: 'own', installationId: 'installation' } } } },
+    { names: 'a managed Machine to start the Agent in', actionId: 'session.spawn_new', input: { ...startHere,
+      managedTargetPlacement: { managedId: 'managed', workspaceRoot: '/repo' } } },
+    { names: 'the files a start takes along', actionId: 'session.spawn_new', input: { ...startHere,
+      sessionPlacement: { kind: 'machine', target: startHere.executionTarget, projectFilesSource: {
+        target: { serverId: 'home', machineId: 'other' }, directory: '/repo' } } } },
   ] as const)('keeps another person\u2019s turn off another computer named by $names', async ({ actionId, input, ...named }) => {
     const executor = createActionExecutor({});
     const run = async (accountId: string, decidingAccountId?: string, stepReach?: MachineReachV1) => await executor.execute(actionId, input, {
       surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'owner',
-      actionCaller: stepReach ? { kind: 'workflowRun', runId: workflowStart.runId } : caller,
+      actionCaller: stepReach ? { kind: 'workflowRun', runId: workflowStart.runId, authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } : caller,
       callerPermissionMode: 'default', defaultSessionId: source, defaultSessionMachineId: 'own', machineDriveReach: stepReach ?? { kind: 'any' },
-      ...(stepReach ? { machineDriveReachCallerMachineId: 'own' } : {}),
+      ...(stepReach ? { machineDriveReachCallerMachineId: 'own', executionRunWorkflowRunId: workflowStart.runId, agentStartWorkDepth: 1 } : {}),
       agentStartContext: agent.agentStartContext,
       actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'home', accountId },
         persona: { serverId: 'home', sessionId: source }, origin: null },

@@ -69,16 +69,16 @@ export function readAgentMachineDriveActionV1(actionId: string, input: unknown,
     ? { target, ...(context.serverId ? { serverId: context.serverId } : {}) } : null;
 }
 
-/** What another person's drive names besides its target: a computer by its id, or something whose computer only the Home knows. */
+/** What another person's drive or start names besides its target: a computer by its id, or something whose computer only the Home knows. */
 export type NamedMachineV1 = Readonly<{ machineId: string }> | Readonly<{ unlocated: true }>;
 
 /**
  * The target is where a drive executes. Its input can name further computers: the one a preview, a folder or a recording is
- * on, a pool's, the one a preset makes, a managed Machine, or whatever runs an Environment. A model a computer serves is
- * no work there.
+ * on, a pool's, the one a preset makes, a managed Machine, or whatever runs an Environment. A start can name them as well,
+ * for its Agent or the files it takes along. A model a computer serves is no work there.
  */
 export function readAgentDriveNamedMachinesV1(actionId: string, input: unknown, context: ActionExecutorContext): readonly NamedMachineV1[] {
-  if (!hasAgentMachineDriveActionV1(actionId)) return [];
+  if (!isAgentStartActionV1(actionId) && !hasAgentMachineDriveActionV1(actionId)) return [];
   const named: NamedMachineV1[] = [];
   const request = readRecord(input);
   const routed = context.externalActionTarget;
