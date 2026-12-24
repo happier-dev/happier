@@ -16,9 +16,9 @@ export async function usesServerSources({ worktree, file, source, serverRoot, vi
     if (!specifier.startsWith('./') && !specifier.startsWith('../')) continue;
     const target = resolve(worktree, dirname(file), specifier);
     if (target.startsWith(join(serverRoot, 'sources') + sep)) return true;
-    // Composed suites also import shared testkits that own their Server setup.
-    if (!/\.testkit(?:\.[cm]?[jt]sx?)?$/u.test(specifier) || !target.startsWith(worktree + sep)) continue;
-    for (const path of [target, `${target}.ts`]) {
+    // Composed suites also import shared test helpers that own their Server setup.
+    if (!/\.(?:testkit|test-support)(?:\.[cm]?[jt]sx?)?$/u.test(specifier) || !target.startsWith(worktree + sep)) continue;
+    for (const path of [target, `${target}.ts`, target.replace(/\.js$/u, '.ts')]) {
       if (visited.has(path)) continue;
       visited.add(path);
       const contents = await readFile(path, 'utf8').catch(error => {

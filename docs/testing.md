@@ -1251,7 +1251,8 @@ wait notice includes the dependency writer's systemd unit or invocation when
 available. The writer takes
 one publication lock after preparation. If the parent moves, it
 replays against the new parent and reuses checks only while their inputs still
-match. A source packet with no generated changes carries no generated entries
+match. The import check repeats only the imports that the landed files can
+change, or every import when module resolution can change. A source packet with no generated changes carries no generated entries
 into replay. The gate can reuse that work when the writers can account for the
 parent's changes from their recorded inputs. When a full render has to repeat,
 the gate reserves the next full
@@ -2692,7 +2693,7 @@ Fleet rule r337 (owner-approved, 2026-12-22) sets the default route.
 | Schema, migration, encryption envelope, release packet | Exact-tree runner below, RED and GREEN in one submission |
 
 - Placement belongs to `hstack-exec` and the scheduler. Lane briefs name no hosts.
-- Named UI, CLI, Server and Protocol Vitest files from a sparse lane worktree skip the scheduler. They run in warm checkouts on the hosts with `focusedSlots` in `dev-targets.json`, where one is free or else in arrival order. When every slot is busy, the run waits its turn there. The scheduler takes it only when no such host is reachable and above its memory and disk floors. The disk floor is the host's `hostDiskFloorBytes` plus the 2.35 GB one run writes. RED/GREEN pairs, `--queue-first`, whole suites and other packages stay on the scheduled route.
+- Named UI, CLI, Server, Protocol and plugin Vitest files from a sparse lane worktree skip the scheduler. They run in warm checkouts on the hosts with `focusedSlots` in `dev-targets.json`, where one is free or else in arrival order. When every slot is busy, the run waits its turn there. The scheduler takes it only when no such host is reachable and above its memory and disk floors. The disk floor is the host's `hostDiskFloorBytes` plus the 2.35 GB one run writes. RED/GREEN pairs, `--queue-first`, whole suites and other packages stay on the scheduled route.
 - These direct runs reuse modules that an earlier run on the same slot transformed, through Vitest's `fsModuleCache`. `scripts/testing/lib/quickRunModuleCache.mjs` owns when a slot starts a new cache. If you doubt a verdict, repeat the run with `--fsModuleCache=false` after `vitest run`. To switch the cache off for everyone on a host, create `/var/tmp/focused-direct-module-cache-<uid>/off`. Exact runs and release checks never use it.
 - A stale generated file never stops a development or test run. Preparation regenerates it in the run's own copy. Releases, CI and pushes to other refs still refuse it.
 - A run counts only when every requested spec executed and reached its assertions. A setup failure, or a run with zero relevant assertions, is no verdict.

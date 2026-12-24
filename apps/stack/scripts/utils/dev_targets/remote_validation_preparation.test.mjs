@@ -1747,7 +1747,12 @@ test('a named App test that loads Server source gets the generated Server client
   const { FOCUSED_PREPARATION_NEEDS_BUILD } = await import('./exact_test_start.mjs');
   const { root } = await createTempFixture(t, { prefix: 'hstack-', parentDir: '/var/tmp' });
   const repoDir = join(root, 'checkout');
-  const files = { 'package.json': '{"private":true,"packageManager":"pnpm@12.14.0"}', 'pnpm-workspace.yaml': 'packages:\n  - apps/*\n', 'pnpm-lock.yaml': '',
+  const files = { 'package.json': '{"private":true,"packageManager":"pnpm@12.14.0"}', 'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/plugins/*\n', 'pnpm-lock.yaml': '',
+    'packages/plugins/agent/package.json': '{"name":"@happier-dev/plugins-agent"}',
+    'packages/plugins/agent/src/session.test.ts': "import '../../../../apps/cli/home.composed.test-support.js';\n",
+    'packages/plugins/plain/package.json': '{"name":"@happier-dev/plugins-plain"}',
+    'packages/plugins/plain/src/plain.test.ts': "import './plain.js';\n",
+    'apps/cli/home.composed.test-support.ts': "import '../server/sources/app';\n",
     'apps/ui/package.json': '{"name":"@happier-dev/app"}',
     'apps/ui/sources/server.test.ts': "import '../../server/sources/app.ts';\n", 'apps/ui/sources/plain.composed.test.ts': "import './plain';\n" };
   for (const [path, text] of Object.entries(files)) {
@@ -1755,9 +1760,14 @@ test('a named App test that loads Server source gets the generated Server client
     writeFileSync(join(repoDir, path), text);
   }
   // A prepared checkout has no writer for the clients, so needing them is a typed refusal before any install work.
-  const failure = file => withRemoteValidationDependencies({ repoDir, componentRelativeDir: 'apps/ui', prepared: true, unitFiles: [file],
+  const failure = (file, componentRelativeDir = 'apps/ui') => withRemoteValidationDependencies({ repoDir, componentRelativeDir, prepared: true, unitFiles: file && [file],
     env: { ...process.env, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks') },
     signal: AbortSignal.timeout(20_000), log: () => {} }, async () => {}).then(() => undefined, error => error.code ?? error.message);
   assert.equal(await failure('sources/server.test.ts'), FOCUSED_PREPARATION_NEEDS_BUILD);
   assert.notEqual(await failure('sources/plain.composed.test.ts'), FOCUSED_PREPARATION_NEEDS_BUILD);
+  // An Agent plugin's test reaches the Server through a shared CLI test helper. Its whole group holds the same test.
+  for (const file of ['src/session.test.ts', undefined]) {
+    assert.equal(await failure(file, 'packages/plugins/agent'), FOCUSED_PREPARATION_NEEDS_BUILD, file);
+    assert.notEqual(await failure(file && 'src/plain.test.ts', 'packages/plugins/plain'), FOCUSED_PREPARATION_NEEDS_BUILD);
+  }
 });

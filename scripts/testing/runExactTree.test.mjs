@@ -341,6 +341,17 @@ test('one exact tree with named tests can take a quick slot, and pairs, priority
   assert.equal(quickSlotRequest(seed), seed);
 });
 
+test('named plugin tests can take a quick slot', t => {
+  const component = 'packages/plugins/example';
+  const { repo, baseTree, patch } = fixture(t, { component, setupSource(root) {
+    writeFileSync(join(root, component, 'package.json'), '{"name":"@happier-dev/plugins-example"}');
+    writeFileSync(join(root, component, 'case.test.ts'), 'export {};\n');
+  } });
+  const request = quickSlotRequest(prepareExactTreeInput(repo, ['--base', baseTree, '--component', component, '--patch', patch,
+    '--', 'pnpm', 'exec', 'vitest', 'run', 'case.test.ts']));
+  assert.equal(request.focusedWorktree, true);
+});
+
 test('one checkout seed requests focused custody for the exact CLI tree', t => {
   const { parser, input, patch } = cliSourceOnlyFixture(t);
   const launcherOptions = ['--seed-focused-checkout'];

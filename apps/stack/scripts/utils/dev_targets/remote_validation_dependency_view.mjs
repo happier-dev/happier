@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { lstat, mkdtemp, readFile, rmdir, symlink } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, readdir, rmdir, symlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -72,8 +72,12 @@ export async function assertValidationPackagesAvailable({ repoDir, componentRela
 const SERVER_SOURCE_COMPONENTS = ['apps/server', 'apps/cli', 'packages/tests'];
 async function runsServerSource(componentRelativeDir, worktree, unitFiles) {
   const component = String(componentRelativeDir ?? '').replaceAll('\\', '/');
-  // Only a regular, named unit selection can narrow or widen the default.
-  if (['apps/cli', 'apps/ui'].includes(component) && unitFiles?.length) {
+  // Few plugins reach the Server, so their tests decide, also when a whole group runs.
+  if (/^packages\/plugins\/[^/]+$/u.test(component) && !unitFiles?.length) {
+    unitFiles = (await readdir(join(worktree, component), { recursive: true })).filter(name => /\.(?:test|spec)\.tsx?$/u.test(name));
+  }
+  // Otherwise only a regular, named unit selection can narrow or widen the default.
+  if (/^(?:apps\/(?:cli|ui)|packages\/plugins\/[^/]+)$/u.test(component) && unitFiles?.length) {
     const serverRoot = join(worktree, 'apps/server');
     for (const name of unitFiles) {
       if (component === 'apps/cli' && name.includes('.composed.')) return true;
