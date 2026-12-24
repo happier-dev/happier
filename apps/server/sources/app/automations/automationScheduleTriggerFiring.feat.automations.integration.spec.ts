@@ -744,6 +744,74 @@ describe("Automation schedule trigger firing (integration)", () => {
         await expect(readRuns()).resolves.toHaveLength(heldCount);
     });
 
+    it.each([[0, 1], [384, 4]] as const)("reads the due window once when a due trigger fires behind %i open Runs", async (heldCount, duePasses) => {
+        await seedTwoScheduleTriggers();
+        const now = Date.now();
+        const heldDueAt = new Date(now - 2_000);
+        await db.automationTrigger.update({ where: { id: slowTriggerId }, data: { nextRunAt: new Date(now - 1_000) } });
+        const template = await db.automationTrigger.findUniqueOrThrow({ where: { id: fastTriggerId } });
+        const heldIds = Array.from({ length: heldCount }, () => randomUUID());
+        if (heldCount > 0) {
+            await db.automationTrigger.createMany({ data: heldIds.map(id => ({ ...template, id, schedulePolicyEnvelope: null, nextRunAt: heldDueAt })) });
+            await db.automationRun.createMany({ data: heldIds.map(triggerId => ({
+                id: randomUUID(), accountId, linkedAccountId: accountId, automationId, originKind: "automation", state: "queued",
+                triggerId, causeKind: "trigger", causeTriggerKind: "schedule", causeTriggerRevision: template.revision,
+                causeOccurredAt: heldDueAt, causeScheduledFor: heldDueAt, dueAt: heldDueAt, scheduledAt: heldDueAt,
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: AutomationTriggerIdSchema.parse(triggerId),
+                    evidence: { v: 1, kind: "schedule", scheduledFor: heldDueAt.getTime() } }),
+            })) });
+        }
+        let dueReads = 0;
+        const release = observePrismaRequests(db, { before: request => {
+            const where = (request.args as { where?: { nextRunAt?: { lte?: Date } } } | undefined)?.where;
+            if (request.model === "AutomationTrigger" && request.action === "findMany" && where?.nextRunAt?.lte) dueReads += 1;
+        } });
+        const timers = spyScheduleWorkerTimers();
+        const worker = startAutomationScheduleWorker();
+        try {
+            // The worker rests once it has armed the next deadline.
+            await vi.waitFor(() => expect(timers.delays.some(delay => delay > 1_000)).toBe(true), { timeout: 10_000 });
+            await new Promise(resolve => setTimeout(resolve, 300));
+            expect(dueReads).toBe(duePasses);
+        } finally { await worker.stop(); timers.restore(); release(); }
+        await expect(db.automationRun.count({ where: { triggerId: slowTriggerId } })).resolves.toBe(1);
+    });
+
+    it("takes a wake that arrives while a pass is reading", async () => {
+        await seedTwoScheduleTriggers();
+        let dueReads = 0;
+        let woken = false;
+        const release = observePrismaRequests(db, { before: request => {
+            const where = (request.args as { where?: { nextRunAt?: { lte?: Date; gt?: Date } } } | undefined)?.where;
+            if (request.model !== "AutomationTrigger" || request.action !== "findMany") return;
+            if (where?.nextRunAt?.lte) dueReads += 1;
+            if (where?.nextRunAt?.gt && !woken) { woken = true; emitAutomationScheduleWake(); }
+        } });
+        const worker = startAutomationScheduleWorker();
+        try {
+            await vi.waitFor(() => expect(dueReads).toBe(2), { timeout: 5_000 });
+        } finally { await worker.stop(); release(); }
+    });
+
+    it("arms a trigger again when its open Run ends", async () => {
+        await seedTwoScheduleTriggers();
+        await db.automationTrigger.update({ where: { id: slowTriggerId }, data: { enabled: false } });
+        await db.automationTrigger.update({ where: { id: fastTriggerId },
+            data: { schedulePolicyEnvelope: null, nextRunAt: new Date(Date.now() - 1_000) } });
+        const timers = spyScheduleWorkerTimers();
+        const worker = startAutomationScheduleWorker();
+        try {
+            await vi.waitFor(async () => expect(await readRuns()).toHaveLength(1), { timeout: 5_000 });
+            const claim = await claimAutomationRun({ accountId, machineId: MACHINE_ID, leaseDurationMs: 30_000,
+                claimRequest: { machineInstallationId: `installation-${MACHINE_ID}`, nonce: randomUUID(),
+                    expiresAt: new Date(Date.now() + 300_000) } });
+            expect(timers.delays.filter(delay => delay > 40_000 && delay <= 60_000)).toHaveLength(0);
+            await inTx(tx => cancelWorkflowRunTx(tx, { accountId, runId: claim.run!.id,
+                expectedRevision: claim.run!.revision, accountEncryptionMode: "plain" }));
+            await vi.waitFor(() => expect(timers.delays.filter(delay => delay > 40_000 && delay <= 60_000)).toHaveLength(1), { timeout: 5_000 });
+        } finally { await worker.stop(); timers.restore(); }
+    });
+
     it("continues past a full retained open-Run cohort without omitting later valid work", async () => {
         await seedTwoScheduleTriggers();
         const template = await db.automationTrigger.findUniqueOrThrow({ where: { id: fastTriggerId } });

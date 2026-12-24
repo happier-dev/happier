@@ -254,10 +254,8 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         nextRunAt: Date;
         signedCadence: boolean;
     }>> = [];
-    let shouldEmitScheduleWake = false;
     const queueTriggerCursorAdvance = (trigger: TriggerRow, run: AutomationRunItem): void => {
         if (trigger.nextRunAt === null || !isCanonicalScheduleKind(trigger.scheduleKind)) return;
-        shouldEmitScheduleWake = true;
         if (trigger.scheduleKind === "once") {
             onceTriggersToTombstone.push({ ...trigger, nextRunAt: trigger.nextRunAt });
         } else {
@@ -380,7 +378,6 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                         && result.run.causeTriggerRevision !== null
                         && result.run.causeScheduledFor !== null
                     ) {
-                        shouldEmitScheduleWake = true;
                         const trigger = item.trigger;
                         if (
                             result.run.triggerId === trigger.id
@@ -396,7 +393,6 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             }
         }
     }
-    if (shouldEmitScheduleWake) afterTx(params.tx, emitAutomationScheduleWake);
     const advancedAutomationIds: string[] = [];
     const spentScheduleAutomationIds = new Set<string>();
     if (onceTriggersToTombstone.length > 0) {
