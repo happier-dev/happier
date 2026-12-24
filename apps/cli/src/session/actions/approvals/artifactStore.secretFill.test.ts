@@ -3,7 +3,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/action
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { matchesApprovalRequestInput } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -18,6 +18,10 @@ import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorizatio
 import { registerApprovalRpcHandlers } from '@/rpc/handlers/approvals';
 import { registerMachineRpcHandlers } from '@/api/machine/rpcHandlers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { formatSavedSecretCatalogFingerprintV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { AccountSettingsSchema, FeaturesResponseSchema, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
 import { createCliActionExecutorFromCredentials } from '../createCliActionExecutorFromCredentials';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
@@ -25,7 +29,7 @@ import { createConfidentialActionInputsExecutor, createConfidentialSecretFillExe
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { writeStoredCredentialsForServerId } from '@/persistence';
+import { removeStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
@@ -546,7 +550,15 @@ describe('confidential continuation Artifact custody', () => {
       header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(approval)),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }),
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-    http.get.mockImplementation(async () => ({ status: 200, data: { ...record } }));
+    const value = 'PRIVATE-SAVED-DECIDING-ACTOR-D26';
+    const ref = formatSharedSavedSecretRefV1('personal');
+    http.get.mockImplementation(async (url: string) => ({ status: 200, data: new URL(url).pathname === SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1
+      ? { resources: [{ resourceId: 'personal', encryptionMode: 'plain', recipientEnvelope: null,
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'personal', mode: 'plain',
+          content: { v: 1, name: 'Password', kind: 'password', value } }),
+        entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'Password', kind: 'password', ownerAccountId: 'alice',
+          revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] }
+      : { ...record } }));
     http.post.mockImplementation(async (_url: string, input: { header: string; body: string; expectedHeaderVersion: number; expectedBodyVersion: number }) => {
       if (input.expectedHeaderVersion !== record.headerVersion || input.expectedBodyVersion !== record.bodyVersion) {
         return { status: 409, data: { success: false, error: 'version-mismatch' } };
@@ -555,13 +567,19 @@ describe('confidential continuation Artifact custody', () => {
         headerVersion: record.headerVersion + 1, bodyVersion: record.bodyVersion + 1 };
       return { status: 200, data: { success: true, headerVersion: record.headerVersion, bodyVersion: record.bodyVersion } };
     });
-    const value = 'PRIVATE-SAVED-DECIDING-ACTOR-D26';
-    const settings = AccountSettingsSchema.parse({ secrets: [{ id: 'personal', name: 'Password', kind: 'password',
-      createdAt: 1, updatedAt: 1, encryptedValue: { _isSecretValue: true, value } }] });
-    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'deciding-actor', loadedAtMs: 1,
-      settingsVersion: 1, settingsSecretsReadKeys: [], settings });
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'alice',
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
+      encryption: null, credentialProvenance: 'stored_session' as const };
+    await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
+    onTestFinished(() => removeStoredCredentialsForServerId(configuration.activeServerId));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
+      features: { sharing: { enabled: true, savedSecrets: { enabled: true } } } })));
+    onTestFinished(() => { vi.mocked(globalThis.fetch).mockRestore(); });
+    const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token)!;
+    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey, loadedAtMs: 1,
+      settingsVersion: 1, settingsSecretsReadKeys: [], settings: AccountSettingsSchema.parse({}) });
     let effects = 0;
-    const consumer = createConfidentialSecretFillExecutor({ expectedScopeKey: 'deciding-actor', expectedAccountId: 'alice',
+    const consumer = createConfidentialSecretFillExecutor({ expectedScopeKey: scopeKey, expectedAccountId: 'alice',
       serverId: 'home', machineId: 'machine', readAccountMode: async () => 'plain',
       prepareTarget: async () => ({ nativeObservation: 'not_observable',
         fill: async (bytes) => {
@@ -574,7 +592,8 @@ describe('confidential continuation Artifact custody', () => {
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...store, isApprovalExecutionOriginCurrent: async () => true,
       confidentialSecretFill: consumer });
     expect(await executor.continueConfidentialApprovalRequest({ v: 1, artifactId: 'approval', requestId: 'request',
-      actionId: 'browser.automation.secret.fill', request, choice: { kind: 'saved', ref: 'personal', fingerprint: 'personal:personal:1', revision: null },
+      actionId: 'browser.automation.secret.fill', request, choice: { kind: 'saved', ref, revision: 1,
+        fingerprint: formatSavedSecretCatalogFingerprintV1({ ref, source: 'shared_resource', revision: 1 }) },
       accountEncryptionMode: 'plain', submit: false }, { authority: 'present_user', surface: 'rpc', serverId: 'home',
       runtimeAccountId, verifyMachineAdmissionCurrent: async () => true }))
       .toEqual(runtimeAccountId ? { ok: true, result: { status: 'filled', code: 'filled' } }
