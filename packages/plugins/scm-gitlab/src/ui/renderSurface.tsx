@@ -32,7 +32,7 @@
 
 import * as React from 'react';
 import { useTriageDetailFilesCount } from '@happier-dev/triage-sources/ui';
-import { TriageHappierReviewSummary, TriageSourceReadFailureDetails } from '@happier-dev/triage-sources/ui';
+import { TriageHappierReviewSummary, TriageSourceReadFailureDetails, useTriageReviewPublicationOpenV1 } from '@happier-dev/triage-sources/ui';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/plugin-sdk/reviews';
 import { splitUnifiedDiffByFile } from '@happier-dev/plugin-sdk/scm';
@@ -477,7 +477,7 @@ function OverviewPanel({
           )}
         {input.observation.entryRef.kindId === 'merge-request' && (input.admittedReview || input.reviewSkip)
           ? <TriageHappierReviewSummary admittedReview={input.admittedReview} reviewSkip={input.reviewSkip} requestKind="mergeRequest"
-              observedHead={input.observation.snapshot.reviewRevision?.headSha} />
+              observedHead={input.observation.snapshot.reviewRevision?.headSha} publish={{ forgeName: 'GitLab', panel: 'activity' }} />
           : null}
         {story ? null : <GitlabMutationControls input={input} />}
         {story && controller.failure === null ? null : (
@@ -1260,7 +1260,7 @@ function MergeRequestReviewHeader({ input, proposals, approvals }: Readonly<{
   approvals?: GitlabApprovalsControllerV1;
 }>): React.ReactElement {
   // Publishing a review is one task: while its step is open, the review summary and approvals step aside.
-  const [publishing, setPublishing] = React.useState(false);
+  const [publishing, setPublishing] = useTriageReviewPublicationOpenV1();
   return (
     <Stack gap="large">
       {input.admittedReview && !publishing ? <TriageHappierReviewSummary admittedReview={input.admittedReview}

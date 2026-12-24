@@ -407,6 +407,7 @@
   "plugins.triage.publication.result.verdict.published": "Veredito publicado",
   "plugins.triage.publication.result.verdict.uncertain": "Veredito não confirmado",
   "plugins.triage.publication.result.verdict.failed": "Veredito não publicado",
+  "plugins.triage.publication.publishTo": "Publicar no {forge}…",
   "plugins.triage.sourceWrite.approval": "Aguardando aprovação",
   "plugins.gitlab.actions.listProjects": "Listar projetos do GitLab",
   "plugins.gitlab.actions.listDeployments": "Listar instâncias do GitLab",

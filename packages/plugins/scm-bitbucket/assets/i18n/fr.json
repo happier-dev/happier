@@ -297,6 +297,7 @@
   "plugins.triage.publication.result.verdict.published": "Verdict publié",
   "plugins.triage.publication.result.verdict.uncertain": "Verdict non confirmé",
   "plugins.triage.publication.result.verdict.failed": "Verdict non publié",
+  "plugins.triage.publication.publishTo": "Publier sur {forge}…",
   "plugins.triage.sourceWrite.approval": "En attente d’approbation",
   "plugins.bitbucket.ui.files.added": "Ajouté",
   "plugins.bitbucket.ui.files.deleted": "Supprimé",

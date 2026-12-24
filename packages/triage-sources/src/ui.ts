@@ -92,6 +92,7 @@ export {
   useTriageDetailFixPullRequestNavigation,
   useTriageDetailFixPullRequestsEmpty,
   useTriageDetailReviewAnyway,
+  useTriageReviewPublicationOpenV1,
   type TriageDetailFixPullRequestNavigationV1,
   type TriageDetailPanelNavigationV1,
 } from './ui/detailPanelNavigation.js';

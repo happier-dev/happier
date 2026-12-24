@@ -407,6 +407,7 @@
   "plugins.triage.publication.result.verdict.published": "裁決已發佈",
   "plugins.triage.publication.result.verdict.uncertain": "裁決未確認",
   "plugins.triage.publication.result.verdict.failed": "裁決未發佈",
+  "plugins.triage.publication.publishTo": "發布到 {forge}…",
   "plugins.triage.sourceWrite.approval": "等待核准",
   "plugins.gitlab.actions.listProjects": "列出 GitLab 專案",
   "plugins.gitlab.actions.listDeployments": "列出 GitLab 部署執行個體",

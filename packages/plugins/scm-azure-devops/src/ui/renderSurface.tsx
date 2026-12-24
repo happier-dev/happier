@@ -69,6 +69,7 @@ import {
   TriageDetailPanel,
   TriageDetailStory,
   TriageHappierReviewSummary,
+  useTriageReviewPublicationOpenV1,
   TriageDetailChangeSummary,
   TriageDetailChecks,
   type TriageActivityEventV1,
@@ -261,7 +262,7 @@ function AzureActionsPanel({
   input,
   overview,
 }: Readonly<{ input: TriageDetailSurfaceInputV1; overview: AzureDetailOverviewV1 }>): React.ReactElement {
-  const [publishing, setPublishing] = React.useState(false);
+  const [publishing, setPublishing] = useTriageReviewPublicationOpenV1();
   const publicationOffered = overview.state.presentation === 'active';
   return (
     <Stack gap="small">
@@ -429,7 +430,8 @@ function OverviewPanel({
           * destructive control behind a click that says nothing about what is behind it.
           */}
         <TriageHappierReviewSummary admittedReview={input.admittedReview} reviewSkip={input.reviewSkip}
-          observedHead={input.observation.snapshot.reviewRevision?.headSha} />
+          observedHead={input.observation.snapshot.reviewRevision?.headSha}
+          {...(overview.state.presentation === 'active' ? { publish: { forgeName: 'Azure DevOps', panel: 'actions' } } : {})} />
         {withWrites ? <AzureActionsPanel input={input} overview={overview} /> : null}
         {story ? null : <>
           <Divider />

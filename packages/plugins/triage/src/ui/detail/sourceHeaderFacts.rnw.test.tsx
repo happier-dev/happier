@@ -118,7 +118,8 @@ function azureFixture() {
     else if (path.endsWith('/pullrequests/22')) body = {
       pullRequestId: 22, repository, title: 'Change 22', status: 'active', isDraft: false, createdBy: viewer,
       creationDate: '2026-08-01T10:00:00Z', sourceRefName: 'refs/heads/feature', targetRefName: 'refs/heads/main',
-      mergeStatus: 'succeeded', supportsIterations: true, lastMergeSourceCommit: { commitId: 'a'.repeat(40) }, reviewers: [],
+      mergeStatus: 'succeeded', supportsIterations: true, lastMergeSourceCommit: { commitId: 'a'.repeat(40) },
+      lastMergeTargetCommit: { commitId: 'b'.repeat(40) }, reviewers: [],
     };
     else if (path.endsWith('/iterations')) body = page([{ id: 1 }]);
     else if (path.endsWith('/changes')) body = { changeEntries: [{ changeTrackingId: 1, changeType: 'edit', item: { path: '/src/a.ts' } }] };
@@ -150,6 +151,8 @@ describe('mounted change-request header and Overview', () => {
     ['GitLab with more linked Sessions than the detail page carries', gitlabFixture, 'many-sessions'],
     ['Azure DevOps without a linked Session', azureFixture, 'composer'],
     ['Azure DevOps with a linked Session', azureFixture, 'session'],
+    ['GitLab with a finished Review', gitlabFixture, 'review'],
+    ['Azure DevOps with a finished Review', azureFixture, 'review'],
     ['GitLab', gitlabFixture, null],
     ['Azure DevOps', azureFixture, null],
   ] as const)('uses the settled %s detail facts and available actions', async (_name, fixture, automation) => {
@@ -233,7 +236,15 @@ describe('mounted change-request header and Overview', () => {
             targetedSurfaces: { readCurrentMounts: () => [mount], readContributorManifest: () => contributorManifest,
               renderAdmittedContent: ({ launchInput }) => provider.render({ ...context, launchInput, activity: { active: true } }) as React.ReactElement },
           }),
-          handlers: { openAutomationEvent, executeAction: async request => {
+          handlers: { openAutomationEvent, readResource: async ({ resource }) => {
+            if (typeof resource === 'string' || !('hostRead' in resource)) throw new Error('Unexpected Resource read');
+            const value = resource.hostRead === 'review.get' ? {
+              review: { reviewId: 'pr-review', state: 'completed', currentRoundOrdinal: 1, counts: { total: 0, needsDecision: 0 } },
+              human: { needsYou: { needsYou: false } }, roundRevision: { roundOrdinal: 1, reviewedHead: 'a'.repeat(40) },
+            } : { status: 'loaded', cursor: null, pending: {}, comments: [], rows: [], unavailableFindings: [] };
+            return { contentType: 'application/json', digest: `sha256:${'1'.repeat(64)}`,
+              bytes: new TextEncoder().encode(JSON.stringify(value)) };
+          }, executeAction: async request => {
             const id = typeof request.action === 'string' ? request.action : request.action.localId;
             if (typeof request.action !== 'string' && request.action.pluginId === source.pluginId) {
               return kit.invokeAction(id, request.input!, { surface: 'ui', signal: request.signal });
@@ -255,7 +266,8 @@ describe('mounted change-request header and Overview', () => {
               return relations.read(input);
             }
             if (id === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
-              return readTriageEntryDetail(TriageReadEntryDetailInputV1Schema.parse(request.input), { sourceRelations: relations, signal: request.signal });
+              const read = await readTriageEntryDetail(TriageReadEntryDetailInputV1Schema.parse(request.input), { sourceRelations: relations, signal: request.signal });
+              return automation === 'review' ? { ...read, admittedReview: { reviewId: 'pr-review', roundOrdinal: 1 } } : read;
             }
             throw new Error('Unexpected Triage Action ' + id);
           } },
@@ -270,6 +282,17 @@ describe('mounted change-request header and Overview', () => {
       });
       if (shell === undefined) throw new Error('Detail did not mount');
       const view = shell;
+      if (automation === 'review') {
+        // The Review card on Overview leads straight into the one Publish step, wherever this source keeps it.
+        const forge = source.pluginId === AZURE_DEVOPS_PLUGIN.manifest.id ? 'Azure DevOps' : 'GitLab';
+        expect(await view.queryByRole('radio', { name: 'Approve' })).toBeUndefined();
+        await act(async () => { await view.press(await view.findByRole('button', { name: `Publish to ${forge}…` })); });
+        await expect(view.findByRole('radio', { name: 'Approve' })).resolves.toBeDefined();
+        await expect(view.getByText(`Nothing is posted to ${forge} until you press Publish.`)).resolves.toBeDefined();
+        await act(async () => { await view.press(await view.getByRole('button', { name: 'Cancel' })); });
+        expect(await view.queryByText(`Nothing is posted to ${forge} until you press Publish.`)).toBeUndefined();
+        return;
+      }
       if (automation !== null) {
         await act(async () => { await view.press(await view.getByRole('button', { name: 'More actions' })); });
         await act(async () => { await view.press(await view.getByRole('menuitem', { name: 'Automate' })); });

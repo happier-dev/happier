@@ -361,7 +361,8 @@ function OverviewPanel({
           * destructive control behind a click that says nothing about what is behind it.
           */}
         <TriageHappierReviewSummary admittedReview={effectiveInput.admittedReview} reviewSkip={effectiveInput.reviewSkip}
-          observedHead={effectiveInput.observation.snapshot.reviewRevision?.headSha} />
+          observedHead={effectiveInput.observation.snapshot.reviewRevision?.headSha}
+          {...(overview.state.presentation === 'active' ? { publish: { forgeName: 'Bitbucket', panel: 'actions' } } : {})} />
         {withWrites ? <BitbucketMutationControls input={effectiveInput} overview={overview} /> : null}
         {story ? null : <Divider />}
         {story ? null : (

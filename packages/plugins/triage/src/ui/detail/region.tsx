@@ -1074,16 +1074,22 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     candidate.outcome.kind === 'unresolved' ? [candidate.outcome.failure] : []
   ))[0] : undefined;
   const primaryWriteKey = selected === null ? null : deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId);
-  const [sourceChanges, setSourceChanges] = React.useState({ key: primaryWriteKey, open: false });
-  if (sourceChanges.key !== primaryWriteKey) setSourceChanges({ key: primaryWriteKey, open: false });
+  const [sourceChanges, setSourceChanges] = React.useState({ key: primaryWriteKey, open: false, publishing: false });
+  if (sourceChanges.key !== primaryWriteKey) setSourceChanges({ key: primaryWriteKey, open: false, publishing: false });
   const sourceChangesOpen = sourceChanges.key === primaryWriteKey && sourceChanges.open;
   const actionsNavigation = React.useMemo<TriageDetailActionsNavigationV1>(() => ({
-    open: () => { setSourceChanges({ key: primaryWriteKey, open: true }); },
-    close: () => { setSourceChanges({ key: primaryWriteKey, open: false }); },
+    open: () => { setSourceChanges(current => ({ ...current, key: primaryWriteKey, open: true })); },
+    close: () => { setSourceChanges({ key: primaryWriteKey, open: false, publishing: false }); },
   }), [primaryWriteKey]);
+  // The Review card on Overview opens the Publish step that another panel holds, so the frame keeps it.
+  const publishing = sourceChanges.key === primaryWriteKey && sourceChanges.publishing;
+  const publication = React.useMemo(() => ({
+    open: publishing,
+    onOpenChange: (next: boolean) => { setSourceChanges(current => ({ ...current, key: primaryWriteKey, publishing: next })); },
+  }), [primaryWriteKey, publishing]);
   const actionsPanelNavigation = React.useMemo<TriageDetailPanelNavigationV1>(() => ({
-    panels: ['overview'], select: actionsNavigation.close,
-  }), [actionsNavigation]);
+    panels: ['overview'], select: actionsNavigation.close, publication,
+  }), [actionsNavigation, publication]);
   const [primaryWriteRecord, setPrimaryWriteRecord] = React.useState<Readonly<{
     key: string | null; value: TriageDetailPrimaryWriteV1 | null;
   }> | null>(null);
@@ -1488,6 +1494,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
               fixPullRequestNavigation={fixPullRequest.navigation}
               fixPullRequestsEmpty={fixPullRequest.state?.kind === 'ready' && fixPullRequest.state.primary === null}
               {...(manualReviewStart === null ? {} : { reviewAnyway: manualReviewStart.start })}
+              publication={publication}
               overviewLead={liveState === null || liveSessionId === null ? null : (
                 liveState.pendingPermissions.map((request) => (
                   <TriagePermissionCard

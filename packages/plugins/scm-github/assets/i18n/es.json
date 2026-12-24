@@ -1222,6 +1222,7 @@
   "plugins.triage.publication.result.verdict.published": "Veredicto publicado",
   "plugins.triage.publication.result.verdict.uncertain": "Veredicto sin confirmar",
   "plugins.triage.publication.result.verdict.failed": "Veredicto no publicado",
+  "plugins.triage.publication.publishTo": "Publicar en {forge}…",
   "plugins.github.ui.overview.branchRulesUnavailable": "Las reglas de la rama base no están disponibles.",
   "plugins.github.actions.bulk.accepted": "Aceptado",
   "plugins.github.actions.bulk.confirmed": "Confirmado",

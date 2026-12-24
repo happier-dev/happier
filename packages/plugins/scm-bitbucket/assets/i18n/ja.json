@@ -297,6 +297,7 @@
   "plugins.triage.publication.result.verdict.published": "判定を公開しました",
   "plugins.triage.publication.result.verdict.uncertain": "判定は未確認です",
   "plugins.triage.publication.result.verdict.failed": "判定は公開されませんでした",
+  "plugins.triage.publication.publishTo": "{forge} に公開…",
   "plugins.triage.sourceWrite.approval": "承認待ち",
   "plugins.bitbucket.ui.files.added": "追加",
   "plugins.bitbucket.ui.files.deleted": "削除",

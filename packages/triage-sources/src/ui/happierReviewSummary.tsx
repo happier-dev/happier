@@ -14,10 +14,11 @@ import {
   type HappierReviewSummaryHandle,
 } from '@happier-dev/plugin-ui/components';
 import { useTriagePageRefresh } from './activityAgent.js';
-import { useTriageDetailReviewAnyway } from './detailPanelNavigation.js';
+import { useTriageDetailReviewAnyway, useTriageReviewPublicationOpenerV1 } from './detailPanelNavigation.js';
 import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 
 type TriageReviewSkipSummaryV1 = NonNullable<TriageDetailSurfaceInputV1['reviewSkip']>;
+type TriageReviewPublishPlaceV1 = Readonly<{ forgeName: string; panel: string }>;
 type Translate = ReturnType<typeof usePluginTranslation>;
 
 /**
@@ -25,13 +26,15 @@ type Translate = ReturnType<typeof usePluginTranslation>;
  * observed head, then the admitted Review it superseded, if any. An unbound request opens no Review reader and
  * draws nothing. A recorded draft skip steps aside once the forge says the request is no longer a draft.
  */
-export function TriageHappierReviewSummary({ admittedReview, observedHead, reviewSkip, draft, requestKind = 'pullRequest' }: Readonly<{
+export function TriageHappierReviewSummary({ admittedReview, observedHead, reviewSkip, draft, requestKind = 'pullRequest', publish }: Readonly<{
   admittedReview?: TriageDetailSurfaceInputV1['admittedReview'];
   observedHead?: string;
   reviewSkip?: TriageReviewSkipSummaryV1;
   draft?: boolean;
   /** What the forge calls the request, for the skip sentence that names it (GitLab: merge requests). */
   requestKind?: 'pullRequest' | 'mergeRequest';
+  /** Where this service publishes a Review, given only while the person may publish there. */
+  publish?: TriageReviewPublishPlaceV1;
 }>): React.ReactElement | null {
   const skip = reviewSkip?.reason === 'draft' && draft === false ? undefined : reviewSkip;
   if (admittedReview === undefined && skip === undefined) return null;
@@ -40,18 +43,26 @@ export function TriageHappierReviewSummary({ admittedReview, observedHead, revie
       {skip === undefined ? null : <SkippedReviewSummary skip={skip} requestKind={requestKind} />}
       {admittedReview === undefined ? null : <AdmittedReviewSummary key={admittedReview.reviewId}
         reviewId={admittedReview.reviewId} roundOrdinal={admittedReview.roundOrdinal}
-        {...(observedHead === undefined ? {} : { observedHead })} />}
+        {...(observedHead === undefined ? {} : { observedHead })} {...(publish === undefined ? {} : { publish })} />}
     </>
   );
 }
 
-function AdmittedReviewSummary({ reviewId, roundOrdinal, observedHead }: Readonly<{
-  reviewId: string; roundOrdinal: number; observedHead?: string;
+function AdmittedReviewSummary({ reviewId, roundOrdinal, observedHead, publish }: Readonly<{
+  reviewId: string; roundOrdinal: number; observedHead?: string; publish?: TriageReviewPublishPlaceV1;
 }>): React.ReactElement {
   const summary = React.useRef<HappierReviewSummaryHandle>(null);
   const refresh = React.useCallback(async () => { await summary.current?.refresh(); }, []);
   useTriagePageRefresh(refresh);
-  return <HappierReviewSummaryHost ref={summary} reviewId={reviewId} pullRequest={{ roundOrdinal, ...(observedHead === undefined ? {} : { observedHead }) }} />;
+  const text = usePluginTranslation();
+  const openPublish = useTriageReviewPublicationOpenerV1(publish?.panel ?? '');
+  return <HappierReviewSummaryHost ref={summary} reviewId={reviewId} pullRequest={{
+    roundOrdinal,
+    ...(observedHead === undefined ? {} : { observedHead }),
+    ...(publish === undefined || openPublish === undefined ? {} : { publish: {
+      title: text('plugins.triage.publication.publishTo', 'Publish to {forge}…', { forge: publish.forgeName }), onPress: openPublish,
+    } }),
+  }} />;
 }
 
 /**

@@ -530,6 +530,38 @@ describe('the GitHub detail as Triage panels', () => {
     expect(await fixture.queryAllByRole('button', { name: 'Edit the automation' })).toHaveLength(0);
   });
 
+  it.each([
+    ['a finished Review of this commit', {}, true],
+    ['a Review of an older commit', { reviewedHead: 'e'.repeat(40) }, false],
+    ['a Review still running', { state: 'running' }, false],
+    ['a repository that takes no reviews', { archived: true }, false],
+  ] as const)('leads from the Review card to the one Publish step only with something to publish: %s', async (_name, given, offered) => {
+    let panel = 'overview';
+    let publishing = false;
+    const fixture = await mountPanel(() => panel, {
+      admittedReview: () => ({ reviewId: 'owned-pr-review', roundOrdinal: 1 }),
+      panelNavigation: { panels: ['overview', 'actions'], select: (next) => { panel = next; },
+        publication: { open: publishing, onOpenChange: (open) => { publishing = open; } } },
+      readCapabilities: async () => ({ kind: 'capabilities', ...projectGithubRepositoryCapabilities({
+        kind: 'readable', repositoryId: '1296269', repositoryKey: 'octo-org/example-app',
+        mergeSettings: { merge: true, squash: false, rebase: null }, archived: 'archived' in given, hasIssues: true,
+      }) }),
+      onAction: (id) => id !== 'review.get' ? undefined : {
+        review: { reviewId: 'owned-pr-review', state: 'state' in given ? given.state : 'completed', currentRoundOrdinal: 1,
+          counts: { total: 2, needsDecision: 0 } },
+        human: { needsYou: { needsYou: false } },
+        roundRevision: { roundOrdinal: 1, reviewedHead: 'reviewedHead' in given ? given.reviewedHead : HEAD_REVISION },
+      },
+    });
+    await expect(fixture.findByRole('button', { name: 'Open review' })).resolves.toBeDefined();
+    if (!offered) {
+      expect(await fixture.queryByRole('button', { name: 'Publish to GitHub…' })).toBeUndefined();
+      return;
+    }
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Publish to GitHub…' })); });
+    expect({ panel, publishing }).toEqual({ panel: 'actions', publishing: true });
+  });
+
   it('does not scan Reviews when this PR has no admitted Review relation', async () => {
     const reads: string[] = [];
     const fixture = await mountPanel('overview', { reads });

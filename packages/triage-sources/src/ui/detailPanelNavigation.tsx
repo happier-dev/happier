@@ -53,6 +53,8 @@ export type TriageDetailPanelNavigationV1 = Readonly<{
    * press can start. A source never starts a Review itself; "Review anyway" on a skipped Review borrows this one.
    */
   reviewAnyway?: () => void;
+  /** The entry's one Publish step: any of its panels can open it, the panel that holds the form shows it. */
+  publication?: Readonly<{ open: boolean; onOpenChange(open: boolean): void }>;
 }>;
 
 /** A complete file walk supplies the badge without another provider request. */
@@ -100,6 +102,23 @@ export function TriageDetailPanelNavigationProvider(props: Readonly<{
       {props.children}
     </TriageDetailPanelNavigationContext.Provider>
   );
+}
+
+/** Whether the Publish step is open. The frame keeps it across panels; a standalone page keeps its own. */
+export function useTriageReviewPublicationOpenV1(): readonly [open: boolean, onOpenChange: (open: boolean) => void] {
+  const shared = React.useContext(TriageDetailPanelNavigationContext)?.publication;
+  const [open, setOpen] = React.useState(false);
+  return shared === undefined ? [open, setOpen] : [shared.open, shared.onOpenChange];
+}
+
+/** Goes to the panel that holds the Publish step with the step open, or `undefined` when the frame cannot. */
+export function useTriageReviewPublicationOpenerV1(panel: string): (() => void) | undefined {
+  const publication = React.useContext(TriageDetailPanelNavigationContext)?.publication;
+  const openPanel = useTriageDetailPanelOpener(panel);
+  return publication === undefined || openPanel === undefined ? undefined : () => {
+    openPanel();
+    publication.onOpenChange(true);
+  };
 }
 
 /** Opens `panel` through the frame, or `undefined` when no frame offers that panel. */

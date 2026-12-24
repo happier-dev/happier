@@ -203,6 +203,8 @@ export function ReviewPublicationSheet(
     <Stack gap="medium" testID={props.testID}>
       <Stack gap="small">
         <Heading level={2} value={text(`${KEY}.title`, 'Publish review')} />
+        <Text variant="meta" tone="secondary"
+          value={text(`${KEY}.lead`, 'Nothing is posted to {forge} until you press Publish.', { forge: props.forgeName })} />
         {props.description ? <Text variant="meta" tone="secondary" value={props.description} /> : null}
       </Stack>
       <Field label={text(`${KEY}.reviewType`, 'Review type')}>

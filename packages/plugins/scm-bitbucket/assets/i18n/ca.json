@@ -297,6 +297,7 @@
   "plugins.triage.publication.result.verdict.published": "Veredicte publicat",
   "plugins.triage.publication.result.verdict.uncertain": "Veredicte sense confirmar",
   "plugins.triage.publication.result.verdict.failed": "Veredicte no publicat",
+  "plugins.triage.publication.publishTo": "Publica a {forge}…",
   "plugins.triage.sourceWrite.approval": "Esperant aprovació",
   "plugins.bitbucket.ui.files.added": "Afegit",
   "plugins.bitbucket.ui.files.deleted": "Suprimit",

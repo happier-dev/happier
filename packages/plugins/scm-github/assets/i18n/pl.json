@@ -1222,6 +1222,7 @@
   "plugins.triage.publication.result.verdict.published": "Werdykt opublikowany",
   "plugins.triage.publication.result.verdict.uncertain": "Werdykt niepotwierdzony",
   "plugins.triage.publication.result.verdict.failed": "Werdykt nie został opublikowany",
+  "plugins.triage.publication.publishTo": "Opublikuj w {forge}…",
   "plugins.github.ui.overview.branchRulesUnavailable": "Reguły gałęzi bazowej są niedostępne.",
   "plugins.github.actions.bulk.accepted": "Przyjęto",
   "plugins.github.actions.bulk.confirmed": "Potwierdzono",

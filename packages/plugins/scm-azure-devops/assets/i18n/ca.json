@@ -335,6 +335,7 @@
   "plugins.triage.publication.result.verdict.published": "Veredicte publicat",
   "plugins.triage.publication.result.verdict.uncertain": "Veredicte sense confirmar",
   "plugins.triage.publication.result.verdict.failed": "Veredicte no publicat",
+  "plugins.triage.publication.publishTo": "Publica a {forge}…",
   "plugins.triage.sourceWrite.approval": "Esperant aprovació",
   "plugins.azureDevops.ui.files.added": "Afegit",
   "plugins.azureDevops.ui.files.deleted": "Suprimit",

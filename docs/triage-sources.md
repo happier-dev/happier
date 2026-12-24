@@ -1991,7 +1991,14 @@ for reviews, single comments and replies. A forge supplies its Action input, its
 result schema and the wording only it has. When an answer leaves it open whether
 something was published, including one this build cannot read, the entry is read
 again and the control stays disabled until the entry is reopened. A refusal
-before sending does neither.
+before sending does neither. After a complete success the step closes with its
+result beside the publish entry.
+
+The Triage frame keeps whether the step is open (`publication` in the panel
+navigation), so the Review card on Overview opens it with "Publish to …" in
+whichever panel the forge keeps the form. The card offers it for a finished
+Review of the observed head while the forge offers publishing; it says nothing
+about earlier publications, because the page holds no such fact.
 
 When GitHub declines an approval or request for changes on the reviewer's own
 pull request, publication reports `github_review_own_pull_request`. The reviewer

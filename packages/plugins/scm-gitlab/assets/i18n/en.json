@@ -407,6 +407,7 @@
   "plugins.triage.publication.result.verdict.published": "Verdict published",
   "plugins.triage.publication.result.verdict.uncertain": "Verdict unconfirmed",
   "plugins.triage.publication.result.verdict.failed": "Verdict not published",
+  "plugins.triage.publication.publishTo": "Publish to {forge}…",
   "plugins.triage.sourceWrite.approval": "Waiting for approval",
   "plugins.gitlab.actions.listProjects": "List GitLab projects",
   "plugins.gitlab.actions.listDeployments": "List GitLab deployments",

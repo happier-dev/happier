@@ -1222,6 +1222,7 @@
   "plugins.triage.publication.result.verdict.published": "裁决已发布",
   "plugins.triage.publication.result.verdict.uncertain": "裁决未确认",
   "plugins.triage.publication.result.verdict.failed": "裁决未发布",
+  "plugins.triage.publication.publishTo": "发布到 {forge}…",
   "plugins.github.ui.overview.branchRulesUnavailable": "无法获取基准分支规则。",
   "plugins.github.actions.bulk.accepted": "已接受",
   "plugins.github.actions.bulk.confirmed": "已确认",

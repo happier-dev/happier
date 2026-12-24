@@ -335,6 +335,7 @@
   "plugins.triage.publication.result.verdict.published": "Veredicto publicado",
   "plugins.triage.publication.result.verdict.uncertain": "Veredicto sin confirmar",
   "plugins.triage.publication.result.verdict.failed": "Veredicto no publicado",
+  "plugins.triage.publication.publishTo": "Publicar en {forge}…",
   "plugins.triage.sourceWrite.approval": "Esperando aprobación",
   "plugins.azureDevops.ui.files.added": "Añadido",
   "plugins.azureDevops.ui.files.deleted": "Eliminado",

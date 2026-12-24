@@ -50,7 +50,12 @@ export type HappierReviewSummaryHostProps = Readonly<{
    * primary (Reviews: implementing leads only once every finding is decided).
    */
   leadsPage?: boolean;
-  pullRequest?: Readonly<{ roundOrdinal: number; observedHead?: string }>;
+  pullRequest?: Readonly<{
+    roundOrdinal: number;
+    observedHead?: string;
+    /** The page's way to publish this Review; shown once it finished and while it is about the observed head. */
+    publish?: Readonly<{ title: string; onPress: () => void }>;
+  }>;
 }>;
 
 const utf8Decoder = new TextDecoder();
@@ -158,6 +163,9 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   const row = window?.rows.find(value => value.rowId === opened);
   const findingsOrdinal = publication.status === 'current' ? publication.roundOrdinal : roundOrdinal;
   const observedHead = pullRequest?.observedHead;
+  const reviewState = visibleDetail?.review.state;
+  const publish = publication.status === 'current' && (reviewState === 'completed' || reviewState === 'partial')
+    ? pullRequest?.publish : undefined;
   const showNewRoundOffer = detail.freshness === 'fresh' && publication.status !== 'current';
   // Stable across the card's own renders, so the summary's memo holds while nothing the findings depend on changed.
   const hostFindings = React.useMemo(() => presentationHost?.renderReviewRoundFindings?.({ reviewId,
@@ -185,9 +193,12 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
           onOpenRow={id => setOpened(current => current === id ? null : id)} reviewers=""
           more={!hostFindings && window?.cursor ? <Button title={text('happier.plugin-ui.review.more', 'More findings · Open review')}
             variant="plain" size="small" onPress={openReview} /> : undefined}
-          actions={<Button title={text('happier.plugin-ui.review.open', 'Open review')} size="small" onPress={openReview}
+          actions={<>
+            {publish ? <Button title={publish.title} size="small" variant="plain" onPress={publish.onPress} /> : null}
+            <Button title={text('happier.plugin-ui.review.open', 'Open review')} size="small" onPress={openReview}
             // The Review owner's needsYou: a requested verdict or a finding still to decide (Triage's header reads the same).
-            variant={leadsPage === true && visibleDetail?.human.needsYou.needsYou === true ? 'primary' : 'secondary'} />} />
+            variant={leadsPage === true && visibleDetail?.human.needsYou.needsYou === true ? 'primary' : 'secondary'} />
+          </>} />
         {!hostFindings && row && decision ? <HappierReviewFinding rowId={row.rowId} finding={row.finding}
           accessibilityLabel={row.finding.title}
           severityLabel={severityWord(row.finding.severity)} location={formatHappierReviewFindingLocation(row.finding)}

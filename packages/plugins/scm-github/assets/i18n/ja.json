@@ -1222,6 +1222,7 @@
   "plugins.triage.publication.result.verdict.published": "判定を公開しました",
   "plugins.triage.publication.result.verdict.uncertain": "判定は未確認です",
   "plugins.triage.publication.result.verdict.failed": "判定は公開されませんでした",
+  "plugins.triage.publication.publishTo": "{forge} に公開…",
   "plugins.github.ui.overview.branchRulesUnavailable": "ベースブランチのルールを取得できません。",
   "plugins.github.actions.bulk.accepted": "受理済み",
   "plugins.github.actions.bulk.confirmed": "確認済み",

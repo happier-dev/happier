@@ -127,6 +127,7 @@ import {
   TriageDetailChecks,
   type TriageDetailChecksRollupV1,
   useTriageDetailPanelOpener,
+  useTriageReviewPublicationOpenV1,
   TriageStatusRow,
   TriageActivityTimeline,
   TriageSourceCommentComposer,
@@ -1726,7 +1727,7 @@ function WritesSection({
     [input],
   );
   // Publishing a review is one task: while its step is open, the pull request's other changes step aside.
-  const [publishing, setPublishing] = React.useState(false);
+  const [publishing, setPublishing] = useTriageReviewPublicationOpenV1();
   if (offered.length === 0 && kindId !== 'pull-request') return null;
 
   return (
@@ -4361,6 +4362,7 @@ function GithubStoryOverview({
   overview,
   refresh,
   capabilitiesFailure,
+  publishOffered,
   onOpenFile,
 }: Readonly<{
   input: TriageDetailSurfaceInputV1;
@@ -4370,6 +4372,7 @@ function GithubStoryOverview({
   overview: GithubOverviewControllerV1;
   refresh: () => Promise<void>;
   capabilitiesFailure: TriageSourceFailureV1 | null;
+  publishOffered: boolean;
   onOpenFile: (path: string) => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
@@ -4383,7 +4386,8 @@ function GithubStoryOverview({
   const byline = [exact?.author, opened].filter((part): part is string => typeof part === 'string' && part.length > 0);
   return (
     <Stack gap="large">
-    {kindId === 'pull-request' ? <TriageHappierReviewSummary admittedReview={input.admittedReview} observedHead={input.observation.snapshot.reviewRevision?.headSha} reviewSkip={input.reviewSkip} draft={exact?.kindId === 'pull-request' && exact.draft === true} /> : null}
+    {kindId === 'pull-request' ? <TriageHappierReviewSummary admittedReview={input.admittedReview} observedHead={input.observation.snapshot.reviewRevision?.headSha} reviewSkip={input.reviewSkip} draft={exact?.kindId === 'pull-request' && exact.draft === true}
+      {...(publishOffered ? { publish: { forgeName: 'GitHub', panel: 'actions' } } : {})} /> : null}
     <TriageDetailStory kind={kindId === 'issue' ? 'report' : 'ask'}
         // Nothing to show yet (no last read, no list summary) while the first read settles: hold ①'s place.
         loading={exact === null && overview.failure === null && (ask === undefined || ask === null || ask.length === 0)}
@@ -4619,7 +4623,9 @@ function GithubDetailBody({
             .map((declaration) => [declaration.id === 'timeline' ? 'activity' : declaration.id, declaration.retention]))}
           panels={{
             overview: <GithubStoryOverview input={input} kindId={kindId} locale={locale} nowMs={nowMs} overview={overview} refresh={primaryController.refresh}
-              capabilitiesFailure={capabilities.kind === 'unavailable' ? capabilities.failure : null} onOpenFile={openFile} />,
+              capabilitiesFailure={capabilities.kind === 'unavailable' ? capabilities.failure : null} onOpenFile={openFile}
+              publishOffered={githubOffersPullRequestReviewPublication(input)
+                && githubOperationCapabilityReason(text, capabilities, 'pullRequestSubmitReview') === null} />,
             activity: kindId === 'pull-request'
               ? (
                 <PullRequestActivityPanel
