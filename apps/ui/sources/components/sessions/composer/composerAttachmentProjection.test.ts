@@ -3,6 +3,7 @@ import type {
 import type {
     PluginProjectedComposerAttachmentEntryV1,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildSessionInputForgeEvidenceAttachmentValueV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceAttachmentV1';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -42,6 +43,18 @@ describe('composer attachment row projection', () => {
         }));
         items[0]?.onRemove?.();
         expect(onRemove).toHaveBeenCalledWith('issue-42');
+    });
+
+    it('names attached evidence by its own title, not by the plugin that carries it', () => {
+        const evidence = buildSessionInputForgeEvidenceAttachmentValueV1({ v: 1, items: [{
+            source: { kind: 'alert', label: 'Library · Production' }, author: { kind: 'process' }, text: 'Reference',
+        }] });
+        const [item] = projectComposerAttachmentRowItems({ attachments: [{
+            v: 1, instanceId: 'evidence', attachment: { pluginId: 'happier.triage', localId: 'entry' }, ...evidence,
+            presentation: { ...evidence.presentation, typeLabel: 'PRs & Issues' }, availability: { status: 'ready' },
+        }], onRemove: vi.fn() });
+
+        expect(item).toMatchObject({ label: 'Library · Production', accessibilityLabel: 'Library · Production' });
     });
 
     it('keeps an unavailable persisted attachment visible and removable as a fallback badge', () => {

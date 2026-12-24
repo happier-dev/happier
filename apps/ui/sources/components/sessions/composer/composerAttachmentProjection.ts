@@ -6,6 +6,7 @@ import {
 import {
     type PluginProjectedComposerAttachmentEntryV1,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { readSessionInputForgeEvidenceAttachmentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
 
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -150,7 +151,8 @@ export function projectComposerAttachmentRowItems(input: Readonly<{
             ? input.renderSurface?.({ attachment, catalog })
             : undefined;
         const removeAttachment = input.onRemove;
-        const typedLabel = attachment.presentation.typeLabel
+        // Evidence travels in another attachment's kind, so that kind's name would say the wrong thing about it.
+        const typedLabel = attachment.presentation.typeLabel && !readSessionInputForgeEvidenceAttachmentV1(attachment.value)
             ? `${attachment.presentation.typeLabel}: ${attachment.presentation.label}` : attachment.presentation.label;
         const onRemove = removeAttachment === undefined
             ? undefined

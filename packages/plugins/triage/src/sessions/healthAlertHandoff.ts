@@ -127,16 +127,18 @@ async function readFailureSubject(
         && (context.workspace.serverId !== selected.serverId || context.workspace.machineId !== selected.machineId))) return null;
     // The host Action dispatcher admits and validates these DTOs. These are
     // authenticated read results, not caller-authored evidence or authority.
-    const read = async <K extends 'deployments.receipts.get' | 'deployments.environments.get' | 'deployments.domains.get' | 'action.operations.get' | 'workflow.run.get'>(
+    const read = async <K extends 'deployments.receipts.get' | 'deployments.environments.get' | 'deployments.domains.get' | 'action.operations.get' | 'workflow.run.get' | 'projects.sources.read' | 'artifact.get'>(
         id: K, value: PluginActionInputById[K],
     ) => await host.executeAction(id, value as JsonReadInput, { signal }) as PluginActionResultById[K];
     let affected: { serverId: string; machineId: string } | undefined;
     let workspace = context.workspace;
     let projectSourceId: string | undefined;
+    let environmentContentId: string | undefined;
     const environmentPlacement = async (environmentId: string) => {
         const result = await read('deployments.environments.get', { serverId, environmentId });
         if (!result.ok || result.environment.id !== environmentId) return false;
         projectSourceId = result.environment.projectSourceId;
+        environmentContentId = result.environment.contentArtifactId;
         if (!affected && result.environment.controllerMachineId) affected = { serverId, machineId: result.environment.controllerMachineId };
         return true;
     };
@@ -221,7 +223,14 @@ async function readFailureSubject(
             if (!await environmentPlacement(subject.environmentId)) return null;
             if (subject.readiness && subject.readiness.projectId !== projectSourceId) return null;
             reference = { actionId: 'deployments.environments.get', input: { serverId, environmentId: subject.environmentId } };
-            evidenceLabel = 'Environment reference';
+            // The chip reads what the person attached. A name that can't be read leaves the plain reference.
+            const [project, environment] = await Promise.all([
+                projectSourceId ? read('projects.sources.read', { serverId, sourceId: projectSourceId }).catch(() => null) : null,
+                environmentContentId ? read('artifact.get', { artifactId: environmentContentId }).catch(() => null) : null,
+            ]);
+            const environmentName = environment?.artifact?.header?.title;
+            evidenceLabel = [project?.ok ? project.source.name : null, typeof environmentName === 'string' ? environmentName : null]
+                .filter(Boolean).join(' · ') || 'Environment reference';
             break;
         }
     }

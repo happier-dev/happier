@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { readOwnedNoticeArtifactV1 } from '@happier-dev/plugin-sdk/protocol';
 import { TriageSessionHandoffInputV1Schema } from '@happier-dev/triage-protocol/v1';
-import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, type DeploymentContentV1 } from '@happier-dev/deployment-protocol/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, type DeploymentContentV1 } from '@happier-dev/deployment-protocol/v1';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { readTriageHealthAlertHandoffV1 } from './healthAlertHandoff.js';
@@ -204,6 +204,9 @@ describe('typed failure subjects through the existing investigation owner', () =
                     result: 'PRIVATE LOG MUST NOT BE COPIED' };
                 if (id === 'deployments.receipts.get') return readReceiptFixture(receipt,
                     input !== null && typeof input === 'object' && !Array.isArray(input) && input.projection === 'investigation');
+                if (id === 'artifact.get' && JSON.stringify(input).includes('environment-content')) return { artifact: {
+                    ...receipt.artifact, artifactId: 'environment-content',
+                    header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, body: '{}' } };
                 if (id === 'artifact.get') {
                     const result = await artifactExecutor.execute('artifact.get', input, {
                         surface: 'ui', authority: 'present_user', runtimeAccountId: 'account-a', serverId: 'server-a',
@@ -216,7 +219,9 @@ describe('typed failure subjects through the existing investigation owner', () =
                     createdAt: 100, startedAt: 110, settledAt: 120,
                     error: { code: 'setup_failed', message: 'PRIVATE LOG MUST NOT BE COPIED' } } };
                 if (id === 'deployments.environments.get') return { ok: true, environment: { id: 'environment',
-                    serverId: 'server-a', projectSourceId: 'project', runtimeTargetLinkId: 'link', controllerMachineId: 'machine-a' }, targetLinks: [] };
+                    serverId: 'server-a', projectSourceId: 'project', runtimeTargetLinkId: 'link', controllerMachineId: 'machine-a',
+                    contentArtifactId: 'environment-content' }, targetLinks: [] };
+                if (id === 'projects.sources.read') return { ok: true, canManage: true, source: { id: 'project', name: 'Library' } };
                 if (id === 'deployments.domains.get') return { ok: true, domain: { id: 'domain-a', environmentId: 'environment' } };
                 throw new Error(`Unexpected read ${id}`);
             },
@@ -247,6 +252,7 @@ describe('typed failure subjects through the existing investigation owner', () =
                     source: { kind: 'repository', projectSourceId: 'project', sourceRevision: 7, sha: 'a'.repeat(40) } },
             } });
         } else if (subject.kind === 'deploymentEnvironment') {
+            expect(result?.kind === 'ready' && result.evidence.source.label).toBe('Library · Production');
             expect(result?.kind === 'ready' && JSON.parse(result.evidence.text)).toMatchObject({ read: {
                 actionId: 'deployments.environments.get', input: { serverId: 'server-a', environmentId: 'environment' } } });
             if ('readiness' in subject && subject.readiness) {

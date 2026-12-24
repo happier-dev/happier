@@ -152,7 +152,7 @@ describe('committed Session expression presentation', () => {
     expect(
       screen.findByTestId('transcript-composer-attachment:m1:review'),
     ).not.toBeNull();
-    expect(screen.getTextContent()).toContain('Review comment: Review #42');
+    expect(screen.getTextContent()).toContain('Review #42');
     expect(screen.getTextContent()).not.toContain('secret-token');
   });
 });

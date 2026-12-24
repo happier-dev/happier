@@ -26,7 +26,7 @@ function resolveStatusPillVariant(tone: TranscriptComposerAttachment['tone']): S
 }
 
 function accessibleAttachmentLabel(attachment: TranscriptComposerAttachment): string {
-    return [attachment.typeLabel, attachment.label, attachment.description]
+    return [attachment.typeLabel || null, attachment.label, attachment.description]
         .filter((part): part is string => part !== null)
         .join(' — ');
 }
@@ -70,7 +70,6 @@ export const ComposerAttachmentFallbackRow = React.memo((props: ComposerAttachme
                         </View>
                     );
                 }
-                const label = `${attachment.typeLabel}: ${attachment.label}`;
                 return (
                     <View
                         key={attachment.instanceId}
@@ -81,7 +80,7 @@ export const ComposerAttachmentFallbackRow = React.memo((props: ComposerAttachme
                     >
                         <StatusPill
                             variant={resolveStatusPillVariant(attachment.tone)}
-                            label={label}
+                            label={attachment.label}
                             labelVariant="phrase"
                             labelNumberOfLines={1}
                             leading={(

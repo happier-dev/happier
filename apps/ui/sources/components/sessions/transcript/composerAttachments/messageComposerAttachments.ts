@@ -3,6 +3,7 @@ import * as React from 'react';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { readComposerExpressionV1, type ComposerAttachmentInputV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { ExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
+import { readSessionInputForgeEvidenceAttachmentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
 import type { SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import type { MessageStructuredReferences } from '../references/messageStructuredReferences';
 
@@ -35,7 +36,8 @@ function projectTranscriptComposerAttachment(
 ): TranscriptComposerAttachment {
     return Object.freeze({
         instanceId: attachment.instanceId,
-        typeLabel: attachment.presentation.typeLabel,
+        // Evidence travels in another attachment's kind, whose name would say the wrong thing about it.
+        typeLabel: readSessionInputForgeEvidenceAttachmentV1(attachment.value) ? '' : attachment.presentation.typeLabel,
         label: attachment.presentation.label,
         description: attachment.presentation.description ?? null,
         icon: attachment.presentation.icon ?? null,

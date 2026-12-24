@@ -52,7 +52,8 @@ describe('persisted composer attachment replay', () => {
             messageId="sent-message"
             attachments={resolveMessageComposerAttachments(JSON.parse(persistedBytes))}
         />);
-        expect(mounted.getTextContent()).toContain('Issue: Issue #42');
+        expect(mounted.getTextContent()).toContain('Issue #42');
+        expect(mounted.getTextContent()).not.toContain('Issue: ');
         expect(mounted.getTextContent()).toContain('Presentation captured at Send');
         await mounted.unmount();
 
@@ -64,7 +65,7 @@ describe('persisted composer attachment replay', () => {
             attachments={reloaded}
         />);
         expect(replay.findByTestId('transcript-composer-attachment:sent-message:triage-entry-42')).not.toBeNull();
-        expect(replay.getTextContent()).toContain('Issue: Issue #42');
+        expect(replay.getTextContent()).toContain('Issue #42');
         expect(replay.getTextContent()).toContain('Presentation captured at Send');
         expect(replay.getTextContent()).not.toContain('Changed current draft');
         expect(JSON.stringify(reloaded)).not.toContain('private-repository-scope');
