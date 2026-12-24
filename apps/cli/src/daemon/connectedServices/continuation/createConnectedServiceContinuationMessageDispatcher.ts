@@ -3,11 +3,13 @@ import { createHash } from 'node:crypto';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionContinuationResumePromptModeV1 } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
-import { sendSessionMessage } from '@/session/services/sendSessionMessage';
+import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
+import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { logger } from '@/ui/logger';
 
 import { continueConnectedServiceRecoveryForScope, type ConnectedServiceContinuationInterruption } from './continuationResumePrompt';
+import { sendSessionContinuationMessage } from './sendSessionContinuationMessage';
 import type { ConnectedServiceRuntimeAuthFailureKind } from '../runtimeAuth/types';
 
 export type { ConnectedServiceContinuationInterruption } from './continuationResumePrompt';
@@ -20,8 +22,9 @@ export type RuntimeAuthRecoveryContinuationAdmission = Readonly<{
 
 type ConnectedServiceContinuationMessageDispatcherDeps = Readonly<{
   credentials: StoredCredentials;
-  // Continuations use the ordinary overload, never protected input admission.
-  sendMessage?: (...args: Parameters<typeof sendSessionMessage>) => ReturnType<typeof sendSessionMessage>;
+  sendMessage?: typeof sendSessionContinuationMessage;
+  /** Outside the daemon, the Session's own Machine transport. */
+  machineAdmissionTransport?: CliActionMachineAdmissionTransport;
 }>;
 
 function createContinuationLocalId(sessionId: string, attemptId: string, interruptedOriginId: string): string {
@@ -43,7 +46,7 @@ function createContinuationLocalId(sessionId: string, attemptId: string, interru
 export function createConnectedServiceContinuationMessageDispatcher(
   deps: ConnectedServiceContinuationMessageDispatcherDeps,
 ) {
-  const sendMessage = deps.sendMessage ?? sendSessionMessage;
+  const sendMessage = deps.sendMessage ?? sendSessionContinuationMessage;
 
   return {
     async sendContinuationPrompt(input: Readonly<{
@@ -63,6 +66,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
         resumeInactiveSession: false,
         wait: false,
         timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
+        ...(deps.machineAdmissionTransport ? { machineAdmissionTransport: deps.machineAdmissionTransport } : {}),
       });
       if (!sent.ok) {
         throw new Error(`continuation_prompt_send_failed:${sent.code}`);

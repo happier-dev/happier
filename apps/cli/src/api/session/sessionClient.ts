@@ -1979,6 +1979,7 @@ export class ApiSessionClient extends EventEmitter {
         this.usageLimitRecoveryRuntime = createSessionUsageLimitRecoveryRuntime({
             sessionId: this.sessionId,
             currentMachineId: options.localMachineId ?? null,
+            ...(options.machineAdmissionTransport ? { machineAdmissionTransport: options.machineAdmissionTransport } : {}),
             getMetadata: () => this.getMetadataSnapshot(),
             updateMetadata: update => this.updateMetadata(update),
             runRequest: operation => this.runSessionRequest(operation),

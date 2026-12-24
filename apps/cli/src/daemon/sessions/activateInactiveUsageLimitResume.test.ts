@@ -4,6 +4,7 @@ import type { Metadata } from '@/api/types';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import type { SessionRuntimeIssueV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { buildUsageLimitIssueFingerprint, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { answerLatestTurnInputsRead } from '@/testkit/backends/latestTurnInputs';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { activateInactiveUsageLimitResume } from './activateInactiveUsageLimitResume';
 import { createBackoffSessionUsageLimitRecoveryControlAdapter } from '@/session/usageLimitRecoveryControls/createBackoffSessionUsageLimitRecoveryControlAdapter';
@@ -36,6 +37,8 @@ describe('activateInactiveUsageLimitResume', () => {
     vi.resetAllMocks();
     installAxiosRequestMethodAdapter();
     http.get.mockImplementation(async (url: string) => {
+      const turnRead = answerLatestTurnInputsRead(url, sessionId, 'canonical-failed-turn');
+      if (turnRead) return turnRead;
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
         recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },

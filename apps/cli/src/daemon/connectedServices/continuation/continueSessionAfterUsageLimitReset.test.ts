@@ -9,9 +9,16 @@ import type { RuntimeAuthRecoveryIntent } from '../runtimeAuth/RuntimeAuthRecove
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { buildConnectedServiceAuthGroupObservedFailureMemberState } from '../accountGroups/runtimeState/buildConnectedServiceAuthGroupObservedFailureMemberState';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deriveSessionInputActionRequestAttributionV1, readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { projectSettledSessionInputMeta, readSessionInputAuthority, readSessionInputRequest, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { configuration } from '@/configuration';
+import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
+import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { SessionRuntimeIssueV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import { answerLatestTurnInputsRead, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { continueAccountQualifiedSessionAfterUsageLimitReset, continueSessionAfterUsageLimitReset } from './continueSessionAfterUsageLimitReset';
@@ -36,7 +43,9 @@ vi.mock('axios', async importOriginal => {
 
 const sessionId = 'c123456789012345678901234';
 const serviceId = 'happier.agent.claude/claude-subscription';
-const credentials = { token: 'quota-recovery-test', encryption: null };
+const ownerAccountId = 'owner-account';
+const homeId = 'srv_continuation_home';
+const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: ownerAccountId })).toString('base64url')}.sig`, encryption: null };
 const issue: SessionRuntimeIssueV1 = {
   v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
   agentId: 'claude', agentTurnId: 'interrupted-turn', occurredAt: 100,
@@ -50,10 +59,16 @@ const recovery: SessionUsageLimitRecoveryV1 = {
   selectedAuth: { kind: 'profile', serviceId, profileId: 'account-1' },
 };
 
-function fixture(overrides: Partial<RawSessionRecord> = {}) {
+function storedInput(accountId: string | null, seq = 4, stored: Partial<SessionMessageV1> = {}) {
+  return createTurnInputFixture({ seq, ...(accountId ? { inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId,
+      sessionRelationship: accountId === ownerAccountId ? 'owner' : 'sharedEditor' } } : {}), ...stored });
+}
+
+function fixture(overrides: Partial<RawSessionRecord> = {}, turnInputs: readonly ReturnType<typeof storedInput>[] = [storedInput(ownerAccountId)]) {
   const selectedAuth = { ...recovery.selectedAuth, retiredSelectionField: true };
   const fixtureRecovery: SessionUsageLimitRecoveryV1 = { ...recovery, selectedAuth };
   const metadata = {
+    machineId: 'this-machine',
     connectedServices: { v: 2, retiredBindingsField: true, bindingsByServiceId: {
       [serviceId]: { source: 'connected', selection: 'profile', profileId: 'account-1', retiredBindingField: true },
     } },
@@ -65,6 +80,9 @@ function fixture(overrides: Partial<RawSessionRecord> = {}) {
     ...overrides,
   });
   http.get.mockImplementation(async (url: string) => {
+    const turnRead = answerLatestTurnInputsRead(url, sessionId, rawSession.latestTurnId!, turnInputs);
+    if (turnRead) return turnRead;
+    if (url.endsWith('/pending')) return { status: 200, data: { pending: [] } };
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
@@ -336,6 +354,72 @@ describe('continueSessionAfterUsageLimitReset', () => {
         } }) },
       }), expect.anything());
     expect(http.post).toHaveBeenCalledOnce();
+  });
+
+  describe('whose turn stopped', () => {
+    const guestAccountId = 'guest-account';
+    const admitted = vi.fn<CliActionMachineAdmissionTransport>();
+    let release = () => {};
+    beforeEach(() => {
+      admitted.mockImplementation(async request => ({ status: 'accepted', localId: request.localId }));
+      release = installDaemonMachineAdmissionTransport({ serverId: configuration.activeServerId, transport: admitted });
+      vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } })));
+    });
+    afterEach(() => { release(); vi.unstubAllGlobals(); });
+
+    /** What the Session's process decides about a change to the owner's Account while it answers the input. */
+    const refusalWhileAnswering = (input: ReturnType<typeof storedInput>) => readAccountChangeRefusalV1({
+      runtimeAccountId: ownerAccountId, actionCaller: { kind: 'session', sessionId },
+      actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: input.localId,
+        persona: { serverId: homeId, sessionId }, messageRole: input.messageRole, inputAdmissionReceipt: input.inputAdmissionReceipt,
+        inputAuthority: readSessionInputAuthority((input.content as { v: { meta?: unknown } }).v.meta, 'stored'), origin: null }),
+    });
+
+    it('keeps another person\u2019s refusals through one continuation and the next', async () => {
+      const asked = storedInput(guestAccountId);
+      expect(refusalWhileAnswering(asked)).toMatchObject({ errorCode: 'permission_denied' });
+      let stopped = asked;
+      for (const seq of [5, 6]) {
+        admitted.mockClear();
+        expect(await continueSessionAfterUsageLimitReset(fixture({}, [stopped]))).toEqual({ status: 'continued' });
+        expect(http.post).not.toHaveBeenCalled();
+        expect(admitted).toHaveBeenCalledOnce();
+        const request = admitted.mock.calls[0]![0];
+        expect(request).toMatchObject({ sessionId, targetMachineId: 'this-machine', requestedAction: { v: 1, kind: 'send_now' } });
+        // The Session's process settles the admitted request into the authority its transcript keeps.
+        const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine' } as const;
+        const record = (request.content as { v: { meta: Record<string, unknown> } }).v;
+        const inputRequest = readSessionInputRequest(record.meta, 'stored')!;
+        const meta = projectSettledSessionInputMeta({ meta: record.meta, request: inputRequest, inputAdmissionReceipt, authority:
+          settleSessionInputRequest({ request: inputRequest, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt }) });
+        stopped = storedInput(null, seq, { localId: request.localId, content: { t: 'plain', v: { ...record, meta } }, inputAdmissionReceipt });
+        expect(refusalWhileAnswering(stopped)).toMatchObject({ errorCode: 'permission_denied' });
+      }
+    });
+
+    it('continues the owner\u2019s turn as the owner\u2019s own message', async () => {
+      expect(await continueSessionAfterUsageLimitReset(fixture())).toEqual({ status: 'continued' });
+      expect(http.post).toHaveBeenCalledOnce();
+      expect(admitted).not.toHaveBeenCalled();
+    });
+
+    it('leaves another person\u2019s turn to the message already waiting', async () => {
+      const input = fixture({}, [storedInput(guestAccountId)]);
+      const read = http.get.getMockImplementation()!;
+      http.get.mockImplementation(async (url: string) => url.endsWith('/pending')
+        ? { status: 200, data: { pending: [{ localId: 'newer', status: 'queued' }] } } : read(url));
+      expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
+      expect(admitted).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['several people worked on the turn', [storedInput(ownerAccountId), storedInput(guestAccountId, 5)]],
+      ['the turn recorded no input', []],
+    ] as const)('sends nothing when %s', async (_case, inputs) => {
+      expect(await continueSessionAfterUsageLimitReset(fixture({}, inputs))).toEqual({ status: 'suppressed' });
+      expect(http.post).not.toHaveBeenCalled();
+      expect(admitted).not.toHaveBeenCalled();
+    });
   });
 
   it.each([0, 1_000, 4_000])('continues the same failed turn after a %i ms reset-clock change', async driftMs => {

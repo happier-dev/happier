@@ -624,7 +624,7 @@ import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentn
 import {
   persistUsageLimitRecoveryFieldDurably,
 } from '@/session/usageLimitRecoveryControls/persistUsageLimitRecoveryFieldDurably';
-import { sendSessionMessage } from '@/session/services/sendSessionMessage';
+import { sendSessionContinuationMessage } from '@/daemon/connectedServices/continuation/sendSessionContinuationMessage';
 import type { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { refreshAccountSettingsForDaemonRequest } from './accountSettingsFreshness';
 import { isScopedSessionLaunch, readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
@@ -2747,7 +2747,9 @@ export async function startDaemonSessionControlRuntime(
     reported: boolean;
     continuedOn: ConnectedServiceProviderOutcomeTarget | null;
     /** The accounts that already refused the message being worked on; each is tried once for it. */
-    readonly triedProfileIds: ReadonlySet<string>;
+    triedProfileIds: ReadonlySet<string>;
+    /** The turn that worked on that message; null while its turn, or its repeat's, hasn't started. */
+    turnId: string | null;
     resetsAtMs: number | null;
     /** No account was left to try for this message. */
     usedUp: boolean;
@@ -2797,6 +2799,7 @@ export async function startDaemonSessionControlRuntime(
       const earlier = previous?.usedUp && previous.reported ? undefined : previous;
       modelSourceRefusals.set(refusedSession, { classification: refusal, reported: false, continuedOn: earlier?.continuedOn ?? null,
         triedProfileIds: new Set([...(earlier?.triedProfileIds ?? []), input.failure.observedProfileId].filter(id => typeof id === 'string')),
+        turnId: refusedSession.activeTurnId ?? earlier?.turnId ?? null,
         resetsAtMs: readEarliestTimeMs(earlier?.resetsAtMs, refusal.resetsAtMs,
           refusal.retryAfterMs == null ? null : Date.now() + refusal.retryAfterMs), usedUp: false });
     }
@@ -5477,7 +5480,7 @@ export async function startDaemonSessionControlRuntime(
         return await withSessionAccountContext(input.idOrPrefix, async (accountContext) =>
           await withSessionAccountHome(accountContext, async () => {
             await assertSessionAccountCurrent(input.idOrPrefix, accountContext);
-            return await sendSessionMessage({
+            return await sendSessionContinuationMessage({
               ...input,
               credentials:
                 accountContext?.bootstrap.credentials ?? params.credentials,
@@ -9374,7 +9377,7 @@ export async function startDaemonSessionControlRuntime(
           : null;
         const continuationRecovery = runtimeAuthRecoveryScheduler.readForSession(input.sessionId)
           .find(intent => (intent.attemptId ?? buildRuntimeAuthRecoveryKey(intent)) === interruptedOriginId);
-        const continueAfterRuntimeAuthSwitch =
+        const sendContinuation =
           createConnectedServiceContinuationHandler({
             credentials: sessionCredentials,
             isCurrent: async () => {
@@ -9404,6 +9407,20 @@ export async function startDaemonSessionControlRuntime(
                 turnDeferralQueue: connectedServiceTurnDeferralQueue,
               }),
           });
+        const continueAfterRuntimeAuthSwitch: typeof sendContinuation = async continuation => {
+          if (!modelSourceRefusal) return await sendContinuation(continuation);
+          // The next turn repeats the same message. It can start before this send returns.
+          const { turnId } = modelSourceRefusal;
+          modelSourceRefusal.turnId = null;
+          let sent = false;
+          try {
+            const result = await sendContinuation(continuation);
+            sent = result?.status === 'enqueued';
+            return result;
+          } finally {
+            if (!sent) modelSourceRefusal.turnId ??= turnId;
+          }
+        };
         let supersedingSourceConverged = false;
         const scopedTemporaryThrottleRecovery = {
           ...temporaryThrottleRecovery,
@@ -16819,6 +16836,14 @@ export async function startDaemonSessionControlRuntime(
           const runtimeTargetAtAcceptance =
             connectedServiceRuntimeRegistry.getBySessionId(input.sessionId) ??
             null;
+          if (input.event === 'task_started' && input.turnId) {
+            const refusal = readModelSourceRefusal(input.sessionId);
+            // Any other turn than the message's own or its repeat is a new message: every account may be tried for it.
+            if (refusal && refusal.turnId !== null && refusal.turnId !== input.turnId) {
+              Object.assign(refusal, { triedProfileIds: new Set<string>(), resetsAtMs: null, usedUp: false });
+            }
+            if (refusal) refusal.turnId = input.turnId;
+          }
           // Legacy transcript observations still feed downstream recovery, but
           // only accepted exact turn custody may change foreground activity.
           if (turnCustody.status === 'recorded') {

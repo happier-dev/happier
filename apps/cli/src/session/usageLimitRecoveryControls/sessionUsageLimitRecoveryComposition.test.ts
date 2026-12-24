@@ -11,6 +11,7 @@ import type { enqueuePendingQueueV2MessageViaHttp } from '@/api/session/pendingQ
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { registerSessionUserMessageSendHandler } from '@/rpc/handlers/sessionUserMessageSend';
 import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
+import { answerLatestTurnInputsRead } from '@/testkit/backends/latestTurnInputs';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
@@ -350,6 +351,8 @@ describe('native usage-limit recovery composition', () => {
         if (String(url).includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: {
           session: { ...raw, metadata: JSON.stringify(metadata) },
         } };
+        const turnRead = answerLatestTurnInputsRead(String(url), sessionId, raw.latestTurnId!);
+        if (turnRead) return turnRead;
         throw new Error(`Unexpected Home read: ${url}`);
       });
       vi.spyOn(axios, 'post').mockImplementation(async (url, input: unknown) => {

@@ -181,6 +181,8 @@ describe('Kimi pool recovery through the Session runtime', () => {
       const revision = 'csr_abcdefghijklmnopqrstuv';
       notify.mockImplementation(async ({ sessionId: reportedId, classification }) => {
         expect(reportedId).toBe(sessionId);
+        // A limit that names no account is only for a pool behind the model; the daemon finds none here.
+        if (!classification) return { ok: true, result: { status: 'not_applicable' } };
         return { ok: true, result: await handleConnectedServiceRuntimeAuthFailureForSession({
           getChildren: () => [track], sessionId: reportedId, nowMs: () => 1_000, switchCoordinator, classification,
           resolveRegisteredRuntimeAuthFailureSource: async () => ({
@@ -188,6 +190,7 @@ describe('Kimi pool recovery through the Session runtime', () => {
           }),
         }) };
       });
+      const accountReports = () => notify.mock.calls.flatMap(([report]) => report.classification ? [report.classification.serviceId] : []);
       let stop: (() => Promise<void>) | undefined;
       try {
         const registry = {
@@ -262,13 +265,13 @@ describe('Kimi pool recovery through the Session runtime', () => {
         await expect.poll(() => turns.mock.calls.filter(([mutation]) => mutation.action === 'fail').length).toBe(1);
         await answer('after 429', 'primary answered after 429; previous: before');
         expect(pool.activeProfileId).toBe(primary);
-        expect(notify).not.toHaveBeenCalled();
+        expect(accountReports()).toEqual([]);
 
         send('exhaust primary');
         if (!modelConnected) {
           await expect.poll(() => turns.mock.calls.filter(([mutation]) => mutation.action === 'fail').length).toBe(2);
           await answer('after limit', 'primary answered after limit; previous: after 429');
-          expect(notify.mock.calls.map(([report]) => report.classification.serviceId)).toEqual([]);
+          expect(accountReports()).toEqual([]);
           return;
         }
         await expect.poll(() => pool.activeProfileId).toBe(backup);
@@ -277,7 +280,7 @@ describe('Kimi pool recovery through the Session runtime', () => {
         stop = undefined;
         stop = await open(accepted, nativeSession);
         await answer('after limit', 'backup answered after limit; previous: after 429');
-        expect(notify).toHaveBeenCalledTimes(1);
+        expect(accountReports()).toEqual([serviceId]);
 
         const sends = (await readFile(join(home, 'sends'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
         expect(sends).toEqual([

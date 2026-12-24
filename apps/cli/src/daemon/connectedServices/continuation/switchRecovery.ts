@@ -3,7 +3,7 @@ import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceBindi
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from '@/session/usageLimitRecoveryControls/resolveRoutedUsageLimitRecoveryResumePromptMode';
 import type { TrackedSession } from "@/daemon/types";
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
-import { sendSessionMessage } from '@/session/services/sendSessionMessage';
+import { sendSessionContinuationMessage } from '@/daemon/connectedServices/continuation/sendSessionContinuationMessage';
 import type { ConnectedServiceRuntimeFailureClassification } from "@/daemon/connectedServices/runtimeAuth/types";
 import { createConnectedServiceSwitchDeferralQueue } from "@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue";
 import { runSelectionPostSwitchRecovery } from "@/daemon/connectedServices/sessionAuthSwitch/runSelectionPostSwitchRecovery";
@@ -72,14 +72,14 @@ export function createConnectedServiceContinuationHandler(
       attemptId: string;
       action: 'hot_applied' | 'restart_requested';
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
-    }>) => Promise<void> {
+    }>) => Promise<Awaited<ReturnType<ReturnType<typeof createConnectedServiceContinuationMessageDispatcher>['enqueueInterruptedOriginContinuation']>> | void> {
   const continuationMessageDispatcher =
     createConnectedServiceContinuationMessageDispatcher({
       credentials: params.credentials,
-      sendMessage: async (...args: Parameters<typeof sendSessionMessage>) => {
+      sendMessage: async message => {
         if (params.isCurrent && !(await params.isCurrent()))
           throw new Error('requester_session_not_current');
-        return await sendSessionMessage(...args);
+        return await sendSessionContinuationMessage(message);
       },
     });
   return async (
@@ -92,7 +92,7 @@ export function createConnectedServiceContinuationHandler(
   ) => {
     const interruptedOriginId = params.interruptedOriginId?.trim() ?? '';
     if (!interruptedOriginId) return;
-    await continuationMessageDispatcher.enqueueInterruptedOriginContinuation({
+    return await continuationMessageDispatcher.enqueueInterruptedOriginContinuation({
       sessionId: input.sessionId,
       attemptId: input.attemptId,
       interruptedOriginId,

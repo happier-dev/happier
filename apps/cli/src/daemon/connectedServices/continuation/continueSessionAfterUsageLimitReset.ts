@@ -13,6 +13,7 @@ import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryC
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import { resolveUsageLimitRecoverySelectedAuthFromIssue } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
 
+import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createConnectedServiceContinuationMessageDispatcher } from './createConnectedServiceContinuationMessageDispatcher';
 import { isCurrentUsageLimitRecoveryAccount } from '../runtimeAuth/isCurrentUsageLimitRecoveryAccount';
 import type { ConnectedServiceRuntimeFailureClassification } from '../runtimeAuth/types';
@@ -104,6 +105,8 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   readiness?: 'provider_ready';
   nowMs: number;
   isCurrent: () => boolean | Promise<boolean>;
+  /** Outside the daemon, the Session's own Machine transport. */
+  machineAdmissionTransport?: CliActionMachineAdmissionTransport;
 }>): Promise<UsageLimitContinuationResult> {
   const recovery = input.recovery;
   if (isTerminal(recovery) || !(await input.isCurrent())) return { status: 'superseded' };
@@ -143,7 +146,8 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   // through the recovery scheduler rather than silently enabling continuation.
   const resumePromptMode = await input.resolveResumePromptMode?.() ?? recovery.resumePromptMode;
   if (resumePromptMode === 'off') return { status: 'disabled' };
-  const dispatcher = createConnectedServiceContinuationMessageDispatcher({ credentials: input.credentials });
+  const dispatcher = createConnectedServiceContinuationMessageDispatcher({ credentials: input.credentials,
+    ...(input.machineAdmissionTransport ? { machineAdmissionTransport: input.machineAdmissionTransport } : {}) });
   const enqueued = await dispatcher.enqueueInterruptedOriginContinuation({
     sessionId: input.sessionId,
     attemptId: recovery.runtimeAuthRecoveryAttemptId ?? JSON.stringify([recovery.issueFingerprint, recovery.armedAtMs]),

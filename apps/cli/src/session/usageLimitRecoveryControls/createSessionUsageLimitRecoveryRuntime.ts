@@ -17,6 +17,7 @@ import { resolveInactiveUsageLimitRecoverySchedulerResult } from '@/daemon/conne
 import { continueSessionAfterUsageLimitReset } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from './resolveRoutedUsageLimitRecoveryResumePromptMode';
 import { isAccountSettingsMutationSuccess, updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { logger } from '@/ui/logger';
 import { routeSessionUsageLimitRecoveryCheckNow } from './sessionUsageLimitRecoveryControlRouter';
 import { buildRecoveryIntentFromLatestUsageLimitIssue, buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
@@ -41,6 +42,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     metadata: Record<string, unknown>;
   }> & SessionStoredContentCryptoContext) | null>;
   currentMachineId: string | null;
+  machineAdmissionTransport?: CliActionMachineAdmissionTransport;
   runRequest: <T>(operation: () => Promise<T>) => Promise<T>;
   isFeatureEnabled?: () => Promise<boolean>;
   readNativeReadiness?: RuntimeControls['checkUsageLimitRecoveryNow'];
@@ -110,6 +112,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
           if (!parsed.success) return false;
           const continued = await continueSessionAfterUsageLimitReset({ credentials: context.credentials,
             sessionId: deps.sessionId, rawSession, metadata, recovery: parsed.data, readiness,
+            ...(deps.machineAdmissionTransport ? { machineAdmissionTransport: deps.machineAdmissionTransport } : {}),
             nowMs: nowMs(), customResumePrompt: deps.getAccountSettings()?.usageLimitRecoverySettingsV1?.customResumePrompt,
             isCurrent: () => {
               const fresh = read();

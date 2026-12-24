@@ -26,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { answerLatestTurnInputsRead, createLatestTurnProjectionFixture } from '@/testkit/backends/latestTurnInputs';
 import axios, { CanceledError } from 'axios';
 import tweetnacl from 'tweetnacl';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
@@ -657,6 +658,7 @@ const fetchAccountEncryptionCurrentnessMock = vi.hoisted(() => vi.fn<
 const fetchAccountEncryptionCurrentnessActual = vi.hoisted(() => ({
     current: null as typeof import('@/api/client/connectedServiceCredentialApi').fetchAccountEncryptionCurrentness | null,
 }));
+const fetchSessionTurnsProjectionMock = vi.hoisted(() => vi.fn<() => Promise<unknown>>(async () => null));
 const fetchSessionsPageMock = vi.hoisted(() => vi.fn(async () => ({
     sessions: [],
     nextCursor: null,
@@ -1066,6 +1068,15 @@ function serveOwnRecordingSession(sessionId: string, machineId: string): void {
     onTestFinished(() => { fetchSessionByIdMock.mockImplementation(otherSessions); });
 }
 
+/** The Home answers who sent the message of the Session's stopped turn: its owner. */
+function stoppedTurnAskedByOwner(sessionId: string): void {
+    fetchSessionTurnsProjectionMock.mockResolvedValue(createLatestTurnProjectionFixture(sessionId, 'stopped'));
+    const readHome = vi.isMockFunction(axios.get) ? vi.mocked(axios.get).getMockImplementation() : undefined;
+    const home = vi.spyOn(axios, 'get').mockImplementation(async (url, options) =>
+        answerLatestTurnInputsRead(url, sessionId, 'stopped') ?? await readHome?.(url, options) ?? { status: 404, data: null });
+    onTestFinished(() => { if (readHome) home.mockImplementation(readHome); else home.mockRestore(); });
+}
+
 function resetFetchSessionByIdCompatMock(): void {
     fetchSessionByIdCompatMock.mockReset();
     fetchSessionByIdCompatMock.mockImplementation(async () => ({
@@ -1394,6 +1405,7 @@ vi.mock('@/session/transport/http/sessionsHttp', () => ({
     fetchSessionById: fetchSessionByIdMock,
     fetchSessionByIdCompat: fetchSessionByIdCompatMock,
     fetchSessionsPage: fetchSessionsPageMock,
+    fetchSessionTurnsProjection: fetchSessionTurnsProjectionMock,
     commitSessionStoredMessage: commitSessionStoredMessageMock,
 }));
 
@@ -8240,7 +8252,8 @@ describe('startDaemonSessionControlRuntime', () => {
     const withSessionOnPool = async (ownSignIn: boolean, run: (pool: Readonly<{
         staged: readonly unknown[]; readActive: () => string;
         refuseCurrentAccount: (resetsAtMs?: number) => Promise<unknown>; reportFailedTurn: () => Promise<unknown>;
-        finishTurn: () => Promise<unknown>; readRecoveryStatus: () => string | undefined;
+        finishTurn: () => Promise<unknown>; startTurn: (turnId: string) => Promise<unknown>; stopTurn: (turnId: string) => Promise<unknown>; readRecoveryStatus: () => string | undefined;
+        retryAfterDaemonRestart: () => Promise<unknown>;
     }>) => Promise<void>) => {
         const service = { pluginId: 'acme.accounts', localId: 'keys' };
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
@@ -8281,9 +8294,13 @@ describe('startDaemonSessionControlRuntime', () => {
         sendSessionMessageMock.mockReset();
         sendSessionMessageMock.mockResolvedValue({ ok: true, sessionId: 'pool-session', localId: 'continuation', waited: false });
         let turn = 0;
-        const accountRead = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: null });
+        // The Session's owner sent the stopped turn's message.
+        fetchSessionTurnsProjectionMock.mockResolvedValue(createLatestTurnProjectionFixture('pool-session', 'stopped'));
+        const accountRead = vi.spyOn(axios, 'get').mockImplementation(async url =>
+            answerLatestTurnInputsRead(url, 'pool-session', 'stopped') ?? { status: 404, data: null });
         const registry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7791), startedBy: 'daemon', happySessionId: 'pool-session', pid: 7791 };
+        const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
         const staged: unknown[] = [];
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
@@ -8293,7 +8310,7 @@ describe('startDaemonSessionControlRuntime', () => {
             } },
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised', connectedServiceRuntimeRegistry: registry,
-            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+            trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
             spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(),
             sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
@@ -8329,6 +8346,15 @@ describe('startDaemonSessionControlRuntime', () => {
             };
             try {
                 await run({ staged, readActive: () => active, refuseCurrentAccount, reportFailedTurn,
+                    // A new daemon finds the running Session and the saved recovery, not what it saw refused.
+                    retryAfterDaemonRestart: async () => {
+                        trackedSessionsByKey.set(tracked.trackingKey, { ...tracked });
+                        return await controlServerInput.runtimeAuthRecoveryScheduler?.wake({ sessionId: 'pool-session', reason: 'manual' });
+                    },
+                    startTurn: async turnId => await controlServerInput.handleConnectedServiceTurnLifecycle?.({
+                        sessionId: 'pool-session', turnId, event: 'task_started' }),
+                    stopTurn: async turnId => await controlServerInput.handleConnectedServiceTurnLifecycle?.({
+                        sessionId: 'pool-session', turnId, event: 'turn_cancelled' }),
                     finishTurn: async () => {
                         const answered = { sessionId: 'pool-session', turnId: 'answered' };
                         await controlServerInput.handleConnectedServiceTurnLifecycle?.({ ...answered, event: 'task_started' });
@@ -8409,6 +8435,53 @@ describe('startDaemonSessionControlRuntime', () => {
             // The person's next message starts afresh.
             await refuseCurrentAccount();
             expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up', resetsAtMs });
+        });
+    });
+
+    it.each([
+        ['the repeat', 'pool_used_up'],
+        ['a new message after Stop', 'switch_attempted'],
+    ] as const)('counts the accounts already tried against %s: %s', async (turn, status) => {
+        await withSessionOnPool(false, async ({ readActive, refuseCurrentAccount, reportFailedTurn, startTurn, stopTurn }) => {
+            await startTurn('asked');
+            await refuseCurrentAccount();
+            await stopTurn('asked');
+            await reportFailedTurn();
+            await startTurn('repeat');
+            if (turn === 'a new message after Stop') {
+                await stopTurn('repeat');
+                await startTurn('new-message');
+            }
+            const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2.cooldownMs + 1_000);
+            try {
+                await refuseCurrentAccount(Date.now() + 3 * 60 * 60_000);
+                expect(readActive()).toBe('first');
+                expect(await reportFailedTurn()).toMatchObject({ status });
+            } finally {
+                now.mockRestore();
+            }
+            expect(sendSessionMessageMock).toHaveBeenCalledTimes(turn === 'the repeat' ? 1 : 2);
+        });
+    });
+
+    it('ends a repeat that a restarted daemon can no longer attribute to the pool', async () => {
+        await withSessionOnPool(false, async ({ refuseCurrentAccount, reportFailedTurn, readRecoveryStatus, retryAfterDaemonRestart }) => {
+            sendSessionMessageMock.mockResolvedValue({ ok: false, code: 'timeout' });
+            await refuseCurrentAccount();
+            await reportFailedTurn();
+            expect(readRecoveryStatus()).toBe('waiting');
+            await retryAfterDaemonRestart();
+            expect(readRecoveryStatus()).toBe('cancelled');
+        });
+    });
+
+    it('leaves a refused message whose sender is not known to be sent again', async () => {
+        await withSessionOnPool(false, async ({ readActive, refuseCurrentAccount, reportFailedTurn }) => {
+            fetchSessionTurnsProjectionMock.mockResolvedValue(null);
+            await refuseCurrentAccount();
+            await reportFailedTurn();
+            expect(readActive()).toBe('second');
+            expect(sendSessionMessageMock).not.toHaveBeenCalled();
         });
     });
 
@@ -23508,6 +23581,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                 });
             } else {
+                stoppedTurnAskedByOwner('sess-temporary-throttle');
                 sendSessionMessageMock.mockResolvedValueOnce({
                     ok: true,
                     sessionId: 'sess-temporary-throttle',
@@ -23569,6 +23643,7 @@ describe('startDaemonSessionControlRuntime', () => {
             vi.mocked(executeSpawnSessionRequest).mockClear();
             vi.mocked(materializeNextPendingQueueV2MessageViaHttp).mockClear();
             fetchSessionByIdCompatMock.mockClear();
+            stoppedTurnAskedByOwner('sess-temporary-throttle-hydrated');
             const rawSession = {
                 id: 'sess-temporary-throttle-hydrated',
                 encryptionMode: 'plain',
@@ -23790,6 +23865,7 @@ describe('startDaemonSessionControlRuntime', () => {
         try {
             vi.mocked(executeSpawnSessionRequest).mockClear();
             vi.mocked(materializeNextPendingQueueV2MessageViaHttp).mockClear();
+            stoppedTurnAskedByOwner('sess-temporary-throttle-inactive');
             fetchSessionByIdCompatMock.mockClear();
             fetchSessionByIdCompatMock.mockResolvedValue({
                 id: 'sess-temporary-throttle-inactive',
