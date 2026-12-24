@@ -7,7 +7,7 @@ import type { SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder'
 import { logger } from '@/ui/logger';
 import { createHash, randomUUID } from 'node:crypto';
 import { hashProcessCommand, processIdentityMatches } from '@happier-dev/cli-common/processInstance';
-import { mkdir, readdir, readFile, rename, unlink } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import * as z from 'zod/mini';
@@ -245,6 +245,20 @@ export async function listStoppedScopedSessions(): Promise<StoppedScopedSession[
 /** What this scoped Session runs again from. Whether a runner is still there is for the start owner to find out. */
 export async function readKeptScopedSession(sessionId: string): Promise<StoppedScopedSession | null> {
   return (await readKeptScopedSessions()).kept.get(sessionId) ?? null;
+}
+
+/**
+ * Proof that nothing here can run this scoped Session again. Throws when a record can't be read.
+ * A start replaces the record by a marker and a stop the marker by a record, so the record is looked for on both sides.
+ */
+export async function keepsNoScopedSession(sessionId: string): Promise<boolean> {
+  const isRecorded = () => stat(stoppedScopedSessionPath(sessionId)).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  });
+  return !await isRecorded()
+    && !(await listSessionMarkers({ requireComplete: true })).some(({ happySessionId }) => happySessionId === sessionId)
+    && !await isRecorded();
 }
 
 /** Drops what these stopped scoped Sessions kept to run again: nobody can use it any more. */

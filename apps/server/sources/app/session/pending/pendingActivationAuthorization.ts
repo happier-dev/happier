@@ -8,13 +8,15 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { type PendingActivationAuthorizationV1, type PendingActivationFailureCodeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { WaitingRequesterStartV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { getActivePrismaRuntime } from '@/storage/db';
 import { publishManagedWakeChangeInTx, readManagedPendingActivationHoldReasonInTx, resolveManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { projectManagedMachine } from '@/app/machines/managed/managedRows';
 import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
-import { isCurrentSessionInputMachineTargetInTx, areCurrentSessionInputMachineTargetsInTx, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+import { isCurrentSessionInputMachineTargetInTx, areCurrentSessionInputMachineTargetsInTx, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import { readPendingSessionInputAdmission } from './pendingInputAdmission';
 export { readPendingOwnerInputAdmission } from './pendingInputAdmission';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
@@ -430,6 +432,32 @@ export async function readPendingActivationTargetsInTx(tx: Tx, sessionIds: reado
         }
     }
     return result;
+}
+
+/** The computer behind a socket, only as the socket proved it. */
+export type ProvenMachineInstallation = Readonly<{ custodianAccountId: string; machineId: string; installationId: string }>;
+
+/**
+ * The waiting starts this computer may learn about and refuse: admitted for exactly this installation, for somebody
+ * else than its owner, in a Session whose last runner was here and is gone. A signed birth names its computer before the
+ * first runner, and a moved Session still names the former one: both starts are on their way.
+ */
+export async function readWaitingGuestStartsInTx(tx: Tx, computer: ProvenMachineInstallation,
+    sessionIds: readonly string[]): Promise<readonly WaitingRequesterStartV1[]> {
+    const stopped: string[] = [];
+    for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        stopped.push(...(await tx.session.findMany({ where: { id: { in: [...chunk] }, accountId: { not: computer.custodianAccountId },
+            active: false, pendingActivationStatus: 'waiting', publisherGeneration: { gt: 0 } },
+            select: { id: true, accountId: true, runtimeMachineTarget: true } })).filter(session => {
+            const last = readRetainedSessionMachineBinding(session);
+            return last?.machineId === computer.machineId && last.installationId === computer.installationId;
+        }).map(session => session.id));
+    }
+    return [...await readPendingActivationTargetsInTx(tx, stopped)].flatMap(([sessionId, { accountId, requestId, machinePublication }]) =>
+        machinePublication?.target.machineId === computer.machineId
+        && machinePublication.target.installationId === computer.installationId
+        && machinePublication.custodianAccountId === computer.custodianAccountId
+            ? [{ sessionId, requestId, requestedAt: machinePublication.requestedAt, accountId }] : []);
 }
 
 export async function reconcilePendingActivationAuthorizationForRemovedRequestInTx(params: Readonly<{

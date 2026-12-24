@@ -1,0 +1,226 @@
+import axios from 'axios';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PendingSessionActivationHintNotification } from '@/api/apiMachine';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import type { RequesterSessionCredentialBindingsResult } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
+import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
+import { createAccountEncryptionCurrentnessFixture, createSessionListResponseFixture } from '@/testkit/backends/sessionFixtures';
+import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt, type BootstrapMachineSyncRuntimeParams } from './bootstrapMachineSyncRuntime';
+
+/** Runs right after this computer looked for a file; the file system itself is real. */
+let afterStat: ((path: string) => Promise<void>) | undefined;
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  const stat: typeof actual.stat = (async (...input: Parameters<typeof actual.stat>) => {
+    try { return await actual.stat(...input); } finally { await afterStat?.(String(input[0])); }
+  }) as typeof actual.stat;
+  return { ...actual, stat, default: { ...actual, stat } };
+});
+
+type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
+
+/** The Home's socket is the replaced boundary; what this computer keeps is read from its real files. */
+describe('a computer that keeps no start of a guest Session says so to the Home', () => {
+  const machineId = 'machine';
+  const sessionId = 'c123456789012345678901234';
+  const start = { sessionId, requestId: 'waiting-message', requestedAt: 5, accountId: 'guest' };
+  const report = { sessionId, requestId: 'waiting-message', requestedAt: 5 };
+  const previousHome = process.env.HAPPIER_HOME_DIR;
+  let root: string;
+  let retire: (() => Promise<void>) | undefined;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'happier-guest-start-refusal-'));
+    process.env.HAPPIER_HOME_DIR = root;
+    reloadConfiguration();
+    vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
+      data: url.includes('/v1/account/encryption/currentness') ? createAccountEncryptionCurrentnessFixture({ mode: 'plain' })
+        : url.includes('/v2/sessions') ? createSessionListResponseFixture([]) : {} }));
+    vi.spyOn(axios, 'post').mockImplementation(async url => ({ status: 200,
+      data: url.includes('/v2/follows/pending-receivers') ? { ok: true, v: 1, sessionIds: [] } : {} }));
+  });
+
+  afterEach(async () => {
+    await retire?.();
+    retire = undefined;
+    afterStat = undefined;
+    vi.restoreAllMocks();
+    if (previousHome === undefined) delete process.env.HAPPIER_HOME_DIR; else process.env.HAPPIER_HOME_DIR = previousHome;
+    reloadConfiguration();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  async function computer(options: Readonly<{
+    custody?: () => RequesterSessionCredentialBindingsResult;
+    handOvers?: () => unknown[];
+    onWaitingStartsRead?: () => void;
+  }> = {}) {
+    const refused: unknown[] = [];
+    let onConnect: (() => void | Promise<void>) | undefined;
+    let onHint: ((hint: PendingSessionActivationHintNotification) => void | Promise<void>) | undefined;
+    const transport = {
+      ...createApiMachineTransportFixture(),
+      connect: (input: { onConnect?: () => void | Promise<void> }) => { onConnect = input.onConnect; },
+      setRPCHandlers: () => ({ restoreSessionAccountUsageLimitRecovery: async () => {} }),
+      registerLiveStreamRelayRoutes: () => {},
+      listPendingRequesterSessionBootstraps: async () => options.handOvers?.() ?? [],
+      listWaitingGuestStarts: async () => { options.onWaitingStartsRead?.(); return [start]; },
+      refuseGuestStart: async (input: unknown) => { refused.push(input); return true; },
+      onPendingSessionActivationHint: (listener: typeof onHint) => { onHint = listener; return () => {}; },
+      waitForStartupAgentIsolation: async () => true,
+      updateDaemonState: async () => 'published' as const,
+      updateMachineMetadata: async () => 'published' as const,
+      requestSessionMessageReplyRecoveryForSession: async () => {},
+      emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
+      sendMachineLiveStreamRelayEnvelope: () => {},
+      getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
+    };
+    const runtime = await bootstrapMachineSyncRuntime({
+      cliVersion: 'test', machineId,
+      machine: { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+      credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null },
+      preferredHost: 'host.local', happyHomeDir: root, happyLibDir: root, filesystemAccessPolicy: { kind: 'osUser' },
+      takeoverRequested: false, isShuttingDown: () => false,
+      createConnectedApiMachine: () => transport as unknown as MachineClient,
+      attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
+      startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
+      spawnSession: async () => { throw new Error('Nothing may start'); },
+      spawnSessionForInternalResume: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'not here' }),
+      stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => false,
+      requesterServerId: configuration.activeServerId,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId }),
+      readRequesterSessionCredentialBindings: async () => options.custody?.() ?? { status: 'ready', bindings: [] },
+      resolveRequesterSessionRuntimeContext: async () => null,
+      releaseRequesterSessionRuntimeContext: async () => {},
+      loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
+      directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
+      connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null, daemonServerWorkScheduler: {} as never,
+    });
+    retire = () => retireMachineSyncRuntimeAttempt(runtime);
+    return { refused,
+      reconnect: async () => { await onConnect!(); },
+      hint: async (accountId = 'guest') => { await onHint!({ sessionId, requestId: start.requestId, requestedAt: start.requestedAt,
+        pendingVersion: 1, source: 'live', target: { homeId: 'home', accountId, sessionId, machineId,
+          installationId: readOrCreateInstallationIdentitySync().installationId } }); } };
+  }
+
+  /** Without a signed start the marker is the one of a Session with another owner, such as a Review. */
+  async function keepStart(signed = true) {
+    const { installationId } = readOrCreateInstallationIdentitySync();
+    const trackingKey = legacyPidSessionTrackingKey(12_351);
+    await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
+      respawn: { version: 1, directory: '/stored/folder', permissionMode: 'read-only' },
+      scopedSessionRequester: { homeServerIdentityId: 'home',
+        attribution: { serverId: 'home', accountId: 'guest', machineId, installationId }, sessionKeyDigest: 'c'.repeat(64), picks: {},
+        ...(signed ? { start: { v: 1, token: 'signed-start', binding: {
+          actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+          accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: 'home', machineId, installationId,
+          requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId } } } } : {}) } });
+    return trackingKey;
+  }
+
+  it('after it was away, and at once when the message arrives while it is connected', async () => {
+    const f = await computer();
+    await f.reconnect();
+    expect(f.refused).toEqual([report]);
+    await f.hint();
+    expect(f.refused).toEqual([report, report]);
+    // The owner's own Session has no such record; that says nothing about it.
+    await f.hint('owner');
+    expect(f.refused).toHaveLength(2);
+  });
+
+  it('says nothing while it keeps a start, a sign-in or a waiting hand-over of that guest', async () => {
+    const trackingKey = await keepStart();
+    let held: 'start' | 'sign-in' | 'hand-over' = 'start';
+    const f = await computer({
+      custody: () => ({ status: 'ready', bindings: held === 'sign-in' ? [{ sessionId, attribution: {
+        serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId: 'installation' } }] : [] }),
+      handOvers: () => held === 'hand-over' ? [{ target: { homeId: 'home', accountId: 'guest', sessionId, machineId, installationId: 'installation' },
+        requestId: start.requestId, requesterBootstrap: { kind: 'sealed' } }] : [] });
+    const askBoth = async () => { await f.reconnect(); await f.hint(); };
+    await askBoth();
+    await removeSessionMarker(trackingKey);
+    await askBoth();
+    await rm(join(root, 'tmp'), { recursive: true, force: true });
+    held = 'sign-in';
+    await askBoth();
+    held = 'hand-over';
+    await askBoth();
+    expect(f.refused).toEqual([]);
+  });
+
+  it('says nothing while a waiting hand-over becomes a sign-in here', async () => {
+    let place: 'other' | 'hand-over' | 'sign-in' = 'other';
+    // The start that runs beside this check moves the sign-in after whichever read comes first.
+    const read = <T,>(answer: () => T): T => { const result = answer(); if (place === 'hand-over') place = 'sign-in'; return result; };
+    const f = await computer({
+      onWaitingStartsRead: () => { place = 'hand-over'; },
+      custody: () => read(() => ({ status: 'ready', bindings: place === 'sign-in' ? [{ sessionId, attribution: {
+        serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId: 'installation' } }] : [] })),
+      handOvers: () => read(() => place === 'hand-over' ? [{ target: { homeId: 'home', accountId: 'guest', sessionId, machineId, installationId: 'installation' },
+        requestId: start.requestId, requesterBootstrap: { kind: 'sealed' } }] : []) });
+    await f.reconnect();
+    expect(f.refused).toEqual([]);
+  });
+
+  it('says nothing while the runner of a Session is ending', async () => {
+    const trackingKey = await keepStart();
+    const f = await computer();
+    // The stop completes between the look for the record and the look for the runner.
+    afterStat = async path => {
+      if (!/daemon-scoped-sessions/u.test(path)) return;
+      afterStat = undefined;
+      await removeSessionMarker(trackingKey);
+    };
+    await f.reconnect();
+    expect(afterStat).toBeUndefined();
+    expect(f.refused).toEqual([]);
+  });
+
+  it('says nothing while a runner without a kept start has only just gone', async () => {
+    const trackingKey = await keepStart(false);
+    const f = await computer();
+    await f.reconnect();
+    await f.hint();
+    expect(f.refused).toEqual([]);
+    await removeSessionMarker(trackingKey);
+    await f.reconnect();
+    expect(f.refused).toEqual([report]);
+  });
+
+  it('says nothing after a failed read', async () => {
+    let failing: 'record' | 'marker' | 'custody' | 'unreadable custody' | 'hand-over' | null = 'record';
+    const f = await computer({
+      custody: () => failing === 'custody' ? { status: 'unavailable', reason: 'requester_session_custody_unavailable' }
+        : { status: 'ready', bindings: [], ...(failing === 'unreadable custody'
+          ? { unreadable: [{ sessionId, reason: 'requester_session_custody_unavailable' as const }] } : {}) },
+      handOvers: () => { if (failing === 'hand-over') throw new Error('Machine socket is unavailable'); return []; } });
+    const askBoth = async () => { await f.reconnect(); await f.hint(); };
+    const trackingKey = await keepStart();
+    const marker = (await readdir(root, { recursive: true })).find(name => name.endsWith(`${trackingKey}.json`))!;
+    await removeSessionMarker(trackingKey);
+    const record = (await readdir(root, { recursive: true })).find(name => /daemon-scoped-sessions[^/\\]*[/\\].+\.json$/u.test(name))!;
+    await writeFile(join(root, record), '{ broken');
+    await askBoth();
+    await rm(join(root, record));
+    failing = 'marker';
+    await writeFile(join(root, marker), '{ broken');
+    // Other recovery at a reconnect stops at such a marker as well.
+    await f.reconnect().catch(() => {});
+    await f.hint();
+    await rm(join(root, marker));
+    for (failing of ['custody', 'unreadable custody', 'hand-over'] as const) await askBoth();
+    expect(f.refused).toEqual([]);
+    failing = null;
+    await f.reconnect();
+    expect(f.refused).toEqual([report]);
+  });
+});

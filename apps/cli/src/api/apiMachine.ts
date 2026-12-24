@@ -171,7 +171,7 @@ import { readEffectiveSystemJournalAccess, readRefreshedUserServiceGroups } from
 import { rejectUnavailableSessionInputV1, PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { RestrictedSessionBirthPublishedSchema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, SessionPendingRequesterBootstrapRequestV1Schema,
-    SessionPendingRequesterBootstrapResponseV1Schema, type SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+    SessionPendingRequesterBootstrapResponseV1Schema, type SessionPendingRequesterBootstrapV1, type WaitingRequesterStartV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMachineMutationV1Schema,
     SessionMessageReplyMutationResultV1Schema, SessionMessageReplyPendingHintV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { recoverSessionMessageRepliesForMachine } from '@/session/services/sessionMessageReply';
@@ -4551,6 +4551,24 @@ export class ApiMachineClient {
         const response = await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
             .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request);
         if (!SessionPendingRequesterBootstrapResponseV1Schema.parse(response).ok) throw new Error('Pending requester consumption was not authorized.');
+    }
+
+    /** Starts that wait for this computer and belong to other people. */
+    async listWaitingGuestStarts(): Promise<readonly WaitingRequesterStartV1[]> {
+        if (!this.socket?.connected) throw new Error('Machine socket is unavailable for waiting guest starts.');
+        const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'list_waiting_starts' });
+        const result = SessionPendingRequesterBootstrapResponseV1Schema.parse(await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
+            .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request));
+        if (!result.ok || !('waitingStarts' in result)) throw new Error('Waiting guest starts were not authorized.');
+        return result.waitingStarts;
+    }
+
+    /** False when the Home no longer waits for exactly this start. */
+    async refuseGuestStart(start: Readonly<{ sessionId: string; requestId: string; requestedAt: number }>): Promise<boolean> {
+        if (!this.socket?.connected) throw new Error('Machine socket is unavailable for a guest start refusal.');
+        const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'refuse_start', ...start });
+        return SessionPendingRequesterBootstrapResponseV1Schema.parse(await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
+            .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request)).ok;
     }
 
     onPendingSessionActivationHint(

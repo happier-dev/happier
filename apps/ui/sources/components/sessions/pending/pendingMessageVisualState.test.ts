@@ -471,6 +471,23 @@ describe('getPendingMessageVisualState', () => {
         expect(resolveSessionDeliveryFailure([pendingMessage()], null, false)).toBeNull();
     });
 
+    it('says that the computer keeps no start of this Session, and offers a new Session', () => {
+        const blocked = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'session_input_target_unavailable' });
+        const session = { active: false, activeAt: 1, pendingActivationFailureDetails: { reason: 'identity-unavailable' as const },
+            pendingActivationAuthorization: { status: 'failed' as const, failureCode: 'runtime_start_failed' as const,
+                requestId: blocked.localId ?? blocked.id, requestedAt: 2 } };
+        const said = { message: t('session.pendingMessages.deliveryBlockedReasons.startNotPossible'), recovery: 'new_session' };
+        expect(resolveSessionDeliveryFailure([blocked], session, false)).toEqual(said);
+        expect(getPendingMessageVisualState(blocked, { session }).deliveryBlockedPresentation).toMatchObject(said);
+        // Another message's refusal, or one with its own cause, keeps the words it had.
+        for (const other of [
+            { ...session, pendingActivationAuthorization: { ...session.pendingActivationAuthorization, requestId: 'earlier' } },
+            { ...session, pendingActivationFailureDetails: { reason: 'identity-unavailable' as const, runtimeReason: 'encryption_material_unavailable' as const } },
+        ]) expect(getPendingMessageVisualState(blocked, { session: other }).deliveryBlockedPresentation?.recovery).toBeUndefined();
+        expect(getPendingMessageVisualState(blocked, { session, machineAccessRemoved: true }).deliveryBlockedPresentation)
+            .toMatchObject({ message: t('session.accessWithdrawn') });
+    });
+
     it('presents removed machine access for a runtime-config block and retracts it when access returns', () => {
         const message = pendingMessage({
             pendingDeliveryStatus: 'blocked',

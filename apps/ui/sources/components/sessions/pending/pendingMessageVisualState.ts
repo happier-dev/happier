@@ -358,8 +358,15 @@ function getDeliveryMutationPolicy(
     return isPendingDeliveryProviderEffectPossibleV1(status) ? 'effect_possible' : undefined;
 }
 
+/** The typed cause of this input's own failed start, never of another input or a later retry. */
+function readOwnStartFailure(message: Pick<PendingMessage, 'id' | 'localId'>, session: PendingMessageQueuedStateOptions['session']) {
+    const activation = session?.pendingActivationAuthorization;
+    return session && activation?.status === 'failed' && activation.requestId === (message.localId ?? message.id)
+        && activation.requestedAt > session.activeAt ? session.pendingActivationFailureDetails : null;
+}
+
 export function getPendingDeliveryBlockedReasonPresentation(
-    message: Pick<PendingMessage, 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw' | 'pendingDeliveryRuntimeIssue'>,
+    message: Pick<PendingMessage, 'id' | 'localId' | 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw' | 'pendingDeliveryRuntimeIssue'>,
     machineAccessRemoved = false,
     session?: PendingMessageQueuedStateOptions['session'],
 ): PendingDeliveryBlockedReasonPresentation {
@@ -378,6 +385,9 @@ export function getPendingDeliveryBlockedReasonPresentation(
     const startFailure = !cause && reason === 'provider_unavailable_before_acceptance' && session
         ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true,
             queuedInputDeliverable: true }) : null;
+    const refusedStart = !cause && reason === 'session_input_target_unavailable'
+        ? presentSessionActivationFailure(readOwnStartFailure(message, session)) : null;
+    const startNotPossible = refusedStart?.recovery === 'new_session' ? refusedStart : null;
     const lostInitialCloudReceipt = reason === 'delivery_outcome_uncertain'
         && message.pendingDeliveryRuntimeIssue?.code === 'cloud_initial_receipt_unknown';
     return {
@@ -386,7 +396,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
         ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
         ...(providerMessage ? { message: providerMessage } : {}),
         ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
-        ...(continuation ? { recovery: 'new_session' as const }
+        ...(startNotPossible ? { message: startNotPossible.message } : {}),
+        ...(continuation || startNotPossible ? { recovery: 'new_session' as const }
             : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),
         isUnknown:
             reason === 'unknown'
@@ -408,13 +419,8 @@ export function resolveSessionDeliveryFailure(
         if (message.pendingDeliveryStatus !== 'blocked') continue;
         const recovery = getPendingDeliveryBlockedReasonPresentation(message, machineAccessRemoved, session).recovery;
         if (!recovery) continue;
-        if (recovery === 'new_session') return presentSessionContinuationFailure(session?.lastRuntimeIssue);
-        // The typed cause belongs to this input's own failed start, never another input or a later retry.
-        const activation = session?.pendingActivationAuthorization;
-        const ownFailedStart = session != null && activation?.status === 'failed'
-            && activation.requestId === (message.localId ?? message.id) && activation.requestedAt > session.activeAt;
-        return presentSessionActivationFailure(ownFailedStart ? session?.pendingActivationFailureDetails : null,
-            message.pendingDeliveryRuntimeIssue);
+        const continuation = recovery === 'new_session' ? presentSessionContinuationFailure(session?.lastRuntimeIssue) : null;
+        return continuation ?? presentSessionActivationFailure(readOwnStartFailure(message, session), message.pendingDeliveryRuntimeIssue);
     }
     return null;
 }

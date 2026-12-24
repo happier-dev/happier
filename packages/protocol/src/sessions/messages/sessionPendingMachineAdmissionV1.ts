@@ -104,13 +104,28 @@ export const SessionPendingRequesterBootstrapV1Schema = lazyZodSchema(() => z.st
   requesterBootstrap: SessionPendingStartupCustodyV1Schema,
 }));
 export type SessionPendingRequesterBootstrapV1 = z.infer<typeof SessionPendingRequesterBootstrapV1Schema>;
+/** A start that waits for this computer and belongs to somebody else than its owner. */
+export const WaitingRequesterStartV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: asProtocolZod(SessionIdSchema), requestId: PendingLocalIdSchema,
+  requestedAt: z.number().check(z.int(), z.nonnegative()), accountId: z.string().check(z.minLength(1)),
+}));
+export type WaitingRequesterStartV1 = z.infer<typeof WaitingRequesterStartV1Schema>;
+/** "I can't start this": the three facts together name one start, so a late report never ends a newer one. */
+export const PendingRequesterStartRefusalRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1), operation: z.literal('refuse_start'), sessionId: asProtocolZod(SessionIdSchema), requestId: PendingLocalIdSchema,
+  requestedAt: z.number().check(z.int(), z.nonnegative()),
+}));
+export type PendingRequesterStartRefusalRequestV1 = z.infer<typeof PendingRequesterStartRefusalRequestV1Schema>;
 export const SessionPendingRequesterBootstrapRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ v: z.literal(1), operation: z.literal('list'), sessionId: z.optional(asProtocolZod(SessionIdSchema)) }),
   z.strictObject({ v: z.literal(1), operation: z.literal('consume'), sessionId: asProtocolZod(SessionIdSchema), requestId: PendingLocalIdSchema }),
+  z.strictObject({ v: z.literal(1), operation: z.literal('list_waiting_starts') }),
+  PendingRequesterStartRefusalRequestV1Schema,
 ]));
 export type SessionPendingRequesterBootstrapRequestV1 = z.infer<typeof SessionPendingRequesterBootstrapRequestV1Schema>;
 export const SessionPendingRequesterBootstrapResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ v: z.literal(1), ok: z.literal(true), bootstraps: z.array(SessionPendingRequesterBootstrapV1Schema) }),
+  z.strictObject({ v: z.literal(1), ok: z.literal(true), waitingStarts: z.array(WaitingRequesterStartV1Schema) }),
   z.strictObject({ v: z.literal(1), ok: z.literal(true) }),
   z.strictObject({ v: z.literal(1), ok: z.literal(false) }),
 ]));

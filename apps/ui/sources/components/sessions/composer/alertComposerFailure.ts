@@ -31,7 +31,7 @@ function showComposerSendFailure(error: Readonly<{
     const cause = ActionFailureCauseV1Schema.safeParse(error.failureCause);
     const withdrawal = cause.success && resolveMachineAccessWithdrawalCopy(cause.data.errorCode);
     alertActionFailure({
-        reason: withdrawal ? `${withdrawal} ${t('session.pendingMessages.admissionRejected.machineAccessRestore')}` : reason,
+        reason: withdrawal ? `${withdrawal} ${t('session.accessWithdrawnContinue')}${t('errors.sentenceEnd')}` : reason,
         code,
         context: { ...readSafeFailureDetails(error.details),
             ...(cause.success ? { causePhase: cause.data.phase, causeCode: cause.data.errorCode } : {}) },

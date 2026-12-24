@@ -14,7 +14,7 @@ export async function accessPendingRequesterBootstrap(input: Readonly<{
     custodianAccountId: string;
     machineId: string;
     installationId: string;
-    request: SessionPendingRequesterBootstrapRequestV1;
+    request: Extract<SessionPendingRequesterBootstrapRequestV1, { operation: 'list' | 'consume' }>;
 }>): Promise<SessionPendingRequesterBootstrapResponseV1> {
     const capture = input.request.operation === 'consume' ? inTx : inReadSnapshot;
     return capture<SessionPendingRequesterBootstrapResponseV1>(async tx => {

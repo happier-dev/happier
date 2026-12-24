@@ -141,6 +141,8 @@ import {
     readPendingActivationControllerAccountIdsInTx,
     readPendingActivationHoldReasonsInTx,
     type PendingActivationTarget,
+    readWaitingGuestStartsInTx,
+    type ProvenMachineInstallation,
 } from "@/app/session/pending/pendingActivationAuthorization";
 import { emitPendingChanged, type PendingResetStartWakeTarget } from "@/app/session/pending/publishPendingMutation";
 import { readSessionMachineBindingStateInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
@@ -4156,6 +4158,8 @@ export async function markPendingActivationFailed(params: Readonly<{
     failureDetails?: PendingActivationFailureDetailsV1;
     /** Only the installation-proof HTTP owner supplies this authenticated authority. */
     managedController?: Readonly<{ custodianAccountId: string; target: ManagedWakeTargetV1 }>;
+    /** Only the machine socket supplies this, from what it proved: the computer a guest's start waits for. */
+    guestStartComputer?: ProvenMachineInstallation;
     /** Authenticated route facts only; an Account bearer has no Machine identity. */
     diagnosticContext?: Readonly<{ route: string; callerMachineId: string | null; callerInstallationId: string | null }>;
 }>): Promise<MarkPendingActivationFailedResult> {
@@ -4171,7 +4175,7 @@ export async function markPendingActivationFailed(params: Readonly<{
         || !Number.isSafeInteger(params.requestedAt)
         || params.requestedAt < 0
     ) return { ok: false, error: "invalid-params" };
-    if (!params.managedController) {
+    if (!params.managedController && !params.guestStartComputer) {
         const access = await resolveStructuralSessionAccess(db, { accountId: params.actorUserId, sessionId: params.sessionId });
         if (!access) return { ok: false, error: "session-not-found" };
         if (access.level !== "owner") return { ok: false, error: "forbidden" };
@@ -4198,6 +4202,11 @@ export async function markPendingActivationFailed(params: Readonly<{
                     pendingVersion: current.pendingVersion, recipientCursors: [],
                 } as const;
                 await assertManagedWakeOriginCurrentInTx(tx, { row, target, allowUnavailableObservation: true });
+            } else if (params.guestStartComputer) {
+                const [start] = await readWaitingGuestStartsInTx(tx, params.guestStartComputer, [params.sessionId]);
+                if (start?.requestId !== params.requestId || start.requestedAt !== params.requestedAt) {
+                    return { ok: false, error: "session-not-found" } as const;
+                }
             } else {
                 const authority = await assertSessionOwnerInTx({ tx, accountId: params.actorUserId, sessionId: params.sessionId });
                 if (!authority.ok) return { ok: false, error: "session-not-found" } as const;

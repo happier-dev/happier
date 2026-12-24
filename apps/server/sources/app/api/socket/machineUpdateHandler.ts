@@ -41,6 +41,7 @@ import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { enqueuePendingMessageByAuthenticatedMachine, updatePendingRequestedAction } from "@/app/session/pending/pendingMessageService";
 import { accessPendingRequesterBootstrap } from '@/app/session/pending/pendingRequesterBootstrap';
+import { listWaitingGuestStarts, refuseGuestStart } from '@/app/session/pending/guestStartRefusal';
 import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, PendingResetStartReleaseRequestV1Schema, type PendingResetStartReleaseResponseV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readSessionAccessAuthenticationFromSocket } from '@/app/session/access/sessionAccessAuthentication';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
@@ -245,8 +246,10 @@ export function machineUpdateHandler(
             return;
         }
         try {
-            callback?.(await accessPendingRequesterBootstrap({ custodianAccountId: userId, machineId,
-                installationId, request: parsed.data }));
+            const computer = { custodianAccountId: userId, machineId, installationId };
+            callback?.(parsed.data.operation === 'list_waiting_starts' ? await listWaitingGuestStarts(computer)
+                : parsed.data.operation === 'refuse_start' ? await refuseGuestStart(computer, parsed.data)
+                    : await accessPendingRequesterBootstrap({ ...computer, request: parsed.data }));
         } catch {
             // Custody remains on Pending until the installation can acknowledge its local write.
             log({ module: 'websocket', level: 'warn', event: SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1 },

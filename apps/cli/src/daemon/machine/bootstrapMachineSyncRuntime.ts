@@ -68,6 +68,7 @@ import type { ApiClient } from '@/api/api';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
+import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
 import { reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions } from '../sessions/reopenScopedSession';
 import { fetchInactiveSessionFollowObservations } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
 import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
@@ -2231,6 +2232,13 @@ export async function bootstrapMachineSyncRuntime(
         token: credentials.token, serverId: followHome.serverId, machineId: params.machineId, serverHttpBaseUrl: followHome.serverUrl,
         deviceLocalSecretStorage: params.deviceLocalSecretStorage, spawnSession: params.spawnSessionForInternalResume,
         retryAfterEndpointPublication });
+      const refuseGuestStart = (start: GuestStart) => refuseGuestStartIfNothingIsKept({
+        readCredentialBindings: params.readRequesterSessionCredentialBindings,
+        listHandOvers: sessionId => connectedApiMachine.listPendingRequesterSessionBootstraps(sessionId),
+        refuse: input => connectedApiMachine.refuseGuestStart(input) }, start);
+      const refuseWaitingGuestStarts = async (): Promise<void> => {
+        for (const start of await connectedApiMachine.listWaitingGuestStarts()) await refuseGuestStart(start);
+      };
       const activatePendingSession = async (hint: PendingSessionActivationInput, retryAfterEndpointPublication?: Promise<boolean>): Promise<void> => {
         const target = hint.target;
         let ownBootstrap: SessionPendingRequesterBootstrapV1 | undefined;
@@ -2253,6 +2261,8 @@ export async function bootstrapMachineSyncRuntime(
             } }, hint, retryAfterEndpointPublication, descriptor ? { descriptor,
               consume: () => connectedApiMachine.consumePendingRequesterSessionBootstrap({ sessionId: hint.sessionId,
                 requestId: descriptor.requestId }) } : undefined);
+            if (hint.requestedAt !== undefined && target.accountId !== followAccountId) await refuseGuestStart({
+              sessionId: target.sessionId, requestId: hint.requestId, requestedAt: hint.requestedAt });
           }
           if (!ownBootstrap) return;
         }
@@ -2356,6 +2366,8 @@ export async function bootstrapMachineSyncRuntime(
           }));
           await Promise.all([followRecovery, pendingRecovery, reopenWaitingScopedSessions(scopedReopenHost(retryAfterEndpointPublication))
             .catch(error => logger.warn('[DAEMON RUN] Stopped scoped Sessions could not be checked for waiting messages', serializeAxiosErrorForLog(error)))]);
+          await refuseWaitingGuestStarts()
+            .catch(error => logger.warn('[DAEMON RUN] Waiting guest starts could not be read', serializeAxiosErrorForLog(error)));
         },
       });
       const stopPendingHints = connectedApiMachine.onPendingSessionActivationHint(pendingSessionActivationRecovery.activateHint);
