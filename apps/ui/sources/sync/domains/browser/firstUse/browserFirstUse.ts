@@ -182,7 +182,7 @@ type BrowserSandboxActionContext = Readonly<{
     actionCaller: Readonly<{ kind: 'host' }>;
     serverId: string;
     expectedAccountId: string;
-    defaultSessionId: string;
+    defaultSessionId: string | undefined;
     externalActionTarget: Readonly<{ kind: 'machine'; machineId: string }>;
 }>;
 
@@ -193,7 +193,7 @@ type BrowserSandboxActionContext = Readonly<{
  */
 export async function allowBrowserSandbox(
     execute: (actionId: 'browser.sandbox.install', input: Readonly<{ machineId: string }>, context: BrowserSandboxActionContext) => Promise<ActionExecuteResult>,
-    scope: BrowserOpenFirstUseScope,
+    scope: Omit<BrowserOpenFirstUseScope, 'sessionId'> & Readonly<{ sessionId?: string }>,
 ): Promise<BrowserSandboxInstallOutcome | null> {
     return readBrowserSandboxInstallOutcome(await execute('browser.sandbox.install', { machineId: scope.machineId }, {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },

@@ -893,8 +893,12 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
             externalActionTarget: browserActionTarget,
         }), [executeBrowserAction, browserActionAccountLifetime, props.pluginBrowserActionContext?.sessionId, browserActionTarget]);
 
-    const onAllowBrowserSandbox = React.useMemo(() => (firstUseScope
-        ? () => allowBrowserSandbox(executeBrowserAction, firstUseScope) : undefined), [executeBrowserAction, firstUseScope]);
+    // The sandbox belongs to the Machine: a Project's or a loose Browser needs no Session to allow it.
+    const onAllowBrowserSandbox = React.useMemo(() => (browserOperationScope && browserMachineId
+        ? () => allowBrowserSandbox(executeBrowserAction, {
+            serverId: browserOperationScope.serverId, accountId: browserOperationScope.accountId,
+            machineId: browserMachineId, sessionId: presenceSessionId ?? undefined,
+        }) : undefined), [executeBrowserAction, browserOperationScope, browserMachineId, presenceSessionId]);
 
     const onCheckAgain = React.useCallback(async (target: Readonly<{ browserSessionId: string; viewId: string }>) => {
         const view = runtimeControlAdapter.readState()?.viewsById[target.viewId];
@@ -951,19 +955,17 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     // surfaces (Services rows, session-header button) create a new tab via `props.onOpenTarget`.
     const [targetChoice, setTargetChoice] = React.useState<BrowserTargetChoice>();
     const recoverBrowserSandbox = React.useCallback(async () => {
-        if (!onAllowBrowserSandbox || !isBrowserActionCurrent()) return;
+        if (!onAllowBrowserSandbox || !isBrowserActionCurrent()) return false;
         const outcome = await resolveBrowserSandboxAllowance(onAllowBrowserSandbox);
-        if (!outcome || !isBrowserActionCurrent()) return;
+        if (!outcome || !isBrowserActionCurrent()) return false;
+        if (outcome.status === 'installed') return true;
         const presentation = describeBrowserSandboxAllowance(outcome);
-        if (outcome.status === 'installed') {
-            Modal.alert(presentation.title);
+        if (outcome.actionFailure) {
+            alertActionExecutionFailure(outcome.actionFailure, { fallbackMessage: presentation.reason, closedCodesOnly: true });
         } else {
-            if (outcome.actionFailure) {
-                alertActionExecutionFailure(outcome.actionFailure, { fallbackMessage: presentation.reason, closedCodesOnly: true });
-            } else {
-                alertActionFailure({ title: presentation.title, reason: presentation.reason, code: presentation.code });
-            }
+            alertActionFailure({ title: presentation.title, reason: presentation.reason, code: presentation.code });
         }
+        return false;
     }, [onAllowBrowserSandbox, isBrowserActionCurrent]);
     const navigateCurrentTabInPlace = React.useCallback(async (target: BrowserViewTargetV1, options?: Partial<BrowserLaunchpadOpenTargetOptions>) => {
         const engineOverride = options?.engineOverride ?? (target.kind === 'externalUrl' ? targetChoice : undefined);
@@ -971,31 +973,35 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         const identity = resolveBrowserViewIdentityForTarget(target, options?.engineOverride && focusedView
             ? { browserSessionId: focusedView.browserSessionId, viewId: focusedView.viewId }
             : { browserSessionId: props.browserSessionId });
-        const result = await onCommand({
-            kind: 'openView',
-            commandId: `browser_command:${identity.viewId}:open:${Date.now()}`,
-            ...identity,
-            target,
-            platform: options?.platform ?? props.platform,
-            currentUrl: options?.currentUrl ?? resolveInitialCurrentUrl(target),
-            currentUrlExpiresAt: options?.currentUrlExpiresAt,
-            focus: true,
-            ...(engineOverride ? { engineOverride } : {}),
-        });
-        const dispatch = result.ok ? BrowserCommandDispatchResultV1Schema.safeParse(result.result) : null;
-        const failure = !result.ok ? result : dispatch?.success && dispatch.data.status === 'failed'
-            ? { ok: false as const, errorCode: dispatch.data.error.code, error: dispatch.data.error.message } : null;
-        const switchingShownPage = options?.engineOverride && identity.viewId === focusedView?.viewId;
-        if (failure && (switchingShownPage || (!focusedView?.viewId && failure.errorCode === 'sandbox_unavailable'))
-            && isBrowserActionCurrent()) {
-            alertActionExecutionFailure(failure, {
-                fallbackMessage: t('browserPresence.chromeEnd.openFailed'), closedCodesOnly: true,
-                ...(failure.errorCode === 'sandbox_unavailable' && onAllowBrowserSandbox ? {
-                    recovery: { label: t('browserPresence.stream.sandboxAllow'), onPress: () => { void recoverBrowserSandbox(); } },
-                } : {}),
+        // Allowing the sandbox is the last step of opening the page, so the page the person asked for opens next.
+        const open = async (): Promise<Awaited<ReturnType<typeof onCommand>>> => {
+            const result = await onCommand({
+                kind: 'openView',
+                commandId: `browser_command:${identity.viewId}:open:${Date.now()}`,
+                ...identity,
+                target,
+                platform: options?.platform ?? props.platform,
+                currentUrl: options?.currentUrl ?? resolveInitialCurrentUrl(target),
+                currentUrlExpiresAt: options?.currentUrlExpiresAt,
+                focus: true,
+                ...(engineOverride ? { engineOverride } : {}),
             });
-        }
-        return result;
+            const dispatch = result.ok ? BrowserCommandDispatchResultV1Schema.safeParse(result.result) : null;
+            const failure = !result.ok ? result : dispatch?.success && dispatch.data.status === 'failed'
+                ? { ok: false as const, errorCode: dispatch.data.error.code, error: dispatch.data.error.message } : null;
+            const switchingShownPage = options?.engineOverride && identity.viewId === focusedView?.viewId;
+            if (failure && (switchingShownPage || (!focusedView?.viewId && failure.errorCode === 'sandbox_unavailable'))
+                && isBrowserActionCurrent()) {
+                alertActionExecutionFailure(failure, {
+                    fallbackMessage: t('browserPresence.chromeEnd.openFailed'), closedCodesOnly: true,
+                    ...(failure.errorCode === 'sandbox_unavailable' && onAllowBrowserSandbox ? {
+                        recovery: { label: t('browserPresence.stream.sandboxAllow'), onPress: () => { void recoverBrowserSandbox().then(allowed => (allowed ? open() : undefined)); } },
+                    } : {}),
+                });
+            }
+            return result;
+        };
+        return await open();
     }, [
         onCommand,
         isBrowserActionCurrent,

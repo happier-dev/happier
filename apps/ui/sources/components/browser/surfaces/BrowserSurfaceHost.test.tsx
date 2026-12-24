@@ -766,7 +766,7 @@ describe('BrowserSurfaceHost', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('offers sandbox recovery after submitting the first managed Browser address', async () => {
+    it.each(['Session', 'Project'] as const)('opens the first managed Browser address from a %s once the person allows the sandbox', async place => {
         const { BrowserShell } = await import('../BrowserShell');
         const { resolveExternalUrlTargetFromInput } = await import('@/sync/domains/browser/shell');
         const scope = getActiveServerAccountScope();
@@ -781,10 +781,17 @@ describe('BrowserSurfaceHost', () => {
             path: '/work/docs', host: 'studio.local', homeDir: '/work', machineId: 'machine_1',
         } })]);
         const opens: unknown[] = [];
+        const allowed: unknown[] = [];
         browserActionHttp = async (input, init) => {
             const path = new URL(String(input)).pathname;
             const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, scope.accountId);
             if (machineResponse) return machineResponse;
+            if (path === '/v1/actions/browser.sandbox.install') {
+                const allow = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
+                allowed.push(allow.input);
+                return Response.json({ v: 1, actionId: 'browser.sandbox.install', requestId: allow.requestId,
+                    execution: { ok: true, result: { status: 'installed' } } });
+            }
             if (path !== '/v1/actions/browser.view.open') return null;
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
             const command = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS['browser.view.open'].parse(envelope.input);
@@ -798,7 +805,7 @@ describe('BrowserSurfaceHost', () => {
             initialBrowserState={createBrowserViewState()}
             policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false }}
             localServicePreviewState={createLocalServicePreviewState()}
-            pluginBrowserActionContext={{ sessionId: 'session_1', machineId: 'machine_1', serverId: scope.serverId }}
+            pluginBrowserActionContext={{ sessionId: place === 'Session' ? 'session_1' : null, machineId: 'machine_1', serverId: scope.serverId }}
             testID="first-managed-open" />);
         try {
             const url = 'https://docs.happier.test/guide';
@@ -814,6 +821,11 @@ describe('BrowserSurfaceHost', () => {
                 'browserShell.unavailable.sandboxUnavailable', expect.arrayContaining([
                     expect.objectContaining({ text: 'browserPresence.stream.sandboxAllow', onPress: expect.any(Function) }),
                 ]));
+            const allow = alert.mock.calls[0]?.[2]?.find(button => button.text === 'browserPresence.stream.sandboxAllow');
+            await act(async () => { allow?.onPress?.(); });
+            await vi.waitFor(() => expect(opens).toHaveLength(2), { timeout: 2_000 });
+            expect(allowed).toEqual([{ machineId: 'machine_1' }]);
+            expect(opens[1]).toMatchObject({ target: { kind: 'externalUrl', url }, currentUrl: url });
         } finally {
             alert.mockRestore();
         }
