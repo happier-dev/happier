@@ -75,7 +75,8 @@ describe('machine-coder Pass 2 perf cost contracts', () => {
 
     const runtime = await coderRuntime(context);
     await runtime.exec({ resource, argv: ['true'], allowWake: false });
-    expect(peak).toBe(2);
+    // The account check, the workspace read and the CLI lookup run side by side.
+    expect(peak).toBe(3);
   });
 
   it('avoids duplicate workspace GET in destroy(acquireOp) and duplicate build GET in cleanup()', async () => {

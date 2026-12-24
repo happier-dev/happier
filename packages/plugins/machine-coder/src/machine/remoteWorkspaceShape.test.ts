@@ -24,7 +24,7 @@ const resource = CoderResourceSchema.parse({
   managedId: 'managed',
 });
 
-const workspace = (name: string, transition: 'start' | 'delete' = 'start', status = 'running', agentNames = [resource.agentName]) => ({
+const workspace = (name: string, transition: 'start' | 'stop' | 'delete' = 'start', status = 'running', agentNames = [resource.agentName]) => ({
   id: resource.workspaceId,
   owner_id: resource.ownerId,
   owner_name: resource.ownerName,
@@ -42,8 +42,8 @@ const workspace = (name: string, transition: 'start' | 'delete' = 'start', statu
   },
 });
 
-function response(value: unknown): Response {
-  return new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
+function response(value: unknown, status = 200): Response {
+  return new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 }
 
 describe('remote workspace provider shape contracts', () => {
@@ -122,6 +122,37 @@ describe('remote workspace provider shape contracts', () => {
     }
     const unavailable = await coderOptions(client, { attachExisting: true, agentName: 'missing' });
     expect(unavailable.dimensions.image).toEqual([]);
+  });
+
+  it('F1: lists a stopped workspace, whose agents only its template version still names', async () => {
+    // Coder v2.39.0: the stop build of a workspace carries no agents, and neither do its earlier start builds.
+    const paths: string[] = [];
+    const client = createCoderClient({
+      signal: new AbortController().signal,
+      observedAt: 1,
+      waitForObservation: async () => undefined,
+      request: async path => {
+        paths.push(path);
+        if (path.startsWith('/api/v2/templateversions/')) return path.endsWith('/version/resources')
+          ? response(workspace('template', 'start', 'running', ['main']).latest_build.resources) : response({ message: 'gone' }, 404);
+        const other = workspace('orphan', 'stop', 'stopped', []);
+        return response({ workspaces: [
+          { ...workspace('api', 'stop', 'stopped', []), id: 'api' },
+          { ...workspace('web', 'stop', 'stopped', []), id: 'web' },
+          { ...other, id: 'orphan', latest_build: { ...other.latest_build, template_version_id: 'deleted-version' } },
+          workspace(resource.workspaceName),
+        ], count: 4 });
+      },
+    });
+    const options = await coderOptions(client, { attachExisting: true });
+    expect(options.dimensions.image.map(row => [row.id, row.nativeFacts?.workspaceStatus])).toEqual([
+      ['api', 'stopped'], ['web', 'stopped'], [resource.workspaceId, 'running'],
+    ]);
+    const selected = projectMachineProvisionerSelectionV1({ options, selection: { image: 'api' }, launchSchema: CoderLaunchSchema.jsonSchema });
+    if (selected.kind !== 'ready') throw new Error(selected.kind);
+    expect(CoderLaunchSchema.parse(selected.launch)).toMatchObject({ existingWorkspaceId: 'api', agentName: 'main' });
+    // One read per template version, and none for a running workspace.
+    expect(paths.filter(path => path.includes('templateversions'))).toHaveLength(2);
   });
 
   it.each(['create', 'attach', 'recover attachment'] as const)('F1: Coder %s creates a workspace only when asked to create one', async variant => {

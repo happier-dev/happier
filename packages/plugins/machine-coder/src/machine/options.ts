@@ -22,6 +22,12 @@ const emptyDimensions = () => ({ size: [], image: [], location: [], network: [],
 export async function coderOptions(client: CoderClient, query: CoderOptions): Promise<MachineProvisionerOptionsResultV1> {
   if (query.attachExisting) {
     const workspaces = await client.listOwnWorkspaces();
+    const stoppedVersions = [...new Set(workspaces.flatMap(workspace =>
+      coderWorkspaceStatus(workspace) === 'stopped' && routableCoderAgents(workspace.latest_build.resources).length === 0
+        ? [workspace.latest_build.template_version_id] : []))];
+    // A template version that can't be read leaves out its own stopped workspaces, not the whole list.
+    const versionResources = new Map(await Promise.all(stoppedVersions.map(async id =>
+      [id, await client.templateVersionResources(id).catch(() => null)] as const)));
     return {
       base: {
         launch: { parameterValues: [] },
@@ -29,7 +35,9 @@ export async function coderOptions(client: CoderClient, query: CoderOptions): Pr
       },
       dimensions: { ...emptyDimensions(), image: workspaces.flatMap(workspace => {
         const template = workspace.template_display_name?.trim() || workspace.template_name?.trim();
-        const agents = routableCoderAgents(workspace);
+        const { resources, template_version_id: versionId } = workspace.latest_build;
+        const agents = routableCoderAgents(versionResources.has(versionId) && coderWorkspaceStatus(workspace) === 'stopped'
+          ? versionResources.get(versionId) : resources);
         return agents.filter(agent => !query.agentName || agent.name === query.agentName).map(agent => {
           const environment = agent.parent_id ? 'Dev Container' : 'Outer workspace';
           return {

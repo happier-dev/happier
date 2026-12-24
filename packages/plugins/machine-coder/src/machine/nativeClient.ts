@@ -14,9 +14,10 @@ const nullableText = defineProtocolUnion([defineProtocolString(), defineProtocol
 const userSchema = defineProtocolObject({ id: text, username: text }, open);
 const templateVersionSchema = defineProtocolObject({ id: text, template_id: text, organization_id: text }, open);
 const agentSchema = defineProtocolObject({ id: text, name: text, status: text, parent_id: nullableText.optional() }, open);
+const resourcesSchema = defineProtocolArray(defineProtocolObject({ agents: defineProtocolArray(agentSchema).nullable().optional() }, open));
 const buildSchema = defineProtocolObject({ id: text, workspace_id: text, template_version_id: text, transition: text, status: text,
   job: defineProtocolObject({ status: text }, open),
-  resources: defineProtocolArray(defineProtocolObject({ agents: defineProtocolArray(agentSchema).nullable().optional() }, open)).nullable().optional(),
+  resources: resourcesSchema.nullable().optional(),
 }, open);
 const workspaceSchema = defineProtocolObject({ id: text, owner_id: text, owner_name: text, organization_id: text, template_id: text, name: text,
   template_name: defineProtocolString().optional(), template_display_name: defineProtocolString().optional(),
@@ -48,9 +49,9 @@ export function coderWorkspaceStatus(native: Workspace): 'running' | 'stopped' |
   const status = native.latest_build.status;
   return status === 'running' || status === 'stopped' || status === 'starting' ? status : 'unknown';
 }
-export function routableCoderAgents(native: Workspace) {
+export function routableCoderAgents(resources: Workspace['latest_build']['resources']) {
   const agents = new Map<string, ReturnType<typeof agentSchema.parse> | null>();
-  for (const resource of native.latest_build.resources ?? []) {
+  for (const resource of resources ?? []) {
     for (const agent of resource.agents ?? []) agents.set(agent.name, agents.has(agent.name) ? null : agent);
   }
   return [...agents.values()].flatMap(agent => agent && CoderAgentNameSchema.safeParse(agent.name).success ? [agent] : []);
@@ -277,6 +278,11 @@ export function createCoderClient(input: { endpoint?: string; request: (path: st
       const listing = workspaceListingSchema.safeParse(await request('/workspaces?q=owner:me'));
       return listing.success ? listing.data.workspaces : fail('coder_invalid_response');
     },
+    /** A stop build carries no agents; the template version still names those its next start brings. */
+    async templateVersionResources(templateVersionId: string) {
+      const parsed = resourcesSchema.safeParse(await request('/templateversions/' + encodeURIComponent(templateVersionId) + '/resources'));
+      return parsed.success ? parsed.data : fail('coder_invalid_response');
+    },
     async acquire(launch: CoderLaunch, managedId: string): Promise<Acquisition> {
       if (launch.existingWorkspaceId) return bindExistingWorkspace(launch, launch.existingWorkspaceId, managedId);
       const [, operation] = await Promise.all([
@@ -344,7 +350,7 @@ export function createCoderClient(input: { endpoint?: string; request: (path: st
           ...(input.endpoint ? { remediation: { kind: 'openUrl', url: new URL(path, input.endpoint).href } } : {}),
         });
       }
-      if (power !== 'running' || !routableCoderAgents(native).some(agent => agent.name === resource.agentName)) {
+      if (power !== 'running' || !routableCoderAgents(native.latest_build.resources).some(agent => agent.name === resource.agentName)) {
         throw new PluginError({ code: 'coder_agent_unavailable' });
       }
       return { ...resource, ownerName: native.owner_name, workspaceName: native.name };
