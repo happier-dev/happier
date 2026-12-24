@@ -6,7 +6,7 @@ import { AccountPqCurrentBindingProofSchema, createAccountPqCurrentBindingSignin
 import type { AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import type { EncryptedDataKeyPurpose } from '../crypto/keyDerivation.js';
+import type { ResourceDataKeyPurpose } from '../crypto/keyDerivation.js';
 import type { XWingDraft11Kem } from '../crypto/xWingBoxV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import type { ResourceAccessRecipientCensusV1, ResourceCurrentAccountRecipientV1, ResourceRecipientCensusRowV1,
@@ -117,7 +117,7 @@ export async function requireOwnAccountSealRecipientV1(input: Readonly<{
 export function prepareVerifiedOtherResourceRecipientEnvelopeV1(params: Readonly<{
   recipient: VerifiedOtherResourceRecipientV1;
   dataKey: Uint8Array;
-  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  purpose: ResourceDataKeyPurpose;
   kem: XWingDraft11Kem;
   randomBytes: (length: number) => Uint8Array;
 }>): PreparedOtherResourceRecipientEnvelopeV1 {
@@ -147,7 +147,7 @@ export class AccountRecipientKeyUnavailableError extends Error {
 /** Seal an Account-owned or shared key to the binding admitted by its Account recipient owner. */
 export async function sealAccountRecipientDataKey(params: Readonly<{
   recipient: AdmittedAccountSealRecipient;
-  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  purpose: ResourceDataKeyPurpose;
   dataKey: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
   writePolicy?: AdmittedAccountWritePolicy;
@@ -255,7 +255,7 @@ export async function prepareOwedResourceRecipientKeysV1<Census>(params: Readonl
 export function prepareVerifiedResourceRecipientEnvelopesV1<Recipient extends ResourceRecipientCensusRowV1, Keys extends { encryptedDataKey: string }>(
   params: Readonly<{ recipients: readonly Recipient[]; randomBytes: (length: number) => Uint8Array; replaceExisting?: boolean }>,
   prepare: (recipient: Recipient, current: boolean,
-    seal: (dataKey: Uint8Array, purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>) => string) => Keys | null,
+    seal: (dataKey: Uint8Array, purpose: ResourceDataKeyPurpose) => string) => Keys | null,
 ): (Keys & Pick<ResourceRecipientKeyEnvelopeInputV1, 'recipientAccountId' | 'recipientContentPublicKeyFingerprint'>)[] {
   const prepared: (Keys & Pick<ResourceRecipientKeyEnvelopeInputV1, 'recipientAccountId' | 'recipientContentPublicKeyFingerprint'>)[] = [];
   for (const recipient of params.recipients) {
@@ -289,7 +289,7 @@ export function prepareVerifiedResourceRecipientEnvelopesV1<Recipient extends Re
 
 export function prepareResourceRecipientKeyEnvelopesV1(params: Readonly<{
   dataKey: Uint8Array; recipients: readonly ResourceRecipientCensusRowV1[];
-  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  purpose: ResourceDataKeyPurpose;
   randomBytes: (length: number) => Uint8Array; replaceExisting?: boolean;
 }>): ResourceRecipientKeyEnvelopeInputV1[] {
   return prepareVerifiedResourceRecipientEnvelopesV1(params, (recipient, _current, seal) =>
@@ -300,7 +300,7 @@ export function prepareResourceRecipientKeyEnvelopesV1(params: Readonly<{
 export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
   dataKey: Uint8Array;
   recipients: readonly ResourceRecipientCensusRowV1[];
-  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  purpose: ResourceDataKeyPurpose;
   randomBytes: (length: number) => Uint8Array;
   replaceExisting?: boolean;
   homeId?: string;
@@ -331,7 +331,7 @@ export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
  * one that was opened. Returns the new copy.
  */
 export async function refreshOwnResourceKeyCopyV1(params: Readonly<{
-  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  purpose: ResourceDataKeyPurpose;
   dataKey: Uint8Array;
   openedDataEncryptionKey: string;
   /**
@@ -365,7 +365,7 @@ export async function refreshOwnResourceKeyCopyV1(params: Readonly<{
 export async function runResourceRecipientKeyPreparationV1<Census extends Omit<ResourceAccessRecipientCensusV1, 'ownerAccountId'> & Readonly<{ ownerAccountId: string | null }>>(params: Readonly<{
   dataKey: Uint8Array | null;
   openedDataEncryptionKey: string | null;
-  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  purpose: ResourceDataKeyPurpose;
   randomBytes: (length: number) => Uint8Array;
   readCensus: () => Promise<Census>;
   validateIdentity: (census: Census) => void;

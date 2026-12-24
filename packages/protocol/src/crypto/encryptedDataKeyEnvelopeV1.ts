@@ -18,7 +18,7 @@ import {
 import {
   deriveDataKeySelfWrappingKeyV1,
   isEncryptedDataKeyPurpose,
-  type EncryptedDataKeyPurpose,
+  type EncryptedDataKeyPurpose, type ResourceDataKeyPurpose,
 } from './keyDerivation.js';
 
 export {
@@ -74,7 +74,7 @@ const emptyContext = new Uint8Array(0);
 
 /** Seal an own-resource key using the custody already admitted by its writer. */
 export function sealOwnResourceDataKeyEnvelopeV1(params: SealInput & Readonly<{
-  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  purpose: ResourceDataKeyPurpose;
 }> & (
   | Readonly<{ contentRoot: Uint8Array; predecessorPublicKey?: never }>
   | Readonly<{ predecessorPublicKey: Uint8Array; contentRoot?: never }>

@@ -64,6 +64,9 @@ const encryptedDataKeyPurposes = [
 
 export type EncryptedDataKeyPurpose = typeof encryptedDataKeyPurposes[number];
 
+/** A stored item's key. The two excluded purposes seal one transfer or request and always name its context. */
+export type ResourceDataKeyPurpose = Exclude<EncryptedDataKeyPurpose, 'transfer-key' | 'external-action-request'>;
+
 /** Purpose for Account notices and encrypted push content; readers derive the same purpose key. */
 export const ACCOUNT_NOTICE_DATA_KEY_PURPOSE = 'account-notice' satisfies EncryptedDataKeyPurpose;
 

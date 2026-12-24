@@ -5,7 +5,7 @@ import tweetnacl from 'tweetnacl';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, type EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { createRecoverySelectedResealHistoryReader, RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { XWingBoxDigest } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -57,7 +57,7 @@ export function requireSavedContentAuthorship(
 }
 
 type ContentEncryption = Pick<StoredCredentials, 'encryption'> & Pick<TokenOnlyCredentials, 'encryptionUnavailable'>;
-type ResourceSelfPurpose = Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+type ResourceSelfPurpose = ResourceDataKeyPurpose;
 export type ResourceKeyCustody =
   | Readonly<{ suite: 'legacy' | 'self'; accountRecipient?: never }>
   | Readonly<{ suite?: never; accountRecipient: AdmittedAccountSealRecipient }>;

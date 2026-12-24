@@ -3,7 +3,7 @@ import { clearRecoverySelectedResealHistory, createRecoverySelectedResealHistory
 import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMaterialUnavailable';
 import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { borrowRecoveryHistoryReader, type ScopedRecoveryHistoryReader, type SessionRecoveryHistoryRead } from './readScopedRecoveryHistory';
-import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveDataKeySelfWrappingKeyV1, type EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveDataKeySelfWrappingKeyV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveKey } from "@/encryption/deriveKey";
 import {
     AES256Encryption,
@@ -107,7 +107,7 @@ export type EncryptionScopeInput = Readonly<{
 
 export type DataKeyOpeningScopeInput = EncryptionScopeInput & Readonly<{
     /** Undefined explicitly restricts the opener to predecessor envelopes. */
-    dataKeyPurpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'> | undefined;
+    dataKeyPurpose: ResourceDataKeyPurpose | undefined;
 }>;
 
 export type SessionEncryptionScopeInput = EncryptionScopeInput & Readonly<{
@@ -1582,13 +1582,13 @@ export class Encryption {
 
     async encryptEncryptionKey(key: Uint8Array, {
         suite, purpose,
-    }: Readonly<{ suite: 'legacy' | 'self'; purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'> }>): Promise<Uint8Array> {
+    }: Readonly<{ suite: 'legacy' | 'self'; purpose: ResourceDataKeyPurpose }>): Promise<Uint8Array> {
         return this.sealOwnResourceDataKey(key, { custody: suite === 'self' ? 'content-root' : 'predecessor', purpose });
     }
 
     async sealOwnResourceDataKey(key: Uint8Array, {
         custody, purpose,
-    }: Readonly<{ custody: 'content-root' | 'predecessor'; purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'> }>): Promise<Uint8Array> {
+    }: Readonly<{ custody: 'content-root' | 'predecessor'; purpose: ResourceDataKeyPurpose }>): Promise<Uint8Array> {
         return syncPerformanceTelemetry.measureAsync(
             'sync.encryption.account.encryptDataKey',
             { items: 1 },

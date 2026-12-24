@@ -1,5 +1,5 @@
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import type { EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+import type { ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { openOtherDataKeyEnvelopeBatch } from './openOtherDataKeyEnvelopeBatch';
 
@@ -7,7 +7,7 @@ export type WebCryptoWorkerPayload = Readonly<{
     items: readonly (Uint8Array<ArrayBuffer> | null)[];
     recipientSecretKeyOrSeed?: Uint8Array<ArrayBuffer>;
     selfWrappingKey?: Uint8Array<ArrayBuffer>;
-    other?: Readonly<{ recipientSeed: Uint8Array<ArrayBuffer>; purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'> }>;
+    other?: Readonly<{ recipientSeed: Uint8Array<ArrayBuffer>; purpose: ResourceDataKeyPurpose }>;
 }>;
 
 export type WebCryptoWorkerResponse = Readonly<{

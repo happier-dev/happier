@@ -1,4 +1,4 @@
-import type { EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+import type { ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 
 export const NATIVE_CRYPTO_WORKER_OPERATION = {
     decryptDataKeyEnvelopeV1: 'decryptDataKeyEnvelopeV1',
@@ -107,7 +107,7 @@ export type NativeCryptoWorkerDataKeyEnvelopeMaterial = Readonly<{
 export type NativeCryptoWorkerDataKeyEnvelopeRequest = CryptoWorkerBatchRequest<NativeCryptoWorkerDataKeyEnvelopeItem>
     & Readonly<{
         material: NativeCryptoWorkerDataKeyEnvelopeMaterial;
-        other?: Readonly<{ recipientSeedBase64: string; purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'> }>;
+        other?: Readonly<{ recipientSeedBase64: string; purpose: ResourceDataKeyPurpose }>;
     }>;
 
 export type NativeCryptoWorkerSecretboxJsonItem = Readonly<{

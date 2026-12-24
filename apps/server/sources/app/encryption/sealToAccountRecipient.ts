@@ -2,7 +2,7 @@ import { randomBytes as nodeRandomBytes } from "node:crypto";
 
 import { sealBoxBundle } from "@happier-dev/protocol/crypto/boxBundle";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
-import type { EncryptedDataKeyPurpose } from "@happier-dev/protocol/crypto/keyDerivation";
+import type { ResourceDataKeyPurpose } from "@happier-dev/protocol/crypto/keyDerivation";
 import { sealXWingBoxV1, type XWingBoxPurpose } from "@happier-dev/protocol/crypto/xWingBoxV1";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 
@@ -29,7 +29,7 @@ export function accountSealRecipientFingerprint(recipient: SealableAccountRecipi
 /** Wrap a resource data key for the admitted recipient: LEGACY to the current classical key, OTHER to the current X-Wing key. */
 export async function sealDataKeyForAccountRecipient(params: Readonly<{
     recipient: SealableAccountRecipient;
-    purpose: Exclude<EncryptedDataKeyPurpose, "transfer-key">;
+    purpose: ResourceDataKeyPurpose;
     dataKey: Uint8Array;
 }>): Promise<Uint8Array<ArrayBuffer>> {
     const { recipient, purpose, dataKey } = params;

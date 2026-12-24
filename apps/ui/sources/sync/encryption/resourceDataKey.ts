@@ -1,5 +1,5 @@
 import { sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import type { EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+import type { ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { encodeBase64 } from '@/encryption/base64';
@@ -16,7 +16,7 @@ export type ResourceDataKeyOpener = (encryptedDataKey: string) => Promise<Uint8A
 export async function createResourceDataKey(input: Readonly<{
     mode: 'plain' | 'e2ee';
     encryptDataEncryptionKey?: ResourceDataKeySealer;
-    sealToAccount?: Readonly<{ recipient: AdmittedAccountSealRecipient; purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'> }>;
+    sealToAccount?: Readonly<{ recipient: AdmittedAccountSealRecipient; purpose: ResourceDataKeyPurpose }>;
 }>): Promise<ResourceDataKey | null> {
     if (input.mode === 'plain') return { mode: 'plain', dataKey: null, dataEncryptionKey: null };
     if (input.sealToAccount) {
