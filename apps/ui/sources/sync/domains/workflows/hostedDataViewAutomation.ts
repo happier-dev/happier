@@ -322,7 +322,18 @@ async function prepareHostedDataViewPublication(draft: HostedDataViewAutomationD
 
     const context = viewAuthoringContext(accountLifetime);
     const { artifactId, revision, title, source, presentation, parameters } = view;
-    const viewRef = renew ? await callWorkflowAction({
+    const publish = (viewRef: AnalyticsViewHostedConsentInputV1['viewRef']) => publishConsentedView(view, viewRef,
+        delivery ? { ...consent, deliveryBinding: delivery.selection.binding } : consent,
+        enrollment, draft.proposedViewId, operation, context, series);
+    try {
+        // Every schedule of a View runs its one active version, so join that version instead of replacing it.
+        draft.publication = await publish({ artifactId, revision });
+        return true;
+    } catch (error) {
+        // A stopped version can't come back: only a new one can be accepted.
+        if (!renew || !(error instanceof WorkflowActionError) || error.rawCode !== 'data_view_revision_conflict') throw error;
+    }
+    const updated = await callWorkflowAction({
         actionId: ACTION_INVOKE_ACTION_ID_V1, ...operation, confirmed: true, parseResult: AnalyticsViewUpdateResultV1Schema.parse,
         context,
         input: {
@@ -332,13 +343,11 @@ async function prepareHostedDataViewPublication(draft: HostedDataViewAutomationD
                 ...(parameters === undefined ? {} : { parameters }),
             } satisfies AnalyticsViewUpdateInputV1,
         },
-    }) : { artifactId, revision };
-    if (viewRef.artifactId !== artifactId || viewRef.revision.bodyVersion !== revision.bodyVersion + (renew ? 1 : 0)) {
+    });
+    if (updated.artifactId !== artifactId || updated.revision.bodyVersion !== revision.bodyVersion + 1) {
         brokerRefusal('data_view_revision_conflict');
     }
-    draft.publication = await publishConsentedView(view, viewRef,
-        delivery ? { ...consent, deliveryBinding: delivery.selection.binding } : consent,
-        enrollment, draft.proposedViewId, operation, context, series);
+    draft.publication = await publish({ artifactId, revision: updated.revision });
     return true;
 }
 

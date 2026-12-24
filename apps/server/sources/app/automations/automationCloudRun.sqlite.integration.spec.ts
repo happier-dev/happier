@@ -233,6 +233,23 @@ describe('Cloud Automation occurrence', () => {
                 } });
                 expect(rearmed.statusCode, rearmed.body).toBe(200);
                 expect(await tick()).toMatchObject({ dataViewRevision: revision });
+                // Another schedule of the View joins the same version, and both keep running.
+                const joined = await publish(publishBody(revision, 1, 'select 2'));
+                expect(joined.json()).toEqual(pin);
+                const otherAutomationId = randomUUID();
+                const other = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
+                    automationId: otherAutomationId, name: title, enabled: true, cloudDataView: { dataViewId: id, revision },
+                    observationOnly: { kind: 'observationOnly', templateVersion: 1 }, assignments: [],
+                    triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
+                        schedule: { kind: 'interval', everyMs: interval, scheduleExpr: null, timezone: null } } }],
+                } });
+                expect(other.statusCode, other.body).toBe(200);
+                expect(await tick()).toMatchObject({ dataViewRevision: revision });
+                const otherTrigger = await db.automationTrigger.findFirstOrThrow({ where: { automationId: otherAutomationId } });
+                vi.setSystemTime(new Date(otherTrigger.nextRunAt!.getTime() + 1));
+                await runAutomationScheduleWorkerPass({ now: new Date() });
+                expect(await claimNextCloudAutomationRun({ workerId })).toMatchObject({
+                    automationId: otherAutomationId, dataViewRevision: revision });
                 expect(await db.automationRun.findUnique({ where: { id: first.runId } }))
                     .toMatchObject({ state: 'succeeded', cloudDataViewRevision: 1 });
             }, { authentication: 'real' });

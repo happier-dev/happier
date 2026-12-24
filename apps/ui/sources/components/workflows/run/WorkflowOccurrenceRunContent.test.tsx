@@ -682,25 +682,27 @@ describe('canonical Run page occurrence target', () => {
             const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
             const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
             const { createWorkflowAutomationTriggerDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
-            const { newHostedDataViewAutomationDraft, saveHostedDataViewAutomation } = await import('@/sync/domains/workflows/hostedDataViewAutomation');
+            const { newHostedDataViewAutomationDraft, renewHostedDataViewAutomation, saveHostedDataViewAutomation } = await import('@/sync/domains/workflows/hostedDataViewAutomation');
             const { resolvePlainHostedDataViewBrokerPublicKey } = await import('@/sync/domains/workflows/hostedDataViewBroker');
             const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
             const identity = { pluginId: plugin.manifest.id, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent };
             const key = buildQualifiedPluginContributionKey(identity);
             const manifest = ingestPluginManifestV2(plugin.manifest);
             if (!manifest.ok) throw new Error('Expected the actual Analytics Views declaration');
-            const declaration = manifest.manifest.contributes.actions.find(action => action.id === identity.localId)!;
+            const declarations = [identity.localId, ANALYTICS_VIEW_ACTION_IDS.update]
+                .map(id => manifest.manifest.contributes.actions.find(action => action.id === id)!);
             const machineId = 'analytics-view-authoring';
             const executionOrigin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId: RUN_HOME_IDENTITY,
                 sourceRef: { machineId, pluginId: identity.pluginId,
                     sourceCustody: { kind: 'development', registeredRootId: 'analytics-views-fixture' } },
             });
-            const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, actionsById: {
-                [key]: { id: identity.localId, pluginId: identity.pluginId, occurrenceId: 'views-current', available: true,
+            const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, actionsById: Object.fromEntries(declarations.map(declaration =>
+                [buildQualifiedPluginContributionKey({ pluginId: identity.pluginId, localId: declaration.id }), {
+                    id: declaration.id, pluginId: identity.pluginId, occurrenceId: 'views-current', available: true,
                     title: declaration.title, scopes: declaration.scopes, surfaces: declaration.surfaces,
                     execution: declaration.execution, dangerLevel: declaration.dangerLevel, personOnly: declaration.personOnly,
                     confirmation: declaration.confirmation, executionOrigin },
-            }, installedPackagesById: { [identity.pluginId]: {
+            ])), installedPackagesById: { [identity.pluginId]: {
                 id: identity.pluginId, displayName: 'Analytics Views', version: plugin.manifest.version, enabled: true,
                 source: { kind: 'localPath', locator: identity.pluginId },
             } } });
@@ -742,6 +744,7 @@ describe('canonical Run page occurrence target', () => {
                         return { ok: true, result: { protocolVersion: 1, projection } };
                     }
                     if (event === SOCKET_RPC_EVENTS.CALL && request?.method === machineId + ':' + RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
+                        const declaration = declarations[0]!;
                         return { ok: true, result: { ok: true, inputSchema: declaration.inputSchema, outputSchema: declaration.resultSchema } };
                     }
                     return { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
@@ -755,6 +758,8 @@ describe('canonical Run page occurrence target', () => {
             const artifact = { ...encodeAnalyticsViewArtifact({ ...view, hostedDataViewId }), artifactId, ownerAccountId: accountId,
                 access: 'owner', publicAudience: 'none', revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 };
             const effects: string[] = [];
+            let publishedRevision = 0;
+            let stoppedRevision = 0;
             let preparedResult: unknown;
             const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
             Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
@@ -769,6 +774,11 @@ describe('canonical Run page occurrence target', () => {
                         expect(invocation).toMatchObject({ surface: 'ui', authority: 'present_user',
                             caller: { kind: 'host' }, presentUserConfirmation: { actionId: ACTION_INVOKE_ACTION_ID_V1 } });
                         const action = ActionInvokeInputSchema.parse(value);
+                        if ('localId' in action.action && action.action.localId === ANALYTICS_VIEW_ACTION_IDS.update) {
+                            effects.push('View rewritten');
+                            artifact.revision.bodyVersion += 1;
+                            return { artifactId, revision: { ...artifact.revision }, executableChanged: false };
+                        }
                         expect(action.action).toEqual(identity);
                         effects.push('reviewed invocation');
                         const unavailable = () => { throw new Error('Unexpected plugin Action boundary'); };
@@ -822,7 +832,13 @@ describe('canonical Run page occurrence target', () => {
                     const publication = HostedDataViewPublishInputV1Schema.parse(input);
                     expect(publication).toEqual(typeof preparedResult === 'object' && preparedResult !== null
                         ? Reflect.get(preparedResult, 'publication') : undefined);
-                    expect(publication).toMatchObject({ id: hostedDataViewId, viewArtifactId: artifactId, viewRevision: 1,
+                    // The Home keeps one active version per View and refuses to revive one that was stopped.
+                    if (publication.viewRevision <= stoppedRevision) {
+                        effects.push('refused publication');
+                        return { status: 409, body: { ok: false, code: 'data_view_revision_conflict' } };
+                    }
+                    publishedRevision = publication.viewRevision;
+                    expect(publication).toMatchObject({ id: hostedDataViewId, viewArtifactId: artifactId,
                         consent: { cloudMayReadSource: true }, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } });
                     expect(view.source.kind).toBe('product-analytics');
                     if (view.source.kind !== 'product-analytics') throw new Error('Expected the fixture Analytics View');
@@ -830,6 +846,7 @@ describe('canonical Run page occurrence target', () => {
                     effects.push('app publication');
                     return { body: { ok: true, id: publication.id, revision: publication.viewRevision } };
                 } });
+                let saved: import('@happier-dev/protocol/automations/automationApiV3').AutomationDefinitionDetail | undefined;
                 harness.answer(serverId, 'POST /v3/automations', { select: raw => {
                     expect(effects.at(-1)).toBe('app publication');
                     const input = AutomationDefinitionCreateRequestSchema.parse(raw);
@@ -841,11 +858,12 @@ describe('canonical Run page occurrence target', () => {
                         triggers: input.triggers.map(trigger => createWorkflowAutomationTriggerDetailFixture(input.automationId, trigger, 0)),
                     });
                     effects.push('schedule saved');
+                    saved = detail;
                     return { body: detail };
                 } });
                 harness.answer(serverId, 'POST ' + PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, { select: input => {
                     expect(SignedPrivateBrokerDataViewArmV1Schema.parse(input).request).toMatchObject({
-                        operation: 'dataView.arm', accountId, dataViewId: hostedDataViewId, dataViewRevision: 1,
+                        operation: 'dataView.arm', accountId, dataViewId: hostedDataViewId, dataViewRevision: publishedRevision,
                     });
                     expect(effects.at(-1)).toBe('schedule saved');
                     effects.push('broker armed');
@@ -882,6 +900,42 @@ describe('canonical Run page occurrence target', () => {
                     }
                     expect(effects).toEqual(['reviewed invocation', 'app publication', 'schedule saved', 'broker armed']);
                     expect(outcome).toEqual({ value: true });
+                    if (placement === 'Machine fallback' || !saved) return;
+                    const automationId = saved.id;
+                    harness.answer(serverId, `GET /v3/automations/${automationId}`, { select: () => ({ body: {
+                        ...saved, hostedDataViewDeliveryReview: { kind: 'source_only' } } }) });
+                    harness.answer(serverId, `PUT /v3/automations/${automationId}`, { select: raw => {
+                        const { cloudDataView } = raw as { cloudDataView?: unknown };
+                        expect(cloudDataView).toEqual({ dataViewId: hostedDataViewId, revision: publishedRevision });
+                        const templateVersion = saved!.templateVersion + 1;
+                        saved = { ...saved!, templateVersion, observationOnly: { ...saved!.observationOnly!, templateVersion },
+                            triggers: saved!.triggers.map(trigger => ({ ...trigger, revision: trigger.revision + 1 })) };
+                        effects.push('schedule saved');
+                        return { body: saved };
+                    } });
+                    await harness.setActionPolicy(serverId, ['artifact.get', ACTION_INVOKE_ACTION_ID_V1, formatQualifiedPluginActionId(identity),
+                        formatQualifiedPluginActionId({ pluginId: identity.pluginId, localId: ANALYTICS_VIEW_ACTION_IDS.update }),
+                        'workflow.trigger.list', 'workflow.trigger.update'], 'ui', 'allowed');
+                    const renew = async () => {
+                        effects.length = 0;
+                        const renewal = newHostedDataViewAutomationDraft(artifactId);
+                        renewal.enrollment = draft.enrollment;
+                        const renewing = renewHostedDataViewAutomation({ automationId, artifactId }, renewal,
+                            { accountLifetime: lifetime, signal: new AbortController().signal })
+                            .then(value => ({ value }), error => ({ error }));
+                        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-continue')).toBeTruthy());
+                        await screen.pressByTestIdAsync('hosted-terms-accept');
+                        await screen.pressByTestIdAsync('hosted-terms-continue');
+                        expect({ effects: [...effects], outcome: await renewing }).toMatchObject({ outcome: { value: true } });
+                    };
+                    // Another schedule of the View already runs this version. Rewriting the View would stop it.
+                    await renew();
+                    expect(effects).toEqual(['reviewed invocation', 'app publication', 'schedule saved', 'broker armed']);
+                    // A stopped version can't come back, so only then does the View get a new one.
+                    stoppedRevision = publishedRevision;
+                    await renew();
+                    expect(effects).toEqual(['reviewed invocation', 'refused publication', 'View rewritten',
+                        'reviewed invocation', 'app publication', 'schedule saved', 'broker armed']);
                 }
             } finally {
                 await screen.unmount();
