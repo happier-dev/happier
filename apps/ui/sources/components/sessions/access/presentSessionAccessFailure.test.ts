@@ -12,6 +12,8 @@ import { presentSessionAccessApprovalSettlement, presentSessionAccessFailure, pr
 describe('session access failure presentation', () => {
     const otherOwners: ReadonlySet<SessionAccessErrorCodeV1> = new Set([
         'session_initial_access_creator_mismatch', 'session_responsibility_assignee_unavailable', 'invalid_cursor',
+        // Raised and presented by the embedded conversation, never by a Session access operation.
+        'session_key_not_transferable',
     ]);
     const grantAndContextOutcomes: Partial<Record<SessionAccessErrorCodeV1, readonly [number, () => string]>> = {
         session_access_forbidden: [403, () => t('errors.permissionDenied')],
@@ -35,6 +37,7 @@ describe('session access failure presentation', () => {
         data_key_not_required: [400, () => t('session.access.notRequired')],
         recipient_envelope_required: [400, () => t('session.access.setup')],
         recipient_key_unavailable: [400, () => t('session.access.setup')],
+        recipient_changed: [409, () => t('session.access.recipientChanged')],
     };
 
     it.each(SessionAccessErrorCodeV1Schema.options.filter(code => !otherOwners.has(code)))(

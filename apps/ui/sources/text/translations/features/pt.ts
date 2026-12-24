@@ -16863,6 +16863,7 @@ const sessionAccessTranslations = { "pt": {
         prepared: "Acesso criptografado preparado",
         preparedForEveryone: "Pronto para todas as pessoas com acesso",
         recipientRepairRequired: "Esta pessoa precisa de reparar a configuração de criptografia da sua conta.",
+        recipientChanged: "O acesso ou as chaves de criptografia desta pessoa mudaram durante a partilha. Verifique quem tem acesso e tente novamente.",
         pending: "Acesso criptografado pendente",
         setup: "Configuração de criptografia necessária",
         repair: "O acesso criptografado precisa de reparo",

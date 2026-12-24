@@ -56,6 +56,7 @@ export const sessionAccessTranslationsEnglish = { "en": {
         prepared: "Encrypted access prepared",
         preparedForEveryone: "Ready for everyone with access",
         recipientRepairRequired: "This person needs to repair their Account’s encryption setup.",
+        recipientChanged: "This person’s access or encryption keys changed while you were sharing. Check who has access, then try again.",
         pending: "Encrypted access pending",
         setup: "Encryption setup required",
         repair: "Encrypted access needs repair",

@@ -63,6 +63,9 @@ function sessionAccessFailureMessage(code: string, status?: number): string {
             return t('session.access.setup');
         case 'session_access_invalid_recipient_envelope':
             return t('session.access.repair');
+        // The recipient's grant or keys moved between sealing and storing; nothing was saved.
+        case 'recipient_changed':
+            return t('session.access.recipientChanged');
         // The Home saying this Session needs no data key is the Plain answer, not
         // an encryption failure: the collection reader already treats it as
         // "nothing to prepare", so the copy must not assert the opposite.

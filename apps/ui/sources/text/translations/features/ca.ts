@@ -16869,6 +16869,7 @@ const sessionAccessTranslations = { "ca": {
         prepared: "Accés xifrat preparat",
         preparedForEveryone: "A punt per a tothom amb accés",
         recipientRepairRequired: "Aquesta persona ha de reparar la configuració del xifratge del seu compte.",
+        recipientChanged: "L’accés o les claus de xifratge d’aquesta persona han canviat mentre comparties. Comprova qui hi té accés i torna-ho a provar.",
         pending: "Accés xifrat pendent",
         setup: "Cal configurar el xifratge",
         repair: "Cal reparar l’accés xifrat",

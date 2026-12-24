@@ -16778,6 +16778,7 @@ const sessionAccessTranslations = { "zh-Hant": {
         prepared: "加密存取已準備",
         preparedForEveryone: "所有具存取權的人均已就緒",
         recipientRepairRequired: "此人需要修復其帳戶的加密設定。",
+        recipientChanged: "共用期間，此人的存取權或加密金鑰已變更。請檢查誰有存取權，然後再試一次。",
         pending: "加密存取待處理",
         setup: "需要設定加密",
         repair: "加密存取需要修復",

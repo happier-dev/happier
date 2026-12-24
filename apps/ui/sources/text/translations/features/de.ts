@@ -16870,6 +16870,7 @@ const sessionAccessTranslations = { "de": {
         prepared: "Verschlüsselter Zugriff vorbereitet",
         preparedForEveryone: "Bereit für alle mit Zugriff",
         recipientRepairRequired: "Diese Person muss die Verschlüsselungseinrichtung ihres Kontos reparieren.",
+        recipientChanged: "Der Zugriff oder die Verschlüsselungsschlüssel dieser Person haben sich während des Teilens geändert. Prüfe, wer Zugriff hat, und versuche es erneut.",
         pending: "Verschlüsselter Zugriff ausstehend",
         setup: "Verschlüsselungseinrichtung erforderlich",
         repair: "Verschlüsselter Zugriff muss repariert werden",

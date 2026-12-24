@@ -16900,6 +16900,7 @@ const sessionAccessTranslations = { "pl": {
         prepared: "Dostęp szyfrowany przygotowany",
         preparedForEveryone: "Gotowe dla wszystkich z dostępem",
         recipientRepairRequired: "Ta osoba musi naprawić konfigurację szyfrowania swojego konta.",
+        recipientChanged: "Dostęp lub klucze szyfrowania tej osoby zmieniły się podczas udostępniania. Sprawdź, kto ma dostęp, i spróbuj ponownie.",
         pending: "Dostęp szyfrowany oczekuje",
         setup: "Wymagana konfiguracja szyfrowania",
         repair: "Dostęp szyfrowany wymaga naprawy",

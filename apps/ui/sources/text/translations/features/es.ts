@@ -16768,6 +16768,7 @@ const sessionAccessTranslations = { "es": {
         prepared: "Acceso cifrado preparado",
         preparedForEveryone: "Listo para todas las personas con acceso",
         recipientRepairRequired: "Esta persona debe reparar la configuración de cifrado de su cuenta.",
+        recipientChanged: "El acceso o las claves de cifrado de esta persona cambiaron mientras compartías. Comprueba quién tiene acceso y vuelve a intentarlo.",
         pending: "Acceso cifrado pendiente",
         setup: "Debes configurar el cifrado",
         repair: "El acceso cifrado necesita reparación",
