@@ -55,6 +55,17 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
       ...(input.receivingAdmission ? { receivingAdmission: input.receivingAdmission } : {}),
       execute: input.execute });
   }
+  // A computer its Home created has no controller to carry the review. Creating it was the consent: Home admitted
+  // this exact setup of that creation to the computer's own sign-in, and to no other terminal.
+  if (verified && binding && 'authentication' in binding && binding.authentication.kind === 'terminal'
+    && binding.managedContinuation && !binding.managedContinuation.controller
+    && input.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 && binding.actionId === input.actionId) {
+    return invokeHostAdmittedSignedReviewedChildV1({ context,
+      child: { actionId: input.actionId, role: input.actionId, input: normalizeStrictJsonValue(input.actionInput),
+        inputDigest: computeActionInputApprovalDigestV1(input.actionId, input.actionInput) },
+      ...(input.receivingAdmission ? { receivingAdmission: input.receivingAdmission } : {}),
+      execute: input.execute });
+  }
   if (parent?.actionId === 'projects.service.relocate') return invokeMoveReviewedChild(input, parent);
   const continuation = binding?.managedContinuation;
   if (parent?.actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {

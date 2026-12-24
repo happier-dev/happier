@@ -848,15 +848,18 @@ export function readManagedCreationSetup(row: StoredManagedMachine): Readonly<{
     requestEnvelopeDigest: string | undefined;
     state: NonNullable<ManagedMachineV1['machineSetup']>['state'] | undefined;
     runnable: boolean;
-    preset: Readonly<{ id: string; revision: number; contentEncryptionMode: 'plain' | 'e2ee' }> | undefined;
+    preset: Readonly<{ id: string; revision: number; setupRevision?: number; contentEncryptionMode: 'plain' | 'e2ee' }> | undefined;
 }> {
     const machine = projectManagedMachine(row);
     const opaque = isStoredOpaquePresetMachine(row);
     const state = machine.machineSetup?.state;
     const recorded = opaque || machine.machineSetup !== undefined;
     const preset = machine.preset && recorded ? { id: machine.preset.id, revision: machine.preset.revision,
+        ...(machine.preset.setupRevision === undefined ? {} : { setupRevision: machine.preset.setupRevision }),
         contentEncryptionMode: machine.preset.contentEncryptionMode } : undefined;
-    return { requestEnvelopeDigest: readManagedAcquisitionDigest(readManagedAdmissionState(row.admittedInput)), state,
+    const digest = readManagedAcquisitionDigest(readManagedAdmissionState(row.admittedInput));
+    // A computer its Home created retains its acquisition digest in hex; signed continuations carry these bytes in base64url.
+    return { requestEnvelopeDigest: digest && /^[0-9a-f]{64}$/u.test(digest) ? Buffer.from(digest, 'hex').toString('base64url') : digest, state,
         runnable: recorded && state !== 'succeeded' && state !== 'skipped', preset };
 }
 

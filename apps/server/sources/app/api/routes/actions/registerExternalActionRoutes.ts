@@ -636,8 +636,11 @@ function requireManagedCreationChild(row: StoredManagedMachine, actionId: string
     const policyChild = isManagedEnrollmentPolicyChildActionIdV1(actionId);
     const creationSetup = policyChild ? undefined : readManagedCreationSetup(row);
     // The wire address carries only the admitted preset; the recipe stays with its keyholder.
-    const creationSources = creationSetup?.preset
-        ? projectManagedMachineSetupCreationSourcesV1({ preset: creationSetup.preset, setup: {} }) : undefined;
+    // The setup revision is an optional part of that address, so a caller that omits it still names this creation.
+    const creationPreset = creationSetup?.preset;
+    const matchesCreationSources = (sources: unknown) => creationPreset !== undefined
+        && [creationPreset, { ...creationPreset, setupRevision: undefined }].some(preset =>
+            sameManagedInput(sources, projectManagedMachineSetupCreationSourcesV1({ preset, setup: {} })));
     const administrator = actionId === MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1;
     const isolation = actionId === MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1 || actionId === MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1;
     const setupAction = actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 || actionId === SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action;
@@ -697,7 +700,7 @@ function requireManagedCreationChild(row: StoredManagedMachine, actionId: string
         const input = MachineSetupPlanInputV1Schema.safeParse(body.envelope.input);
         const readsCurrent = input.success && input.data.sources === undefined && input.data.mode === undefined;
         const readsCreationEffects = input.success && input.data.mode === 'effects' && input.data.sources !== undefined
-            && creationSources && sameManagedInput(input.data.sources, creationSources);
+            && matchesCreationSources(input.data.sources);
         if (!input.success || input.data.homeId !== row.homeId || input.data.machineId !== row.enrolledMachineId
             || !readsCurrent && !readsCreationEffects) throw new ManagedMachineError('request_conflict');
     }
@@ -705,8 +708,8 @@ function requireManagedCreationChild(row: StoredManagedMachine, actionId: string
         const input = MachineSetupApplyInputV1Schema.safeParse(body.envelope.input);
         const target = input.success && input.data.targets.length === 1 ? input.data.targets[0] : undefined;
         if (!input.success || input.data.homeId !== row.homeId || input.data.machineId !== row.enrolledMachineId
-            || !target || target.homeId !== row.homeId || target.machineId !== row.enrolledMachineId || !creationSources
-            || !sameManagedInput(target.sources, creationSources)) throw new ManagedMachineError('request_conflict');
+            || !target || target.homeId !== row.homeId || target.machineId !== row.enrolledMachineId
+            || !matchesCreationSources(target.sources)) throw new ManagedMachineError('request_conflict');
     }
     return true;
 }
@@ -732,7 +735,10 @@ async function readManagedGuestContinuation(
         // The request principal owns Account/terminal provenance. The retained
         // marker scopes initialization; it never grants authority or child consent.
         const portablePresentUser = isNonMachinePresentUserSignIn(request);
-        if ((!isolationCreation && !portablePresentUser) || !originalPrincipal || !('authentication' in originalPrincipal)
+        // A computer its Home created has no controller, so its own sign-in runs that creation's setup.
+        const ownCreationSetup = isMachineCliSignIn(request) && request.authMachineId === body.machineId
+            && (actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 || actionId === SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action);
+        if ((!isolationCreation && !portablePresentUser && !ownCreationSetup) || !originalPrincipal || !('authentication' in originalPrincipal)
             || body.sessionActionOrigin || body.sessionActionSource || body.workflowActionOrigin || body.installationProof
             || body.envelope.target?.kind !== 'machine' || body.envelope.target.machineId !== body.machineId) return null;
         const homeId = await getOrCreateServerIdentityId();
@@ -747,8 +753,8 @@ async function readManagedGuestContinuation(
                 requestId: body.managedContinuation!.creationRequestId,
                 expectedIntentRevision: body.managedContinuation!.expectedIntentRevision }, { requestAuthority: 'creation' });
             const enrollmentIdentity = projectManagedMachine(row).enrollmentIdentity;
-            if (!controller && portablePresentUser) {
-                const requestEnvelopeDigest = readManagedAdmissionState(row.admittedInput).requestEnvelopeDigest;
+            if (!controller && (portablePresentUser || ownCreationSetup)) {
+                const requestEnvelopeDigest = readManagedCreationSetup(row).requestEnvelopeDigest;
                 if (!requestEnvelopeDigest) throw new ManagedMachineError('request_conflict');
                 if (!requireManagedCreationChild(row, actionId, body, { accountId: originalPrincipal.accountId,
                     custodianAccountId: originalPrincipal.accountId, requestId: body.managedContinuation!.creationRequestId, requestEnvelopeDigest })) return null;

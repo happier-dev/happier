@@ -1028,6 +1028,14 @@ export function createDaemonMachineBootstrapRuntime(
         requesterHomeServerIdentityId: homeIdentity ?? undefined,
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
         ...(coordinateWorkflowRun ? { coordinateWorkflowRun } : {}),
+        ...(automationApiMachine && homeIdentity ? { finishOwnCreationSetup: async (requestId, signal) => {
+          const { finishOwnCreationSetup } = await import('@/machines/setup/managedCreationSetup');
+          return await finishOwnCreationSetup({ homeId: homeIdentity, machineId: runtimeMachineId, requestId, signal,
+            credentials: params.credentials, serverHttpBaseUrl: readMachineSkillHomeUrl(),
+            isCurrent: async () => !signal.aborted && connectedApiMachine === automationApiMachine
+              && !params.isShuttingDown() && configuration.activeServerId === automationHomeId,
+            observeOperation: request => automationApiMachine.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.get, request, { signal }) });
+        } } : {}),
         recoverWorkflowRuns: async (runId, requester, signal) => {
           if (!requester) { await workflowRecovery?.('control', signal, runId); return; }
           if (!automationApiMachine || !params.createWorkflowRecoveryForMachine || !runId) return;

@@ -530,6 +530,52 @@ describe('admitted Machine setup snapshot lifetime', () => {
       expect((await fixture.readInstalled()).installed).toBe(true);
     }
   });
+  it.each([
+    { by: 'the computer itself', tampered: false }, { by: 'the computer itself', tampered: true },
+    { by: 'its controller', tampered: false, controller: { machineId: 'controller', installationId: 'controller-installation' } },
+    { by: 'its controller', tampered: true, controller: { machineId: 'controller', installationId: 'controller-installation' } },
+  ])('runs only the steps of the creation it names when $by applies setup unasked (tampered: $tampered)', async ({ tampered, controller }) => {
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode: 'plain' });
+    const target = { homeId: 'srv_home', machineId: fixture.machine.id };
+    const preset = { kind: 'accountPresetOpaque' as const, presetId: 'creation-preset', presetRevision: 1, contentEncryptionMode: 'plain' as const };
+    const direct = { kind: 'direct' as const, setup: {} };
+    // Home's HTTP is the boundary; it returns the creation's own retained content.
+    const home = vi.spyOn(axios, 'post').mockImplementation(async url => new URL(String(url)).pathname === '/v1/machines/setup/resolve'
+      ? { status: 200, data: { creation: { managedId: 'creation-machine', preset: { id: 'creation-preset', revision: 1 } },
+        sources: [{ ...preset, presetContent: { content: { t: 'plain', v: { v: 1, name: 'Creation', setup: fixture.sources[0]!.setup } },
+          recipientEnvelope: null } }, direct] } }
+      : { status: 200, data: {} });
+    onTestFinished(() => home.mockRestore());
+    const admit = (actionId: 'machines.setup.plan' | 'machines.setup.apply') => {
+      const context = fixture.context(actionId);
+      const authorization = context.externalActionExecutionAuthorization!;
+      return { ...context, externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization,
+        binding: { ...authorization.binding, managedContinuation: { managedId: 'creation-machine', creationRequestId: 'creation',
+          expectedIntentRevision: 0, ...(controller ? { controller } : {}), acquireRequestEnvelopeDigest: 'b'.repeat(43) } } }) };
+    };
+    const plan = MachineSetupPlanResultV1Schema.parse(await fixture.machineSetupPlan({
+      input: { ...target, sources: [preset, direct], mode: 'effects' }, context: admit('machines.setup.plan') }));
+    expect(plan.recipePlans).toHaveLength(1);
+    const recipePlans = plan.recipePlans!.map(entry => {
+      if (!tampered) return entry;
+      const { v: _version, planDigest: _digest, ...contents } = entry.plan;
+      return { ...entry, plan: createMachineSetupEffectPlan({ ...contents,
+        steps: [...contents.steps, { id: 'unreviewed-script', kind: 'script', shell: 'sh', body: 'true\n' }],
+        nativeFacts: [...contents.nativeFacts, { stepId: 'unreviewed-script', status: 'drifted', facts: {} }] }) };
+    });
+    // This Apply is its own operation, so no earlier review of a parent stands behind its steps.
+    const result = await fixture.apply({ input: { ...target, desiredRevision: plan.desiredRevision, sources: plan.sources,
+      exclusions: plan.exclusions, recipePlans }, context: { ...admit('machines.setup.apply'),
+      operationAcceptance: { actionId: 'machines.setup.apply', operationId: 'creation-setup', accept() {} } } });
+    if (tampered) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'plan_changed' });
+      expect(fixture.rootLaunches).toEqual([]);
+      expect(fixture.metadataWrites).toEqual([]);
+    } else {
+      expect(result).toMatchObject({ operationId: expect.any(String) });
+      expect((await fixture.readInstalled()).installed).toBe(true);
+    }
+  });
   it.each(['admission', 'installation', 'credentials'] as const)('retains the installed runtime %s refusal in a managed Plan', async reason => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
     const admittedContext = fixture.context('machines.setup.plan');

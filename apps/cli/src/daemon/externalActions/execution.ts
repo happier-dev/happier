@@ -77,7 +77,8 @@ import { createMachineRecipeReadAction } from "@/machines/setup/machineRecipeAct
 import { createLocalServicesDaemonRestartPreparation, createLocalServicesDaemonRuntimeActionExecutor } from "@/daemon/local/services/actions/runtimeActionExecutor";
 import { createLocalServicesDaemonFeatureGate } from "@/daemon/local/services/featureGate";
 import { dispatchManagedSessionStart, dispatchManagedWorkflowStart, dispatchManagedMachineSetup, dispatchManagedMachineSetupPlan, managedChildRequiresRequesterMaterial,
-  dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan, isManagedSessionStartTransportAvailable, isReviewedMachineRpcChild } from "@/api/externalActionExecutionAuthorization";
+  isManagedSessionStartTransportAvailable, isReviewedMachineRpcChild } from "@/api/externalActionExecutionAuthorization";
+import { applyLocalManagedCreationSetup } from '@/machines/setup/managedCreationSetup';
 import type { SessionSpawnDirectTargetTransport } from "@/session/actions/createCliActionDeps";
 import type { ExternalSessionPluginAdmissionOwner } from "@/session/actions/externalSessions/pluginExternalSessionAdmissionOwner";
 import type { ActionExecutorDeps, ActionPrepareResult, RuntimeActionExecute } from "@happier-dev/protocol/actions";
@@ -1153,13 +1154,9 @@ resolveServerFeaturesSnapshot?: () =>
               if ('ok' in input) return input;
               return dispatchManagedMachineSetup({ ...child, input });
             }
-            const local = { context, credentials, custodianAccountId: machine.custodianAccountId, observeRecordedApprovalExecution,
+            return applyLocalManagedCreationSetup({ machine, context, credentials, observeRecordedApprovalExecution,
               serverHttpBaseUrl: params.serverBaseUrl, isCurrent: async () => await isCurrent()
-                && await isInstalledManagedAccountCurrent(context, machine) };
-            const input = await prepareManagedMachineSetupApplyInput({ target, creation: { preset, setup },
-              readPlan: input => dispatchLocalManagedMachineSetupPlan({ ...local, input, retainedCreationSetup: { preset, setup } }) });
-            if ('ok' in input) return input;
-            return dispatchLocalManagedMachineSetup({ ...local, input });
+                && await isInstalledManagedAccountCurrent(context, machine) });
           },
           preflightSessionStart: async (context: RpcActionExecutorContext) => {
             const root = context.externalActionExecutionAuthorization?.binding;

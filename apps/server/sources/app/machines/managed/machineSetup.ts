@@ -257,7 +257,9 @@ export async function reportMachineSetup(params: Readonly<{
         if (override === null) throw new ManagedMachineError('account_mode_mismatch');
         const sameOperation = setup.operation?.operationId === input.operation.operationId;
         if (sameOperation && setup.state === input.state) return { machine: await projectManagedMachineForActorInTx(tx, row, params.actorAccountId) };
-        if (input.state === 'running' ? !['pending', 'failed'].includes(setup.state) : setup.state !== 'running' || !sameOperation) {
+        // The computer admits one setup at a time, so its own new one proves an unfinished one ended with its earlier daemon.
+        const replacesInterrupted = setup.state === 'running' && !('target' in input);
+        if (input.state === 'running' ? !['pending', 'failed'].includes(setup.state) && !replacesInterrupted : setup.state !== 'running' || !sameOperation) {
             throw new ManagedMachineError('intent_changed');
         }
         const lifecycle = { state: input.state, operation: input.operation,

@@ -616,8 +616,9 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         } });
         if ('errorCode' in planned) return planned;
         // The admitted root owns its exact reviewed plan, including Manage edits.
-        // Direct target requests still need the installed recipe's review.
-        if (mode === 'apply' && context.operationAcceptance?.actionId !== MACHINE_SETUP_APPLY_ACTION_ID_V1) {
+        // Direct target requests still need the installed recipe's review, and so does
+        // a creation's unasked setup: the person agreed to its content, not to these steps.
+        if (mode === 'apply' && (managedContinuation || context.operationAcceptance?.actionId !== MACHINE_SETUP_APPLY_ACTION_ID_V1)) {
           const recipePlans = planned.recipePlans ?? [];
           if (recipePlans.length !== reviewedRecipePlans.length || recipePlans.some((entry, index) => {
             const reviewed = reviewedRecipePlans[index];

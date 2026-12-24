@@ -192,6 +192,14 @@ you don't enter its key again. The switch appears on your own presets that no
 machine or Pool manages, for providers your Home can start by itself, such as
 E2B, Vercel and Daytona. Save the trigger again after you change it.
 
+If the preset has setup steps, such as scripts or software to install, a new
+machine finishes them before its first run starts work. You can follow them on the
+machine's page. If a step fails, the run ends with that error, and the page offers
+**Retry setup**, **Continue without setup** and **Delete**. Creating the machine
+from the preset approves its setup, so you aren't asked again. If your Account
+uses end-to-end encryption, a machine started this way skips the setup steps for
+now.
+
 A machine started this way pauses when it has nothing to do. A message to one of
 its Sessions, or a message from a connected chat, starts it again while your
 devices are off. You can also stop and start it yourself from its page in the

@@ -2223,6 +2223,7 @@
     "src/machines/setup/machineSetupHomeRequest.ts",
     "src/machines/setup/machineSetupNativeEffects.ts",
     "src/machines/setup/machineSetupUpdatesAction.ts",
+    "src/machines/setup/managedCreationSetup.ts",
     "src/machines/setup/prepareMachineRecipeProgram.ts",
     "src/machines/setup/prepareMachineSetupApps.ts",
     "src/machines/setup/prepareMachineSetupPlan.ts",

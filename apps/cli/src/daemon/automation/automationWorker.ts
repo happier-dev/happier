@@ -88,6 +88,7 @@ export function startAutomationWorker(params: {
   env?: NodeJS.ProcessEnv;
   coordinateWorkflowRun?: (claim: WorkflowCoordinatorClaim, runCredentials: AutomationRunCredentials) =>
     ReturnType<ReturnType<typeof createProductionWorkflowRunCoordinator>>;
+  finishOwnCreationSetup?: Parameters<typeof executeClaimedRun>[0]['finishOwnCreationSetup'];
   claimTeamArmedStart?: (input: Readonly<{
     runId: string;
     claimRun: ReturnType<typeof createAutomationClaimClient>['claimRun'];
@@ -977,6 +978,7 @@ export function startAutomationWorker(params: {
               credentials: executionCredentials,
               signal,
             }),
+            ...(params.finishOwnCreationSetup ? { finishOwnCreationSetup: params.finishOwnCreationSetup } : {}),
             signal: executionController.signal,
             claimed,
           });

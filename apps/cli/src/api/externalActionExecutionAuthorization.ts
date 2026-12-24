@@ -4041,6 +4041,8 @@ export async function dispatchLocalManagedMachineSetup(params: Readonly<{
   serverHttpBaseUrl: string;
   isCurrent(): Promise<boolean>;
   observeRecordedApprovalExecution?: (args: RecordedApprovalExecutionObservationArgs) => Promise<ActionExecuteResult>;
+  /** The creation this computer sets itself up for; Home admits it only to that enrolled computer. */
+  managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
 }>): Promise<ActionExecuteResult> {
   return dispatchLocalManagedCreationAction({ ...params, actionId: 'machines.setup.apply', homeId: params.input.homeId,
     admittedSetupChild: true });

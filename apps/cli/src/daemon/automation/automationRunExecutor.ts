@@ -2,8 +2,9 @@ import { readWorkflowOperationProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } f
 import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
-import type { ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
+import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { materializeAutomationRunExecutionRecipeV1, parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
@@ -39,6 +40,15 @@ function isDirectWorkflowRunClaim(
   claimed: ClaimableRunPayload,
 ): claimed is ClaimableDirectWorkflowRunPayload {
   return claimed.run.automationId === null;
+}
+
+/** Home names the Run's Preset in clear; without a named controller, this computer may still owe its own setup. */
+function mayOweCreationSetup(claimed: ClaimableAutomationRunPayload): boolean {
+  // An encrypted Account's Home-made computer holds no Account key, so its sealed setup can't be opened here.
+  if (claimed.accountCurrentness.mode !== 'plain' || claimed.run.recipeKind !== 'workflow-v2') return false;
+  const parsed = parseAutomationStoredWorkflowDefinitionRecipeV2(claimed.run.executionInputEnvelope);
+  return parsed.kind === 'available' && parsed.recipe.presetTarget !== undefined
+    && parsed.recipe.presetTarget.controllerMachineId === undefined;
 }
 
 type AutomationV3RunFailureSettlement = Readonly<{
@@ -201,6 +211,8 @@ export async function executeClaimedRun(params: {
   coordinateWorkflowRun?: ReturnType<typeof createProductionWorkflowRunCoordinator>;
   registerReviewHoldRefresh?: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]['registerReviewHoldRefresh'];
   acquireMachineStartCapacity?: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]['acquireMachineStartCapacity'];
+  /** Applies this computer's own unfinished creation setup; its failure ends the Run before any work starts. */
+  finishOwnCreationSetup?: (requestId: string, signal: AbortSignal) => Promise<ActionExecuteFailure | null>;
   claimed: ClaimableRunPayload;
 }): Promise<ExecuteClaimedRunResult> {
   const {
@@ -316,6 +328,16 @@ export async function executeClaimedRun(params: {
         });
         await settleUninitializedRun(result);
         return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
+      }
+      if (params.finishOwnCreationSetup && mayOweCreationSetup(claimed)) {
+        const failure = await params.finishOwnCreationSetup(claimed.run.id, executionController.signal);
+        if (failure) await failV3ClaimedRunBeforeStart({
+          machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
+          resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
+          errorCode: failure.errorCode, errorMessage: failure.error,
+          ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }),
+        });
+        if (failure || !isCurrent()) return { custodySettled: isCurrent() };
       }
       const coordinateAutomationRun = async (
         definitionEnvelope: string,
