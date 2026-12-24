@@ -2703,7 +2703,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     machineId: verifiedExternalAction!.binding.machineId } : null);
             const exactSessionTarget = signedSessionTarget ?? (attachedWorkAdmission && attachedWorkSessionId
                 ? { sessionId: attachedWorkSessionId, machineId: attachedWorkAdmission.machineId } : null);
-            const homeAdmittedAbort = verifiedExternalAction?.sessionRpcTarget?.homeAdmittedAbort === true;
+            const homeAdmittedControl = verifiedExternalAction?.sessionRpcTarget?.homeAdmittedControl === true;
             const decisionMachine = requesterApprovalMachine;
             const targetSpecificGuard = explicitMachineStopRequest
                 ? createExactMachineRpcTargetGuard(explicitMachineStopRequest)
@@ -2837,9 +2837,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 callerSocket: params.socket,
                 // Home has verified the controller's signed guest probe. The guest
                 // consumes its own Machine admission and needs no requester custody.
-                // The native abort consumes the standard Session write context. Home spent its signed proof at admission.
-                ...(sessionActionOrigin && !homeAdmittedAbort && !verifiedExternalAction?.managedGuestActivity ? { sessionActionOrigin } : {}),
-                ...(verifiedExternalAction && externalActionExecution?.success && !homeAdmittedAbort
+                // The native abort and control switch consume the standard Session write context. Home spent its signed proof at admission.
+                ...(sessionActionOrigin && !homeAdmittedControl && !verifiedExternalAction?.managedGuestActivity ? { sessionActionOrigin } : {}),
+                ...(verifiedExternalAction && externalActionExecution?.success && !homeAdmittedControl
                     && !verifiedExternalAction.managedGuestActivity && !deploymentReferenceServices
                     ? { createCallerInputAuthorization: async () => externalActionExecution.data.authorization }
                     : {}),

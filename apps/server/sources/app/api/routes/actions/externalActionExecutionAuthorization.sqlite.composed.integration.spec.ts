@@ -22816,11 +22816,13 @@ describe("external Action execution authorization", () => {
         const presence = createSessionPublisherPresence();
         const publishers = new Map<string, object>();
         const cancelled = vi.fn();
+        const switched = vi.fn();
         for (const [session, machineId] of [[lead, source.machineId], [child, childMachine.id],
             [unrelated, source.machineId], [granted, otherMachine.id], [ungranted, otherMachine.id]] as const) {
             await db.accessKey.create({ data: { accountId: session.accountId, machineId, sessionId: session.id, data: 'publisher-key' } });
             const receiver = new RpcHandlerManager({ scopePrefix: session.id, localMachineId: machineId, encryptionMode: 'plain' });
             receiver.registerHandler('abort', () => { cancelled(session.id); });
+            receiver.registerHandler('switch', () => { switched(session.id); return true; });
             const publisher = { id: `publisher-${session.id}`, data: {}, timeout: () => ({
                 emitWithAck: (_event: string, request: SocketRpcRequestPayload) => receiver.handleRequest(request, undefined, 'authenticated_home_socket'),
             }) };
@@ -22829,7 +22831,7 @@ describe("external Action execution authorization", () => {
                 completeActivitySnapshot: { state: 'active', activeCount: 1 } });
             expect(registration).toMatchObject({ status: 'registered' });
             for (const room of [publisher.id, getAccountSessionSocketRoom(session.accountId, session.id),
-                `rpc:${session.accountId}:${session.id}:abort`]) publishers.set(room, publisher);
+                `rpc:${session.accountId}:${session.id}:abort`, `rpc:${session.accountId}:${session.id}:switch`]) publishers.set(room, publisher);
         }
         const io = createSocketRoomDiscoveryHarness(async room => {
             const publisher = publishers.get(room);
@@ -22864,12 +22866,13 @@ describe("external Action execution authorization", () => {
             expect(cancelled.mock.calls).toEqual([[child.id], [lead.id]]);
             cancelled.mockClear();
 
-            const issue = async (targetSessionId: string) => {
+            const issue = async (targetSessionId: string, control: { actionId: string; input?: Record<string, unknown> } = { actionId }) => {
+                const { actionId } = control;
                 const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
                     caller: { kind: 'session', sessionId: lead.id, starterDepth: 0, turnDepth: 0 },
                     sourceTurnId: 'active-source-turn', callerPermissionMode: 'default', requestId: crypto.randomUUID() });
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: origin.requestId,
-                    target, input: { sessionId: targetSessionId } });
+                    target, input: { sessionId: targetSessionId, ...control.input } });
                 const installationProof = signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
                     payload: { version: 1, accountId, ...source, externalActionOrigin: {
                         homeId: await getOrCreateServerIdentityId(), actionId, requestId: origin.requestId,
@@ -22881,10 +22884,10 @@ describe("external Action execution authorization", () => {
                 return ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
             };
             const authorization = await issue(child.id);
-            const packet = (sessionId: string, root = authorization) => {
-                const method = `${sessionId}:abort`;
+            const packet = (sessionId: string, root = authorization, rpc = 'abort') => {
+                const method = `${sessionId}:${rpc}`;
                 const requestId = crypto.randomUUID();
-                const { target } = root.binding;
+                const { target, actionId } = root.binding;
                 return { method, requestId, externalActionExecution: { v: 1 as const, authorization: root, effectActionId: actionId,
                     target, installationId: source.installationId,
                     machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: root.token,
@@ -22910,7 +22913,7 @@ describe("external Action execution authorization", () => {
             cancelled.mockClear();
 
             // The same person's own Stop, from a CLI signed in as a terminal: only the Session it names.
-            const terminal = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+            const terminal = await createMachineTerminalTokenForTests({ accountId, machineId: source.machineId });
             const own = await mint(app, fixture, actionId, { ...fixture.envelope, requestId: crypto.randomUUID(),
                 target: { kind: 'session', sessionId: unrelated.id }, input: { sessionId: unrelated.id } }, terminal);
             expect(own.binding).toMatchObject({ target: { kind: 'session', sessionId: unrelated.id }, authentication: { kind: 'terminal' } });
@@ -22920,6 +22923,30 @@ describe("external Action execution authorization", () => {
             expect(cancelled).not.toHaveBeenCalled();
             expect(await request(packet(unrelated.id, own))).toMatchObject({ ok: true });
             expect(cancelled.mock.calls).toEqual([[unrelated.id]]);
+
+            const control = await mint(app, fixture, 'session.control.switch', { ...fixture.envelope, requestId: crypto.randomUUID(),
+                target: { kind: 'session', sessionId: unrelated.id }, input: { sessionId: unrelated.id, to: 'remote' } }, terminal);
+            for (const other of [lead.id, granted.id, ungranted.id]) {
+                expect(await request(packet(other, control, 'switch'))).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            }
+            // Neither signature serves for the other control.
+            expect(await request(packet(unrelated.id, control))).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            expect(await request(packet(unrelated.id, own, 'switch'))).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            // A switch signed by a Session never counts as the person's own, whichever target it names.
+            const bySession = await issue(unrelated.id, { actionId: 'session.control.switch', input: { to: 'remote' } });
+            const { binding } = bySession;
+            if (!('authentication' in binding) || !binding.sessionActionOrigin) throw new Error('Expected a Session signature');
+            const bySessionForSession = await auth.mintExternalActionExecutionAuthorization({
+                serverIdentityId: binding.serverIdentityId, accountId, authentication: binding.authentication, actionId: binding.actionId,
+                requestId: binding.requestId, requestEnvelopeDigest: binding.requestEnvelopeDigest, machineId: binding.machineId,
+                target: { kind: 'session', sessionId: unrelated.id }, sessionActionOrigin: binding.sessionActionOrigin, sessionActionSource: source,
+            }, { resolveCurrentSessionMachine: resolvePublisher });
+            for (const root of [bySession, bySessionForSession]) {
+                expect(await request(packet(unrelated.id, root, 'switch'))).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            }
+            expect(switched).not.toHaveBeenCalled();
+            expect(await request(packet(unrelated.id, control, 'switch'))).toMatchObject({ ok: true });
+            expect(switched.mock.calls).toEqual([[unrelated.id]]);
         } finally { await app.close(); }
     });
 

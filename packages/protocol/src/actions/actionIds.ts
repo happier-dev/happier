@@ -314,6 +314,11 @@ export function isReviewApplySessionMessageEffectV1(rootActionId: string, effect
 }
 export const SESSION_COMPACT_ACTION_ID_V1 = 'session.compact' as const;
 export const SESSION_TURN_CANCEL_ACTION_ID_V1 = 'session.turn.cancel' as const;
+
+/** A person's own Stop or control switch is signed for the one Session it names. */
+export function isPersonSignedSessionControlActionIdV1(actionId: string): boolean {
+  return actionId === SESSION_TURN_CANCEL_ACTION_ID_V1 || actionId === 'session.control.switch';
+}
 import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1, SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from './sessionWorkspaceReturnActionIdsV1.js';
 export { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1, isSessionWorkspaceReturnActionIdV1 } from './sessionWorkspaceReturnActionIdsV1.js';
 

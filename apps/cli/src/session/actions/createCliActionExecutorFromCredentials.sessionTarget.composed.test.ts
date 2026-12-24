@@ -93,6 +93,7 @@ describe('original CLI Session Action delivery', () => {
         ['session.turn.cancel', {}, 'person'],
         ['session.turn.cancel', {}, 'leading Session'],
         ['session.turn.cancel', {}, 'foreign Session'],
+        ['session.control.switch', { to: 'remote' }, 'person'],
     ] as const)('delivers %s %j to the one Session it names (%s)', async (actionId, fields, caller) => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-cli-session-control-' }, async () => {
             const sessionId = 'c123456789012345678901234';

@@ -12,7 +12,7 @@ import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isWidgetSessionBoardRootActionIdV1, WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, isPersonSignedSessionControlActionIdV1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
@@ -1657,8 +1657,8 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     workspaceSyncProjectSourceAdmission?: NonNullable<Awaited<ReturnType<typeof readCurrentWorkspaceSyncProjectSourceAuthorization>>>;
     /** The router selects the publisher and relays Home-admitted aborts as ordinary Session writes. */
     sessionRpcTarget?: Readonly<
-        { sessionId: string; machineId?: string; homeAdmittedAbort?: never }
-        | { sessionId: string; machineId?: never; homeAdmittedAbort: true }
+        { sessionId: string; machineId?: string; homeAdmittedControl?: never }
+        | { sessionId: string; machineId?: never; homeAdmittedControl: true }
     >;
     /** Response facts from the same authorized Home verification. */
     currentnessResponse?: Readonly<{ nativePurpose?: 'machine_npm_profile_acquisition'; providerDescribeSettingsVersion?: number }>;
@@ -8351,12 +8351,13 @@ export async function verifyExternalActionMachineRpcExecution(
         && (readSignedSessionRpcActionIdV1(sessionRule) !== binding.actionId || binding.target.kind !== 'session' || request.method !== `${binding.target.sessionId}:${sessionRule.method}`
             || execution.effectActionId !== binding.actionId
             || (request.event !== undefined && request.event !== SOCKET_RPC_EVENTS.CALL))) return refuse('resolved_target');
-    // The source installation signs Abort. Home routes it to the target's current publisher.
-    // A Session's Stop may name another Session; a person's own names only the Session it was issued for.
-    const isSignedAbort = 'authentication' in binding && binding.actionId === SESSION_TURN_CANCEL_ACTION_ID_V1
-        && (binding.sessionActionOrigin !== undefined
-            || binding.target.kind === 'session' && request.method.slice(0, separator) === binding.target.sessionId);
-    const abortSessionId = isSignedAbort && separator > 0
+    // The source installation signs Abort or a control switch. Home routes it to the target's current publisher.
+    // A Session's Stop may name another Session; a person's own control names only the Session it was issued for.
+    const isSignedControl = 'authentication' in binding
+        && (binding.actionId === SESSION_TURN_CANCEL_ACTION_ID_V1 && binding.sessionActionOrigin !== undefined
+            || binding.sessionActionOrigin === undefined && isPersonSignedSessionControlActionIdV1(binding.actionId)
+                && binding.target.kind === 'session' && request.method.slice(0, separator) === binding.target.sessionId);
+    const controlSessionId = isSignedControl && separator > 0
         && execution.effectActionId === binding.actionId
         && sessionRule?.actionId === binding.actionId && sessionRule.routeToSessionOwnerDaemon
         && request.method.slice(separator + 1) === sessionRule.method
@@ -8370,7 +8371,7 @@ export async function verifyExternalActionMachineRpcExecution(
         && resolveMachineRpcExternalActionEffectV1(sessionRule.method, binding) === execution.effectActionId
         ? request.method.slice(0, separator) : null;
     // The assigned Run executor signs the effect. Home selects the publisher of the signed Session.
-    const sessionRpcTarget = abortSessionId ? { sessionId: abortSessionId, homeAdmittedAbort: true as const }
+    const sessionRpcTarget = controlSessionId ? { sessionId: controlSessionId, homeAdmittedControl: true as const }
         : workflowSessionTarget && sessionRule?.routeToSessionOwnerDaemon ? { sessionId: workflowSessionTarget.sessionId }
         : scopedSessionId ? { sessionId: scopedSessionId, machineId: binding.machineId } : null;
     const isTransitionRoot = binding.actionId === 'session.agent.transition';
@@ -8477,7 +8478,7 @@ export async function verifyExternalActionMachineRpcExecution(
             : request.method.startsWith(prefix) ? request.method.slice(prefix.length) : request.method;
         // Pending admission has its own signed socket event, not a Machine RPC
         // method. Preserve both existing epochs and their exact carrier name.
-        const effectActionId = abortSessionId ? SESSION_TURN_CANCEL_ACTION_ID_V1 : workflowSessionTarget
+        const effectActionId = controlSessionId ? binding.actionId : workflowSessionTarget
             ? request.method.startsWith(prefix) && (method === binding.actionId
                 || binding.actionId === 'session.roles.apply_to_reports' && method === SESSION_RPC_METHODS.SESSION_ROLES_CONFIGURATION_SET)
                 ? binding.actionId : null
@@ -8550,7 +8551,7 @@ export async function verifyExternalActionMachineRpcExecution(
             ok: false, errorCode: admission.errorCode, error: admission.errorCode,
         });
     }
-    if (abortSessionId && execution.target.kind === 'session' && execution.target.sessionId !== abortSessionId) {
+    if (controlSessionId && execution.target.kind === 'session' && execution.target.sessionId !== controlSessionId) {
         return refuse('resolved_target');
     }
     if (spawnInputPurpose) {
