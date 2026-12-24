@@ -238,6 +238,7 @@ export function registerLocalServiceRoutes(
         runtimes.preview.retireMachineAccess(input);
         runtimes.public.retireMachineAccess(input);
     });
+    app.retireSessionPreviewAccess = sessionId => { void runtimes.preview.retireSessionAccess(sessionId); };
     // A Home without a public address gives each share its own quick tunnel to a share-only listener.
     const quickTunnels = createLocalServicePublicQuickTunnelOpener({ target: app.server, env,
         ...(options.resolveCloudflared ? { resolveCloudflared: options.resolveCloudflared } : {}) });

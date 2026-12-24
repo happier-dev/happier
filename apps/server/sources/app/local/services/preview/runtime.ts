@@ -60,6 +60,8 @@ export type LocalServicePreviewRuntimeRegistrationInput = Readonly<{
     custodianAccountId?: string;
     nativeDirectSupported?: boolean;
     viewerAccountId?: string;
+    /** Answers again, after a Session access change, whether this viewer may still see the Session's preview. */
+    viewerStillAdmitted?: () => Promise<boolean>;
     machineAccessSignal?: AbortSignal;
 }>;
 
@@ -89,9 +91,11 @@ export type LocalServicePreviewRuntime = Readonly<{
     closeNativeRegistrations(): void;
     retainConnection(previewId: string, close: () => void, rawToken?: string | null): () => void;
     retireMachineAccess(input: Readonly<{ machineId: string; accountId: string }>): void;
-    retainMachineAccess(input: Readonly<{ machineId: string; accountIds: readonly string[] }>): LocalServicePreviewMachineAccessAttempt;
+    /** A Session's access changed: each other person viewing its previews is admitted once more or loses exactly their own access. */
+    retireSessionAccess(sessionId: string): Promise<void>;
+    retainMachineAccess(input: Readonly<{ machineId: string; accountIds: readonly string[]; sessionId?: string }>): LocalServicePreviewMachineAccessAttempt;
     openNativeRegistration(binding: LocalServicePreviewDirectBindingV1, grantId: string): Readonly<{ ok: true; signal: AbortSignal; close: () => void } | { ok: false; reasonCode: string }>;
-    mintNativeDirectAccess(input: Readonly<{ previewId: string; actorAccountId?: string; machineAccessSignal?: AbortSignal; request: LocalServicePreviewNativeDirectAccessRequestV1; target: MachineIrohEndpointAuthorityV1 }>): Readonly<{ ok: true; access: LocalServicePreviewNativeDirectAccessV1 } | { ok: false; reasonCode: string }>;
+    mintNativeDirectAccess(input: Readonly<{ previewId: string; actorAccountId?: string; viewerStillAdmitted?: () => Promise<boolean>; machineAccessSignal?: AbortSignal; request: LocalServicePreviewNativeDirectAccessRequestV1; target: MachineIrohEndpointAuthorityV1 }>): Readonly<{ ok: true; access: LocalServicePreviewNativeDirectAccessV1 } | { ok: false; reasonCode: string }>;
     registerPreview(input: LocalServicePreviewRuntimeRegistrationInput): LocalServicePreviewRuntimeRegistrationResult;
     resolvePreview(previewId: string): LocalServicePreviewResourceV1 | null;
     resolvePreviewByHost(hostname: string): LocalServicePreviewResourceV1 | null;
@@ -130,6 +134,8 @@ type PreviewRuntimeEntry = Readonly<{
     tokenRecords: Map<string, LocalServicePreviewTokenRecord>;
     nativeRegistrations: Map<string, { controller: AbortController; claimed: boolean; actorAccountId?: string }>;
     connections: Set<Readonly<{ close: () => void; actorAccountId?: string }>>;
+    /** The other people viewing a Session's preview, each with the question that admitted them. */
+    sessionViewers: Map<string, () => Promise<boolean>>;
 }>;
 
 function nonEmptyString(value: string | null | undefined): string | null {
@@ -172,7 +178,7 @@ export function createLocalServicePreviewRuntime(
     const previewIdByHostname = new Map<string, string>();
     const hostnameByPreviewId = new Map<string, string>();
     // RU2-SEC C2: a revoked viewer's in-flight admission must not mint open-ended access after the credential sweep.
-    const mintAttempts = new Set<Readonly<{ machineId: string; accountIds: readonly string[]; controller: AbortController }>>();
+    const mintAttempts = new Set<Readonly<{ machineId: string; accountIds: readonly string[]; sessionId?: string; controller: AbortController }>>();
     const nowMs = runtimeInput.nowMs ?? Date.now;
     const generateTokenId = runtimeInput.generateTokenId ?? randomUUID;
     const generateRawToken = runtimeInput.generateRawToken ?? defaultRawToken;
@@ -190,6 +196,16 @@ export function createLocalServicePreviewRuntime(
         for (const { controller } of entry.nativeRegistrations.values()) controller.abort();
         for (const connection of entry.connections) connection.close();
         entry.connections.clear();
+    }
+
+    function retireViewer(entry: PreviewRuntimeEntry, accountId: string): void {
+        entry.sessionViewers.delete(accountId);
+        for (const [hash, record] of entry.tokenRecords) if (record.actorAccountId === accountId) entry.tokenRecords.delete(hash);
+        for (const registration of entry.nativeRegistrations.values()) if (registration.actorAccountId === accountId) registration.controller.abort();
+        for (const connection of entry.connections) if (connection.actorAccountId === accountId) {
+            entry.connections.delete(connection);
+            connection.close();
+        }
     }
 
     function registerPreview(input: LocalServicePreviewRuntimeRegistrationInput): LocalServicePreviewRuntimeRegistrationResult {
@@ -241,7 +257,7 @@ export function createLocalServicePreviewRuntime(
             issuedAt,
             expiresAt,
             exchangeMode: "url",
-            ...(resource.serviceTarget ? { actorAccountId: input.viewerAccountId ?? accountId } : {}),
+            ...(resource.serviceTarget || input.viewerStillAdmitted ? { actorAccountId: input.viewerAccountId ?? accountId } : {}),
         });
 
         const resolvedUrl = resolveLocalServicePreviewUrl({
@@ -259,7 +275,7 @@ export function createLocalServicePreviewRuntime(
                 if (previous && !isDeepStrictEqual(previous.resource.policy, resource.policy)) {
                     retireConnections(previous);
                 }
-                resources.set(resource.previewId, { resource, accountId, custodianAccountId, tokenRecords: new Map(), nativeRegistrations: previous?.nativeRegistrations ?? new Map(), connections: previous?.connections ?? new Set() });
+                resources.set(resource.previewId, { resource, accountId, custodianAccountId, tokenRecords: new Map(), nativeRegistrations: previous?.nativeRegistrations ?? new Map(), connections: previous?.connections ?? new Set(), sessionViewers: previous?.sessionViewers ?? new Map() });
                 return { ok: true, resource, accessUrl: null, expiresAt: null, ...(nativeDirect ? { nativeDirect } : {}), accessUnavailableReasonCode: 'preview_private_route_unavailable' };
             }
             return resolvedUrl;
@@ -285,6 +301,8 @@ export function createLocalServicePreviewRuntime(
         const tokenRecords = previous?.tokenRecords ?? new Map<string, LocalServicePreviewTokenRecord>();
         pruneExpiredTokenRecords(tokenRecords, issuedAt);
         tokenRecords.set(record.tokenHash, record);
+        const sessionViewers = previous?.sessionViewers ?? new Map<string, () => Promise<boolean>>();
+        if (input.viewerAccountId && input.viewerStillAdmitted) sessionViewers.set(input.viewerAccountId, input.viewerStillAdmitted);
         if (previous && !isDeepStrictEqual(previous.resource.policy, resource.policy)) {
             retireConnections(previous);
         }
@@ -295,6 +313,7 @@ export function createLocalServicePreviewRuntime(
             tokenRecords,
             nativeRegistrations: previous?.nativeRegistrations ?? new Map(),
             connections: previous?.connections ?? new Set(),
+            sessionViewers,
         });
 
         return {
@@ -467,13 +486,16 @@ export function createLocalServicePreviewRuntime(
             for (const entry of resources.values()) {
                 if (!entry.resource.serviceTarget && !entry.resource.inventoryEntryId || entry.resource.machineId !== machineId) continue;
                 if (entry.accountId === accountId || entry.custodianAccountId === accountId) { unregisterPreview(entry.resource.previewId); continue; }
-                for (const [hash, record] of entry.tokenRecords) if (record.actorAccountId === accountId) entry.tokenRecords.delete(hash);
-                for (const registration of entry.nativeRegistrations.values()) if (registration.actorAccountId === accountId) registration.controller.abort();
-                for (const connection of entry.connections) if (connection.actorAccountId === accountId) {
-                    entry.connections.delete(connection);
-                    connection.close();
-                }
+                // A Session's viewer needs no access to its Machine; Session access decides for them.
+                if (entry.resource.serviceTarget) retireViewer(entry, accountId);
             }
+        },
+        async retireSessionAccess(sessionId) {
+            for (const attempt of mintAttempts) if (attempt.sessionId === sessionId) attempt.controller.abort();
+            await Promise.all([...resources.values()].filter(entry => entry.resource.sessionId === sessionId)
+                .flatMap(entry => [...entry.sessionViewers].map(async ([accountId, stillAdmitted]) => {
+                    if (!await stillAdmitted().catch(() => false)) retireViewer(entry, accountId);
+                })));
         },
         closeNativeRegistrations() {
             for (const attempt of mintAttempts) attempt.controller.abort();
@@ -501,7 +523,8 @@ export function createLocalServicePreviewRuntime(
             const resource = entry.resource;
             const { previewId, machineId, target } = resource;
             const minted = mintDirectRouteGrantV2({
-                accountId: input.actorAccountId ?? entry.accountId, machineId, flowKind: 'tcp_tunnel', routeKind: 'iroh_peer',
+                // The computer admits its own registrar; a Session's viewer is known to this Home only.
+                accountId: (resource.serviceTarget ? input.actorAccountId : undefined) ?? entry.accountId, machineId, flowKind: 'tcp_tunnel', routeKind: 'iroh_peer',
                 endpointFingerprint: input.target.endpointId, nowMs: nowMs(), ttlMs: null, serverGateEnabled: true,
                 signingKey: { keyId: signing.keyId, secretKey: signing.secretKey, expiresAt: signing.capability.expiresAt },
                 ephemeralPublicKeyBase64Url: input.request.ephemeralPublicKeyBase64Url,
@@ -517,9 +540,10 @@ export function createLocalServicePreviewRuntime(
             // The existing signed operation identity belongs to this registration,
             // including while its viewer has not yet claimed the control stream.
             const controller = new AbortController();
+            if (input.actorAccountId && input.viewerStillAdmitted) entry.sessionViewers.set(input.actorAccountId, input.viewerStillAdmitted);
             const grantId = minted.grant.payload.grantId;
             entry.nativeRegistrations.set(grantId, { controller, claimed: false,
-                ...(resource.serviceTarget ? { actorAccountId: input.actorAccountId ?? entry.accountId } : {}) });
+                ...(resource.serviceTarget || input.viewerStillAdmitted ? { actorAccountId: input.actorAccountId ?? entry.accountId } : {}) });
             controller.signal.addEventListener('abort', () => entry.nativeRegistrations.delete(grantId), { once: true });
             return { ok: true, access };
         },

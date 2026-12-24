@@ -664,6 +664,64 @@ describe('local service preview routes', () => {
         } finally { raw.destroy(); finish(); await pending; for (const hook of closeHooks) await hook(); }
     });
 
+    it('ends a Session preview only for the person who lost the Session, live connection and next read alike', async () => {
+        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
+            [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: '1', [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: '5173' };
+        const runtimes = createLocalServiceRouteRuntimes(env);
+        expect(runtimes.preview.registerPreview({ resource: preview, accountId: 'user_1' }).ok).toBe(true);
+        const members = new Set(['user_1', 'viewer_1', 'viewer_2']);
+        let admitted = async () => {};
+        const app = Object.assign(createFakeRouteApp(), { retireSessionPreviewAccess: undefined as undefined | ((sessionId: string) => void) });
+        let finish!: () => void;
+        const closed = new Promise<void>((resolve) => { finish = resolve; });
+        const openTunnel: OpenLocalServicePreviewTunnel = async () => ({ tunnelId: 'tunnel', substreamId: 'stream',
+            write() {}, endWrite() {}, close: finish, abort: finish,
+            async *read() { yield new TextEncoder().encode('HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhello'); await closed; } });
+        registerLocalServiceRoutes(app as never, { env, runtimes, openTunnel, authorizeSessionAccess: async ({ userId }) => {
+            const allowed = members.has(userId);
+            await admitted();
+            return allowed;
+        } });
+        const open = async (userId: string) => {
+            const reply = createReplyStub();
+            await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({ userId, authAuthority: 'present_user',
+                params: { previewId: preview.previewId }, body: { v: 1, kind: 'server_preview' } }, reply);
+            return reply;
+        };
+        const binding = { previewId: preview.previewId, sessionId: preview.sessionId, machineId: preview.machineId };
+        const cookieOf = async (userId: string) => {
+            const { accessUrl } = LocalServicePreviewServerAccessV1Schema.parse((await open(userId)).send.mock.calls[0]?.[0]);
+            const exchanged = runtimes.preview.exchangeAccessToken({ ...binding, rawToken: new URL(accessUrl).searchParams.get('previewToken') });
+            if (!exchanged.ok) throw new Error(exchanged.reasonCode);
+            return exchanged.rawToken;
+        };
+        const withdrawn = await cookieOf('viewer_1');
+        const retained = await cookieOf('viewer_2');
+        const raw = downstreamBoundary();
+        const pending = getRouteHandler(app, 'GET', '/*')({ params: { '*': '' }, headers: { host: HOST,
+            cookie: `happier_preview_token=${withdrawn}` } }, { ...createReplyStub(), raw });
+        try {
+            expect(await Promise.race([raw.writing.then(() => 'opened'), Promise.resolve(pending).then(() => 'refused')])).toBe('opened');
+            raw.emit('drain');
+            app.retireSessionPreviewAccess?.('another-session');
+            await Promise.resolve();
+            expect(raw.destroyed).toBe(false);
+
+            members.delete('viewer_1');
+            app.retireSessionPreviewAccess?.(preview.sessionId!);
+            await vi.waitFor(() => expect(raw.destroyed).toBe(true));
+            expect(runtimes.preview.validateAccess({ ...binding, rawToken: withdrawn }).ok).toBe(false);
+            expect(runtimes.preview.validateAccess({ ...binding, rawToken: retained })).toEqual({ ok: true });
+            expect((await open('viewer_1')).statusCode).toBe(403);
+
+            // Access withdrawn while an opening is still being admitted opens nothing either.
+            admitted = async () => { admitted = async () => {}; members.delete('viewer_2'); app.retireSessionPreviewAccess?.(preview.sessionId!); };
+            expect((await open('viewer_2')).statusCode).not.toBe(200);
+            await pending;
+        } finally { raw.destroy(); finish(); await pending; }
+    });
+
     it.each(['GET', 'HEAD'] as const)('keeps preview-host %s root requests in preview policy instead of the root UI', async (method) => {
         const uiDir = await mkdtemp(join(tmpdir(), 'happier-preview-root-'));
         const app = fastify({ logger: false });

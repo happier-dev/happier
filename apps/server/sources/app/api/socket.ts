@@ -373,7 +373,10 @@ export function startSocket(app: Fastify, options: Readonly<{
     const humanPresence = createSessionHumanPresenceService({
         io,
         clusterAccessChangePublicationEnabled: shouldEnableRedisAdapter,
-        onSessionAccessChanged: sessionId => retireSessionConsumptionAfterAccessChange(io.sockets.sockets.values(), sessionId),
+        onSessionAccessChanged: sessionId => {
+            retireSessionConsumptionAfterAccessChange(io.sockets.sockets.values(), sessionId);
+            app.retireSessionPreviewAccess?.(sessionId);
+        },
     });
     if (typeof app.addHook === "function") {
         app.addHook("onClose", async () => { humanPresence.close(); });

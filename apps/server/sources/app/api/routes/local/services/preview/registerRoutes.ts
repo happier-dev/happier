@@ -794,9 +794,18 @@ export function registerLocalServicePreviewRoutes(
         const resource = options.resolvePreview(previewId);
         if (!resource) { sendError(reply, 404, 'preview_not_found', 'preview_not_found'); return rawReply; }
         const actorAccountId = readString(request.userId);
+        const sessionViewer = !resource.serviceTarget && resource.sessionId !== undefined && actorAccountId
+            && options.resolvePreviewAccountId?.(previewId) !== actorAccountId
+            ? { accountId: actorAccountId, sessionId: resource.sessionId } : null;
         const mintAccess = resource.serviceTarget && actorAccountId ? options.retainMachineAccess({
             machineId: resource.machineId, accountIds: [actorAccountId, resource.owner.id],
+        }) : sessionViewer ? options.retainMachineAccess({
+            machineId: resource.machineId, accountIds: [], sessionId: sessionViewer.sessionId,
         }) : undefined;
+        const authentication = readSessionAccessAuthenticationFromRequest(request);
+        const sessionViewerAdmission = sessionViewer ? { viewerStillAdmitted: async () => Boolean(
+            await options.authorizeSessionAccess?.({ userId: sessionViewer.accountId, sessionId: sessionViewer.sessionId,
+                purpose: 'proxy', authentication })) } : {};
         try {
             const serviceAdmission = resource.serviceTarget && actorAccountId
                 ? await readLocalServicePreviewAdmission({ accountId: actorAccountId, resource }) : null;
@@ -818,7 +827,8 @@ export function registerLocalServicePreviewRoutes(
                 const admission = options.registerPreview({ resource, accountId,
                     ...(serviceAdmission ? { custodianAccountId: serviceAdmission.custodianAccountId } : {}),
                     machineAccessSignal: mintAccess?.signal,
-                    ...(serviceAdmission && actorAccountId ? { viewerAccountId: actorAccountId } : {}) });
+                    ...sessionViewerAdmission,
+                    ...((serviceAdmission || sessionViewer) && actorAccountId ? { viewerAccountId: actorAccountId } : {}) });
                 if (!admission.ok) { sendMintRefusal(reply, admission.reasonCode, 'transport'); return rawReply; }
                 if (!admission.accessUrl || admission.expiresAt === null) { sendError(reply, 503, 'preview_transport_unavailable', 'preview_private_route_unavailable'); return rawReply; }
                 return reply.send?.(LocalServicePreviewServerAccessV1Schema.parse({
@@ -834,7 +844,8 @@ export function registerLocalServicePreviewRoutes(
             if (options.resolvePreview(previewId) !== resource) { sendError(reply, 404, 'preview_not_found', 'preview_not_found'); return rawReply; }
             const result = options.mintNativeDirectAccess({ previewId, request: parsed.data, target,
                 machineAccessSignal: mintAccess?.signal,
-                ...(serviceAdmission && actorAccountId ? { actorAccountId } : {}) });
+                ...sessionViewerAdmission,
+                ...((serviceAdmission || sessionViewer) && actorAccountId ? { actorAccountId } : {}) });
             if (!result.ok) { sendMintRefusal(reply, result.reasonCode, 'transport'); return rawReply; }
             reply.send?.(result.access);
         } finally { mintAccess?.release(); }

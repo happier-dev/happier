@@ -140,6 +140,8 @@ declare module 'fastify' {
         resolveCurrentSessionMachines?: (input: Readonly<{ accountId: string; sessionIds: readonly string[] }>) => Promise<ReadonlyMap<string, string>>;
         /** Same publisher owner, exposing its request-local initial-mint fact. */
         resolveCurrentSessionPublisher?: (input: Readonly<{ accountId: string; sessionId: string }>) => Promise<CurrentSessionPublisherAuthority | null>;
+        /** Set by the local service routes: a committed Session access change ends its previews for whoever lost it. */
+        retireSessionPreviewAccess?: (sessionId: string) => void;
         disconnectApiTokenSockets?: (tokenIds: readonly string[]) => void;
     }
     interface FastifyRequest {
