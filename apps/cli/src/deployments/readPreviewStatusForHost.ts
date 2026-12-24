@@ -17,6 +17,7 @@ import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1 } from '@h
 import type { z } from 'zod/mini';
 import { readDeploymentEnvironmentContentForHost, type readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { openDeploymentReceiptForHost } from './readReceiptForHost';
+import { startsOnlyPreviewDatabase } from './previewDataProvision';
 
 type Receipt = Extract<z.infer<typeof DeploymentReceiptGetResultV1Schema>, { ok: true }>;
 type EnvironmentListPage = Extract<z.infer<typeof DeploymentEnvironmentListResultV1Schema>, { ok: true }>;
@@ -187,9 +188,11 @@ export async function readDeploymentPreviewStatusForHost(
     let domainless = false;
     if (receipt.operation !== 'teardown' && deploymentSettledReceiptStateV1(receipt.state) === 'succeeded') {
         if (link.activeDeploymentId !== receipt.id) return detail;
-        domainless = true;
+        // Without its app there is no address to publish, so the preview stays pending.
+        const servesApp = !startsOnlyPreviewDatabase(receipt);
+        domainless = servesApp;
         let cursor: string | undefined;
-        do {
+        if (servesApp) do {
             const raw = await host.listDomains(environment.id, cursor);
             if ('errorCode' in raw) return raw;
             const page = DeploymentActionOutputSchemasV1['deployments.domains.list'].parse(raw);

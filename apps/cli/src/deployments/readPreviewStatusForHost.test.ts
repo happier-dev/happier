@@ -11,6 +11,7 @@ import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { projectDeploymentPreviewPublicationStatusV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import {
     readDeploymentEnvironmentListPreviewHeadsForHost,
     readDeploymentPreviewStatusForHost,
@@ -237,6 +238,29 @@ describe('readDeploymentPreviewStatusForHost runtime facts', () => {
             } as never,
         );
         expect(result).toMatchObject({ ok: true, previewStatus: { deployedSha: SHA, domainless: true } });
+    });
+
+    it('keeps a preview pending while only its database runs', async () => {
+        const detail = makeReceiptDetail();
+        if (!detail.ok) throw new Error('Expected ok receipt');
+        const read = (requestKey: string) => readDeploymentPreviewStatusForHost(
+            { serverId: 'srv-1', deploymentId: 'dep-1', environmentId: 'env-preview' },
+            { ...detail, deployment: { ...detail.deployment, requestKey } },
+            context,
+            {
+                readEnvironment: async () => makeOpenedEnvironment(),
+                open: async () => makeReceiptArtifact(),
+                listDomains: async () => ({ ok: true as const, environmentId: 'env-preview', revision: 1, domains: [], nextCursor: null }),
+                assertCurrent: async () => undefined,
+            } as never,
+        );
+        const publication = async (requestKey: string) => {
+            const result = await read(requestKey);
+            if (!('ok' in result) || !result.ok || !result.previewStatus) throw new Error('Expected previewStatus');
+            return projectDeploymentPreviewPublicationStatusV1(result.deployment, result.previewStatus.targetUrl, result.previewStatus.domainless);
+        };
+        expect(await publication('preview-1-provision-repository')).toBe('pending');
+        expect(await publication('preview-1')).toBe('ready');
     });
 
     it('projects unhealthy when any member reports unhealthy', async () => {

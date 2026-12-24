@@ -16,7 +16,8 @@ import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOw
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
-import { PREVIEW_DATA_PROVISION_REQUEST, resolvePreviewWorkflowForHost, type PreviewTemplateRefForHost, type PreviewWorkflowForHostInput } from './previewWorkflowForHost';
+import { startsOnlyPreviewDatabase } from './previewDataProvision';
+import { resolvePreviewWorkflowForHost, type PreviewTemplateRefForHost, type PreviewWorkflowForHostInput } from './previewWorkflowForHost';
 import { readPreviewCloseWorkflowForHost } from './previewCloseWorkflowForHost';
 import { readPreviewCopyReadinessForHost, readPreviewUnfinishedCreationForHost } from './previewCopyReadinessForHost';
 import { preparePreviewNativeDataPlacementsForHost } from './templates/previewCreate';
@@ -86,7 +87,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
     /** The app itself, not only its database: it deploys onto finished data, so a preview that serves it has nothing left to copy. */
     const servesApp = (receipt: Awaited<ReturnType<typeof readEnvironments>>['serving'][number], environment: Readonly<{ id: string; runtimeTargetLinkId?: string | null }>) =>
         receipt.environmentId === environment.id && receipt.targetLinkId === environment.runtimeTargetLinkId
-        && !receipt.requestKey.includes(PREVIEW_DATA_PROVISION_REQUEST);
+        && !startsOnlyPreviewDatabase(receipt);
     const readCompanions = async (environmentId: string) =>
         (await readEnvironments({ previewCompanionOfEnvironmentId: environmentId })).environments;
     let selectedTemplate: Awaited<ReturnType<typeof readEnvironment>> | undefined;

@@ -24,6 +24,7 @@ import { admitPreviewEnvironmentForHost, admitPreviewManagedDataForHost, type Pr
 import type { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import type { PreviewNativeDataPlacementForHost } from './templates/previewCreate';
 import type { readPreviewDomainForHost } from './previewDomainForHost';
+import { PREVIEW_DATA_PROVISION_REQUEST } from './previewDataProvision';
 
 /** Admitted Forge lifecycle facts; generic deployment code carries no plugin event ids. */
 export type PreviewLifecycleEventForHost = ScmHostingPullRequestLifecycleV1;
@@ -56,8 +57,6 @@ export type PreviewWorkflowForHostInput = Readonly<{
         sourceEnrollment: AutomationEventAdmitDefinitionSelectorV1 }>): Promise<PreviewLifecycleEventForHost | null>;
     readCloseDefinition?(input: Readonly<{ templateRef: PreviewTemplateRefForHost; event: PreviewLifecycleEventForHost }>): Promise<WorkflowDefinitionV1 | null>;
 }>;
-/** Marks the Deploy that starts only a preview's database, before its data is in. */
-export const PREVIEW_DATA_PROVISION_REQUEST = '-provision-';
 export type PreviewWorkflowForHostResult = Readonly<{ kind: 'available'; definition: WorkflowDefinitionV1 }>
     | Readonly<{ kind: 'skipped' | 'refused'; reason: string }>;
 
