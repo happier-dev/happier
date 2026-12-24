@@ -1,7 +1,7 @@
 import { View } from 'react-native';
 import { Circle, Ellipse, Path } from 'react-native-svg';
 
-import { HappierText } from '../../text/Text.js';
+import { HappierText, useHappierTextPresentation } from '../../text/Text.js';
 import { ChartDatum, ChartDrawing, ChartMark, ChartPlotHitTarget, type ChartPlotHit } from '../../data/ChartDatum.js';
 import { formatHappierDataExactShare, formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 import {
@@ -70,6 +70,7 @@ export function UsageAgentMoons(
   const unknown = formatHappierDataValue(null, undefined, props.labels.values.unknownLabel);
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const text = useUsageChartSvgText(props.theme).styles;
+  const { metricScale } = useHappierTextPresentation({});
   const members = props.model.agents;
   const lead = Math.max(0.0001, ...members.map((member) => member.share ?? 0));
   const perRow =
@@ -77,7 +78,7 @@ export function UsageAgentMoons(
       ? 4
       : Math.max(
           2,
-          Math.min(Math.max(1, members.length), Math.floor(width / 120)),
+          Math.min(Math.max(1, members.length), Math.floor(width / (120 * metricScale))),
         );
   const cell = width === null ? 120 : width / perRow;
   const box = Math.round(Math.min(84, cell - 24));

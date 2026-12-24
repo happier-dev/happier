@@ -4,7 +4,7 @@ import { Path, Svg } from 'react-native-svg';
 
 import {
   useOptionalHappierUiTheme,
-  useOptionalHappierUiAccessibility,
+  useOptionalHappierUiTextScale,
   useOptionalHappierUiTypography,
 } from '../../environment/context.js';
 import type {
@@ -457,7 +457,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   }, []);
   const testID = props.testID ?? 'widget-frame';
   const environmentTheme = useOptionalHappierUiTheme();
-  const textScale = useOptionalHappierUiAccessibility()?.textScale ?? 1;
+  const textScale = useOptionalHappierUiTextScale() ?? 1;
   const disclosureExpanded = props.disclosure?.collapsed !== true;
   // The caret is the quietest control in the header; it comes to the text ink under hover or focus.
   const disclosureColors = props.disclosureColors ?? {

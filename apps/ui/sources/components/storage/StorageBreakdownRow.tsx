@@ -6,6 +6,7 @@ import { HappierSkeletonBlock, happierPageTextMetrics } from '@happier-dev/plugi
 import { useMotionPreferences } from '@/components/instrument/motion/useMotionPreferences';
 
 import { Item } from '@/components/ui/lists/Item';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
@@ -13,6 +14,8 @@ import { StorageSizeBar } from './StorageSizeBar';
 
 const BAR_WIDTH = 104;
 const NARROW_BAR_WIDTH = 56;
+const SIZE_WIDTH = 76;
+const NARROW_SIZE_WIDTH = 68;
 
 /**
  * One kind of what is stored (SUB's row anatomy at the breakdown's scale, lab `rs` H / HR, storage-view lab `sv-k`):
@@ -46,6 +49,9 @@ export const StorageBreakdownRow = React.memo(function StorageBreakdownRow(
     onPress?: () => void;
   }>,
 ) {
+  // The size column widens with the person's text size: a size is never cut.
+  const textScale = useResolvedUiTextScale();
+  const sizeWidth = { width: (props.narrowFigures ? NARROW_SIZE_WIDTH : SIZE_WIDTH) * textScale };
   const bar =
     props.bytes === null ? (
       <View style={styles.barTrackless} />
@@ -110,7 +116,7 @@ export const StorageBreakdownRow = React.memo(function StorageBreakdownRow(
             {bar}
           </View>
           {props.size === null ? (
-            <View style={[styles.sizeColumn, styles.sizePendingColumn, props.narrowFigures ? styles.sizeNarrow : null]}>
+            <View style={[styles.sizeColumn, styles.sizePendingColumn, sizeWidth]}>
               <StorageSizePending />
             </View>
           ) : (
@@ -118,7 +124,7 @@ export const StorageBreakdownRow = React.memo(function StorageBreakdownRow(
               style={[
                 styles.size,
                 styles.sizeColumn,
-                props.narrowFigures ? styles.sizeNarrow : null,
+                sizeWidth,
               ]}
               numberOfLines={1}
             >
@@ -183,9 +189,6 @@ const styles = StyleSheet.create((theme) => ({
   barNarrow: {
     width: NARROW_BAR_WIDTH,
   },
-  sizeNarrow: {
-    width: 68,
-  },
   trailingNarrow: {
     width: 100,
   },
@@ -201,7 +204,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'flex-end',
   },
   sizeColumn: {
-    width: 76,
     flexShrink: 0,
   },
   trailingColumn: {

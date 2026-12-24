@@ -21,6 +21,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 import type { MachineVitalsTimeline } from './machineVitalsPresentation';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { formatVitalsPointTime, resolveVitalsScaleGutterPx } from './vitalsFormat';
 import { useVitalsTileRoom } from './VitalsSheet';
 
@@ -95,14 +96,16 @@ export const VitalsHistoryChart = React.memo(function VitalsHistoryChart(
   const points = props.timeline.points;
   const previous =
     points.length > 1 ? points[points.length - 2]!.t : props.timeline.end;
+  // The shared chart grows its scale's room and its label rows with the text; the readings are fitted to the same plot.
+  const textScale = useResolvedUiTextScale();
   const scaleGutter = spark ? 0 : resolveVitalsScaleGutterPx(props.scaleTicks);
-  const plotWidth = Math.max(0, width - scaleGutter);
+  const plotWidth = Math.max(0, width - scaleGutter * textScale);
   const stepPx =
     (plotWidth * Math.max(0, props.timeline.end - previous)) /
     Math.max(1, props.timeline.end - props.timeline.start);
   const keyed = shownSeries.some((entry) => entry.overlay === true);
   // A spark is the bare line: the scale and the axis stay with the plot.
-  const chromePx = spark ? 0 : AXIS_ROW_PX + (keyed ? KEY_ROW_PX : 0);
+  const chromePx = spark ? 0 : (AXIS_ROW_PX + (keyed ? KEY_ROW_PX : 0)) * textScale;
   const floorPx = spark ? SPARK_PLOT_PX : HAPPIER_DATA_METRICS.plotHeightPx;
   // A filling chart takes the box its tile leaves it; the box holds no content of its own, so it never grows from what it draws.
   const plotPx = room.fill && boxHeight > 0 ? Math.max(floorPx, boxHeight - chromePx) : floorPx;

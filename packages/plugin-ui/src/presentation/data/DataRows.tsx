@@ -145,9 +145,9 @@ export function HappierDataRows(props: HappierDataRowsProps) {
       {pending.map((rowIndex) => (
         <View key={rowIndex} aria-hidden importantForAccessibility="no-hide-descendants"
           testID={props.testID ? `${props.testID}-pending-${rowIndex}` : undefined}>
-          <HappierSkeletonTitle theme={props.theme} index={rowIndex} lineHeight={text.body.lineHeight ?? props.theme.typography.body.lineHeight} />
+          <HappierSkeletonTitle theme={props.theme} index={rowIndex} lineHeight={text.drawn.body.lineHeight} />
           {hasFactsLine ? <HappierSkeletonTitle theme={props.theme} line="meta"
-            lineHeight={text.caption.lineHeight ?? props.theme.typography.caption.lineHeight} /> : null}
+            lineHeight={text.drawn.caption.lineHeight} /> : null}
           {proportionIndex < 0 ? null : (
             // The bar's own empty track: the step's share arrives in it.
             <HappierProgress theme={props.theme} label="" semantics="none" value={0}
@@ -308,13 +308,13 @@ export function HappierDataTable(props: HappierDataRowsProps) {
     // Columns are sized for the ink they draw, not the exact reading behind a compact figure.
     rows: pending.length ? [props.columns.map(() => PENDING_CELL)]
       : [...props.rows, ...(props.totalRow ? [props.totalRow] : [])].map((row) => row.map(visibleValue)),
-    characterWidth: (text.body.fontSize ?? props.theme.typography.body.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm,
+    characterWidth: text.drawn.body.fontSize * HAPPIER_DATA_METRICS.averageCharacterEm,
     locale: text.locale,
     // The bar, its gap to its own figure, and a second gap before it so a figure in the column before never reads as
     // its label ("8 ▬ 94.8K", USAGE 346 D6).
     extraWidths: props.columns.map((_, index) => index === proportionIndex && index > 0
       ? HAPPIER_DATA_METRICS.tableProportionBarWidthPx + 2 * HAPPIER_DATA_METRICS.columnGapPx : undefined),
-  }), [pending.length, proportionIndex, props.columns, props.rows, props.theme.typography.body.fontSize, props.totalRow, props.valueFormatter, text.body.fontSize, text.locale]);
+  }), [pending.length, proportionIndex, props.columns, props.rows, props.totalRow, props.valueFormatter, text.drawn.body.fontSize, text.locale]);
   // Header labels are measured once, undrawn; the wider of the measure and the estimate is the column's width.
   // A host reports layout in whole pixels, rounded down, so a label measured at 50 can still need 50.4.
   const [labelWidths, setLabelWidths] = useState<readonly (number | undefined)[]>([]);
@@ -398,7 +398,7 @@ export function HappierDataTable(props: HappierDataRowsProps) {
           {visible.map((index, position) => (
             <View key={index} style={cellStyle(index, position)}>
               <HappierSkeletonTitle theme={props.theme} index={rowIndex + position} line={position === 0 ? 'title' : 'meta'}
-                lineHeight={text.body.lineHeight ?? props.theme.typography.body.lineHeight} />
+                lineHeight={text.drawn.body.lineHeight} />
             </View>
           ))}
         </View>

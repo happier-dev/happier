@@ -4,11 +4,10 @@
  * grid's room before its facts or its code arrive (a first read) sizes that room from it, so the two cannot drift.
  */
 
-/** A month label's row above a contribution grid, and the gap under it. A scrolling frame fades below both. */
-export const HAPPIER_GRID_MONTH_ROW_PX = 14;
+/** One line of 11 px type: the month row above a grid, the axis row under a strip or a dot grid, a dot grid's row label. */
+const HAPPIER_GRID_LABEL_ROW_PX = 14;
+/** The gap under a contribution grid's month row. A scrolling frame fades below both. */
 export const HAPPIER_GRID_MONTH_GAP_PX = 8;
-/** The axis row under a strip or a dot grid, and a dot grid's row-label line (one line of 11 px type). */
-export const HAPPIER_GRID_AXIS_ROW_PX = 14;
 /** A dot grid's row labels stand in this gutter, this far from the first cell. */
 export const HAPPIER_GRID_ROW_LABEL_GAP_PX = 8;
 const COMPACT_ROW_GAP_PX = 4;
@@ -31,6 +30,8 @@ export type HappierDataGridGeometryInput = Readonly<{
   wideRowLabels?: boolean;
   /** Some column carries a label, so the grid draws its month row (a grid) or its axis row (a strip, a dot grid). */
   columnLabels?: boolean;
+  /** The scale the labels are drawn at (`useHappierDataTextStyles().drawn.scale`): their rows and gutter grow with it. */
+  textScale?: number;
 }>;
 
 export type HappierDataGridGeometry = Readonly<{
@@ -49,6 +50,8 @@ export type HappierDataGridGeometry = Readonly<{
   /** The gap between the content's rows (label row, cell rows, axis row). */
   contentGap: number;
   rowLabelWidth: number;
+  /** The height of the month row above a grid and of the axis row (and a dot grid's row label) under it. */
+  labelRowHeight: number;
   /** A strip's day cell height (a month of days is shorter than a week's). */
   stripCellHeight: number;
   /** Where a scrolling frame's edge fade starts: under the month row. */
@@ -84,6 +87,8 @@ export function resolveHappierDataGridGeometry(
         : 3;
   // Every pointer keeps the drawn grid: a cell's touch target reaches half the gap, never a larger slot or stride.
   const stride = cellSize + gap;
+  const textScale = input.textScale ?? 1;
+  const labelRowHeight = HAPPIER_GRID_LABEL_ROW_PX * textScale;
   const labelled = input.columnLabels === true;
   return {
     bar,
@@ -103,9 +108,10 @@ export function resolveHappierDataGridGeometry(
           ? gap
           : HAPPIER_GRID_MONTH_GAP_PX,
     // The row-label gutter fits its labels: one letter keeps the dense column, a short day name gets room.
-    rowLabelWidth: input.wideRowLabels ? 28 : 16,
+    rowLabelWidth: (input.wideRowLabels ? 28 : 16) * textScale,
+    labelRowHeight,
     stripCellHeight: input.columns > 14 ? 16 : 28,
-    frameAxisHeight: HAPPIER_GRID_MONTH_ROW_PX + HAPPIER_GRID_MONTH_GAP_PX,
+    frameAxisHeight: labelRowHeight + HAPPIER_GRID_MONTH_GAP_PX,
     monthRow: !dots && !strip && labelled,
     axisRow: (dots || strip) && !bars && labelled,
   };
@@ -135,17 +141,17 @@ export function resolveHappierDataGridContentHeightPx(
         (cells - 1) * geometry.gap) /
         cells,
     );
-    rowHeight = Math.max(HAPPIER_GRID_AXIS_ROW_PX, cellWidth);
+    rowHeight = Math.max(geometry.labelRowHeight, cellWidth);
   } else rowHeight = geometry.cellSize;
   const cellsHeight =
     rowCount * rowHeight +
     Math.max(0, rowCount - 1) *
       (geometry.rowMajor ? geometry.contentGap : geometry.gap);
   const monthRow = geometry.monthRow
-    ? HAPPIER_GRID_MONTH_ROW_PX + geometry.contentGap
+    ? geometry.labelRowHeight + geometry.contentGap
     : 0;
   const axisRow = geometry.axisRow
-    ? geometry.contentGap + HAPPIER_GRID_AXIS_ROW_PX
+    ? geometry.contentGap + geometry.labelRowHeight
     : 0;
   return monthRow + cellsHeight + axisRow;
 }

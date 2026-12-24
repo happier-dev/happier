@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
+import { createSurfaceContextFixture, SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
+import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '../../environment/index.public.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { IntervalTimeline } from './IntervalTimeline.js';
 
@@ -75,6 +76,20 @@ describe('a narrow rows timeline (a phone waterfall)', () => {
 
 describe('a wide rows timeline\'s label column', () => {
   // C93-18: two "Turn 1" rows started their bars 250 px into the card, under charts that start at its edge.
+  it('widens its value column with the text size, so a longer time stays whole', () => {
+    const valueWidth = (textScale: number) => {
+      const mount = mountThroughReactNativeWeb(<HappierUiEnvironmentProvider environment={projectHappierUiEnvironment(createSurfaceContextFixture({ textScale }))}>
+        <IntervalTimeline theme={theme} label="Phases" size="full" testID="timeline" domain={{ start: 0, end: 100 }}
+          intervals={[{ id: 'row', label: 'Turn 1', start: 0, end: 20, value: '12 min 30 s' }]} />
+      </HappierUiEnvironmentProvider>);
+      try {
+        const value = [...mount.container.querySelectorAll<HTMLElement>('*')].find(element => element.childElementCount === 0 && element.textContent === '12 min 30 s')!;
+        return parseFloat(getComputedStyle(value).width);
+      } finally { mount.unmount(); }
+    };
+    expect(valueWidth(1.5)).toBe(valueWidth(1) * 1.5);
+  });
+
   it('is as wide as its longest label, up to the waterfall column a long label fills', () => {
     const axisInset = (labels: readonly string[]) => {
       const mount = mountThroughReactNativeWeb(<IntervalTimeline theme={theme} label="Phases" size="full" testID="timeline"

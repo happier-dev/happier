@@ -10,7 +10,7 @@ import { resolveHappierUiPalette } from '../../environment/hostedRealmPalette.js
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { HappierSkeletonBlock } from '../feedback/Skeleton.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
-import { HappierText as Text } from '../text/Text.js';
+import { HappierText as Text, useHappierTextPresentation } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 
 const S = HAPPIER_SPACE_STEPS;
@@ -29,10 +29,12 @@ export const ALIGNED_STATEMENT_METRICS = Object.freeze({
   placeholderHeightPx: 9,
 });
 
-type StatementLayout = Readonly<{ aux: boolean; narrow: boolean }>;
+type StatementLayout = Readonly<{ aux: boolean; narrow: boolean; auxWidthPx: number; amountMinWidthPx: number }>;
 const StatementLayoutContext = React.createContext<StatementLayout>({
   aux: false,
   narrow: false,
+  auxWidthPx: ALIGNED_STATEMENT_METRICS.auxWidthPx,
+  amountMinWidthPx: ALIGNED_STATEMENT_METRICS.amountMinWidthPx,
 });
 const StatementFirstRowContext = React.createContext(false);
 
@@ -55,11 +57,19 @@ export const AlignedStatementList = React.memo(function AlignedStatementList(
   props: AlignedStatementListProps,
 ) {
   const [width, setWidth] = React.useState<number | null>(null);
+  // The fixed columns hold text, so they and the width they need grow with it.
+  const { metricScale: textScale } = useHappierTextPresentation({});
   const narrow =
-    width !== null && width < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
+    width !== null && width < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx * textScale;
   const layout = React.useMemo(
-    () => ({ aux: props.aux !== undefined, narrow }),
-    [props.aux, narrow],
+    () => ({
+      aux: props.aux !== undefined,
+      narrow,
+      auxWidthPx: textScale * (narrow ? ALIGNED_STATEMENT_METRICS.narrowAuxWidthPx : ALIGNED_STATEMENT_METRICS.auxWidthPx),
+      amountMinWidthPx: textScale
+        * (narrow ? ALIGNED_STATEMENT_METRICS.narrowAmountMinWidthPx : ALIGNED_STATEMENT_METRICS.amountMinWidthPx),
+    }),
+    [props.aux, narrow, textScale],
   );
   const rows = React.Children.toArray(props.children);
   return (
@@ -124,6 +134,7 @@ export const AlignedStatementRow = React.memo(function AlignedStatementRow(
   const typography = useOptionalHappierUiTypography();
   const palette =
     useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
+  const { metricScale } = useHappierTextPresentation({});
   const layout = React.useContext(StatementLayoutContext);
   const first = React.useContext(StatementFirstRowContext);
   const styles = React.useMemo(
@@ -198,9 +209,7 @@ export const AlignedStatementRow = React.memo(function AlignedStatementRow(
             props.weight === 'total' ? styles.auxTotal : null,
             amountInk === styles.negative ? amountInk : null,
             {
-              width: layout.narrow
-                ? ALIGNED_STATEMENT_METRICS.narrowAuxWidthPx
-                : ALIGNED_STATEMENT_METRICS.auxWidthPx,
+              width: layout.auxWidthPx,
             },
           ]}
         >
@@ -211,14 +220,12 @@ export const AlignedStatementRow = React.memo(function AlignedStatementRow(
         style={[
           styles.amountColumn,
           {
-            minWidth: layout.narrow
-              ? ALIGNED_STATEMENT_METRICS.narrowAmountMinWidthPx
-              : ALIGNED_STATEMENT_METRICS.amountMinWidthPx,
+            minWidth: layout.amountMinWidthPx,
           },
         ]}
       >
         {props.amount === null ? (
-          <View style={styles.placeholderLine}>
+          <View style={[styles.placeholderLine, { height: (styles.label.lineHeight ?? 0) * metricScale }]}>
             <HappierSkeletonBlock
               color={palette.segmentTrack}
               width={ALIGNED_STATEMENT_METRICS.placeholderWidthPx}
@@ -278,9 +285,7 @@ function StatementHead(
             styles.headText,
             styles.right,
             {
-              width: layout.narrow
-                ? ALIGNED_STATEMENT_METRICS.narrowAuxWidthPx
-                : ALIGNED_STATEMENT_METRICS.auxWidthPx,
+              width: layout.auxWidthPx,
             },
           ]}
         >
@@ -291,9 +296,7 @@ function StatementHead(
         style={[
           styles.amountColumn,
           {
-            minWidth: layout.narrow
-              ? ALIGNED_STATEMENT_METRICS.narrowAmountMinWidthPx
-              : ALIGNED_STATEMENT_METRICS.amountMinWidthPx,
+            minWidth: layout.amountMinWidthPx,
           },
         ]}
       >
@@ -349,7 +352,7 @@ function createStyles(
       ...resolveHappierTypeRoleStyle('label', theme, typography, 'semiBold'),
       color: theme.colors.text,
     },
-    placeholderLine: { height: label.lineHeight, justifyContent: 'center' },
+    placeholderLine: { justifyContent: 'center' },
     headText: { ...micro, color: theme.colors.mutedText },
     right: { textAlign: 'right' },
   });

@@ -50,7 +50,7 @@ export function ReadingDots(props: ReadingDotsProps) {
   const height = Math.max(NEWEST_R * 4, props.plotHeight ?? HAPPIER_DATA_METRICS.plotHeightPx);
   const colors = props.theme.colors;
   const flagColor = props.flagColor ?? colors.warning;
-  const limitLabelHeight = props.limit ? Number(text.caption.lineHeight ?? 16) : 0;
+  const limitLabelHeight = props.limit ? text.drawn.caption.lineHeight : 0;
 
   const plot = useMemo(() => {
     if (width <= 0 || props.readings.length === 0) return null;

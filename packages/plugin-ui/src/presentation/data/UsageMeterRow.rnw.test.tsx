@@ -28,6 +28,22 @@ it('lets a public author render percent, unknown, zero and uncapped units with r
   } finally { mount.unmount(); }
 });
 
+it('widens its text columns with the text size, so a larger reset time is not cut', async () => {
+  const { UsageMeterRow, USAGE_METER_METRICS } = await import('./UsageMeterRow.js');
+  const theme = createSurfaceContextFixture().theme;
+  const resetWidth = (textScale: number) => {
+    const mount = mountThroughReactNativeWeb(<HappierUiEnvironmentProvider environment={projectHappierUiEnvironment(createSurfaceContextFixture({ textScale }))}>
+      <UsageMeterRow theme={theme} label="Weekly" remainingPct={42} value="42% left" valueKnown resetText="in 4d 6h" accessibilityLabel="Weekly" />
+    </HappierUiEnvironmentProvider>);
+    try {
+      const reset = [...mount.container.querySelectorAll<HTMLElement>('*')].find(element => element.childElementCount === 0 && element.textContent === 'in 4d 6h')!;
+      return getComputedStyle(reset).width;
+    } finally { mount.unmount(); }
+  };
+  expect(resetWidth(1)).toBe(`${USAGE_METER_METRICS.resetWidthPx}px`);
+  expect(resetWidth(1.5)).toBe(`${USAGE_METER_METRICS.resetWidthPx * 1.5}px`);
+});
+
 it('attaches a width layout observer only for the responsive wide meter', async () => {
   const { UsageMeterRow } = await import('./UsageMeterRow.js');
   const theme = createSurfaceContextFixture().theme;

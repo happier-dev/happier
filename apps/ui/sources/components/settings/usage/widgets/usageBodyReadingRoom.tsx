@@ -17,6 +17,7 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { useDeviceType } from '@/utils/platform/responsive';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { useSetting } from '@/sync/domains/state/storage';
 import { WidgetFrameBodyRowsContext, useWidgetBodyRowHeight } from '@/components/widgets/frame/widgetFrameBody';
 import { usageCostBasisChipLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
@@ -334,12 +335,13 @@ const NIGHT_GRID_ROWS = 7;
 function UsageNightShiftRoom(props: Readonly<{ query: UsageQuery | null; bodyWidth: number | undefined; color: string; reducedMotion: boolean }>) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
+  const textScale = useResolvedUiTextScale();
   const chosen = useSetting('usageNightHoursV1');
   const valuesInMenu = React.useContext(HappierDataValuesMenuContext) !== null;
   const night = chosen && chosen.startHour !== chosen.endHour ? chosen : null;
   if (!night) return <UsageDisclosureLineRoom dependency={false} color={props.color} reducedMotion={props.reducedMotion} />;
   const columns = listUsageNightHours(night).length;
-  const grid = resolveHappierDataGridGeometry({ variant: 'dots', rows: NIGHT_GRID_ROWS, columns, wideRowLabels: true, columnLabels: true });
+  const grid = resolveHappierDataGridGeometry({ variant: 'dots', rows: NIGHT_GRID_ROWS, columns, wideRowLabels: true, columnLabels: true, textScale });
   const gridPx = props.bodyWidth === undefined ? undefined
     : resolveHappierDataGridContentHeightPx(grid, NIGHT_GRID_ROWS, columns, props.bodyWidth);
   return (
@@ -391,6 +393,7 @@ function UsageRhythmRoom(props: Readonly<{ query: UsageQuery | null; bodyWidth: 
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const spacing = usageRhythmSpacing(theme);
+  const textScale = useResolvedUiTextScale();
   const valuesInMenu = React.useContext(HappierDataValuesMenuContext) !== null;
   const width = props.bodyWidth;
   const matrix = width === undefined || width >= USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX;
@@ -406,12 +409,12 @@ function UsageRhythmRoom(props: Readonly<{ query: UsageQuery | null; bodyWidth: 
     const columns = stripDays ?? (range ? buildHeatmapGrid([], range.endMs, 'daily', undefined, range).columns.length : null);
     const rows = stripDays === undefined ? 7 : 1;
     const geometry = resolveHappierDataGridGeometry(stripDays === undefined
-      ? { variant: 'heatmap', rows, columns: columns ?? 0, columnLabels: true }
-      : { variant: 'heatmap', layout: 'strip', rows, columns: stripDays, columnLabels: true });
+      ? { variant: 'heatmap', rows, columns: columns ?? 0, columnLabels: true, textScale }
+      : { variant: 'heatmap', layout: 'strip', rows, columns: stripDays, columnLabels: true, textScale });
     return { geometry, rows, columns, strip: stripDays !== undefined };
-  }, [props.query]);
+  }, [props.query, textScale]);
   const calendarPx = resolveHappierDataGridContentHeightPx(calendar.geometry, calendar.rows, calendar.columns ?? 0, blockWidth);
-  const punch = resolveHappierDataGridGeometry({ variant: 'dots', rows: RHYTHM_PUNCH_ROWS, columns: RHYTHM_PUNCH_COLUMNS, wideRowLabels: true, columnLabels: true });
+  const punch = resolveHappierDataGridGeometry({ variant: 'dots', rows: RHYTHM_PUNCH_ROWS, columns: RHYTHM_PUNCH_COLUMNS, wideRowLabels: true, columnLabels: true, textScale });
   const punchPx = resolveHappierDataGridContentHeightPx(punch, RHYTHM_PUNCH_ROWS, RHYTHM_PUNCH_COLUMNS, blockWidth);
   const block = [{ gap: spacing.block, minWidth: 0 }, sideBySide ? { flex: 1 } : null];
   const skeleton = (height: number, gridWidth?: number) => <HappierSkeletonBlock color={props.color} reducedMotion={props.reducedMotion}

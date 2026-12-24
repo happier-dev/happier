@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 
 import {
-  useOptionalHappierUiAccessibility,
+  useOptionalHappierUiTextScale,
   useOptionalHappierUiTheme,
   useOptionalHappierUiTypography,
 } from '../../environment/context.js';
@@ -116,14 +116,12 @@ export function useHappierTextPresentation({
   selectable,
   textScale,
 }: HappierTextPresentationInput): HappierTextPresentation {
-  const environmentAccessibility = useOptionalHappierUiAccessibility();
+  const environmentTextScale = useOptionalHappierUiTextScale();
   const stylesScaledByHost = useOptionalHappierUiTypography()?.stylesScaledByHost === true;
   const resolvedSelectable = useHappierTextSelectability(selectable);
   const scaleOwnership = resolveHappierTextScaleOwnership({
     ...(textScale === undefined ? {} : { explicitTextScale: textScale }),
-    ...(environmentAccessibility === null
-      ? {}
-      : { environmentTextScale: environmentAccessibility.textScale }),
+    ...(environmentTextScale === undefined ? {} : { environmentTextScale }),
     stylesScaledByHost,
   });
 

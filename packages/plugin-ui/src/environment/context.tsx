@@ -267,6 +267,13 @@ export function useOptionalHappierUiAccessibility(): HappierUiAccessibility | nu
   return useContext(HappierUiAccessibilityContext);
 }
 
+/** The scale text is drawn at: the mounted environment's, else the host root's; undefined when neither says. */
+export function useOptionalHappierUiTextScale(): number | undefined {
+  const accessibility = useContext(HappierUiAccessibilityContext);
+  const typography = useContext(HappierUiTypographyContext);
+  return accessibility?.textScale ?? typography?.textScale;
+}
+
 export function useHappierUiPlatform(): HappierUiPlatformFacts {
   return requireEnvironmentCapability(useContext(HappierUiPlatformContext), 'platform');
 }

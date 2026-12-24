@@ -143,7 +143,7 @@ export function OutcomeScatter(props: OutcomeScatterProps) {
   // A selectable point draws a small ring around its mark; its hit area reaches the target invisibly, so the
   // plot keeps only the ring's margin rather than a finger's (DESIGN.md → touch targets are hit areas).
   const ring = HAPPIER_DATA_METRICS.lineStrokePx * 8;
-  const captionLine = text.caption.lineHeight ?? props.theme.typography.caption.lineHeight;
+  const captionLine = text.drawn.caption.lineHeight;
   const radius = HAPPIER_DATA_METRICS.lineStrokePx * 2;
   const hasGeometry = props.geometry !== undefined;
   const geometryHeight = props.geometry?.height;

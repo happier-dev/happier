@@ -163,10 +163,10 @@ export type UsageChartKeyItem = Readonly<{
 export function UsageChartKey(props: Readonly<{ theme: HappierUiTheme; items: readonly UsageChartKeyItem[]; note?: string; testID?: string }>) {
   const text = useHappierDataTextStyles(props.theme);
   return <View testID={props.testID} style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 16, rowGap: 6, alignItems: 'center' }}>
-    {props.items.map((item) => <View key={item.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+    {props.items.map((item) => <View key={item.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
       <UsageChartSwatchMark swatch={item.swatch} />
-      <HappierText style={text.body}>{item.label}</HappierText>
-      {item.value !== undefined ? <HappierText tabularNumbers style={text.strong}>{item.value}</HappierText> : null}
+      <HappierText style={{ ...text.body, flexShrink: 1 }}>{item.label}</HappierText>
+      {item.value !== undefined ? <HappierText tabularNumbers style={{ ...text.strong, flexShrink: 0 }}>{item.value}</HappierText> : null}
     </View>)}
     {props.note ? <HappierText style={text.caption}>{props.note}</HappierText> : null}
   </View>;
@@ -196,6 +196,9 @@ export function UsageChartCaption(props: Readonly<{ theme: HappierUiTheme; child
   const text = useHappierDataTextStyles(props.theme);
   return <HappierText testID={props.testID} style={text.caption}>{props.children}</HappierText>;
 }
+
+/** The room one key entry (a name and its figure) needs beside the toggle. */
+const KEY_ROOM_PX = 120;
 
 /** Localized wording of the exact-values disclosure, supplied by the host. */
 export type UsageChartValuesLabels = Readonly<{ show: string; hide: string; unknownLabel?: string }>;
@@ -256,10 +259,11 @@ export function UsageChartValues(props: UsageChartValuesProps) {
   const toggle = <HappierDataValuesToggle theme={props.theme} testID={toggleId}
     label={open ? props.labels.hide : props.labels.show} expanded={open}
     accessibilityLabel={`${props.label} · ${open ? props.labels.hide : props.labels.show}`} onPress={() => setOpen((value) => !value)}
-    style={props.lead ? { flexShrink: 0 } : { alignSelf: 'flex-end' }} />;
+    style={props.lead ? { flexShrink: 0, marginLeft: 'auto' } : { alignSelf: 'flex-end' }} />;
   return <View style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
-    {props.lead ? <View style={{ flexDirection: 'row', alignItems: 'flex-start', columnGap: HAPPIER_DATA_METRICS.blockGapPx }}>
-      <View style={{ flex: 1, minWidth: 0 }}>{props.lead}</View>
+    {/* Once the line has no room for the key's words beside it, the toggle takes the next line. */}
+    {props.lead ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: HAPPIER_DATA_METRICS.blockGapPx }}>
+      <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: KEY_ROOM_PX * text.drawn.scale, minWidth: 0 }}>{props.lead}</View>
       {toggle}
     </View> : toggle}
     {open ? values : null}

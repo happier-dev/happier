@@ -3,7 +3,7 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
 
-import { useOptionalHappierUiAccessibility, useOptionalHappierUiTypography } from '../environment/context.js';
+import { useOptionalHappierUiAccessibility, useOptionalHappierUiTextScale, useOptionalHappierUiTypography } from '../environment/context.js';
 import {
   HAPPIER_COLLECTION_LIST_TEXT,
   HAPPIER_COLLECTION_LIST_METRICS,
@@ -265,7 +265,7 @@ function NavigationListTraversal({ children }: Readonly<{ children: ReactNode }>
 function NavigationListRoot<Item>(props: NavigationListProps<Item>): ReactElement {
   const translate = usePluginTranslation();
   const title = resolveAuthorText(translate, props.title, props.titleKey) ?? '';
-  const textScale = useOptionalHappierUiAccessibility()?.textScale;
+  const textScale = useOptionalHappierUiTextScale();
   const titleGrowth = resolveHappierRowTextGrowth(textScale, useHappierHostFontScale(textScale));
   // Dynamic rows mount in the List's window, so only the List can walk to a row it has not mounted.
   const isItemRow = props.isItemRow;

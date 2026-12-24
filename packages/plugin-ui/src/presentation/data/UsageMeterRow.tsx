@@ -3,7 +3,7 @@ import { View, StyleSheet } from 'react-native';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../../environment/context.js';
 import { resolveHappierUiPalette } from '../../environment/hostedRealmPalette.js';
-import { HappierText as Text } from '../text/Text.js';
+import { HappierText as Text, useHappierTextPresentation } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import { useHappierPageSection } from '../layout/PageSection.js';
@@ -95,7 +95,9 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
     const { theme } = props;
     const typography = useOptionalHappierUiTypography();
     const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
-    const styles = React.useMemo(() => createStyles(theme, typography, props.placeholderColor), [theme, typography, props.placeholderColor]);
+    // The text columns grow with the text they hold.
+    const { metricScale } = useHappierTextPresentation({});
+    const styles = React.useMemo(() => createStyles(theme, typography, metricScale, props.placeholderColor), [theme, typography, metricScale, props.placeholderColor]);
     const remaining = props.remainingPct;
     const barTone = props.tone === 'success' ? 'neutral' : props.tone ?? 'neutral';
     const fillColor = barTone === 'neutral' ? props.neutralFillColor ?? theme.colors.secondaryText : theme.colors[barTone];
@@ -198,14 +200,14 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
             </View>
         );
     }
-    const labelWidth = size === 'card' ? USAGE_METER_METRICS.cardLabelWidthPx : USAGE_METER_METRICS.labelWidthPx;
-    const resetWidth = size === 'card'
+    const labelWidth = (size === 'card' ? USAGE_METER_METRICS.cardLabelWidthPx : USAGE_METER_METRICS.labelWidthPx) * metricScale;
+    const resetWidth = (size === 'card'
         ? USAGE_METER_METRICS.cardResetWidthPx
-        : size === 'wide' ? USAGE_METER_METRICS.wideResetWidthPx : USAGE_METER_METRICS.resetWidthPx;
+        : size === 'wide' ? USAGE_METER_METRICS.wideResetWidthPx : USAGE_METER_METRICS.resetWidthPx) * metricScale;
     return (
         <View testID={props.testID} style={styles.row} onLayout={props.size === 'wide' ? (event) => {
             const next = event.nativeEvent.layout.width;
-            if (Number.isFinite(next) && next > 0) setNarrow(next < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx);
+            if (Number.isFinite(next) && next > 0) setNarrow(next < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx * metricScale);
         } : undefined} accessible accessibilityLabel={accessibilityLabel}>
             {/* The name holds its column (its stack's widest name) and grows past it rather than truncating while the
                 bar has room; the name itself is measured at its own width so the stack can find the widest. */}
@@ -230,7 +232,7 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
                 </>
             ) : remaining === null ? (
                 // Unknown usage spans both columns so the unavailable label and any reset remain readable.
-                <Text style={[styles.value, styles.valueUnknown, { width: USAGE_METER_METRICS.valueWidthPx + USAGE_METER_METRICS.gapPx + resetWidth, textAlign: 'left' }]}>
+                <Text style={[styles.value, styles.valueUnknown, { width: USAGE_METER_METRICS.valueWidthPx * metricScale + USAGE_METER_METRICS.gapPx + resetWidth, textAlign: 'left' }]}>
                     {resetAt ? `${value} · ${resetAt}` : value}
                 </Text>
             ) : (
@@ -323,7 +325,7 @@ const gridStyles = StyleSheet.create({
     cell: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
 });
 
-function createStyles(theme: HappierUiTheme, typography: ReturnType<typeof useOptionalHappierUiTypography>, placeholderColor?: string) {
+function createStyles(theme: HappierUiTheme, typography: ReturnType<typeof useOptionalHappierUiTypography>, metricScale: number, placeholderColor?: string) {
     return StyleSheet.create({
         row: {
             flexDirection: 'row',
@@ -409,7 +411,7 @@ function createStyles(theme: HappierUiTheme, typography: ReturnType<typeof useOp
             textAlign: 'left',
         },
         label: {
-            width: USAGE_METER_METRICS.labelWidthPx,
+            width: USAGE_METER_METRICS.labelWidthPx * metricScale,
             ...resolveHappierTypeRoleStyle('meta', theme, typography),
             color: theme.colors.secondaryText,
         },
@@ -426,7 +428,7 @@ function createStyles(theme: HappierUiTheme, typography: ReturnType<typeof useOp
             minWidth: USAGE_METER_METRICS.minBarWidthPx,
         },
         value: {
-            minWidth: USAGE_METER_METRICS.valueWidthPx,
+            minWidth: USAGE_METER_METRICS.valueWidthPx * metricScale,
             flexShrink: 0,
             textAlign: 'right',
             ...resolveHappierTypeRoleStyle('meta', theme, typography, 'medium'),
@@ -434,10 +436,10 @@ function createStyles(theme: HappierUiTheme, typography: ReturnType<typeof useOp
         },
         /** An amount keeps the value column's minimum and grows for "$7.00 of $10.00 left". */
         amount: {
-            minWidth: USAGE_METER_METRICS.valueWidthPx,
+            minWidth: USAGE_METER_METRICS.valueWidthPx * metricScale,
         },
         valueSlot: {
-            width: USAGE_METER_METRICS.valueWidthPx,
+            width: USAGE_METER_METRICS.valueWidthPx * metricScale,
             alignItems: 'flex-end',
         },
         valuePlaceholder: {
@@ -457,7 +459,7 @@ function createStyles(theme: HappierUiTheme, typography: ReturnType<typeof useOp
             color: theme.statusText?.danger ?? theme.colors.danger,
         },
         reset: {
-            width: USAGE_METER_METRICS.resetWidthPx,
+            width: USAGE_METER_METRICS.resetWidthPx * metricScale,
             textAlign: 'right',
             ...resolveHappierTypeRoleStyle('micro', theme, typography),
             color: theme.colors.mutedText,

@@ -9,7 +9,7 @@ import {
 import { resolveHappierUiPalette } from '../../environment/hostedRealmPalette.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
-import { HappierText as Text } from '../text/Text.js';
+import { HappierText as Text, useHappierTextPresentation } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 
 const S = HAPPIER_SPACE_STEPS;
@@ -23,9 +23,10 @@ export const TWO_LINE_TIMELINE_METRICS = Object.freeze({
   glyphPx: 16,
 });
 
-type TimelineLayout = Readonly<{ narrow: boolean }>;
+type TimelineLayout = Readonly<{ narrow: boolean; textScale: number }>;
 const TimelineLayoutContext = React.createContext<TimelineLayout>({
   narrow: false,
+  textScale: 1,
 });
 const TimelineFirstRowContext = React.createContext(false);
 
@@ -44,7 +45,8 @@ export const TwoLineTimelineList = React.memo(function TwoLineTimelineList(
   props: TwoLineTimelineListProps,
 ) {
   const [narrow, setNarrow] = React.useState(false);
-  const layout = React.useMemo(() => ({ narrow }), [narrow]);
+  const { metricScale: textScale } = useHappierTextPresentation({});
+  const layout = React.useMemo(() => ({ narrow, textScale }), [narrow, textScale]);
   const rows = React.Children.toArray(props.children);
   return (
     <TimelineLayoutContext.Provider value={layout}>
@@ -52,7 +54,7 @@ export const TwoLineTimelineList = React.memo(function TwoLineTimelineList(
         testID={props.testID}
         onLayout={(event) => {
           const next = event.nativeEvent.layout.width;
-          if (Number.isFinite(next) && next > 0) setNarrow(next < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx);
+          if (Number.isFinite(next) && next > 0) setNarrow(next < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx * textScale);
         }}
       >
         {rows.map((row, index) => (
@@ -95,11 +97,11 @@ export const TwoLineTimelineRow = React.memo(function TwoLineTimelineRow(
   const typography = useOptionalHappierUiTypography();
   const palette =
     useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
-  const { narrow } = React.useContext(TimelineLayoutContext);
+  const { narrow, textScale } = React.useContext(TimelineLayoutContext);
   const first = React.useContext(TimelineFirstRowContext);
   const styles = React.useMemo(
-    () => createStyles(theme, typography),
-    [theme, typography],
+    () => createStyles(theme, typography, textScale),
+    [theme, typography, textScale],
   );
   const detail = narrow
     ? [props.date, props.detail].filter(Boolean).join(' · ')
@@ -162,6 +164,7 @@ export const TwoLineTimelineRow = React.memo(function TwoLineTimelineRow(
 function createStyles(
   theme: HappierUiTheme,
   typography: ReturnType<typeof useOptionalHappierUiTypography>,
+  textScale: number,
 ) {
   const label = resolveHappierTypeRoleStyle('label', theme, typography);
   const meta = resolveHappierTypeRoleStyle('meta', theme, typography);
@@ -176,13 +179,13 @@ function createStyles(
     },
     date: {
       ...meta,
-      width: TWO_LINE_TIMELINE_METRICS.dateWidthPx,
+      width: TWO_LINE_TIMELINE_METRICS.dateWidthPx * textScale,
       color: theme.colors.mutedText,
       lineHeight: label.lineHeight,
     },
     glyph: {
       width: TWO_LINE_TIMELINE_METRICS.glyphPx,
-      height: label.lineHeight,
+      height: (label.lineHeight ?? 0) * textScale,
       alignItems: 'center',
       justifyContent: 'center',
     },

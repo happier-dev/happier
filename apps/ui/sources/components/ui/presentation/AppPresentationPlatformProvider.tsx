@@ -12,6 +12,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { resolveLocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/platform';
 import { readPluginUiHostTypography, usePluginUiHostPalette, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { resolvePluginUiFrameworkTranslations } from '@/components/plugins/surfaces/pluginUiFrameworkTranslations';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
@@ -41,7 +42,10 @@ export function AppPresentationPlatformProvider(
 ): React.ReactElement {
     const { theme, rt } = useUnistyles();
     const projectedTheme = usePluginUiTheme(theme);
-    const typography = readPluginUiHostTypography(theme);
+    const hostTypography = readPluginUiHostTypography(theme);
+    // The one place shared charts and rows on Happier's own pages learn the person's text size.
+    const textScale = useResolvedUiTextScale();
+    const typography = React.useMemo(() => ({ ...hostTypography, textScale }), [hostTypography, textScale]);
     const palette = usePluginUiHostPalette(theme);
     const hostActivelyViewed = useHostActivelyViewed();
     const locale = usePreferredLanguage();

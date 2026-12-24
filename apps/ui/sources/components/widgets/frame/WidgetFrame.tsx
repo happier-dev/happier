@@ -32,7 +32,7 @@ import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { IconsBesideLabel } from '@/components/ui/icons/IconsBesideLabel';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
-import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useOptionalHappierUiAccessibility } from '@happier-dev/plugin-ui/environment';
+import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { reanimatedDisclosureMotion } from '@/components/ui/lists/ExpandableItem';
 import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -293,7 +293,6 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     const bodyHeight = props.bodyHeight ?? (props.grouped ? phone ? 'content' : 'grow' : props.placement === 'home' ? 'content' : 'fixed');
     const fixedBody = bodyHeight === 'fixed' || holdsFootprint;
     const reserveBodyRoom = bodyHeight === 'grow' || loadingBody;
-    const textScale = useOptionalHappierUiAccessibility()?.textScale ?? 1;
     const [viewportLayout, setViewportLayout] = React.useState<Readonly<{ width: number; height?: number }>>();
     const [bodySummary, lendBodySummary] = React.useState<WidgetSummaryReading | null>(null);
     // A page's own section (Usage) keeps the headline in its body, beside the page's period and metric controls.
@@ -312,7 +311,7 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
         firstBodyLine: 'label',
         dividerColor: theme.colors.border.default,
     } satisfies HappierWidgetFrameSummary : undefined);
-    const summaryHeight = summary ? resolveHappierWidgetSummaryGeometry(summary, Platform.OS, textScale).height : 0;
+    const summaryHeight = summary ? resolveHappierWidgetSummaryGeometry(summary, Platform.OS, resolvedTextScale).height : 0;
     // The one footer row: a failed refresh or a pending change says so first; else the page a plugin body names
     // ("Open Tasks", lent through `PaneHeaderContent onOpen`) leads past whatever its glance left out, in place of
     // the placement's generic Open. A headerless frame belongs to a page section that draws its own link row.

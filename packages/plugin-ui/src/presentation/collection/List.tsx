@@ -5,7 +5,7 @@ import { Dimensions, Platform, View, type TextStyle, type ViewStyle } from 'reac
 
 import {
   resolveHappierUiPalette,
-  useOptionalHappierUiAccessibility,
+  useOptionalHappierUiTextScale,
   useOptionalHappierUiPalette,
   useOptionalHappierUiTheme,
   useOptionalHappierUiTypography,
@@ -705,7 +705,7 @@ export function HappierListItem({
   const titleMiddleNative = titleMiddleRequested && titleMiddle === null;
   const paintColor = useHappierMaterialColorResolver();
   const environmentTheme = useOptionalHappierUiTheme();
-  const environmentTextScale = useOptionalHappierUiAccessibility()?.textScale;
+  const environmentTextScale = useOptionalHappierUiTextScale();
   const hostTypography = useOptionalHappierUiTypography();
   // React Native Web 0.21 drops `accessibilityHint` entirely and emits a
   // description only from `aria-describedby`, so a web row needs a referenced

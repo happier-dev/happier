@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { View } from 'react-native';
 import { Circle, G, Path, Rect } from 'react-native-svg';
 
-import { HappierText } from '../../text/Text.js';
+import { HappierText, useHappierTextPresentation } from '../../text/Text.js';
 import { HappierSkeletonBlock } from '../../feedback/Skeleton.js';
 import { useOptionalHappierUiPalette } from '../../../environment/context.js';
 import { ChartDatum, ChartDrawing, ChartMark, ChartPlotHitTarget, findTopChartMark, type ChartMarkBounds } from '../../data/ChartDatum.js';
@@ -61,6 +61,7 @@ export function UsagePlanetPortrait(props: UsageChartBaseProps & Readonly<{ mode
   const [width, onLayout] = useUsageChartWidth(props.width);
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const text = useUsageChartSvgText(props.theme).styles;
+  const { metricScale } = useHappierTextPresentation({});
   const skeleton = useOptionalHappierUiPalette(props.theme)?.skeleton ?? props.theme.colors.control;
   const { model, labels } = props;
   const { stacked: phone, size } = resolveUsagePlanetPortraitLayout(width);
@@ -84,7 +85,7 @@ export function UsagePlanetPortrait(props: UsageChartBaseProps & Readonly<{ mode
     </ChartDrawing>}
     <View style={{ flex: phone ? undefined : 1, minWidth: 0 }}>
       {rows.map((row, index) => <View key={row.key} style={{ flexDirection: 'row', gap: 16, paddingVertical: 10, borderTopWidth: index === 0 ? 0 : 1, borderColor: ink.grid }}>
-        <HappierText style={{ ...text.body, color: props.theme.colors.mutedText, width: 48 }}>{row.name}</HappierText>
+        <HappierText style={{ ...text.body, color: props.theme.colors.mutedText, width: 48 * metricScale }}>{row.name}</HappierText>
         {/* What each figure grows the planet by opens from the figure (82B #8): the rows read as figures, not prose. */}
         <View style={{ flex: 1, minWidth: 0 }}>
           {props.pending ? <View>
@@ -153,7 +154,8 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const svgText = useUsageChartSvgText(props.theme);
   const text = svgText.styles;
-  const phone = width !== null && width < 720;
+  const { metricScale } = useHappierTextPresentation({});
+  const phone = width !== null && width < 720 * metricScale;
   // Only the Agents someone steered or answered from a phone get a lane; the busy rest fold into one line, and the values
   // keep every Agent (USAGE-ACCEPT 1121 #5: sixteen flat lanes for one steered Agent).
   const steered = (row: UsageSteeringTideModel['rows'][number]) => (row.steers ?? 0) > 0 || (row.phoneAnswers ?? 0) > 0;
@@ -171,7 +173,7 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
   const hasRate = rows.some(row => row.perBusyHour !== null);
   const hasPhoneAnswers = rows.some(row => row.phoneAnswers !== null);
   const hasPhoneValues = hasPhoneAnswers || props.model.rows.some(row => row.phoneAnswersByHour.some(value => value !== null));
-  const figuresWidth = phone || (!hasRate && !hasPhoneAnswers) ? 0 : 300;
+  const figuresWidth = phone || (!hasRate && !hasPhoneAnswers) ? 0 : 300 * metricScale;
   const agentsById = indexAgentsById(props.agents);
   const name = (id: string | null) => {
     const agent = id === null ? undefined : agentsById.get(id);
@@ -241,7 +243,7 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
           {hasPhoneAnswers ? <HappierText style={text.caption}>{props.labels.fromPhoneHeader}</HappierText> : null}
         </View>
         {rows.map((row) => <View key={row.agentId ?? 'unknown'} style={{ height: rowHeight, flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: 1, borderColor: ink.grid }}>
-          {row.perBusyHour !== null ? <HappierText tabularNumbers style={{ ...text.strong, width: 32 }}>{props.labels.rate(row.perBusyHour)}</HappierText> : null}
+          {row.perBusyHour !== null ? <HappierText tabularNumbers style={{ ...text.strong, width: 32 * metricScale }}>{props.labels.rate(row.perBusyHour)}</HappierText> : null}
           {row.perBusyHour !== null ? <View style={{ flex: 1, gap: 4 }}>
             <View style={{ height: 4, borderRadius: 2, backgroundColor: ink.track, overflow: 'hidden' }}>
               <View style={{ width: `${Math.round(Math.min(1, row.perBusyHour / maxRate) * 100)}%`, height: 4, borderRadius: 2, backgroundColor: colour(row.agentId) }} />

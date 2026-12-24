@@ -145,7 +145,7 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
         props.unit && !inlineUnit ? `${value} ${props.unit}` : value,
       );
   const comparison = props.pending ? (props.comparison || props.comparisonRoom ? (
-    <HappierSkeletonTitle theme={props.theme} lineHeight={text.caption.lineHeight ?? props.theme.typography.caption.lineHeight} line="meta" />
+    <HappierSkeletonTitle theme={props.theme} lineHeight={text.drawn.caption.lineHeight} line="meta" />
   ) : null) : props.comparison ? (
     size === 'hero' ? (
       <View
@@ -224,7 +224,7 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
           <View style={{ position: 'relative' }}>
             <HappierText style={{ ...valueStyle, opacity: 0 }} tabularNumbers>{PENDING_FIGURE}</HappierText>
             <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, flexDirection: 'row' }}>
-              <HappierSkeletonTitle theme={props.theme} lineHeight={valueStyle.lineHeight ?? props.theme.typography.body.lineHeight} line="whole" />
+              <HappierSkeletonTitle theme={props.theme} lineHeight={(valueStyle.lineHeight ?? props.theme.typography.body.lineHeight) * text.drawn.scale} line="whole" />
             </View>
           </View>
         ) : props.children ?? (
@@ -276,7 +276,7 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
           {caption}
           <View style={caption === null ? undefined : { position: 'absolute', top: 0, left: 0, right: 0 }}>
             <HappierSkeletonTitle theme={props.theme} line="meta"
-              lineHeight={(size === 'default' ? text.caption.lineHeight : text.body.lineHeight) ?? props.theme.typography.body.lineHeight} />
+              lineHeight={size === 'default' ? text.drawn.caption.lineHeight : text.drawn.body.lineHeight} />
           </View>
         </View>
       ) : caption}

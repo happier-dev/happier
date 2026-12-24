@@ -126,7 +126,7 @@ export function TickRibbon(props: TickRibbonProps) {
   const text = useHappierDataTextStyles(props.theme);
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const width = props.width ?? measuredWidth ?? 0;
-  const axisHeight = AXIS_GAP_PX + Number(text.caption.lineHeight ?? 16);
+  const axisHeight = AXIS_GAP_PX + text.drawn.caption.lineHeight;
   const plotHeight = Math.max(MIN_PLOT_HEIGHT, props.height === undefined ? props.plotHeight ?? PLOT_HEIGHT : props.height - axisHeight);
   const span = props.domain.end - props.domain.start;
   const edge =
@@ -153,7 +153,7 @@ export function TickRibbon(props: TickRibbonProps) {
 
   // Axis labels between the two ends: the edge first, then guides, each kept only when it clears the ones placed.
   const charPx =
-    (text.caption.fontSize ?? 12) * HAPPIER_DATA_METRICS.averageCharacterEm;
+    text.drawn.caption.fontSize * HAPPIER_DATA_METRICS.averageCharacterEm;
   const floating: { key: string; label: string; left: number }[] = [];
   if (width > 0 && span > 0) {
     const occupied: [number, number][] = [

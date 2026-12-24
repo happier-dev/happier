@@ -317,12 +317,8 @@ function DayDial(props: DayDrawProps) {
     return undefined;
   };
   return <View style={{ gap: 8 }}>
-    {!room ? <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-      <Svg width={Math.min(width, 360)} height={18}>
-        <Circle cx={5} cy={9} r={3.2} fill={props.paint.accent} />
-        {svgText.draw({ x: 13, y: 13, text: `${props.labels.peakCount(model.peak.count)} · ${peakLine}`, tone: 'strong', size: 'body' })}
-      </Svg>
-    </View> : null}
+    {!room ? <UsageChartKey theme={props.theme} items={[{ id: 'peak', swatch: { kind: 'dot', color: props.paint.accent },
+      label: `${props.labels.peakCount(model.peak.count)} · ${peakLine}` }]} /> : null}
     <ChartDrawing style={{ height: size }} accessibilityLabel={props.label}>
       <Svg width={width} height={size}>
         {room ? <G>

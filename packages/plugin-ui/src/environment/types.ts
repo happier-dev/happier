@@ -82,6 +82,11 @@ export type HappierUiTypography = Readonly<Record<HappierTypeRole, HappierTypeRo
    * `accessibility.textScale`: the scale the text is drawn at.
    */
   stylesScaledByHost?: boolean;
+  /**
+   * The scale the host's text is drawn at (the person's in-app size times the system's), for a host subtree without
+   * the full environment: Happier's own pages. A mounted environment's `accessibility.textScale` wins over it.
+   */
+  textScale?: number;
 }>;
 
 /**

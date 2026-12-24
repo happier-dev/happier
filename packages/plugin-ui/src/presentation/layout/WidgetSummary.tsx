@@ -3,7 +3,7 @@ import { Platform, View } from 'react-native';
 import { useWidgetPresentation } from '../../components/WidgetPresentation.js';
 
 import {
-  useOptionalHappierUiAccessibility,
+  useOptionalHappierUiTextScale,
   useOptionalHappierUiTypography,
 } from '../../environment/context.js';
 import type { HappierUiTheme } from '../../environment/types.js';
@@ -117,7 +117,7 @@ export function resolveHappierWidgetSummaryHeightPx(input: WidgetSummaryLayoutIn
  */
 export function HappierWidgetSummary(props: HappierWidgetSummaryProps) {
   const typography = useOptionalHappierUiTypography();
-  const textScale = useOptionalHappierUiAccessibility()?.textScale ?? 1;
+  const textScale = useOptionalHappierUiTextScale() ?? 1;
   const bodyWidthPx = useWidgetPresentation()?.geometry?.width;
   const layout = resolveWidgetSummaryLayout({
     unit: Boolean(props.unit),

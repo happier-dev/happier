@@ -123,6 +123,25 @@ describe('AppPresentationPlatformProvider', () => {
         expect(screen.findHostByTestId('core-agent-menu')?.props.accessibilityLabel).toBe('Codex');
     });
 
+    it('tells shared charts and rows the person’s text size, and follows a change', async () => {
+        const { useHappierTextPresentation } = await import('@happier-dev/plugin-ui/presentation');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const previous = storage.getState().localSettings.uiFontScale;
+        let scale = 0;
+        function Probe() {
+            scale = useHappierTextPresentation({}).metricScale;
+            return null;
+        }
+        try {
+            await renderScreen(<AppPresentationPlatformProvider><Probe /></AppPresentationPlatformProvider>);
+            expect(scale).toBeCloseTo(previous);
+            await act(async () => { storage.getState().applyLocalSettings({ uiFontScale: 1.7 }); });
+            expect(scale).toBeCloseTo(1.7);
+        } finally {
+            await act(async () => { storage.getState().applyLocalSettings({ uiFontScale: previous }); });
+        }
+    });
+
     it('gives shared choice rows host fonts and selection ink, retaining consumers across equal root updates', async () => {
         const { HappierRadioChoiceList, resolveHappierPageTextStyle } = await import('@happier-dev/plugin-ui/presentation');
         const { useHappierUiTheme, useOptionalHappierUiTypography, useOptionalHappierUiPalette } = await import('@happier-dev/plugin-ui/environment');

@@ -105,7 +105,7 @@ export function CompositionStrip(props: CompositionStripProps) {
           </HappierText></View>;
         // A compact legend sits in narrow hosts (a rail, a small widget): name and figure are one text group beside the swatch, so when they do not fit one line the figure
         // drops under the name (flush with its left edge) and the swatch stays on the first line instead of the entry clipping.
-        const lineHeight = Math.max(props.appearance?.textStyle?.lineHeight ?? text.caption.lineHeight ?? props.theme.typography.caption.lineHeight, text.captionStrong.lineHeight ?? 0);
+        const lineHeight = Math.max((props.appearance?.textStyle?.lineHeight ?? 0) * text.drawn.scale || text.drawn.caption.lineHeight, text.drawn.captionStrong.lineHeight);
         const keyed = props.appearance?.layout === 'key';
         const visual = keyed ? <View role="listitem" accessible accessibilityLabel={spoken.filter(Boolean).join(', ')}
           style={{ flexDirection: 'row', alignItems: 'center', gap: props.theme.spacing.xsmall }}>

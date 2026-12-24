@@ -54,11 +54,11 @@ export function ListeningMasts(props: ListeningMastsProps) {
   const text = useHappierDataTextStyles(props.theme);
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const width = props.width ?? measuredWidth ?? 0;
-  const capacity = width > 0 ? Math.max(1, Math.floor(width / MIN_CELL_PX)) : 0;
+  const capacity = width > 0 ? Math.max(1, Math.floor(width / (MIN_CELL_PX * text.drawn.scale))) : 0;
   const shown = props.masts.slice(0, capacity);
   const more = props.masts.length - shown.length;
-  const nameLine = Number(text.captionStrong.lineHeight ?? 16);
-  const detailLine = Number(text.caption.lineHeight ?? 16);
+  const nameLine = text.drawn.captionStrong.lineHeight;
+  const detailLine = text.drawn.caption.lineHeight;
   const labelBand = HAPPIER_DATA_METRICS.axisGapPx + nameLine + detailLine;
   const base = props.height - labelBand;
   const cell = shown.length > 0 ? width / shown.length : 0;

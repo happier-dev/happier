@@ -8,7 +8,7 @@ import type { HappierFocusable, HappierLayoutChangeEvent } from '../portableType
 import { HappierText } from '../text/Text.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { formatHappierDataValue } from './dataModel.js';
-import { HAPPIER_GRID_AXIS_ROW_PX, HAPPIER_GRID_MONTH_ROW_PX, HAPPIER_GRID_ROW_LABEL_GAP_PX, resolveHappierDataGridGeometry } from './gridGeometry.js';
+import { HAPPIER_GRID_ROW_LABEL_GAP_PX, resolveHappierDataGridGeometry } from './gridGeometry.js';
 import { ChartPlotHitTarget, chartMarkPosition, resolveChartColumnKey, type ChartControlOptions, type ChartDatumControl, type ChartPlotHit, type HappierChartDatum } from './ChartDatum.js';
 
 export type HappierGridAxis = Readonly<{ id: string; label: string }>;
@@ -184,10 +184,11 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
     return `${cell.label}: ${raw}${visible !== raw ? ` (${visible})` : ''}`;
   }, [rawValue, visibleValue]);
   const select = useCallback((cell: HappierGridCell) => { setSelectedId(cell.id); props.onSelect?.(cell.id); }, [props.onSelect]);
+  const textScale = text.drawn.scale;
   // Sizes come from the one grid geometry, which also sizes the room a host holds before the grid arrives.
   const geometry = useMemo(() => resolveHappierDataGridGeometry({ variant: props.variant, layout: props.layout, size: props.size, order: props.order,
     rows: props.rows.length, columns: props.columns.length, wideRowLabels: props.rows.some((row) => row.label.length > 1),
-    columnLabels: props.columns.some((column) => column.label) }), [props.columns, props.layout, props.order, props.rows, props.size, props.variant]);
+    columnLabels: props.columns.some((column) => column.label), textScale }), [textScale, props.columns, props.layout, props.order, props.rows, props.size, props.variant]);
   const { bar, strip, dots, rowMajor, cellSize, gap, rowGap, stride, contentWidth, rowLabelWidth } = geometry;
   const bars = bar !== null;
   const circles = dots && props.dotAppearance === 'dots';
@@ -321,23 +322,24 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
   }, [bar?.height, bar?.radius, bar?.width, cellForNavigation, cellHitReach, cellSize, circles, dots, exact, geometry.flexible, geometry.stripCellHeight, legacySelectedId, maximum, props, select, strip, tabStop]);
   // Axis labels sit centred on their column on one line; a narrow axis thins them rather than wrapping.
   const axisStride = axisWidth !== null && props.columns.length > 0 ? (axisWidth + gap) / props.columns.length : 0;
-  const axisCharacterWidth = 11 * HAPPIER_DATA_METRICS.averageCharacterEm;
+  const axisLabelBoxPx = AXIS_LABEL_BOX_PX * textScale;
+  const axisCharacterWidth = 11 * textScale * HAPPIER_DATA_METRICS.averageCharacterEm;
   const visibleAxisLabels = resolveVisibleAxisLabels({ labels: props.columns.map((column) => column.label), stride: axisStride,
     characterWidth: axisCharacterWidth });
   const monthLabels = resolveFittingRunLabels({ labels: props.columns.map((column) => column.label), stride,
-    characterWidth: MONTH_LABEL_FONT_SIZE_PX * HAPPIER_DATA_METRICS.averageCharacterEm });
+    characterWidth: MONTH_LABEL_FONT_SIZE_PX * textScale * HAPPIER_DATA_METRICS.averageCharacterEm });
   const axisLabelPlace = (index: number) => {
     const center = (index + 0.5) * axisStride - gap / 2;
     const halfLabel = (props.columns[index]?.label.length ?? 0) * axisCharacterWidth / 2;
-    if (axisWidth !== null && axisStride > 0 && center + AXIS_LABEL_BOX_PX / 2 > axisWidth)
-      return { left: axisWidth - index * axisStride - AXIS_LABEL_BOX_PX, alignItems: 'flex-end' as const, paddingRight: Math.max(0, axisWidth - center - halfLabel) };
-    if (axisStride > 0 && center - AXIS_LABEL_BOX_PX / 2 < 0)
+    if (axisWidth !== null && axisStride > 0 && center + axisLabelBoxPx / 2 > axisWidth)
+      return { left: axisWidth - index * axisStride - axisLabelBoxPx, alignItems: 'flex-end' as const, paddingRight: Math.max(0, axisWidth - center - halfLabel) };
+    if (axisStride > 0 && center - axisLabelBoxPx / 2 < 0)
       return { left: -index * axisStride, alignItems: 'flex-start' as const, paddingLeft: Math.max(0, center - halfLabel) };
-    return { left: '50%' as const, marginLeft: -AXIS_LABEL_BOX_PX / 2, alignItems: 'center' as const };
+    return { left: '50%' as const, marginLeft: -axisLabelBoxPx / 2, alignItems: 'center' as const };
   };
   const marks = useMemo(() => <>
     {rowMajor ? props.rows.map((row) => <View key={row.id} style={{ flexDirection: 'row', gap: dots ? HAPPIER_GRID_ROW_LABEL_GAP_PX : 0, alignItems: 'center' }}>
-      {dots ? <HappierText style={{ ...text.caption, width: rowLabelWidth, fontSize: 11, lineHeight: HAPPIER_GRID_AXIS_ROW_PX }} numberOfLines={1}>{row.label}</HappierText> : null}
+      {dots ? <HappierText style={{ ...text.caption, width: rowLabelWidth, fontSize: 11, lineHeight: 14 }} numberOfLines={1}>{row.label}</HappierText> : null}
       <View testID={bars && props.testID ? `${props.testID}-bars` : undefined}
         style={{ flex: bar?.width ? undefined : dots || strip ? 1 : undefined, flexDirection: 'row', gap }}>{props.columns.map((column) => renderCell(row, column))}</View>
     </View>) : <View style={{ flexDirection: 'row', gap }}>{props.columns.map((column) => <View key={column.id} style={{ gap }}>{props.rows.map((row) => renderCell(row, column))}</View>)}</View>}
@@ -358,12 +360,12 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
       <View style={{ flex: 1, flexDirection: 'row', gap }}
         onLayout={(event: HappierLayoutChangeEvent) => setAxisWidth(event.nativeEvent.layout.width)}>
         {props.columns.map((column, index) => <View key={column.id} testID={props.testID ? `${props.testID}-axis-${column.id}` : undefined}
-          style={{ flex: 1, minWidth: 0, height: HAPPIER_GRID_AXIS_ROW_PX }}>
+          style={{ flex: 1, minWidth: 0, height: geometry.labelRowHeight }}>
           {column.label && visibleAxisLabels.has(index) ? <View pointerEvents="none"
             // A label is centred on its column; near either end of the axis its box stops at the grid's edge. Centred
             // there, the box hung past the card and scrolled a phone page sideways (reload 309, Punch at 390 px). Inside
             // the stopped box a label that fits still stands under its column, and only a wider one reads inward.
-            style={{ position: 'absolute', width: AXIS_LABEL_BOX_PX, ...axisLabelPlace(index) }}>
+            style={{ position: 'absolute', width: axisLabelBoxPx, ...axisLabelPlace(index) }}>
             <HappierText numberOfLines={1} style={{ ...text.caption, fontSize: 11, lineHeight: 14, textAlign: 'center' }}>{column.label}</HappierText>
           </View> : null}
         </View>)}
@@ -373,7 +375,7 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
   const content = (visibleLeft: number) => {
     const firstColumn = resolveFirstFullyVisibleColumn(visibleLeft, stride);
     return <View style={{ gap: geometry.contentGap }}>
-      {geometry.monthRow ? <View style={{ height: HAPPIER_GRID_MONTH_ROW_PX, flexDirection: 'row', gap }}>
+      {geometry.monthRow ? <View style={{ height: geometry.labelRowHeight, flexDirection: 'row', gap }}>
         {props.columns.map((column, index) => <View key={column.id} style={{ width: slotSize, position: 'relative' }}>
           {index >= firstColumn && monthLabels.has(index) ? <HappierText style={{ ...text.caption, position: 'absolute', fontSize: MONTH_LABEL_FONT_SIZE_PX, lineHeight: 12 }}>{column.label}</HappierText> : null}
         </View>)}
