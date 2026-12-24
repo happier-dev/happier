@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { composeProjectLaunchEnvironment, prepareProjectLaunchEnvironment } from './projectLaunchEnvironment';
+import { databaseDiscoveryEnvironmentNames } from './projectDotenv';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 
@@ -36,6 +37,22 @@ it('carries admitted launch custody to observers without placing it in the child
     expect(observed).toEqual(requester);
     expect(declared).toMatchObject({ projectedEnvironment: { CUSTOM_DATABASE: 'private-original' } });
     expect(result.kind === 'prepared' && result.launchInput.environment).toEqual({ CUSTOM_DATABASE: 'private-original' });
+});
+it.each([
+    { requirements: [], expected: { DATABASE_URL: 'postgres://localhost/shop' } },
+    { requirements: [{ name: 'DATABASE_URL', kind: 'secret' as const, required: true }], expected: {} },
+])('offers the usual database address of a plain .env file for discovery, unless it is declared secret', async ({ requirements, expected }) => {
+    const selected = await workspace();
+    await writeFile(join(selected.rootPath, '.env'), 'DATABASE_URL=postgres://localhost/shop\nOTHER=undeclared\n');
+    let declared: unknown;
+    await prepareProjectLaunchEnvironment({ workspace: selected, originalEnvironment: {}, requirements,
+        service: { project: { serverId: 'home', projectId: 'project' }, serviceId: 'web',
+            executionPlacement: { mode: 'spawn', machineId: 'machine' }, assignedPorts: {},
+            async prepareServiceLaunchEnvironments(input) { declared = await input.readDeclaredEnvironment?.(); return []; } } });
+    expect(declared).toMatchObject({ projectedEnvironment: expected });
+    expect(Object.keys((declared as { projectedEnvironment: object }).projectedEnvironment)).toEqual(Object.keys(expected));
+    // The scan for a server that isn't running asks for the same names.
+    expect(databaseDiscoveryEnvironmentNames(requirements)).toEqual(Object.keys(expected));
 });
 it('releases a read-only service observation without reporting a launch override', async () => {
     const selected = await workspace();

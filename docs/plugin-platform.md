@@ -85,8 +85,9 @@ Telemetry reads the saved Capture preference once during Start preparation.
 Project passes the selected service's declaration name or native target label as
 the readable launch name. Telemetry uses it to supply a default
 `OTEL_SERVICE_NAME` when the workload has not provided one.
-Its optional `readDeclaredEnvironment()` reads the original declared config values
-and provenance through the existing dotenv preparation, excluding secret bindings.
+Its optional `readDeclaredEnvironment()` reads the original declared config values,
+and an undeclared `DATABASE_URL`, with their provenance through the existing dotenv
+preparation, excluding secret bindings.
 The database workbench observes that projection to discover launched-service
 targets for the selected Account and worktree. It retains only the preparation's
 private reader until the service releases it; connection URLs do not enter target
@@ -321,8 +322,9 @@ Telemetry reads the saved Capture preference once during Start preparation.
 Project passes the selected service's declaration name or native target label as
 the readable launch name. Telemetry uses it to supply a default
 `OTEL_SERVICE_NAME` when the workload has not provided one.
-Its optional `readDeclaredEnvironment()` reads the original declared config values
-and provenance through the existing dotenv preparation, excluding secret bindings.
+Its optional `readDeclaredEnvironment()` reads the original declared config values,
+and an undeclared `DATABASE_URL`, with their provenance through the existing dotenv
+preparation, excluding secret bindings.
 The database workbench observes that projection to discover launched-service
 targets for the selected Account and worktree. It retains only the preparation's
 private reader until the service releases it; connection URLs do not enter target

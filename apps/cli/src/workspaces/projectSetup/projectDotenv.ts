@@ -1,4 +1,5 @@
 import { parse } from 'dotenv';
+import { LOCAL_CAPTURE_DATABASE_ENVIRONMENT_NAMES } from '@happier-dev/database-protocol';
 import { EnvVarRequirementSchema, type EnvVarRequirement } from '@happier-dev/protocol/profiles/environmentVariables';
 import type { ProjectEnvironmentImportV1 } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
@@ -18,6 +19,12 @@ type ProjectDotenvAvailable = Omit<Extract<ProjectDotenvResult, { kind: 'ready' 
     discovery?: ProjectDotenvDiscovery;
     refusal?: Extract<ProjectDotenvResult, { kind: 'refused' }>;
 }>;
+
+/** The names a checkout's databases are looked for under: declared config, and the usual database address capture also reads. */
+export function databaseDiscoveryEnvironmentNames(requirements: readonly EnvVarRequirement[]): string[] {
+    return [...requirements.filter(requirement => requirement.kind === 'config').map(requirement => requirement.name),
+        ...LOCAL_CAPTURE_DATABASE_ENVIRONMENT_NAMES.filter(name => !requirements.some(requirement => requirement.name === name))];
+}
 
 /** Standard dotenv decoding; the record scan supplies safe diagnostics that dotenv's permissive parser omits. */
 export function parseProjectDotenv(content: string) {

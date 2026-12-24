@@ -9,7 +9,7 @@ import { mergeProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { isProjectWorktreeRuntimeVariable } from '@/workspaces/execution/projectWorktreeRuntime';
 import { resolvePhysicalWorktreeRootIdentity } from '@/workspaces/execution/worktreePorts';
 import { isProjectSecretRequirement } from '@/settings/secrets/secretReferenceOverlay';
-import { createProjectDotenvPreparation, type ProjectDotenvDiagnostic, type ProjectDotenvPreparation } from './projectDotenv';
+import { createProjectDotenvPreparation, databaseDiscoveryEnvironmentNames, type ProjectDotenvDiagnostic, type ProjectDotenvPreparation } from './projectDotenv';
 
 /** Deliberate selections have one precedence owner for values and reference bindings. */
 export function mergeProjectLaunchLayers<T>(project: Readonly<Record<string, T>> | undefined,
@@ -138,7 +138,7 @@ export async function prepareProjectLaunchEnvironment(input: Readonly<{
             ...(serviceInput.requester ? { requester: serviceInput.requester } : {}),
             serviceId: serviceInput.serviceId, serviceName: serviceInput.serviceName, executionPlacement: serviceInput.executionPlacement,
             assignedPorts: serviceInput.assignedPorts, requestListenerPorts: serviceInput.requestListenerPorts,
-            readEnvironment, readDeclaredEnvironment: () => readEnvironment(configNames) }); }
+            readEnvironment, readDeclaredEnvironment: () => readEnvironment(databaseDiscoveryEnvironmentNames(input.requirements)) }); }
         catch {
             serviceDiagnostics.push(projectOptionalLaunchWarning({ kind: 'unavailable', code: 'service_launch_environment_failed' }));
             contributions = [];

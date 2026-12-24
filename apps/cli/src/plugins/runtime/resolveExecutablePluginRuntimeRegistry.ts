@@ -7,7 +7,7 @@ import { isCanvasEditDecisionPerson } from '@happier-dev/protocol/actions';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
-import { createProjectDotenvPreparation } from '@/workspaces/projectSetup/projectDotenv';
+import { createProjectDotenvPreparation, databaseDiscoveryEnvironmentNames } from '@/workspaces/projectSetup/projectDotenv';
 import { readAcceptedWorkspaceRequesterRefusal, resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
 import { validatePath } from '@/rpc/handlers/pathSecurity';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
@@ -5410,9 +5410,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 const root = accepted.workspace.rootPath;
                 const { effectiveDefinition } = await readProjectEffectiveDefinition({ root, account,
                     project: accepted.project, serverHttpBaseUrl, signal: seed.signal });
-                const declaredNames = (effectiveDefinition.effectiveManifest?.environmentVariables ?? [])
-                    .filter(requirement => requirement.kind === 'config' && (variable === undefined || requirement.name === variable))
-                    .map(requirement => requirement.name);
+                const declaredNames = databaseDiscoveryEnvironmentNames(effectiveDefinition.effectiveManifest?.environmentVariables ?? [])
+                    .filter(name => variable === undefined || name === variable);
                 const input = await createProjectDotenvPreparation(root).readAvailable(declaredNames);
                 seed.signal.throwIfAborted();
                 return input;
