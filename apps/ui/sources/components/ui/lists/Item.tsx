@@ -1832,13 +1832,14 @@ function ItemRow(props: ItemProps & Readonly<{
         return normalizeNodeForView(candidate);
     }, [isHovered, leftElement, leftElementWhenHovered, sizedIcon]);
     // A control placed under its label begins at the label's leading edge, after the section's shared
-    // mark column, whether the row is one pressable or a split operation. Auto-fit identity marks
+    // mark column (a list row's own glyph box and gap), whether the row is one pressable or a split operation. Auto-fit identity marks
     // have no fixed width here; they retain their anatomy.
     const stackedLabelEdgeStyle = React.useMemo(() => (
-        stackAccessory && isPageRow && leadingMarkFitStyle === null && (leftAccessory || reservesLeadingColumn)
-            ? { marginLeft: (iconBoxSize ?? pageLeadingColumnPx) + pageLeadingGapPx }
-            : null
-    ), [iconBoxSize, isPageRow, leadingMarkFitStyle, leftAccessory, pageLeadingColumnPx, pageLeadingGapPx, reservesLeadingColumn, stackAccessory]);
+        !stackAccessory || leadingMarkFitStyle !== null ? null
+            : isPageRow
+                ? leftAccessory || reservesLeadingColumn ? { marginLeft: (iconBoxSize ?? pageLeadingColumnPx) + pageLeadingGapPx } : null
+                : leftAccessory ? { marginLeft: (iconBoxSize ?? resolvedIconBoxSize) + resolvedIconMarginRight } : null
+    ), [iconBoxSize, isPageRow, leadingMarkFitStyle, leftAccessory, pageLeadingColumnPx, pageLeadingGapPx, reservesLeadingColumn, resolvedIconBoxSize, resolvedIconMarginRight, stackAccessory]);
     /**
      * The name this row lends to an accessory control that has none of its own.
      *

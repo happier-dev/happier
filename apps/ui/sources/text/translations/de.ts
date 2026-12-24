@@ -19498,7 +19498,7 @@ settingsSession: {
             capacityNoReadsReason: "Verbinde ein Abo-Konto, um zu sehen, was jedem Tarif bleibt.",
             capacitySignInTitle: "Keine Tarife verbunden",
             capacitySignIn: "Tarif verbinden",
-            capacityNoneConnectedPromise: "Was jedem Abo bleibt und wann es zurückgesetzt wird, erscheint hier.",
+            capacityNoneConnectedPromise: "Was von jedem Tarif übrig ist und wann er zurückgesetzt wird, erscheint hier.",
             projectionsNoneConnected: "Noch keine Prognosen",
             resetsNoneConnected: "Noch keine Zurücksetzungen",
             planFitNoneConnected: "Noch nichts zu vergleichen",

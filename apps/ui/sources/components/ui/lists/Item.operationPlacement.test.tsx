@@ -210,6 +210,32 @@ describe('Item page operation placement', () => {
             .filter((inset) => typeof inset === 'number' && inset > 0);
         expect(insets).toEqual([PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx]);
     });
+    it('starts a control placed under a list row\'s label at that label\'s edge too (a phone picker\'s Ask first or Allowed)', async () => {
+        const { act } = await import('react-test-renderer');
+        const { Item } = await import('./Item');
+        const screen = await renderScreen(
+            <Item
+                title="Send a message"
+                icon={React.createElement('Mark', { testID: 'mark' })}
+                rightElement={React.createElement('Operation', { testID: 'operation' })}
+                rightElementOutsidePressable
+                accessoryMaxWidth="row"
+                accessoryLayout="adaptive"
+                onPress={() => {}}
+            />,
+        );
+        const { direction, layout } = measuredRow(screen, act);
+        await layout({ row: 340, operation: 200 });
+        expect(direction()).toBe('column');
+        const read = (testID: string, keys: readonly string[]) => screen.findAll((node) => typeof node.type === 'string'
+            && node.props?.testID !== testID && node.findAll((child) => child.props?.testID === testID).length > 0)
+            .map((node) => Object.assign({}, ...[node.props.style].flat(Infinity).filter(Boolean)) as Record<string, unknown>)
+            .map((style) => keys.reduce((sum, key) => sum + (typeof style[key] === 'number' ? style[key] as number : 0), 0))
+            .filter((value) => value > 0);
+        // The mark's own box and the gap after it are what the label starts behind.
+        const markColumn = read('mark', ['width', 'marginRight']);
+        expect(read('operation', ['marginLeft'])).toEqual([markColumn[markColumn.length - 1]]);
+    });
 
     it('keeps a field beside a short name and its marker in a narrow desktop pane, where the shared 200px label column would stack it', async () => {
         const { act } = await import('react-test-renderer');
