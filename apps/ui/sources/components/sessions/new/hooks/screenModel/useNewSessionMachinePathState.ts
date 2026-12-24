@@ -77,6 +77,18 @@ function readPersistedPathForMachine(input: Readonly<{
     return normalizePathParam(input.persistedPath);
 }
 
+/**
+ * Another person's computer is never where New Session starts by itself, but the one this person used last is their
+ * own choice, so they start there again.
+ */
+function readLastUsedSharedMachineId(
+    machines: ReadonlyArray<Machine>,
+    recentMachinePaths: ReadonlyArray<Readonly<{ machineId: string }>>,
+): string | null {
+    const lastUsedId = recentMachinePaths[0]?.machineId;
+    return machines.find(machine => machine.id === lastUsedId && machine.isShared === true && !machine.managedMachineRef)?.id ?? null;
+}
+
 function isMachineHomeFolder(path: string, homeDir: string | null | undefined): boolean {
     return formatPathRelativeToHome(path, homeDir ?? undefined) === '~';
 }
@@ -128,7 +140,7 @@ export function resolveNewSessionInitialPlacement(input: Readonly<{
                 scope: input.scope,
                 machines: input.machines,
                 recentMachinePaths: input.recentMachinePaths,
-                preferredMachineId: null,
+                preferredMachineId: readLastUsedSharedMachineId(input.machines, input.recentMachinePaths),
             })
             : null;
 
@@ -270,14 +282,15 @@ export function useNewSessionMachinePathState(params: Readonly<{
         cacheScopeKey: params.cacheScopeKey,
     });
 
-    const resolveMachineId = React.useCallback((preferredMachineId: string | null): string | null => (
-        resolvePreferredLaunchMachineId({
+    const resolveMachineId = React.useCallback((preferredMachineId: string | null): string | null => {
+        const machines = readMachines().filter(machine => isMachineReachable(scope, machine));
+        return resolvePreferredLaunchMachineId({
             scope,
-            machines: readMachines().filter(machine => isMachineReachable(scope, machine)),
-            preferredMachineId,
+            machines,
+            preferredMachineId: preferredMachineId ?? readLastUsedSharedMachineId(machines, recentMachinePaths),
             recentMachinePaths,
-        })
-    ), [readMachines, scope, recentMachinePaths]);
+        });
+    }, [readMachines, scope, recentMachinePaths]);
 
     const getPersistedPathForMachine = React.useCallback((machineId: string | null): string => readPersistedPathForMachine({
         persistedExecutionTarget: params.persistedExecutionTarget,

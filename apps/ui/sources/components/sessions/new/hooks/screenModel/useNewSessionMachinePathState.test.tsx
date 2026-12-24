@@ -1661,6 +1661,27 @@ describe('useNewSessionMachinePathState', () => {
         await hook.unmount();
     });
 
+    it.each([
+        { used: ['theirs', 'mine'], selected: 'theirs' },
+        { used: ['mine', 'theirs'], selected: 'mine' },
+        { used: [], selected: 'mine' },
+    ])('starts on another person\'s shared computer only while it is the last one used: $used', async ({ used, selected }) => {
+        const home = await network.addHome('https://server-a', 'account-a');
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const hook = await renderMachinePathState({
+            serverId: resolveServerProfileScopeId(home),
+            machines: toMachines(
+                { id: 'theirs', isShared: true, metadata: { homeDir: '/home/theirs' } },
+                { id: 'mine', metadata: { homeDir: '/home/mine' } },
+            ),
+            recentMachinePaths: used.map(machineId => ({ machineId, path: `/work/${machineId}` })),
+            machineIdParam: null,
+            pathParam: null,
+        });
+        expect(hook.getCurrent().selectedMachineId).toBe(selected);
+        await hook.unmount();
+    });
+
     it('prefers an online machine from recent paths over an offline one', async () => {
         const now = Date.now();
         const home = await network.addHome('https://server-a', 'account-a');
