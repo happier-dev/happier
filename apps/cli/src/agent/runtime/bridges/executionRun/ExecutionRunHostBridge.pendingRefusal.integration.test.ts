@@ -17,15 +17,19 @@ import type { ExecutionRunProfileContributionCatalog } from '@/agent/executionRu
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { reloadConfiguration } from '@/configuration';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import type { ExecutionRunAdmittedPendingInputV1, ExecutionRunPendingInputBinding } from '@/api/session/client/transport/sessionClientInteractionApi';
 import type { SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
+import type { TranscriptSessionPort } from '@/api/session/transcriptPort';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createExecutionRunTranscriptCustodyError } from './executionRunTranscriptPublisher';
+import { resolveExecutionRunInitialInputLocalId } from './initialInput';
 import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { ApiClient } from '@/api/api';
 import type { Credentials } from '@/persistence';
@@ -51,6 +55,10 @@ vi.mock('node:fs', async original => {
   return createBundledPluginPublicationFsFixture(actual);
 });
 
+// Saved comparisons and commit plans belong to the Account that asked for them.
+// The Run keeps that Account itself; the test names it only for its own reads.
+const REQUESTER = { serverId: 'home', accountId: 'account-1', machineId: 'machine-1', installationId: 'installation-1' };
+const inRequesterAccount = <T>(effect: () => T): T => runWithScmAccountScope(REQUESTER.accountId, effect);
 const TEST_BACKEND_ID = 'test.pending-refusal/agent' as never;
 let directory: string;
 let admittedFixture: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
@@ -82,6 +90,8 @@ function createHarness(detached = false, checkConnectedServicesGenerationCurrent
   resolution?: { engineRegistry: ResolvedCliEngineRegistry; profileCatalog: ExecutionRunProfileContributionCatalog;
     readNativeOfferedModel?: NonNullable<Parameters<ExecutionRunHostBridge['start']>[0]['readNativeOfferedModel']> }) {
   let consume: ExecutionRunPendingInputBinding['consume'] | undefined;
+  let observeInputBound!: () => void;
+  const inputBound = new Promise<void>(resolve => { observeInputBound = resolve; });
   const acceptedInputs = new Set<string>();
   const rejectedInputs = new Set<string>();
   const settlements: SessionProviderInputOutcome[] = [];
@@ -94,7 +104,9 @@ function createHarness(detached = false, checkConnectedServicesGenerationCurrent
     { localId: 'blocked-1', status: 'blocked' as const, deliveryStatus: { status: 'blocked' as const, reason: 'session_input_target_unavailable' as const } },
   ]);
   const blockExecutionRunPendingDelivery = vi.fn(async () => true);
-  const enqueueAgentMessageCommitted = vi.fn(async () => ({ persisted: true, delivered: false }));
+  // A finished answer counts once the Home has it.
+  const enqueueAgentMessageCommitted = vi.fn<NonNullable<TranscriptSessionPort['enqueueAgentMessageCommitted']>>(
+    async () => ({ persisted: true, delivered: true }));
   const sendAcp = vi.fn<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sendAcp']>(async () => undefined);
   const parentSession = createMutableApiSessionClientFixture({ sessionId: 'session-1', metadata: createTestMetadata({ path: directory }) });
   parentSessions.push(parentSession);
@@ -125,6 +137,7 @@ function createHarness(detached = false, checkConnectedServicesGenerationCurrent
             binding.wake?.();
             return admitted;
           };
+          observeInputBound();
           return { getMetadataSnapshot: () => null, waitForMetadataUpdate: async () => await new Promise<boolean>(() => undefined),
             shouldAttemptPendingMaterialization: () => false, reconcilePendingProviderInputCustodyBeforeMaterialization: async () => true,
             materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' as const }),
@@ -161,6 +174,7 @@ function createHarness(detached = false, checkConnectedServicesGenerationCurrent
     firstEnqueuedInput,
     settlements,
     sendAcp,
+    inputBound,
     consume: (input: ExecutionRunAdmittedPendingInputV1) => consume?.(input),
   };
 }
@@ -202,6 +216,12 @@ describe('retained Run provider-effect refusal', () => {
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (new URL(String(url)).pathname === '/v4/connect/qualified/accounts') return { status: 200, data: accounts };
       throw new Error('Unexpected requester Home read');
+    });
+    // Building the registry asks the Home which plugins this Account has.
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const availability = absentAccountPluginAvailabilityHttpResponse(String(url), body);
+      if (availability) return availability;
+      throw new Error('Unexpected fixture Home request');
     });
     openNativeSession = open;
     const fixture = admittedFixture ??= await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: directory, controller: pluginReloadController,
@@ -248,7 +268,7 @@ describe('retained Run provider-effect refusal', () => {
         return { current: true };
       }, { engineRegistry, profileCatalog, readNativeOfferedModel });
       manager = harness.manager;
-      const comparison = await captureScmComparison({ cwd: directory, source: { kind: 'workingTree' }, sessionId: 'session-1' });
+      const comparison = await inRequesterAccount(() => captureScmComparison({ cwd: directory, source: { kind: 'workingTree' }, sessionId: 'session-1' }));
       if (phase === 'missing_requester') {
         // Missing requester credentials must fail closed before any native send.
         const response = await withAgentPreflightCatalog({ agentId }, context => invokeCliPreflightMethod(agentId, 'probeModels', {
@@ -259,6 +279,8 @@ describe('retained Run provider-effect refusal', () => {
           createAgentInvocationServices: context.createAgentInvocationServices, isAgentRegistryCurrent: context.isCurrent,
           createApiClient: async () => api, activatePurposeBindings: requester.owner.activatePurposeBindings,
           connectedAccountsOwner: requester.owner,
+          // As a Run reads it: an absent requester never becomes this computer's own sign-in.
+          accountContext: { credentials: null, accountSettings: {} },
         }, {}));
         expect(response).toMatchObject({ ok: false, error: { code: 'connected-service-preflight-failed' } });
       }
@@ -266,6 +288,7 @@ describe('retained Run provider-effect refusal', () => {
         backendTarget: { kind: 'builtInAgent', agentId }, initialInput: { kind: 'deferred_session_pending' },
         modelId: 'fixture-model',
         permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+        requesterWorkAttributionV1: REQUESTER,
         connectedServices: { v: 2, bindingsByServiceId: { [`${service.pluginId}/${service.localId}`]: {
           source: 'connected', selection: 'profile', profileId: 'fixture-profile' } } },
         intentInput: { cwd: directory, source: comparison.comparison.source, comparisonId: comparison.comparison.id, outputs: ['commitPlan'] } });
@@ -283,25 +306,30 @@ describe('retained Run provider-effect refusal', () => {
       const provisioned = harness.manager.getPublic(started.runId);
       expect(provisioned, JSON.stringify(provisioned)).toMatchObject({ status: 'running',
         interaction: { kind: 'retained_agent_session.v1' } });
+      // The Run shows as running before its saved result is seeded and it takes input.
+      await harness.inputBound;
       const runtimeSignal = (harness.controllers.get(started.runId) as ExecutionRunBackendController).backend.getRuntimeLifetimeSignal();
       const resultId = (harness.runs.get(started.runId)!.intentInput as { resultId: string }).resultId;
       const scope = { cwd: directory, sessionId: 'session-1', resultId };
+      const initialInputId = resolveExecutionRunInitialInputLocalId(started.runId);
+      const readSavedResult = () => inRequesterAccount(() => scmDiffSummaryResultStore.read(scope));
       const input = (localId: string): ExecutionRunAdmittedPendingInputV1 => ({ role: 'user', content: { type: 'text', text: 'Generate the plan.' },
         localId, authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction: 'send' });
       const priorPlan = { groups: [{ id: 'preserved', message: 'fix: retained output', rationale: 'Already analysed.', changeRefs: [] }], leftOutChangeRefs: [] };
       const hasPriorOutput = phase !== 'initial' && phase !== 'native_unavailable' && phase !== 'native_input_too_large' && phase !== 'async_native_refused';
       if (hasPriorOutput) {
-        expect(harness.consume(input(`initial:${started.runId}`))).toBe(true);
+        expect(harness.consume(input(initialInputId))).toBe(true);
         await vi.waitFor(() => expect(sent).toHaveBeenCalledOnce());
         const request = sent.mock.calls[0]![0];
         if (request.delivery.kind !== 'newTurn') throw new Error('Expected native turn');
         let observePublicationFailure!: () => void;
         const publicationFailed = new Promise<void>(resolve => { observePublicationFailure = resolve; });
-        if (phase === 'publication_failed') harness.sendAcp.mockImplementation(async (_provider, body, opts) => {
-          if (body.type === 'message' && opts?.meta?.happier) {
+        if (phase === 'publication_failed') harness.enqueueAgentMessageCommitted.mockImplementation(async (_provider, body, options) => {
+          if (body.type === 'message' && options.meta?.happier) {
             observePublicationFailure();
             throw createExecutionRunTranscriptCustodyError();
           }
+          return { persisted: true, delivered: true };
         });
         emit!({ kind: 'input-accepted', sessionId: nativeSessionId, sequence: 2, emittedAtMs: 2, inputIds: request.inputIds, delivery: request.delivery });
         emit!({ kind: 'turn-start', sessionId: nativeSessionId, sequence: 3, emittedAtMs: 3, turnId: request.delivery.turnId, startedBy: 'host' });
@@ -338,7 +366,7 @@ describe('retained Run provider-effect refusal', () => {
               inputIds: steered.inputIds, delivery: steered.delivery });
           }
           emit!({ kind: 'turn-complete', sessionId: nativeSessionId, sequence: 6, emittedAtMs: 6, turnId: request.delivery.turnId });
-          await vi.waitFor(async () => expect(await scmDiffSummaryResultStore.read(scope), phase).toMatchObject({ success: true,
+          await vi.waitFor(async () => expect(await readSavedResult(), phase).toMatchObject({ success: true,
             result: { output: { outputs: { commitPlan: { state: 'complete', value: priorPlan } } } } }));
           await harness.manager.dispose();
           return;
@@ -350,14 +378,14 @@ describe('retained Run provider-effect refusal', () => {
           await publicationFailed;
           const controller = harness.controllers.get(started.runId) as ExecutionRunBackendController;
           await expect(controller.pendingHostBarrier).rejects.toMatchObject({ code: 'execution_run_transcript_custody_unavailable' });
-          harness.sendAcp.mockImplementation(async () => undefined);
+          harness.enqueueAgentMessageCommitted.mockImplementation(async () => ({ persisted: true, delivered: true }));
         }
-        await vi.waitFor(async () => expect(await scmDiffSummaryResultStore.read(scope)).toMatchObject({ success: true,
+        await vi.waitFor(async () => expect(await readSavedResult()).toMatchObject({ success: true,
           result: { output: { outputs: { commitPlan: { state: 'complete', value: priorPlan } } } } }));
-        const saved = await scmDiffSummaryResultStore.read(scope);
+        const saved = await readSavedResult();
         if (!saved.success) throw new Error(saved.error);
-        await scmDiffSummaryResultStore.publishProgress({ ...scope, expectedRevision: saved.result.revision,
-          output: { ...saved.result.output, outputs: { commitPlan: { state: 'partial', value: priorPlan } } } });
+        await inRequesterAccount(() => scmDiffSummaryResultStore.publishProgress({ ...scope, expectedRevision: saved.result.revision,
+          output: { ...saved.result.output, outputs: { commitPlan: { state: 'partial', value: priorPlan } } } }));
       }
       const nativeUnavailable = phase === 'native_unavailable' || phase === 'followup_unavailable';
       const sizeRefusal = phase === 'native_input_too_large';
@@ -367,9 +395,10 @@ describe('retained Run provider-effect refusal', () => {
         diagnostic: { code: 'native_terminal_host_unavailable', severity: 'error', message: 'Terminal host unavailable' } }));
       if (sizeRefusal) sent.mockImplementation(async () => ({ status: 'rejected', retryable: false,
         diagnostic: { code: 'provider_input_too_large', severity: 'error', message: 'Input exceeds native character limit' } }));
+      // The saved reason names no provider prose; its code tells the person what to change.
       const failureCode = sizeRefusal ? 'provider_input_too_large'
         : nativeRefusal ? 'native_terminal_host_unavailable' : 'execution_run_connected_service_generation_refresh_required';
-      const refusedInputId = !hasPriorOutput ? `initial:${started.runId}` : 'followup-refused';
+      const refusedInputId = !hasPriorOutput ? initialInputId : 'followup-refused';
       if (phase === 'async_native_refused') {
         // Direct Run send has a completion waiter but no claimed Pending row.
         // Its dispatch ACK can precede a correlated native rejection.
@@ -385,8 +414,10 @@ describe('retained Run provider-effect refusal', () => {
         expect(harness.consume(input(refusedInputId))).toBe(true);
       }
       if (phase !== 'async_native_refused') await vi.waitFor(() => expect(harness.settlements).toContainEqual(expect.objectContaining({
-        kind: 'rejected_before_effect', localId: refusedInputId, diagnostic: { code: failureCode,
-          message: expect.any(String), severity: 'error' }, retryable: !sizeRefusal,
+        kind: 'rejected_before_effect', localId: refusedInputId, retryable: !sizeRefusal,
+        // An answer that could not be saved is settled first, so the next message comes back before its credentials are asked about.
+        diagnostic: phase === 'publication_failed' ? { code: 'execution_run_input_preparation_unavailable', severity: 'error' }
+          : { code: failureCode, message: expect.any(String), severity: 'error' },
       })));
       await vi.waitFor(() => expect(harness.manager.get(started.runId)).toMatchObject({ status: 'failed',
         error: { code: phase === 'publication_failed' ? 'execution_run_transcript_custody_unavailable'
@@ -400,16 +431,19 @@ describe('retained Run provider-effect refusal', () => {
       expect(ExecutionRunGetResponseSchema.parse(await rpc.executionRunGet!('session-1', { runId: started.runId, includeStructured: true })))
         .toMatchObject({ run: { status: 'failed', lifecycle: { state: 'recoverable' } }, structuredMeta: { kind: 'scm_diff_summary.v1',
           payload: { outputs: { commitPlan: { state: hasPriorOutput ? 'partial' : 'failed',
-            ...(sizeRefusal ? { reason: 'Input exceeds native character limit', reasonCode: 'provider_input_too_large' } : {}), ...(hasPriorOutput ? { value: priorPlan } : {}) } } } } });
-      expect(await scmDiffSummaryResultStore.read(scope)).toMatchObject({ success: true,
+            ...(sizeRefusal ? { reason: 'Provider session failed', reasonCode: 'provider_input_too_large' } : {}), ...(hasPriorOutput ? { value: priorPlan } : {}) } } } } });
+      expect(await readSavedResult()).toMatchObject({ success: true,
         result: { output: { outputs: { commitPlan: { state: hasPriorOutput ? 'partial' : 'failed',
-          ...(sizeRefusal ? { reason: 'Input exceeds native character limit', reasonCode: 'provider_input_too_large' } : {}), ...(hasPriorOutput ? { value: priorPlan } : {}) } } } } });
+          ...(sizeRefusal ? { reason: 'Provider session failed', reasonCode: 'provider_input_too_large' } : {}), ...(hasPriorOutput ? { value: priorPlan } : {}) } } } } });
       const sentBeforeRetry = (hasPriorOutput ? 1 : 0) + (nativeRefusal ? 1 : 0);
       expect(sent).toHaveBeenCalledTimes(sentBeforeRetry);
       current = true;
       sent.mockImplementation(async () => ({ status: 'admitted' }));
       expect(await harness.manager.ensure(started.runId, { resume: true })).toMatchObject({ ok: true });
       expect(harness.manager.getPublic(started.runId)).toMatchObject({ status: 'running', lifecycle: { state: 'current' } });
+      // A plain message only discusses the saved result. Asking for the plan again names it first, as the refine Action does.
+      expect(await inRequesterAccount(() => scmDiffSummaryResultStore.beginInput({ ...scope, inputId: 'explicit-retry', outputs: ['commitPlan'] })))
+        .toMatchObject({ success: true });
       expect(harness.consume(input('explicit-retry'))).toBe(true);
       await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(sentBeforeRetry + 1));
       const retried = sent.mock.calls.at(-1)![0];
@@ -420,7 +454,7 @@ describe('retained Run provider-effect refusal', () => {
       emit!({ kind: 'message-delta', sessionId: nativeSessionId, sequence: 8, emittedAtMs: 8, turnId: retried.delivery.turnId,
         channel: 'assistant', text: JSON.stringify({ commitPlan: priorPlan }) });
       emit!({ kind: 'turn-complete', sessionId: nativeSessionId, sequence: 9, emittedAtMs: 9, turnId: retried.delivery.turnId });
-      await vi.waitFor(async () => expect(await scmDiffSummaryResultStore.read(scope)).toMatchObject({ success: true,
+      await vi.waitFor(async () => expect(await readSavedResult()).toMatchObject({ success: true,
         result: { output: { outputs: { commitPlan: { state: 'complete', value: priorPlan } } } } }));
       await harness.manager.dispose();
     } finally { await manager?.dispose(); }
