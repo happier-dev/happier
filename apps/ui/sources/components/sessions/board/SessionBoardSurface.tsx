@@ -1205,6 +1205,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                         },
                         canMoveBefore: movable.before,
                         canMoveAfter: movable.after,
+                        sharesRow: beside,
                     }
                     : {})}
                 {...(mutationControls && controller.offers('item.moveToView') && moveDestinations.length > 0

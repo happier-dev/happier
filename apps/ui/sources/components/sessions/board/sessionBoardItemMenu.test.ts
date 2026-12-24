@@ -51,6 +51,13 @@ describe('buildSessionBoardItemActions', () => {
             .not.toEqual(expect.arrayContaining(['pin-to-board']));
     });
 
+    it('says up and down only where the cards stand above each other', () => {
+        const input = { density: 'full' as const, canEdit: true, item, onReadFull: vi.fn(), onMove: vi.fn() };
+        const titles = (actions: ReturnType<typeof buildSessionBoardItemActions>) => actions.filter(action => action.id.startsWith('move-')).map(action => action.title);
+        expect(titles(buildSessionBoardItemActions(input))).toEqual([t('common.moveUp'), t('common.moveDown')]);
+        expect(titles(buildSessionBoardItemActions({ ...input, sharesRow: true }))).toEqual([t('boards.widgets.moveEarlier'), t('boards.widgets.moveLater')]);
+    });
+
     it('keeps every row while a change is being saved, holding only the ones that write', () => {
         const input = { density: 'full' as const, canEdit: true, item, onReadFull: vi.fn(), onAddToCompanion: vi.fn(),
             onRename: vi.fn(), onResize: vi.fn(), onRemove: vi.fn() };

@@ -55,6 +55,8 @@ export type SessionBoardItemMenuInput = Readonly<{
     onMove?: ((direction: 'before' | 'after') => void) | undefined;
     canMoveBefore?: boolean | undefined;
     canMoveAfter?: boolean | undefined;
+    /** Its neighbours stand in the same row, so a move goes earlier or later, not up or down. */
+    sharesRow?: boolean | undefined;
     moveDestinations?: readonly Readonly<{ id: string; title: string }>[] | undefined;
     onMoveToView?: ((viewId: string) => void) | undefined;
     onResize?: ((width: SessionBoardItemWidth) => void) | undefined;
@@ -216,8 +218,8 @@ export function buildSessionBoardItemActions(input: SessionBoardItemMenuInput): 
     if (input.onMove && input.canMoveBefore !== false) {
         actions.push({
             id: 'move-before',
-            title: t('common.moveUp'),
-            icon: 'arrow-up',
+            title: input.sharesRow ? t('boards.widgets.moveEarlier') : t('common.moveUp'),
+            icon: input.sharesRow ? 'arrow-left' : 'arrow-up',
             group: movementGroup,
             onPress: () => input.onMove?.('before'),
         });
@@ -225,8 +227,8 @@ export function buildSessionBoardItemActions(input: SessionBoardItemMenuInput): 
     if (input.onMove && input.canMoveAfter !== false) {
         actions.push({
             id: 'move-after',
-            title: t('common.moveDown'),
-            icon: 'arrow-down',
+            title: input.sharesRow ? t('boards.widgets.moveLater') : t('common.moveDown'),
+            icon: input.sharesRow ? 'arrow-right' : 'arrow-down',
             group: movementGroup,
             onPress: () => input.onMove?.('after'),
         });

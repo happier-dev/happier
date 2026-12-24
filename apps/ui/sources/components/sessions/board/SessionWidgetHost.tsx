@@ -182,6 +182,8 @@ export type SessionWidgetHostProps = Readonly<{
     /** There is a sibling to anchor against. At a view's end the direction is omitted. */
     canMoveBefore?: boolean;
     canMoveAfter?: boolean;
+    /** Its neighbours stand beside it in the same row. */
+    sharesRow?: boolean;
     /** Other shared Board views available to the same semantic move operation. */
     moveDestinations?: readonly Readonly<{ id: string; title: string }>[];
     onMoveToView?: (viewId: string) => void;
@@ -581,6 +583,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         onMove: props.onMove,
         canMoveBefore: props.canMoveBefore,
         canMoveAfter: props.canMoveAfter,
+        sharesRow: props.sharesRow,
         moveDestinations: props.moveDestinations,
         onMoveToView: props.onMoveToView,
         onResize: props.onResize,
@@ -612,6 +615,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         props.canEdit,
         props.canMoveAfter,
         props.canMoveBefore,
+        props.sharesRow,
         props.density,
         props.moveDestinations,
         props.onEdit,
