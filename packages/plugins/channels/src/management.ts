@@ -3060,14 +3060,35 @@ export async function deleteConversationConnectionForInvocation(
     throw pluginError('channels_connection_delete_authority_epoch_exhausted', 'Connection authority cannot advance further.');
   }
   if (transition.kind === 'rejoined') {
+    await finishConversationConnectionDelete(deleteInput.connectionId, context);
     return deleteResult({ kind: 'rejoined', connectionId: deleteInput.connectionId,
       revision: current.configurationRevision, lifecycle: transition.connection });
   }
   const persisted = await persistConversationConnectionLifecycle({
     collection, row, current, lifecycle: transition.connection, operation: 'channels_connection_delete',
   }, context);
+  await finishConversationConnectionDelete(deleteInput.connectionId, context);
   return deleteResult({ kind: 'deleteFinalizing', connectionId: deleteInput.connectionId,
     revision: persisted.configurationRevision, lifecycle: transition.connection });
+}
+
+/**
+ * Finishes the deletion on the computer that was asked for it: no computer of the
+ * Account may run the delivery service that would do it later. The deletion itself is
+ * already saved, so what can't finish now (an attempt still running, a failed read)
+ * stays for that service or the next Delete and never replaces the result.
+ */
+async function finishConversationConnectionDelete(
+  connectionId: string,
+  context: ConversationStorageContext,
+): Promise<void> {
+  try {
+    while (await finalizeConversationConnectionDelete({ connectionId, context }) === 'again') {
+      assertNotAborted(context.signal);
+    }
+  } catch (error) {
+    context.services.logger.debug('Connection deletion continues in the background', { connectionId, error });
+  }
 }
 
 /**

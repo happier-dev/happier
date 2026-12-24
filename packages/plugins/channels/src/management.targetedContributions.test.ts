@@ -16,6 +16,7 @@ import { getConversationConnectionTransportOrigin, getConversationConnectionExec
 
 import {
   CHANNEL_STATE_FIELD,
+  CHANNEL_DELIVERIES_COLLECTION_ID,
   CHANNEL_STATE_FIXED_ROW_ID,
   CHANNEL_STATE_INDEX_ID,
   CHANNEL_STATE_RECORD_KIND,
@@ -183,7 +184,8 @@ function invocationContext(input: Readonly<{
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
       ...(input.stateCollection === undefined ? {} : {
         storage: {
-          account: { collection: () => input.stateCollection },
+          account: { collection: (collection: Readonly<{ id: string }>) =>
+            collection.id === CHANNEL_DELIVERIES_COLLECTION_ID ? new MemoryCollection() : input.stateCollection },
         },
       }),
     },
@@ -197,7 +199,8 @@ type MutableStateMutation =
     kind: 'put';
     value: MutableStateValue;
     expectedRevision: number | 'absent';
-  }>;
+  }>
+  | Readonly<{ kind: 'delete'; rowId: string; expectedRevision: number }>;
 
 /** The Account Collection is the one external boundary for this owner test. */
 function createMutableConnectionStateCollection() {
@@ -222,6 +225,7 @@ function createMutableConnectionStateCollection() {
 
     const results: Array<Readonly<{ rowId: string; revision: number; deleted: false }>> = [];
     for (const operation of operations) {
+      if (operation.kind === 'delete') rows.delete(operation.rowId);
       if (operation.kind !== 'put') continue;
       const current = rows.get(operation.value.id);
       const revision = (current?.revision ?? 0) + 1;
@@ -391,12 +395,41 @@ describe('connection Create acknowledgement recovery', () => {
     const { context } = readyConnectionCreateContext({ stateCollection: collection });
     const first = await createConversationConnectionForInvocation(connectionCreateInput, context);
     if (first.kind !== 'created') throw new Error('Expected a connection.');
-    await deleteConversationConnectionForInvocation({ connectionId: first.connectionId, expectedRevision: 1 }, context);
+    // Cleanup that fails never replaces the accepted deletion; the background service finishes it later.
+    vi.spyOn(collection, 'query').mockRejectedValue(new Error('Account state unavailable'));
+    await expect(deleteConversationConnectionForInvocation({ connectionId: first.connectionId, expectedRevision: 1 }, context))
+      .resolves.toMatchObject({ kind: 'deleteFinalizing' });
     const creates = collection.batch.mock.calls.length;
     await expect(createConversationConnectionForInvocation(connectionCreateInput, context)).rejects.toMatchObject({
       code: 'channels_connection_being_removed', retryable: true,
     });
     expect(collection.batch).toHaveBeenCalledTimes(creates);
+  });
+
+  it('finishes a deletion on the machine that asked for it, so the same account can be connected again', async () => {
+    const collection = createMutableConnectionStateCollection();
+    seedConnectionIdentityKey(collection);
+    const { context } = readyConnectionCreateContext({ stateCollection: collection });
+    const first = await createConversationConnectionForInvocation(connectionCreateInput, context);
+    if (first.kind !== 'created') throw new Error('Expected a connection.');
+    await expect(deleteConversationConnectionForInvocation({ connectionId: first.connectionId, expectedRevision: 1 }, context))
+      .resolves.toMatchObject({ kind: 'deleteFinalizing' });
+    expect([...collection.rows.keys()]).toEqual([CHANNEL_STATE_FIXED_ROW_ID.connectionIdentityKey]);
+    await expect(createConversationConnectionForInvocation(connectionCreateInput, context)).resolves.toMatchObject({ kind: 'created' });
+  });
+
+  it('finishes a deletion that got stuck when Delete is asked for again', async () => {
+    const collection = createMutableConnectionStateCollection();
+    seedConnectionIdentityKey(collection);
+    const { context } = readyConnectionCreateContext({ stateCollection: collection });
+    const first = await createConversationConnectionForInvocation(connectionCreateInput, context);
+    if (first.kind !== 'created') throw new Error('Expected a connection.');
+    const unavailable = vi.spyOn(collection, 'query').mockRejectedValue(new Error('Account state unavailable'));
+    const started = await deleteConversationConnectionForInvocation({ connectionId: first.connectionId, expectedRevision: 1 }, context);
+    unavailable.mockRestore();
+    await expect(deleteConversationConnectionForInvocation({ connectionId: first.connectionId, expectedRevision: started.revision }, context))
+      .resolves.toMatchObject({ kind: 'rejoined' });
+    expect(collection.rows.has(first.connectionId)).toBe(false);
   });
 
   it('does not offer a safe retry when the canonical outcome cannot be read', async () => {
