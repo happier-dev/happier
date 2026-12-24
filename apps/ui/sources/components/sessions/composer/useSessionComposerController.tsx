@@ -4984,8 +4984,12 @@ export function useSessionComposerController({
             return false;
         }
 
+        // The Session says "Resuming…" from the press on: the request may first have to load code and read the Session.
+        const endResuming = () => storage.getState().clearSessionResuming(sessionId);
+        let opened = false;
         try {
             if (!sessionAccountLifetime?.isCurrent() || !sessionRouteServerId) return false;
+            storage.getState().markSessionResuming(sessionId);
             const input = {
                 sessionId,
                 // The child transport already binds the exact Home and Session.
@@ -4998,8 +5002,10 @@ export function useSessionComposerController({
             // A held Pending original's resume is that input's own request: its id is the resume's request id,
             // which the resume owner carries as the user-request execution authorization.
             const result = await (opts?.invocation ? opts.invocation.execute(resumeActions, 'session.open', input)
-                : resumeActions.execute('session.open', input,
-                    opts?.heldOriginalLocalId ? { actionRequestId: opts.heldOriginalLocalId } : undefined));
+                : resumeActions.execute('session.open', input, {
+                    ...(opts?.heldOriginalLocalId ? { actionRequestId: opts.heldOriginalLocalId } : {}),
+                    onApprovalPending: endResuming,
+                }));
 
             if (!result.ok) {
                 if (isEmbedWindowContext() && result.errorCode === 'held_by_person') {
@@ -5036,10 +5042,14 @@ export function useSessionComposerController({
                 || !('status' in result.result) || result.result.status !== 'opened') return false;
             setDirectoryRecovery((current) => current?.scopeKey === sessionAccountScopeKey ? null : current);
             // On success, the session will become active and UI will update automatically
+            opened = true;
+            storage.getState().armSessionResumingFallback(sessionId);
             return true;
         } catch (error) {
             maybeAlert(t('session.resumeFailed'), readRpcErrorCode(error));
             return false;
+        } finally {
+            if (!opened) endResuming();
         }
     }, [resumeActions.execute, resumeActions.executeForCaller, resumeActions.binding, agentId, continueFromTranscript, handlePendingActivationRequest, pendingActivationPresentation, presentResumeFailureRecovery, sessionAccountLifetime, sessionAccountScopeKey, sessionRouteServerId, executionRunsEnabled, isMachineReachable, machineReachability, isResumable, resumeEligibility, reachableMachineTarget, router, session, sessionActionDefaultBackend, sessionId, sessionMachineAccessRemoved, sessionStartApprovalId, openSessionStartApproval, showCloudConsent]);
     handleUsageLimitRecoveryResumeNowRef.current = handleResumeSession;

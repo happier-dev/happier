@@ -2629,6 +2629,30 @@ describe('SessionView (direct sessions)', () => {
     ));
   });
 
+  it('shows Resuming from the press on, while the Home has not answered yet', async () => {
+    storageState.sessions.s1 = createSessionFixture({
+      ...storageState.sessions.s1, active: false, accessLevel: undefined, access: createSessionAccessFixture('owner'),
+      metadata: { machineId: 'machine-1', host: 'happy-host', path: '/tmp', flavor: 'codex', codexSessionId: 'native-session-1' },
+    });
+    const screen = await renderSessionViewAndSettle();
+    const { t } = await import('@/text');
+    const readAnswer = createDeferred<void>();
+    for (const path of ['/v2/sessions/s1', '/v2/sessions/s1?accessProjectionVersion=1']) homes.answer('server-route-1', path, {
+      status: 503, body: { error: 'unavailable' }, respondAfter: readAnswer.promise });
+    const line = () => findAgentInput(screen).props.connectionStatus;
+    expect(line().action?.label).toBe(t('session.pendingActivation.actions.resume'));
+
+    act(() => { line().action.onPress(); });
+    expect(line().text).toBe(t('session.resuming'));
+    expect(line().action).toBeUndefined();
+
+    // A failed start gives the button back with its reason.
+    await act(async () => { readAnswer.resolve(); });
+    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalled());
+    expect(line().action?.label).toBe(t('session.pendingActivation.actions.resume'));
+    await act(async () => { await screen.unmount(); });
+  });
+
   it('resumes a cloud Session that has no computer', async () => {
     storageState.sessions.s1 = createSessionFixture({
       ...storageState.sessions.s1,
