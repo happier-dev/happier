@@ -27,6 +27,7 @@ import {
   publishCommunityListingToDestination,
   publishCommunityListingVersionToDestination,
   readCommunityIndexPublisherPreview,
+  readMyCommunityListings,
   storePublishDestinationIndexUrl,
   storePublishDestinationForListing,
   type CommunityIndexPublisherFailure,
@@ -168,8 +169,14 @@ export function StorePublishSheet(
   React.useEffect(() => {
     if (!selectedDestination) return;
     const request = new AbortController();
-    void readCommunityIndexPublisherPreview(selectedDestination, listingSlug, request.signal).then(result => {
-      if (!request.signal.aborted) setPreviewState({ destination: selectedDestination, slug: listingSlug, result });
+    void readCommunityIndexPublisherPreview(selectedDestination, listingSlug, request.signal).then(async result => {
+      if (request.signal.aborted) return;
+      setPreviewState({ destination: selectedDestination, slug: listingSlug, result });
+      if (!result.ok || !('publicByline' in result.value) || result.value.publicByline !== null) return;
+      // The name on the person's latest listing here is where the next one starts.
+      const mine = await readMyCommunityListings(selectedDestination, { signal: request.signal });
+      const latest = mine.ok ? mine.value.listings[0]?.publisherByline : undefined;
+      if (latest && !request.signal.aborted) setDraft(current => current.byline ? current : { ...current, byline: latest });
     });
     return () => request.abort();
   }, [listingSlug, previewAttempt, selectedDestination]);
@@ -302,7 +309,7 @@ export function StorePublishSheet(
           cancel={{ onPress: onClose, testID: 'store.publish.cancel' }}
           status={toFile ? null : byline
             ? t('capabilities.store.community.publish.publicNoticeAs', { name: byline })
-            : t('capabilities.store.community.publish.publicNotice')}
+            : t(publisherFacts ? 'capabilities.store.community.publish.bylineMissing' : 'capabilities.store.community.publish.publicNotice')}
           statusTestID="store.publish.notice"
         >
           <RoundButton

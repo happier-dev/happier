@@ -57,12 +57,13 @@ afterEach(async () => {
 });
 
 async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>, publicByline: string | null = null, publication: StorePublication = { registryKind: 'asset', payload: pack, removed: [] }, homeUrl = 'https://home.example.test',
-  destinations?: readonly StorePublishDestination[]) {
+  destinations?: readonly StorePublishDestination[], mine: readonly unknown[] = []) {
   const posts: ServedHomeRequest[] = [];
   served = await serveActionHomes({
     homes: [{ key: 'home', serverUrl: homeUrl, accountId, currentAccount: true, profile: { name: 'Private Home Name' } }],
     route: (request) => {
       if (request.path === '/v1/community-index/publisher-preview') return Response.json({ publicByline });
+      if (request.path === '/v1/community-index/mine') return Response.json({ listings: mine });
       if (request.path !== '/v1/community-index/listings') return undefined;
       posts.push(request);
       return answer(request);
@@ -406,6 +407,30 @@ describe('Publish to Store', () => {
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
       await screen.pressByTestIdAsync('store.payload.exact');
       expect(screen.getTextContent()).toContain(JSON.stringify(payload, null, 2));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('says a byline is missing the first time, and starts from the last one used after that', async () => {
+    const answer = () => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
+    const first = await open(answer);
+    try {
+      await vi.waitFor(() => expect(first.screen.findByTestId('store.publish.byline')?.props.editable).toBe(true));
+      expect(first.screen.getTextContent()).toContain(t('capabilities.store.community.publish.bylineMissing'));
+      expect(first.screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+    } finally {
+      await first.screen.unmount();
+    }
+    Modal.hideAll();
+    await served?.dispose();
+    const { screen, posts } = await open(answer, undefined, null, undefined, undefined, undefined, [{ id: 'earlier', slug: 'warm-paper', kind: 'designSystem',
+      status: 'live', restrictionReason: null, title: 'Warm Paper', summary: '', markdownDescription: '', galleryKeys: [], cover: null,
+      tags: [], category: null, license: 'CC BY 4.0', publisherByline: 'Mika Tanaka', versions: [], reportCount: 0 }]);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.byline')?.props.value).toBe('Mika Tanaka'));
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(posts[0]?.body).toMatchObject({ publisherByline: 'Mika Tanaka' }));
     } finally {
       await screen.unmount();
     }

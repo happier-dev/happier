@@ -37,6 +37,9 @@ export function registryFormatIcon(
       return 'palette';
     case 'design-md':
       return 'palette';
+    case 'codex-pets':
+    case 'petdex':
+      return 'paw-print';
   }
 }
 

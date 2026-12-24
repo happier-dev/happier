@@ -71,6 +71,7 @@ export type StoreCommunityTranslation = Readonly<{
     removedTitle: string;
     removedHint: string;
     removedNothing: string;
+    bylineMissing: string;
     publicNotice: string;
     /** The confirmation names the byline it is bound to. */
     publicNoticeAs: (params: Name) => string;
@@ -247,6 +248,7 @@ const en: StoreCommunityTranslation = {
     removedTitle: 'Removed first',
     removedHint: 'Never leaves your Home',
     removedNothing: 'Nothing to remove. All of it is meant to be public.',
+    bylineMissing: 'Add a public byline to publish.',
     publicNotice: 'This copy is public and not encrypted',
     publicNoticeAs: ({ name }) => `This copy is public and not encrypted, listed as “${name}”`,
     primary: 'Publish',
@@ -426,6 +428,7 @@ const ca: StoreCommunityTranslation = {
     removedTitle: 'S’ha tret primer',
     removedHint: 'Mai surt del teu Home',
     removedNothing: 'No hi ha res per treure. Tot està pensat per ser públic.',
+    bylineMissing: 'Afegeix una signatura pública per publicar.',
     publicNotice: 'Aquesta còpia és pública i no està xifrada',
     publicNoticeAs: ({ name }) => `Aquesta còpia és pública i no està xifrada, publicada com a “${name}”`,
     primary: 'Publica',
@@ -604,6 +607,7 @@ const de: StoreCommunityTranslation = {
     removedTitle: 'Zuerst entfernt',
     removedHint: 'Verlässt dein Home nie',
     removedNothing: 'Nichts zu entfernen. Alles davon ist für die Öffentlichkeit gedacht.',
+    bylineMissing: 'Gib zum Veröffentlichen einen öffentlichen Autorennamen an.',
     publicNotice: 'Diese Kopie ist öffentlich und nicht verschlüsselt',
     publicNoticeAs: ({ name }) => `Diese Kopie ist öffentlich und nicht verschlüsselt, veröffentlicht als „${name}“`,
     primary: 'Veröffentlichen',
@@ -782,6 +786,7 @@ const es: StoreCommunityTranslation = {
     removedTitle: 'Se quita primero',
     removedHint: 'Nunca sale de tu Home',
     removedNothing: 'No hay nada que quitar. Todo está pensado para ser público.',
+    bylineMissing: 'Añade una firma pública para publicar.',
     publicNotice: 'Esta copia es pública y no está cifrada',
     publicNoticeAs: ({ name }) => `Esta copia es pública y no está cifrada, publicada como “${name}”`,
     primary: 'Publicar',
@@ -960,6 +965,7 @@ const fr: StoreCommunityTranslation = {
     removedTitle: 'Retiré d’abord',
     removedHint: 'Ne quitte jamais votre Home',
     removedNothing: 'Rien à retirer. Tout est fait pour être public.',
+    bylineMissing: 'Ajoutez une signature publique pour publier.',
     publicNotice: 'Cette copie est publique et non chiffrée',
     publicNoticeAs: ({ name }) => `Cette copie est publique et non chiffrée, publiée sous “${name}”`,
     primary: 'Publier',
@@ -1138,6 +1144,7 @@ const it: StoreCommunityTranslation = {
     removedTitle: 'Rimosso prima',
     removedHint: 'Non lascia mai il tuo Home',
     removedNothing: 'Niente da rimuovere. Tutto è pensato per essere pubblico.',
+    bylineMissing: 'Aggiungi una firma pubblica per pubblicare.',
     publicNotice: 'Questa copia è pubblica e non cifrata',
     publicNoticeAs: ({ name }) => `Questa copia è pubblica e non cifrata, pubblicata come “${name}”`,
     primary: 'Pubblica',
@@ -1316,6 +1323,7 @@ const ja: StoreCommunityTranslation = {
     removedTitle: '先に削除されるもの',
     removedHint: 'Home の外には出ません',
     removedNothing: '削除するものはありません。すべて公開される前提です。',
+    bylineMissing: '公開するには、公開する表記名を入力してください。',
     publicNotice: 'このコピーは公開され、暗号化されません',
     publicNoticeAs: ({ name }) => `このコピーは公開され、暗号化されません（公開名「${name}」）`,
     primary: '公開',
@@ -1494,6 +1502,7 @@ const pl: StoreCommunityTranslation = {
     removedTitle: 'Najpierw usunięte',
     removedHint: 'Nigdy nie opuszcza Twojego Home',
     removedNothing: 'Nie ma nic do usunięcia. Wszystko ma być publiczne.',
+    bylineMissing: 'Dodaj publiczny podpis, aby opublikować.',
     publicNotice: 'Ta kopia jest publiczna i nieszyfrowana',
     publicNoticeAs: ({ name }) => `Ta kopia jest publiczna i nieszyfrowana, publikowana jako „${name}”`,
     primary: 'Opublikuj',
@@ -1700,6 +1709,7 @@ const pt: StoreCommunityTranslation = {
     removedTitle: 'Removido antes',
     removedHint: 'Nunca sai do seu Home',
     removedNothing: 'Nada para remover. Tudo foi feito para ser público.',
+    bylineMissing: 'Adicione uma assinatura pública para publicar.',
     publicNotice: 'Esta cópia é pública e não é criptografada',
     publicNoticeAs: ({ name }) => `Esta cópia é pública e não é criptografada, publicada como “${name}”`,
     primary: 'Publicar',
@@ -1878,6 +1888,7 @@ const ru: StoreCommunityTranslation = {
     removedTitle: 'Сначала удалено',
     removedHint: 'Никогда не покидает ваш Home',
     removedNothing: 'Удалять нечего. Всё это предназначено для публичного доступа.',
+    bylineMissing: 'Чтобы опубликовать, укажите публичную подпись.',
     publicNotice: 'Эта копия публичная и не зашифрована',
     publicNoticeAs: ({ name }) => `Эта копия публичная и не зашифрована, под именем «${name}»`,
     primary: 'Опубликовать',
@@ -2076,6 +2087,7 @@ const zhHans: StoreCommunityTranslation = {
     removedTitle: '会先移除',
     removedHint: '绝不会离开你的 Home',
     removedNothing: '没有需要移除的内容。这些内容本来就是要公开的。',
+    bylineMissing: '填写公开署名后即可发布。',
     publicNotice: '此副本是公开的，且未加密',
     publicNoticeAs: ({ name }) => `此副本是公开的，且未加密，署名为“${name}”`,
     primary: '发布',
@@ -2244,6 +2256,7 @@ const zhHant: StoreCommunityTranslation = {
     removedTitle: '會先移除',
     removedHint: '絕不會離開你的 Home',
     removedNothing: '沒有需要移除的內容。這些內容本來就是要公開的。',
+    bylineMissing: '填寫公開署名後即可發布。',
     publicNotice: '此副本是公開的，且未加密',
     publicNoticeAs: ({ name }) => `此副本是公開的，且未加密，署名為「${name}」`,
     primary: '發佈',
