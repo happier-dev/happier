@@ -63,6 +63,14 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
     await client.$executeRawUnsafe(`INSERT INTO ${quote('ContributorRecord')}
         (${columns('number', 'code', 'githubLogin', 'updatedAt')})
         VALUES (7, 'detached-contributor-code', 'original-contributor', CURRENT_TIMESTAMP)`);
+    // 0.2.24 kept merged-pull-request grants in SupporterRecord: contributor-only ones, and one beside a purchase.
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('SupporterRecord')}
+        (${columns('id', 'accountId', 'code', 'number', 'kind', 'contributor', 'grantedAt', 'updatedAt')})
+        VALUES ('legacy-attached', 'released-hyphen', 'legacy-attached-code', 40, 'contributor', TRUE, '2026-11-29 12:00:00', CURRENT_TIMESTAMP),
+        ('legacy-detached', NULL, 'legacy-detached-code', 41, 'contributor', TRUE, '2026-11-29 13:00:00', CURRENT_TIMESTAMP),
+        ('legacy-paid', NULL, 'legacy-paid-code', 42, 'supporter_once', TRUE, '2026-11-29 14:00:00', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('ContributorRecord')}
+        (${columns('number', 'accountId', 'updatedAt')}) VALUES (8, 'released-hyphen', CURRENT_TIMESTAMP)`);
     await client.$executeRawUnsafe(`INSERT INTO ${quote('AccountPushToken')}
         (${columns('id', 'accountId', 'token', 'androidActionPresentationV1', 'updatedAt')})
         VALUES ('released-push-token', 'released-owner', 'test-push-token', TRUE, CURRENT_TIMESTAMP)`);
@@ -150,6 +158,17 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
     expect(await client.$queryRawUnsafe(`SELECT ${columns('accountId', 'code', 'githubLogin')}
         FROM ${quote('ContributorRecord')} WHERE ${quote('number')} = 7`))
         .toEqual([{ accountId: null, code: 'detached-contributor-code', githubLogin: 'original-contributor' }]);
+    // Contributor-only grants are no paid support; each keeps its code and has one Contributor number.
+    expect(await client.supporterRecord.findMany({ where: { code: { startsWith: 'legacy-' } }, orderBy: { code: 'asc' },
+        select: { code: true, number: true, kind: true } })).toEqual([
+        { code: 'legacy-attached-code', number: null, kind: null },
+        { code: 'legacy-detached-code', number: null, kind: null },
+        { code: 'legacy-paid-code', number: 42, kind: 'supporter_once' },
+    ]);
+    expect((await client.contributorRecord.findMany({ orderBy: { number: 'asc' }, select: { accountId: true, code: true } }))).toEqual([
+        { accountId: null, code: 'detached-contributor-code' }, { accountId: 'released-hyphen', code: null },
+        { accountId: null, code: 'legacy-detached-code' }, { accountId: null, code: 'legacy-paid-code' },
+    ]);
     expect(await client.$queryRawUnsafe(`SELECT ${columns('accountId', 'token')}
         FROM ${quote('AccountPushToken')} WHERE ${quote('id')} = 'released-push-token' AND ${quote('androidActionPresentationV1')} = TRUE`))
         .toEqual([{ accountId: 'released-owner', token: 'test-push-token' }]);
