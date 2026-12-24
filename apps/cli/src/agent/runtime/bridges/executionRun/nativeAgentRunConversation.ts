@@ -95,7 +95,8 @@ export function createNativeAgentRunConversation(params: Readonly<{
     });
     operations.subscribeRuntimeEvents(event => {
         if (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') return;
-        params.publish(event, event.kind === 'runtime-ended' && runtimeEndedDuringTurn);
+        const { sessionId: _sessionId, sequence: _sequence, ...evidence } = event;
+        params.publish(evidence, evidence.kind === 'runtime-ended' && runtimeEndedDuringTurn);
     });
     operations.setOnPromptDeliveryOutcome(evidence => {
         if (!dispatch) return;

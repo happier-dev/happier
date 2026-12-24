@@ -2,6 +2,7 @@
 // No ApiSessionClient, Happier Session id, or Session context is created by this draft.
 import { assertAgentExecutionRunConversationContract } from '../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { expect, it } from 'vitest';
+import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -162,7 +163,7 @@ async function withDetachedRun(
     // The real host consumes the declared finite/retained facet here.
     // No method-existence assertion or fabricated replacement factory stands before this consumer.
     host = createNativeAgentExecutionRunHostRuntime({ runtime,
-      executionRunContextV1: runtime.sessions?.executionRunContextV1,
+      executionRunContextV1: readAgentExecutionRunConversationFactory(runtime.sessions),
       ...(lifetime === 'retained' ? { retainedConversation: true } : {}),
       lease, options: { cwd, runId, scope: 'detached', backendId: 'muse',
         permissionMode, start, ...openInputs, ...selectedOptions },
@@ -204,7 +205,7 @@ it('runs the SDK finite and retained conversation contract through Muse MSP', as
         protocols: { acp: { async open() { throw new Error('Muse uses MSP'); } } },
       });
       contexts.push(context);
-      return runtime.sessions.executionRunContextV1!.openConversation(request, context.context);
+      return readAgentExecutionRunConversationFactory(runtime.sessions)!.openConversation(request, context.context);
     }, kind => ({
       signal,
       request: { kind: 'create', runId: `muse-${kind}`, cwd, profile: { pluginId, localId: 'muse' },

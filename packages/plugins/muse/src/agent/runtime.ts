@@ -2,7 +2,7 @@ import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import { classifyJsonRpcSubmissionFailure, readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { AgentExecutionRunConversationSendOptionsV1, AgentPermissionIntent, AgentRuntime, AgentSessionCatalogControl, AgentSessionConfigurationUpdate, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext,
-  AgentSessionHostServices, AgentSessionCompactResult, AgentSessionCancelResult, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+  AgentSessionHostServices, AgentSessionCompactResult, AgentSessionCancelResult, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentExecutionRunConversationRuntimeV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentInputImageUnavailableError, AgentRuntimeJsonValueSchema, readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ACTIVITY_SESSION_SYSTEM_RECORD_KINDS, SESSION_SYSTEM_RECORD_ACTIVITY_NAMESPACE,
   buildWorkflowRunSystemRecordLocalId, createWorkflowActivityPublisher, SessionWorkflowRunSnapshotV1Schema,
@@ -660,6 +660,17 @@ async function openMuseConversation<SessionId extends string | undefined>(
   }
 }
 
+function open(request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext): Promise<AgentSessionRuntime>;
+function open(request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1): Promise<AgentExecutionRunConversationRuntimeV1>;
+function open(
+  request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
+  context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
+) {
+  return openMuseConversation(request, context, 'sessionId' in request ? request.sessionId : undefined);
+}
+
+const openMuse = Object.assign(open, { acceptsExecutionRunContextV1: true as const });
+
 export function createMuseAgentRuntime(): AgentRuntime & { sessions: NonNullable<AgentRuntime['sessions']> } {
   const catalog: AgentSessionCatalogControl = {
     async list(request, context, options) {
@@ -686,12 +697,6 @@ export function createMuseAgentRuntime(): AgentRuntime & { sessions: NonNullable
       } finally { await msp.dispose(); }
     },
   };
-  return { sessions: {
-    open: (request, context) => openMuseConversation(request, context, request.sessionId),
-    catalog,
-    executionRunContextV1: {
-      openConversation: (request, context) => openMuseConversation(request, context, undefined),
-    },
-  } };
+  return { sessions: { open: openMuse, catalog } };
 }
 export { museExternalSessionsContribution } from './externalSessions.js';
