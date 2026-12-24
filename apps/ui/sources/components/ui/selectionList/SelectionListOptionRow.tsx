@@ -428,9 +428,18 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   // unexpanded row one cell wide next to a two-cell selected row — the
   // raggedness that made assistive technology invent a second column.
   const cellPlacement = props.cellPlacement ?? null;
+  // A disabled custom body with nothing of its own to open or select is a static note (a trust
+  // disclosure at the head of a sheet, "no one yet" with its next step), not an unavailable choice:
+  // it is no control and carries no disabled state, which would reach a button inside it.
+  // A disabled choice still dims.
+  const staticContent = props.option.content !== undefined
+    && props.option.disabled === true
+    && props.option.onSelect === undefined
+    && props.option.openStep === undefined;
   // The cell also contains independent accessory controls. Only the main option is disabled;
   // aria-disabled on their ancestor would override an enabled accessory's own state.
   const cellDisabled = props.option.disabled === true
+    && !staticContent
     && expandedVisual == null
     && !(rightAccessoryOutsidePressable && rightAccessory !== undefined);
   const rowButtonId = selectionListRowButtonDomId(optionTestId);
@@ -789,13 +798,6 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     );
   }
   const selectedOrFocused = fillsSelected || paintsFocus;
-  // A disabled custom body with nothing of its own to open or select is a static note (a trust
-  // disclosure at the head of a sheet), not an unavailable choice: it reads at full strength and
-  // takes no hover. A disabled choice still dims.
-  const staticContent =
-    props.option.disabled === true &&
-    props.option.onSelect === undefined &&
-    props.option.openStep === undefined;
   const tileOutsideAccessory = isTile && rightAccessory !== undefined;
   const renderTilePressable = (body: React.ReactElement) => (
     <ListOptionPressable
@@ -837,7 +839,15 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
       renderPressable={renderTilePressable}
       checkTestID={selectionListTestId(props.rootTestID, props.stepId, 'option-checkbox', props.option.id)}
     />
-  ) : props.option.content !== undefined ? (
+  ) : staticContent ? (
+      <View
+        {...{ dataSet: rowSurfaceDataSet }}
+        testID={optionTestId}
+        style={themeSurfaceStyles.surface(themeSurfaceEnabled ? rowSurface : undefined)}
+      >
+        {props.option.content}
+      </View>
+    ) : props.option.content !== undefined ? (
       <ListOptionPressable
         {...{ dataSet: rowSurfaceDataSet }}
         readsListOptionSetSize={listPublishesSetSize}
@@ -871,14 +881,12 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
             // site. Transient press feedback still belongs to the pressable,
             // since it tracks this control, not the option; hover moves the
             // list's one highlight instead of painting a second fill.
-            backgroundColor: staticContent
-              ? undefined
-              : state.pressed
-                ? paintColor(theme.colors.surface.pressed)
-                : selectedOrFocused && !isCard
-                  ? paintColor(theme.colors.surface.selected)
-                  : undefined,
-            opacity: props.option.disabled === true && !staticContent ? 0.5 : 1,
+            backgroundColor: state.pressed
+              ? paintColor(theme.colors.surface.pressed)
+              : selectedOrFocused && !isCard
+                ? paintColor(theme.colors.surface.selected)
+                : undefined,
+            opacity: props.option.disabled === true ? 0.5 : 1,
           }, themeSurfaceStyles.surface(themeSurfaceEnabled ? rowSurface : undefined)];
         }}
       >

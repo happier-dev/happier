@@ -93,7 +93,7 @@ describe('SelectionListOptionRow accessory ownership', () => {
       const style = node?.props.style;
       const resolved =
         typeof style === 'function' ? style({ pressed: false }) : style;
-      return flattenTestStyle(resolved).opacity;
+      return flattenTestStyle(resolved).opacity ?? 1;
     };
     const render = (option: Parameters<typeof PlanOptionRow>[0]['option']) =>
       renderScreen(

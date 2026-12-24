@@ -64,6 +64,32 @@ describe('SelectionListOptionRow expandedContent', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each(['grid', 'listbox'] as const)('never marks a note\'s own button as disabled when the note is no choice (%s)', async (pattern) => {
+        const connect = vi.fn();
+        const note: SelectionListOption = {
+            id: 'nobody', label: 'No one yet', disabled: true,
+            content: <TextLinkButton label="Find friends" testID="find-friends" onPress={connect} />,
+        };
+        const screen = await renderScreen(<SelectionListA11yPatternContext.Provider value={pattern}>
+            <PlanOptionRow option={note} rootTestID="people" stepId="root"
+                isSelected={false} isFocused={false} onSelect={() => {}} onPushStep={() => {}} />
+        </SelectionListA11yPatternContext.Provider>);
+        try {
+            const button = screen.findByTestId('find-friends');
+            expect(button).not.toBeNull();
+            let ancestor = button?.parent;
+            while (ancestor) {
+                expect(ancestor.props['aria-disabled']).not.toBe(true);
+                expect(ancestor.props.accessibilityState?.disabled).not.toBe(true);
+                // The host Pressable turns `disabled` into `aria-disabled` on its own element.
+                if (typeof ancestor.type === 'string') expect(ancestor.props.disabled).not.toBe(true);
+                ancestor = ancestor.parent;
+            }
+            await screen.pressByTestIdAsync('find-friends');
+            expect(connect).toHaveBeenCalledOnce();
+        } finally { await screen.unmount(); }
+    });
+
     it('shows an opted-in preview on focus without selecting and restores the snippet when focus leaves', async () => {
         const option: SelectionListOption = {
             ...makeOption(staticExpanded),
