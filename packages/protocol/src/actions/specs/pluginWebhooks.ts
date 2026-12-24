@@ -144,7 +144,8 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
     } : {}),
     // Message text and files are the conversation's, never an observer's.
     ...(actionId === 'plugin.webhook.endpoint.discordRequest' ? {
-      // Each request is one HTTP call the connection's own bot token would make without asking.
+      // No question per request: the person approved the bot for this one place and set up what the connection sends there.
+      // A connection with its own bot token makes the same call with no Action at all. The Home still checks the plugin, person and place.
       approvalPolicy: { directSurfaces: ['plugin' as const] },
       projectObservationInput: redactObservationInputPaths('request.message', 'request.attachments', 'request.threadName'),
       projectObservationOutput: () => ({}),

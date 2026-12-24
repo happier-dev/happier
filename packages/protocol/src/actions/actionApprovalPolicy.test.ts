@@ -5812,9 +5812,22 @@ describe('plugin-surface approval posture (§4.1)', () => {
             ) ||
             (getActionSpec(id).requiredAuthority === 'present_user' &&
               id !== 'session.permission.respond')) &&
+          // The person approved this bot for one place and set up what is sent there; the Home holds each call to that.
+          id !== 'plugin.webhook.endpoint.discordRequest' &&
           !id.startsWith('approval.request.'),
       ),
     );
+  });
+
+  it('sends through the Home Discord bot without a question only for a plugin, and still asks when the person wants it', () => {
+    const actionId = 'plugin.webhook.endpoint.discordRequest';
+    const spec = getActionSpec(actionId);
+    expect(spec).toMatchObject({ safety: 'danger', sideEffectClass: 'write', requiredAuthority: 'account_automation',
+      pluginCallerPolicy: { kind: 'caller' } });
+    for (const [surface, offered] of Object.entries(spec.surfaces)) expect(offered === true, surface).toBe(surface === 'plugin');
+    expect(routingRequired(actionId, 'plugin')).toBe(false);
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['plugin'] } } });
+    expect(resolveActionApprovalRouting({ actionId, spec, settings, context: approvalContext('plugin') }).required).toBe(true);
   });
 
   it('keeps ordinary safe plugin Actions unprompted while host viewing requires consent', () => {
