@@ -7,10 +7,12 @@ import { isEligibleFocusTarget, resolveHappierTabKeySelection } from '@happier-d
 // controls leave the page's Tab order, not a reason to omit them from arrows. A menu's rows include its choices.
 const RAIL_CONTROLS = 'button, a[href], [role="button"], [role="link"], [role="checkbox"], [role="radio"]';
 
+type ViewInstance = React.ComponentRef<typeof View>;
+
 /** A vertical list of controls (a rail, a ⋯ menu) as one Tab stop. Manual activation: arrows move focus; activation runs the control's existing press action. */
-export function useVerticalRailNavigation(forwardedRef?: React.Ref<View>): React.RefCallback<View> {
+export function useVerticalRailNavigation(forwardedRef?: React.Ref<ViewInstance>): React.RefCallback<ViewInstance> {
     const detach = React.useRef<(() => void) | null>(null);
-    const attach = React.useCallback((node: View | null) => {
+    const attach = React.useCallback((node: ViewInstance | null) => {
         detach.current?.();
         detach.current = null;
         if (typeof forwardedRef === 'function') forwardedRef(node);

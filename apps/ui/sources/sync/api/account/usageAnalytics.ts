@@ -2,7 +2,7 @@ import { isMonetaryUsageFact, projectUsagePageCost, resolveEffectiveUsageCostUsd
     resolveUsagePageCostSelectionMode, vendorApiEquivalentUsageCostSource, type UsagePageCostProjection } from '@happier-dev/protocol/usage/usageCostFacts';
 import { resolveUsageBucketBounds, resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
 import { resolveUsageAccountingDayStreaks, resolveUsageDayStreaks } from '@happier-dev/protocol/usage/usageActivitySummary';
-import { hasMeasuredUsageInputTokenCategories, resolveUsageTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
+import { resolveUsageTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
 import { normalizeLegacyUsageTokens } from '@happier-dev/protocol/usage/legacyUsageTokens';
 import { addUsageMeasurements, compareUsageMeasurementsDescending, createEmptyUsageCost, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import type { UsageAccountingMetric } from '@happier-dev/protocol/inputs/usageQuery';
@@ -1606,8 +1606,9 @@ export function buildUsageEfficiency(
     const inputTokens = overview.tokenBreakdown.input ?? null;
     const cachedReadTokens = overview.tokenBreakdown.cacheRead ?? null;
     // All input the Agent sent: a cache write is input that missed the cache, as Coach counts it.
-    const tokens = overview.tokenBreakdown;
-    const cacheBasis = hasMeasuredUsageInputTokenCategories(tokens) ? tokens.input + tokens.cacheRead + tokens.cacheWrite : 0;
+    const cacheWriteTokens = overview.tokenBreakdown.cacheWrite ?? null;
+    const cacheBasis = inputTokens !== null && cachedReadTokens !== null && cacheWriteTokens !== null
+        ? inputTokens + cachedReadTokens + cacheWriteTokens : 0;
     const cacheHitRatePct = cacheBasis > 0 && cachedReadTokens !== null ? (cachedReadTokens / cacheBasis) * 100 : null;
     const costPerMtokUsd = 'accounting' in cost
         ? buildUsageCostPerMtok(cost)
