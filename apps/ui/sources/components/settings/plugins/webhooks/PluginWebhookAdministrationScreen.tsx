@@ -1,11 +1,10 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappyError } from '@/utils/errors/errors';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { PluginWebhookDeliveryMovePendingResultV1Schema, PluginWebhookEndpointCredentialConfigureResultV1Schema, PluginWebhookEndpointCredentialFinishRotationResultV1Schema, PluginWebhookEndpointCredentialRotateResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PluginWebhookEndpointReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { PluginWebhookDeliveryMovePendingResultV1Schema, PluginWebhookEndpointCredentialConfigureResultV1Schema, PluginWebhookEndpointCredentialFinishRotationResultV1Schema, PluginWebhookEndpointCredentialRotateResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 
@@ -15,11 +14,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
-import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { Modal } from '@/modal';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
     createPluginWebhookActionRefusal,
     createPluginWebhookAdministrationHttpClient,
@@ -42,6 +38,7 @@ import { PluginMachineExecutionOriginSelectorView } from '@/components/settings/
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { WebhookAllowedSenders } from './WebhookAllowedSenders';
+import { alertWebhookOperationFailure, useCopyWebhookUrl } from './useCopyWebhookUrl';
 import {
     useWebhookAdministrationStatus,
     type WebhookEndpointStatus as EndpointStatus,
@@ -77,11 +74,6 @@ function createOperationIdempotencyKey(): string {
     return Array.from(getRandomBytes(16))
         .map((byte) => byte.toString(16).padStart(2, '0'))
         .join('');
-}
-
-function alertWebhookOperationFailure(error: unknown): Promise<void> {
-    const message = resolveActionExecutionErrorMessage(error, t('settingsPlugins.webhookAdministration.operationFailed'), { closedCodesOnly: true });
-    return Modal.alertAsync(t('common.error'), message);
 }
 
 function describeEndpoint(endpoint: EndpointStatus): string {
@@ -123,12 +115,11 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
     const [operationKeys] = React.useState(() => ({ current: new Map<string, string>() }));
     const [busyAction, setBusyAction] = React.useState<string | null>(null);
     const [sendersOpen, setSendersOpen] = React.useState(false);
-    const writeClipboard = useClipboardWrite(props.scope);
+    const { copied, copy } = useCopyWebhookUrl(props.scope, props.client.executeAction);
     const [privateAttempt, setPrivateAttempt] = React.useState<Awaited<ReturnType<typeof prepareInstalledPrivateWebhookCredential>> | null>(null);
     const privateStatus = endpoint.privateCredential;
     const retired = endpoint.revokedAt !== undefined || endpoint.revocationAcknowledged === true;
     const ordinaryCredential = !privateStatus || (privateStatus.status === 'available' && !privateStatus.reEnrollment);
-    const copyFeedback = useHappierCopyFeedback();
     const previousCredentialVersionId = endpoint.credentialRotation?.previousCredentialVersionId ?? null;
     // Keep an open editor, pending operation or retry's idempotency key alive offscreen.
     const retained = sendersOpen || busyAction !== null || privateAttempt !== null || operationKeys.current.size > 0;
@@ -139,24 +130,8 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
 
     const copyUrl = React.useCallback(async () => {
         setBusyAction('copyUrl');
-        try {
-            const copied = await writeResolvedClipboardTextFromUi(async () => {
-                const result = PluginWebhookEndpointReadResultV1Schema.parse(await props.client.executeAction(
-                    'plugin.webhook.endpoint.read',
-                    { webhookEndpointId: endpoint.webhookEndpointId },
-                ));
-                return result.publicUrl;
-            }, writeClipboard);
-            if (copied) copyFeedback.markCopied();
-            else await Modal.alertAsync(t('common.error'), t('items.failedToCopyToClipboard'));
-        } catch (error) {
-            if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
-            await alertWebhookOperationFailure(error);
-        } finally {
-            setBusyAction(null);
-        }
-    }, [props.client, endpoint.webhookEndpointId, writeClipboard, copyFeedback]);
-
+        await copy(endpoint.webhookEndpointId).finally(() => setBusyAction(null));
+    }, [copy, endpoint.webhookEndpointId]);
 
     const stableOperationKey = React.useCallback((operation: string): string => {
         const existing = operationKeys.current.get(operation);
@@ -445,7 +420,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                 testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.copyUrl`}
                 title={t('settingsPlugins.webhookAdministration.copyUrl')}
                 onPress={() => { void copyUrl(); }}
-                detail={copyFeedback.isCopied() ? t('common.copied') : undefined}
+                detail={copied ? t('common.copied') : undefined}
                 loading={busyAction === 'copyUrl'}
                 disabled={!props.statusCurrent || busyAction !== null}
                 showChevron={false}

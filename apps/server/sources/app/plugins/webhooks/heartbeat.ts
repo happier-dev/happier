@@ -8,6 +8,7 @@ import { persistPluginWebhookHeartbeatReceiptV1 } from './persistHeartbeatReceip
 import { resolveCurrentPluginWebhookContributionTxV1 } from './currentContribution';
 import { resolveCurrentPluginWebhookTargetTxV1 } from './currentTarget';
 import { createPluginWebhookCheckIdDigestV1 } from './checkIdDigest';
+import { hasHomeHeartbeatCheckInTx } from './homeHeartbeatEndpoint';
 
 /** Current capability endpoint admission shared by receipt ingress and the host's finite read. */
 export async function resolveHeartbeatEndpointTxV1(params: Readonly<{
@@ -39,7 +40,13 @@ export async function resolveHeartbeatEndpointTxV1(params: Readonly<{
             targetMaterializationId: true, targetPluginVersion: true, revision: true, revokedAt: true },
     });
     if (!endpoint?.accountId || !endpoint.pluginId || !endpoint.webhookContributionId || !endpoint.sourceInstanceId
-        || !endpoint.checkId || !endpoint.targetMachineId || !endpoint.targetMachineInstallationId
+        || !endpoint.checkId) return null;
+    const { accountId, sourceInstanceId } = endpoint;
+    if (!endpoint.targetMachineId) {
+        return await hasHomeHeartbeatCheckInTx(params.tx, accountId, sourceInstanceId)
+            ? { endpoint, accountId, sourceInstanceId, target: null } : null;
+    }
+    if (!endpoint.targetMachineInstallationId
         || !endpoint.targetMaterializationId || !endpoint.targetPluginVersion) return null;
     const target = await resolveCurrentPluginWebhookTargetTxV1({ tx: params.tx, serverIdentityId: params.serverIdentityId,
         accountId: endpoint.accountId, target: { pluginId: endpoint.pluginId, machineId: endpoint.targetMachineId,
@@ -49,7 +56,7 @@ export async function resolveHeartbeatEndpointTxV1(params: Readonly<{
     const contribution = await resolveCurrentPluginWebhookContributionTxV1({ tx: params.tx, accountId: endpoint.accountId,
         target, contribution: { pluginId: endpoint.pluginId, localId: endpoint.webhookContributionId } });
     if (contribution?.verifierKind !== 'capabilityUrl_v1') return null;
-    return { endpoint, accountId: endpoint.accountId, sourceInstanceId: endpoint.sourceInstanceId, target };
+    return { endpoint, accountId, sourceInstanceId, target };
 }
 
 /** Record receipt only; no confirmation, delivery, Account change, health classification or Workflow. */
@@ -65,12 +72,14 @@ export async function recordPluginWebhookHeartbeatReceiptV1(params: Readonly<{
         const current = await resolveHeartbeatEndpointTxV1({ tx, serverIdentityId, routeId: params.routeId });
         if (!current) return false;
         const changed = await persistPluginWebhookHeartbeatReceiptV1(tx, { endpointId: current.endpoint.id, receivedAt });
-        if (changed > 0) {
+        // The Home reads its own checks' pings when they are due; a computer is told as they come.
+        if (changed > 0 && current.target) {
+            const { machineId } = current.target.materialization;
             const hint = PluginWebhookHeartbeatReceiptHintV1Schema.parse({ webhookEndpointId: current.endpoint.id,
                 sourceInstanceId: current.sourceInstanceId, checkId: current.endpoint.checkId, lastAcceptedAt: receivedAt.getTime() });
             afterTx(tx, () => {
                 eventRouter.emitEphemeral({ userId: current.accountId, payload: { type: 'health-check-heartbeat-received', ...hint },
-                    recipientFilter: { type: 'machine-only', machineId: current.target.materialization.machineId } });
+                    recipientFilter: { type: 'machine-only', machineId } });
             });
         }
         return true;

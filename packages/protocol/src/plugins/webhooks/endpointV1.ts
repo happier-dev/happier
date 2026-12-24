@@ -342,7 +342,8 @@ export const PluginWebhookEndpointReadResultV1Schema = lazyZodSchema(() => z.str
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
   revision: PluginWebhookRevisionV1Schema,
   contribution: asProtocolZod(PluginContributionIdentityV1Schema),
-  targetMaterialization: PluginMachineMaterializationRefV1Schema,
+  /** Absent for the address of a check the Home runs by itself: no Machine keeps it. */
+  targetMaterialization: z.optional(PluginMachineMaterializationRefV1Schema),
   sourceInstanceId: PluginWebhookSourceInstanceIdV1Schema,
   routing: z.enum(['accountEndpoint', 'providerInstallation']),
   readiness: PluginWebhookEndpointReadinessV1Schema,

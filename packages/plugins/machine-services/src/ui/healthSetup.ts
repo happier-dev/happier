@@ -18,7 +18,7 @@ import { SavedHealthCheckControls } from './SavedHealthCheckControls.js';
 import { SavedHealthAlertControls } from './SavedHealthAlertControls.js';
 import { ContributedConfigFields } from './contributedConfigFields.js';
 import { isMonitorCheck, isMonitorKind, monitorDefinitions } from '../monitorDefinitions.js';
-import { EMPTY, K, KINDS, checkFieldParts, choice, columns, configFor, contributedCheckDraft, pair, probeFields, readCheckDraft,
+import { EMPTY, K, KINDS, checkFieldParts, choice, columns, configFor, contributedCheckDraft, heartbeatFields, pair, probeFields, readCheckDraft,
     readSavedCheckDraft, text,
     type Check, type DomainCondition, type Draft } from './healthCheckFields.js';
 
@@ -331,16 +331,7 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         ]),
         cadence[1]!,
         ...(moreNameFields.length > 0 ? [more(...moreNameFields)] : []),
-    ] : draft.kind === 'heartbeat' ? [
-        editNameField,
-        h(Text, { key: 'about', tone: 'secondary', value: t(`${K}.heartbeat.about`,
-            'After you add the check, Happier gives your job an address to ping. A missed ping counts as a failure.') }),
-        pair('target', kindField, cadence[0]!, 'compactStart'),
-        pair('grace', choice(t(`${K}.grace`, 'Grace'), draft.graceMs,
-            [[0, t(`${K}.duration.none`, 'No grace')], ...parts.minuteOptions],
-            graceMs => set({ graceMs }), 'health-setup-grace'), cadence[1]!),
-        ...(moreNameFields.length > 0 ? [more(...moreNameFields)] : []),
-    ] : probeFields({ ...parts, draft, set, t, hostHint, refusal });
+    ] : draft.kind === 'heartbeat' ? heartbeatFields({ ...parts, draft, set, t }) : probeFields({ ...parts, draft, set, t, hostHint, refusal });
 
     // One primary, in the card's footer beside Cancel (PAGE-ACCEPT-176 R10-D1, R11-D1, R11-D3):
     // - a saved check opened to edit (the check's own sheet) saves changes, and its kind stays fixed;

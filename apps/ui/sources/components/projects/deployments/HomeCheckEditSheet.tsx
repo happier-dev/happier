@@ -21,11 +21,9 @@ import { readSavedCheckAgain } from './ServiceCheckPlacement';
 
 const h = 'projects.deployments.monitoring.homeCheck' as const;
 const TEST_ID = 'home-check-edit';
-/** What the Home can open by itself; a heartbeat's address and a computer's presence are not typed here. */
-const EDITABLE = new Set<HomeHealthCheckSeed['definition']['kind']>(['http', 'certificate', 'tcp', 'dns']);
-
+/** A computer's presence is not typed here. */
 export function canEditHomeCheck(seed: HomeHealthCheckSeed): boolean {
-  return EDITABLE.has(seed.definition.kind);
+  return seed.definition.kind !== 'daemon_offline';
 }
 
 type Props = Readonly<{ lifetime: ServerAccountScopeLifetime; seed: HomeHealthCheckSeed }>;
@@ -97,7 +95,8 @@ function HomeCheckEditSheet({ lifetime, seed, setChrome, onClose }: Props & Cust
   return <View style={{ paddingHorizontal: gutter }}>
     <CorePluginUiPresentationScope translationNamespace="machineServices.healthSetup">
       <HomeHealthCheckFields savedCheck={saved} onChange={next => { setStatus(null); setFields(next); }}
-        hostHint={homeCheckAddressHint(!plain, saved.name !== undefined)} />
+        hostHint={homeCheckAddressHint(!plain, saved.name !== undefined)}
+        {...(plain ? {} : { heartbeatHint: t(`${h}.heartbeatHintEncrypted`) })} />
     </CorePluginUiPresentationScope>
   </View>;
 }

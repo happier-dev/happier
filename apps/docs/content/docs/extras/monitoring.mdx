@@ -45,8 +45,9 @@ check. You can also open and edit the check in the signed-in Happier app.
 
 **Add check** in **Monitoring** saves a check that your Home runs by itself, so
 it keeps working while your computers are off. It can check an address, a port,
-a certificate or a DNS record. When none of your computers is online, adding a
-check to an app also starts with your Home selected.
+a certificate or a DNS record, or wait for pings from a job. When none of your
+computers is online, adding a check to an app also starts with your Home
+selected.
 
 Under **When it fails**, choose what starts and where it runs. A saved cloud
 computer can start for it while your computers are off. If you choose one of
@@ -56,9 +57,23 @@ Your Home connects from the internet, so use an address it can reach there. On
 an encrypted Account, your Home can read the address you ask it to check. The
 Workflow it starts stays encrypted.
 
-Your Home looks twice before it calls a failure one, and then starts one Run
-for it. When the address answers again, the check shows it and nothing else
-starts. You aren't sent a separate message about the recovery.
+To watch a backup or another scheduled job, choose the kind **Heartbeat** and
+how often the job should ping. After you add the check, open its page and choose
+**Copy ping address**, then let the job send a GET or POST request there each
+time it finishes. Your Home gives the check its own address, so no computer has
+to be on. This needs a Home with a public address that accepts webhooks. Until
+the first ping arrives, the check has no result. A missed ping counts as a
+failure at once, unless you choose a higher number under **Alert after**.
+
+Anyone with the address can send pings, so keep it out of logs and messages. It
+stops working when you delete the check. For a new address, delete the check
+and add it again. On an encrypted Account, your Home can read the check's name
+and how often it expects a ping. A heartbeat you added this way stays on your
+Home; to run one from a computer, add it there.
+
+For the other kinds, your Home looks twice before it calls a failure one, and
+then starts one Run for it. When the address answers again, the check shows it
+and nothing else starts. You aren't sent a separate message about the recovery.
 
 The check's page shows the last result and when your Home looked. Your Home
 keeps no history for these checks. If it can't start what you chose, the page

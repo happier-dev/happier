@@ -228,7 +228,7 @@ export async function readPluginEventAutomationWebhookEndpoint(params: Readonly<
         || result.readiness === 'targetUnavailable'
         || result.readiness === 'routeUnavailable'
         || result.contribution.pluginId !== params.expectedPluginId
-        || result.targetMaterialization.pluginId !== params.expectedPluginId
+        || result.targetMaterialization?.pluginId !== params.expectedPluginId
         || result.sourceInstanceId !== params.expectedSourceInstanceId
     ) {
         return { kind: 'unavailable' };

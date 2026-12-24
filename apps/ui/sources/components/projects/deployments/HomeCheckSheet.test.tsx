@@ -1,7 +1,9 @@
 import * as React from 'react';
+import { getStringAsync } from 'expo-clipboard';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutomationDefinitionDetailSchema, HomeMonitorStoredAutomationDefinitionV1Schema,
   type HomeMonitorPlacementSetInputV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
@@ -60,6 +62,7 @@ afterEach(async () => {
 const PLACEMENT_PATH = '/v1/automations/home-monitor/placement';
 const ENDPOINT = 'https://storefront.example/health';
 const HOME = 'Fathom Cloud';
+const ADDRESS_ID = formatPluginWebhookEndpointIdV1(new Uint8Array(16).fill(7));
 const CHECKED_AT = Date.UTC(2026, 11, 20, 9, 5);
 const LIMITS = {
   sessionRetentionDays: 30, subagentRetentionDays: 7, toolOutputRetentionDays: 7, pinnedSessions: 3,
@@ -100,7 +103,8 @@ function savePlacement({ rows }: Automations, request: HomeMonitorPlacementSetIn
       eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceSelectorId: '22222222-2222-4222-8222-222222222222', sourceContractVersion: 1,
       observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
       triggerDefinitionEnvelope: JSON.stringify(HomeMonitorStoredAutomationDefinitionV1Schema.parse({
-        v: 1, definition: request.definition, ...state })) }] }));
+        v: 1, definition: request.definition.kind === 'heartbeat' ? { ...request.definition,
+          target: { webhookEndpointId: ADDRESS_ID, ...request.definition.target } } : request.definition, ...state })) }] }));
 }
 
 /** A person whose computers are all off opens Monitoring. */
@@ -224,6 +228,28 @@ describe('Add check while every computer is off', () => {
     }
   });
 
+  it('adds a heartbeat check: the Home makes the address, and the Run says which job went quiet', async () => {
+    const view = await openMonitoring();
+    try {
+      await view.call('monitoring.empty.addCheck', 'onPress');
+      await view.call('health-setup-kind', 'onChange', 'heartbeat');
+      expect(view.node('health-setup-endpoint', 'onChange')).toBeUndefined();
+      await view.call('health-setup-more', 'onExpandedChange', true);
+      await view.call('health-setup-name', 'onChange', 'Nightly backup');
+      const prompt = t('projects.deployments.monitoring.homeCheck.heartbeatPrompt', { name: 'Nightly backup' });
+      await vi.waitFor(() => expect(view.screen.root.findAll(node => node.props.value === prompt).length).toBeGreaterThan(0));
+      await view.call('home-check.runs-on', 'onChange', cloudComputer);
+      await view.chooseAgent();
+      await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));
+      await view.call('home-check.add', 'onPress');
+      await vi.waitFor(() => expect(view.automations.reconciles, view.status()).toHaveLength(1));
+      expect(view.placements[0]).toMatchObject({ placement: 'server', definition: { kind: 'heartbeat', name: 'Nightly backup',
+        target: { graceMs: 60_000 }, consecutiveFailuresBeforeAlerting: 1 } });
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
   it('keeps the form and leaves no Workflow behind when the Home has no room for the check', async () => {
     const view = await openMonitoring({ placement: () => ({ status: 409,
       body: { ok: false, error: 'server_monitor_limit', included: 25, current: 25, pricePreview: null } }) });
@@ -298,10 +324,10 @@ describe('Add check while every computer is off', () => {
 
 describe('The page of a check the Home runs', () => {
   /** The check a person added, as its page finds it once the Home has looked. */
-  async function openCheck(state: object) {
+  async function openCheck(state: object, field: readonly [testID: string, value: string] = ['health-setup-endpoint', ENDPOINT]) {
     const view = await openMonitoring();
     await view.call('monitoring.empty.addCheck', 'onPress');
-    await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
+    await view.call(field[0], 'onChange', field[1]);
     await view.call('home-check.runs-on', 'onChange', cloudComputer);
     await view.chooseAgent();
     await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));
@@ -393,6 +419,27 @@ describe('The page of a check the Home runs', () => {
       expect(page.automations.reconciles[1]).toMatchObject({ automationId: page.automationId, input: { enabled: true } });
       await vi.waitFor(() => expect(page.node('home-check-edit.save', 'onPress')).toBeUndefined());
       await vi.waitFor(() => expect(page.screen.getTextContent()).toContain('storefront.example/ready'));
+    } finally {
+      await page.screen.unmount();
+    }
+  });
+
+  it('copies the address of a heartbeat on request, and changes how late a ping may be without a new address', async () => {
+    const page = await openCheck({ previousStatus: 'up' }, ['health-setup-kind', 'heartbeat']);
+    const publicUrl = 'https://happier.example/v1/plugins/webhooks/wh_route_nightly';
+    account.home.answer(account.serverId, 'POST /v1/plugins/webhooks/endpoints/read', { body: { webhookEndpointId: ADDRESS_ID, revision: 1,
+      contribution: { pluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId, localId: 'health-heartbeat' }, sourceInstanceId: page.triggerId,
+      routing: 'accountEndpoint', readiness: 'ready', publicUrl, createdAt: 1 } });
+    try {
+      expect(account.home.requests.some(request => request.path === '/v1/plugins/webhooks/endpoints/read')).toBe(false);
+      await page.call('services.check.settings.heartbeat', 'onPress');
+      await vi.waitFor(async () => expect(await getStringAsync()).toBe(publicUrl));
+
+      await page.call('services.check.settings.alert', 'onPress');
+      await page.call('health-setup-grace', 'onChange', 300_000);
+      await page.call('home-check-edit.save', 'onPress');
+      await vi.waitFor(() => expect(page.placements).toHaveLength(2));
+      expect(page.placements[1]).toMatchObject({ definition: { kind: 'heartbeat', target: { webhookEndpointId: ADDRESS_ID, graceMs: 300_000 } } });
     } finally {
       await page.screen.unmount();
     }

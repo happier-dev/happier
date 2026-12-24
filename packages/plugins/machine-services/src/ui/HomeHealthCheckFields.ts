@@ -1,21 +1,21 @@
 import { createElement as h, useState, type ReactElement } from 'react';
-import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, isHealthCheckLoopbackRefusedV1, type HealthCheckKindV1 } from '@happier-dev/plugin-sdk';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, isHealthCheckLoopbackRefusedV1 } from '@happier-dev/plugin-sdk';
 import { Banner, Stack, Text, usePluginTheme, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { EMPTY, K, KINDS, checkFieldParts, configFor, probeFields, readCheckDraft, readSavedCheckDraft, type Check, type Draft } from './healthCheckFields.js';
+import { EMPTY, K, KINDS, checkFieldParts, configFor, heartbeatFields, probeFields, readCheckDraft, readSavedCheckDraft, type Check, type Draft } from './healthCheckFields.js';
 
-/** A heartbeat's address is made by the Machine that keeps it, so a check that starts on the Home is one it can open itself. */
-const HOME_KINDS = new Set<Draft['kind']>(['http', 'certificate', 'tcp', 'dns'] satisfies HealthCheckKindV1[]);
-/** The Home looks twice before it calls a failure one, so the form never offers the first. */
-const confirmed = (draft: Draft): Draft => ({ ...draft,
-    consecutiveFailuresBeforeAlerting: Math.max(2, draft.consecutiveFailuresBeforeAlerting) });
+const HOME_KINDS = new Set<Draft['kind']>(HEALTH_CHECK_KINDS_V1);
+/** The Home looks twice before it calls a failure one, so the form never offers the first. A missed ping is one already. */
+const confirms = (draft: Draft): boolean => draft.kind !== 'heartbeat';
+const confirmed = (draft: Draft): Draft => confirms(draft) ? { ...draft,
+    consecutiveFailuresBeforeAlerting: Math.max(2, draft.consecutiveFailuresBeforeAlerting) } : draft;
 const kinds = KINDS.filter(kind => HOME_KINDS.has(kind.id));
 
-function toCheck(draft: Draft): Omit<Check, 'config'> & Readonly<{ config: unknown }> {
+function toCheck(draft: Draft, saved?: Check): Omit<Check, 'config'> & Readonly<{ config: unknown }> {
     const name = draft.name.trim();
     return {
         checkId: draft.kind, ...(name ? { name } : {}),
         kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: draft.kind },
-        binding: { kind: 'healthCheck' }, config: configFor(draft),
+        binding: { kind: 'healthCheck' }, config: configFor(draft, saved?.config),
         periodMs: draft.periodMs, consecutiveFailuresBeforeAlerting: draft.consecutiveFailuresBeforeAlerting,
     };
 }
@@ -36,19 +36,23 @@ export function HomeHealthCheckFields(props: Readonly<{
     /** The check the Home already runs, to change it. Its kind stays, and its name is its Workflow's. */
     savedCheck?: Check;
     hostHint: string;
+    /** What the Home can read of a check that has no address, where the person should know. */
+    heartbeatHint?: string;
     onChange: (check: ReturnType<typeof toCheck> | null) => void;
 }>): ReactElement {
     const t = usePluginTranslation();
     const theme = usePluginTheme();
     const [moreOpen, setMoreOpen] = useState(false);
-    const [draft, setDraft] = useState<Draft>(() => {
+    const [typed, setTyped] = useState<Draft>(() => {
         const carried = props.savedCheck ? readSavedCheckDraft(props.savedCheck, undefined) : readCheckDraft(props.initialDraft);
-        return carried && !carried.contributedKind && HOME_KINDS.has(carried.kind) ? confirmed({ ...carried, keyword: '' }) : confirmed(EMPTY);
+        return carried && !carried.contributedKind && HOME_KINDS.has(carried.kind) ? { ...carried, keyword: '' } : EMPTY;
     });
+    const draft = confirmed(typed);
     const set = (patch: Partial<Draft>) => {
-        const next = { ...draft, ...patch };
-        setDraft(next);
-        props.onChange(refusesLoopback(next) ? null : toCheck(next));
+        const typedNext = { ...typed, ...patch };
+        setTyped(typedNext);
+        const next = confirmed(typedNext);
+        props.onChange(refusesLoopback(next) ? null : toCheck(next, props.savedCheck));
     };
     const refusal = refusesLoopback(draft) ? h(Banner, { key: 'loopback', tone: 'warning', testID: 'health-setup-loopback-refused',
         title: t(`${K}.loopback.refused.title`, 'This address means the Machine running the check'),
@@ -56,7 +60,9 @@ export function HomeHealthCheckFields(props: Readonly<{
             'A check from another Machine would connect to itself, not to this service. Run the check on the service’s own Machine, or enter an address other Machines can reach.') })
         : h(Text, { key: 'reach', value: props.hostHint, tone: 'secondary' });
     const parts = checkFieldParts({ draft, set, t, theme, kinds, editingCheck: props.savedCheck !== undefined, moreOpen, setMoreOpen,
-        confirmsFailure: true });
+        ...(confirms(draft) ? { confirmsFailure: true } : {}) });
     return h(Stack, { gap: 'large', testID: 'home-health-check-fields' },
-        ...probeFields({ ...parts, editNameField: null, draft, set, t, refusal, keyword: false }));
+        ...(draft.kind === 'heartbeat' ? [...heartbeatFields({ ...parts, editNameField: null, draft, set, t }),
+            props.heartbeatHint ? h(Text, { key: 'reads', value: props.heartbeatHint, tone: 'secondary' }) : null]
+            : probeFields({ ...parts, editNameField: null, draft, set, t, refusal, keyword: false })));
 }

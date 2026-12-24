@@ -6,6 +6,7 @@ import {
   type AutomationDefinitionDetail,
   type HomeMonitorPlacementSetInputV1,
 } from '@happier-dev/protocol/automations/automationApiV3';
+import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
@@ -494,6 +495,24 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       expect(gone.homeChecks()).toHaveLength(1);
     } finally {
       await gone.screen.unmount();
+    }
+  });
+
+  it('keeps a heartbeat whose address the Home made: no computer could read its pings', async () => {
+    const webhookEndpointId = formatPluginWebhookEndpointIdV1(new Uint8Array(16).fill(7));
+    const view = await mount('pro', { ...cameFromMachine,
+      home: { ...HOME_DEFINITION, kind: 'heartbeat', target: { webhookEndpointId, graceMs: 60_000 } } as never });
+    account.home.answer(view.scope.serverId, 'POST /v1/plugins/webhooks/endpoints/read', { body: { webhookEndpointId, revision: 1,
+      contribution: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health-heartbeat' }, sourceInstanceId: homeTriggerId,
+      routing: 'accountEndpoint', readiness: 'ready', publicUrl: 'https://happier.example/v1/plugins/webhooks/wh_route_a', createdAt: 1 } });
+    try {
+      await view.choose('machine');
+      await view.save();
+      await vi.waitFor(() => expect(view.notice()).toBe(t('alwaysOnLookAfter.monitorNeedsMachine', { home: HOME })));
+      expect(view.homeChecks()).toHaveLength(1);
+      expect(view.source()?.enabled).toBe(false);
+    } finally {
+      await view.screen.unmount();
     }
   });
 

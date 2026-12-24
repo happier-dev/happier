@@ -73,6 +73,7 @@ import { ServiceCheckObservations } from './ServiceCheckObservations';
 import { ServiceCheckKeyFlowSection } from './ServiceCheckKeyFlowSection';
 import { ServiceCheckPlacement } from './ServiceCheckPlacement';
 import { canEditHomeCheck, showHomeCheckEditSheet } from './HomeCheckEditSheet';
+import { HomeHeartbeatAddress } from './HomeHeartbeatAddress';
 import { useEnvironmentName } from './useEnvironmentName';
 import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
 import { SERVICES_ROUTE } from './deploymentNavigation';
@@ -557,6 +558,8 @@ export function ServiceCheckDetail(
           />
         ) : null}
         {editField === 'address' ? checkEditor : null}
+        {home?.definition.kind === 'heartbeat' ? <HomeHeartbeatAddress scope={row.scope}
+          webhookEndpointId={home.definition.target.webhookEndpointId} /> : null}
         {keyFlow ? (
           <Item
             testID="services.check.settings.failsWhen"

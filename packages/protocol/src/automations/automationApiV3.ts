@@ -1,7 +1,7 @@
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { AutomationArmingResourceV1Schema, HostedRestrictedRunGrantOriginV2Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
-import { HomeMonitorDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
+import { HomeMonitorPlacementDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, HealthCheckStatusV1Schema } from '../deployments/healthCheckV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
@@ -1882,7 +1882,7 @@ export function readHomeMonitorStoredAutomationDefinitionV1(envelope: string) {
 export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('placement', [
   z.strictObject({
     placement: z.literal('server'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
-    expectedRevision: z.nullable(z.int().check(z.nonnegative())), definition: HomeMonitorDefinitionV1Schema,
+    expectedRevision: z.nullable(z.int().check(z.nonnegative())), definition: HomeMonitorPlacementDefinitionV1Schema,
     /** A new check that takes over from a Machine source holding nothing else: they share its selector, and the source is switched off. */
     sourceSelectorId: z.optional(AutomationSourceSelectorIdV1Schema),
     /** A new check whose Machine already treated the current failure as one: it starts nothing a second time. */

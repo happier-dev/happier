@@ -347,8 +347,7 @@ export function isHealthCheckLoopbackRefusedV1(input: Readonly<{
 /** The worker's hard deadline and the default for newly placed Home checks. */
 export const MAX_HOME_MONITOR_PROBE_TIMEOUT_MS = 30_000;
 
-/** Explicit Home-readable settings for a Home-placed built-in check. */
-export const HomeMonitorDefinitionV1Schema = lazyZodSchema(() => {
+function homeMonitorDefinitionSchema<Heartbeat extends z.ZodMiniType>(heartbeatTarget: Heartbeat) {
   const shared = {
     /** The person's own name for the check; the Home can read it like the address. */
     name: HealthCheckDefinitionV1Schema.shape.name,
@@ -364,12 +363,18 @@ export const HomeMonitorDefinitionV1Schema = lazyZodSchema(() => {
     }) }),
     z.strictObject({ ...shared, kind: z.literal('tcp'), target: HealthCheckTcpConfigV1Schema }),
     z.strictObject({ ...shared, kind: z.literal('dns'), target: HealthCheckDnsConfigV1Schema }),
-    z.strictObject({ ...shared, kind: z.literal('heartbeat'), target: HealthCheckHeartbeatConfigV1Schema }),
+    z.strictObject({ ...shared, kind: z.literal('heartbeat'), target: heartbeatTarget }),
     z.strictObject({ ...shared, kind: z.literal('daemon_offline'), target: z.strictObject({ machineId: id }) }),
   ]).check(z.refine(definition => definition.intervalSeconds <= 2_147_483_647 / 1_000
     && definition.timeoutMs <= definition.intervalSeconds * 1_000
     && (definition.kind !== 'certificate' || new URL(definition.target.endpoint).protocol === 'https:')));
-});
+}
+
+/** Explicit Home-readable settings for a Home-placed built-in check. */
+export const HomeMonitorDefinitionV1Schema = lazyZodSchema(() => homeMonitorDefinitionSchema(HealthCheckHeartbeatConfigV1Schema));
+/** What a placement asks for: without its address, the Home makes a heartbeat one of its own. */
+export const HomeMonitorPlacementDefinitionV1Schema = lazyZodSchema(() =>
+  homeMonitorDefinitionSchema(z.partial(HealthCheckHeartbeatConfigV1Schema, { webhookEndpointId: true })));
 export type HomeMonitorDefinitionV1 = z.infer<typeof HomeMonitorDefinitionV1Schema>;
 
 /** The definition exposed by the private Automation detail, independent of worker progress. */

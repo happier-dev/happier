@@ -5,7 +5,7 @@ import {
 } from '@happier-dev/plugin-sdk';
 import { compilePluginJsonSchema, type PluginJsonSchemaValidator } from '@happier-dev/plugin-sdk/manifest';
 import {
-    Column, Columns, CountedDisclosureItem, Field, HappierChoiceField, HappierFieldRow, Icon, Select, Stack, TextField,
+    Column, Columns, CountedDisclosureItem, Field, HappierChoiceField, HappierFieldRow, Icon, Select, Stack, Text, TextField,
     usePluginTheme, usePluginTranslation, type IconName,
 } from '@happier-dev/plugin-ui';
 import { contributedConfigDraft, contributedConfigValue } from './contributedConfigFields.js';
@@ -237,6 +237,23 @@ export function checkFieldParts(input: Readonly<{
     const editNameField = editingCheck ? nameField : null;
     const moreNameFields = editingCheck ? [] : [nameField];
     return { minuteOptions, cadence, kindField, more, editNameField, moreNameFields };
+}
+
+/** The fields of a check a job pings: how often it does, and how late it may be. */
+export function heartbeatFields(input: ReturnType<typeof checkFieldParts> & Readonly<{
+    draft: Draft; set: (patch: Partial<Draft>) => void; t: Translate;
+}>): (ReactElement | null)[] {
+    const { draft, set, t, cadence, kindField, more, minuteOptions, editNameField, moreNameFields } = input;
+    return [
+        editNameField,
+        h(Text, { key: 'about', tone: 'secondary', value: t(`${K}.heartbeat.about`,
+            'After you add the check, Happier gives your job an address to ping. A missed ping counts as a failure.') }),
+        pair('target', kindField, cadence[0]!, 'compactStart'),
+        pair('grace', choice(t(`${K}.grace`, 'Grace'), draft.graceMs,
+            [[0, t(`${K}.duration.none`, 'No grace')], ...minuteOptions],
+            graceMs => set({ graceMs }), 'health-setup-grace'), cadence[1]!),
+        ...(moreNameFields.length > 0 ? [more(...moreNameFields)] : []),
+    ];
 }
 
 /** The fields of a check something connects to or resolves: an address with its status, a port, or a name's record. */

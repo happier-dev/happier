@@ -4,6 +4,7 @@ import {
     type HomeMonitorPlacementSetFailureV1Schema, type HomeMonitorPlacementSetInputV1,
     type HomeMonitorPlacementSetResultV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
+import type { HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
 import { loadAutomationTx, publishHomeMonitorTriggerMutationInTx } from '@/app/automations/automationCrudService';
@@ -11,7 +12,7 @@ import { admitAutomationDeploymentMutationInTx } from '@/app/automations/automat
 import { AutomationValidationError } from '@/app/automations/automationValidation';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
-import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
+import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { lockAlwaysOnCapacityInTx } from '@/app/plans/accountPlanAddOns';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import {
@@ -19,6 +20,8 @@ import {
 } from '@/app/plans/accountPlanEntitlement';
 import { queuedArmedWorkflowRunsWhere } from '@/app/automations/automationArmingGrant';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
+import { resolveHomeHeartbeatEndpointInTx } from '@/app/plugins/webhooks/homeHeartbeatEndpoint';
+import { resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { inTx } from '@/storage/inTx';
 
 import { homeMonitorPresenceMachineWhere, isHomeMonitorTrigger, type StoredHomeMonitor } from './homeMonitorStorage';
@@ -35,7 +38,8 @@ export async function setHomeMonitor(params: Readonly<{
             if (error instanceof AutomationValidationError) return { ok: false, error: 'environment_unavailable' };
             throw error;
         }
-        const table = input.placement === 'server' ? resolveLimitTable(await readHomeEffectiveEnv({ tx })) : null;
+        const env = input.placement === 'server' ? await readHomeEffectiveEnv({ tx }) : null;
+        const table = env && resolveLimitTable(env);
         if (table?.ok && table.plans.size > 0) {
             await lockAlwaysOnCapacityInTx(tx, [accountId]);
         }
@@ -64,7 +68,7 @@ export async function setHomeMonitor(params: Readonly<{
             });
             if (result.count === 0) return { ok: false, error: 'revision_conflict' };
         } else {
-            const capacity = table && await readAccountAlwaysOnCapacityInTx(tx, accountId, table, now);
+            const capacity = env && table && await readAccountAlwaysOnCapacityInTx(tx, accountId, table, now);
             if (!capacity) return { ok: false, error: 'plan_config_unavailable' };
             if (!capacity.selfHosted && input.definition.intervalSeconds < 60) {
                 return { ok: false, error: 'monitor_interval_too_short' };
@@ -73,19 +77,18 @@ export async function setHomeMonitor(params: Readonly<{
                 const active = await countAccountServerMonitorsInTx(tx, accountId);
                 if (active >= capacity.serverMonitors.effective) return alwaysOnLimitFailure(capacity, 'serverMonitors', active);
             }
+            let definition: HomeMonitorDefinitionV1;
             if (input.definition.kind === 'heartbeat') {
-                const endpoint = await tx.pluginWebhookEndpoint.findFirst({
-                    where: { id: input.definition.target.webhookEndpointId, accountId, setupKind: 'capabilityUrlV1',
-                        routingKind: 'accountEndpoint', handlerActionId: null, enabled: true, revokedAt: null, releasedAt: null,
-                        pluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId },
-                    select: { id: true },
-                });
-                if (!endpoint) return { ok: false, error: 'heartbeat_endpoint_unavailable' };
-            }
+                const webhookEndpointId = await resolveHomeHeartbeatEndpointInTx(tx, { accountId, triggerId: input.triggerId,
+                    webhookEndpointId: input.definition.target.webhookEndpointId,
+                    reachable: isServerFeatureEnabledForRequest('plugins.webhooks', env) && resolveConfiguredPublicServerUrl(env) !== undefined });
+                if (!webhookEndpointId) return { ok: false, error: 'heartbeat_endpoint_unavailable' };
+                definition = { ...input.definition, target: { ...input.definition.target, webhookEndpointId } };
+            } else definition = input.definition;
             if (input.definition.kind === 'daemon_offline' && !await tx.machine.findFirst({
                 where: homeMonitorPresenceMachineWhere(accountId, input.definition.target.machineId), select: { id: true },
             })) return { ok: false, error: 'machine_monitor_unavailable' };
-            const state: StoredHomeMonitor = { v: 1, definition: input.definition, consecutiveFailures: 0,
+            const state: StoredHomeMonitor = { v: 1, definition, consecutiveFailures: 0,
                 ...(!current && input.previousStatus && { previousStatus: input.previousStatus }) };
             const value = { definitionEnvelope: JSON.stringify(state), enabled: true, scheduledAt: now, revision, updatedAt: now,
                 eventPluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId, eventLocalId: HOME_MONITOR_EVENT_REFS_V1.monitor.localId,

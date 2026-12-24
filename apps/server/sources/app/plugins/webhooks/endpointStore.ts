@@ -16,6 +16,7 @@ import { TELEGRAM_CHANNEL_PLUGIN_ID, TELEGRAM_UPDATES_WEBHOOK_ID, TELEGRAM_UPDAT
 import { encryptPluginWebhookCredentialSecretV1 } from "./credentialCipher";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
 import { createInitialPluginWebhookCredentialTxV1 } from "./credentialStore";
+import { hasHomeHeartbeatCheckInTx } from "./homeHeartbeatEndpoint";
 import { readPublicWebhookRoutingPolicyV1 } from "./sep3415SubscriptionMetadata";
 import { isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationSetupV1 } from "./routingKind";
 import { readPluginWebhookSenderPolicyKindV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
@@ -641,29 +642,31 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
         || endpoint.pluginId === null
         || endpoint.webhookContributionId === null
         || endpoint.sourceInstanceId === null
-        || endpoint.targetMachineId === null
-        || endpoint.targetMachineInstallationId === null
-        || endpoint.targetMaterializationId === null
-        || endpoint.targetPluginVersion === null
         || (endpoint.routingKind !== "accountEndpoint" && endpoint.routingKind !== "providerInstallation")
     ) {
         throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
     }
-    const targetMaterialization = {
+    const { sourceInstanceId } = endpoint;
+    const homeKept = endpoint.targetMachineId === null && endpoint.setupKind === "capabilityUrlV1" && endpoint.handlerActionId === null;
+    const targetMaterialization = endpoint.targetMachineId === null || endpoint.targetMaterializationId === null ? null : {
         machineId: endpoint.targetMachineId,
         materializationId: endpoint.targetMaterializationId,
         pluginId: endpoint.pluginId,
     };
-    const resolved = await params.resolveTarget({
+    if (!homeKept && (!targetMaterialization || endpoint.targetMachineInstallationId === null || endpoint.targetPluginVersion === null)) {
+        throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+    }
+    const resolved = targetMaterialization && await params.resolveTarget({
         accountId: params.accountId,
         target: targetMaterialization,
     });
     // The frozen target is what a claim authenticates against, so a resolved
     // materialization that no longer carries the frozen installation/version is
     // not this endpoint's target.
-    const targetStatus = resolved
-        && resolved.machineInstallationId === endpoint.targetMachineInstallationId
-        && resolved.pluginVersion === endpoint.targetPluginVersion
+    const targetStatus = (homeKept
+        ? await inReadSnapshot(tx => hasHomeHeartbeatCheckInTx(tx, params.accountId, sourceInstanceId))
+        : resolved?.machineInstallationId === endpoint.targetMachineInstallationId
+            && resolved?.pluginVersion === endpoint.targetPluginVersion)
         ? "current" as const
         : "unavailable" as const;
     const senderPolicyKind = readPluginWebhookSenderPolicyKindV1(endpoint.route.verifierKind);
@@ -672,8 +675,8 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
         webhookEndpointId: endpoint.id,
         revision: endpoint.revision,
         contribution: { pluginId: endpoint.pluginId, localId: endpoint.webhookContributionId },
-        targetMaterialization,
-        sourceInstanceId: endpoint.sourceInstanceId,
+        ...(targetMaterialization ? { targetMaterialization } : {}),
+        sourceInstanceId,
         routing: endpoint.routingKind,
         readiness: projectPluginWebhookEndpointReadinessV1({
             endpointEnabled: endpoint.enabled,

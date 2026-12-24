@@ -14,6 +14,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { FieldCardRowsContext, ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { buildTriggerExecutionTarget, buildTriggerTarget, createDefaultThen, type TriggerThenValue } from '@/components/workflows/triggers/sessionTriggerForm';
@@ -77,7 +78,9 @@ export function homeCheckAddressHint(encrypted: boolean, named: boolean): string
   return t(!encrypted ? `${h}.addressHint` : named ? `${h}.addressAndNameHintEncrypted` : `${h}.addressHintEncrypted`);
 }
 
+/** What a check watches, in words; a heartbeat has no address of its own to name. */
 function describeTarget(check: Check): string {
+  if (check.kind.localId === 'heartbeat') return check.name ?? t(`${h}.heartbeatName`);
   const config = check.config as Readonly<Record<string, unknown>>;
   if (typeof config.endpoint === 'string') return config.endpoint;
   if (typeof config.hostname === 'string') return config.hostname;
@@ -85,9 +88,10 @@ function describeTarget(check: Check): string {
 }
 
 /** Until the person writes their own words, they name the check as it is typed. */
-function withDefaultWords(then: TriggerThenValue, name: string, address: string): TriggerThenValue {
-  if (then.kind === 'sendPrompt') return { ...then, prompt: t(`${h}.prompt`, { address }) };
-  return then.kind === 'notifyMe' ? { ...then, title: name, message: t(`${h}.message`, { address }) } : then;
+function withDefaultWords(then: TriggerThenValue, name: string, address: string, heartbeat: boolean): TriggerThenValue {
+  if (then.kind === 'sendPrompt') return { ...then, prompt: heartbeat ? t(`${h}.heartbeatPrompt`, { name }) : t(`${h}.prompt`, { address }) };
+  return then.kind === 'notifyMe' ? { ...then, title: name,
+    message: heartbeat ? t(`${h}.heartbeatMessage`, { name }) : t(`${h}.message`, { address }) } : then;
 }
 
 function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
@@ -114,8 +118,9 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
   const check = React.useMemo(() => readHomeCheck(fields), [fields]);
   const address = check ? describeTarget(check) : null;
   const title = check?.name ?? address;
+  const heartbeat = check?.kind.localId === 'heartbeat';
   const onFailure = React.useMemo(() => ownWords || address === null || title === null ? then
-    : withDefaultWords(then, title, address), [address, ownWords, then, title]);
+    : withDefaultWords(then, title, address, heartbeat), [address, heartbeat, ownWords, then, title]);
   const channels = useNotifyMeChannelOptions(then.kind === 'notifyMe', lifetime);
   const target = React.useMemo(() => buildTriggerTarget(onFailure, 'account'), [onFailure]);
   const room = offer.kind === 'unavailable' ? null : describeHomeCheckRoom(offer);
@@ -180,6 +185,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
     <View style={[styles.body, { paddingHorizontal: gutter }]}>
       <CorePluginUiPresentationScope translationNamespace="machineServices.healthSetup">
         <View style={styles.fields}>
+          {onUseMachine ? <Text variant="label" style={styles.label}>{fromLabel}</Text> : null}
           {onUseMachine ? <AlwaysOnPlacementChoice offer={offer} value="alwaysOn" focus="monitoring"
             onChange={placement => { if (placement === 'machine') { onUseMachine(); onClose(); } }}
             machineDescription={t('alwaysOnLookAfter.monitorOnMachine')}
@@ -190,7 +196,8 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
               {room.packDetail}
             </FieldCardRowsContext.Provider>}
           <HomeHealthCheckFields initialDraft={props.initialDraft} onChange={changeFields}
-            hostHint={homeCheckAddressHint(!plain, check?.name !== undefined)} />
+            hostHint={homeCheckAddressHint(!plain, check?.name !== undefined)}
+            {...(plain ? {} : { heartbeatHint: t(`${h}.heartbeatHintEncrypted`) })} />
         </View>
       </CorePluginUiPresentationScope>
       <ItemGroup title={t(`${h}.whenFails`)}>
@@ -220,4 +227,5 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
 const styles = StyleSheet.create(theme => ({
   body: { gap: theme.space.s24 },
   fields: { gap: theme.space.s16 },
+  label: { color: theme.colors.text.primary },
 }));
