@@ -1,18 +1,12 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commandExecutionUsesTarget, loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy, writeDevTargetsConfigFile } from './config.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../proc/proc.mjs';
-import { writeJsonAtomic } from '../fs/json.mjs';
 import { getRepoDir, getRootDir } from '../paths/paths.mjs';
 import { resolveRuntimeBuildAuthority } from '../../runtime/shared/runtime_build_authority.mjs';
 import { getServerLightDataDirFromEnvOrDefault } from '../stack/dirs.mjs';
-import { HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
 import { resolveSourceReplicaDir } from './mutagen_project.mjs';
 
-// The probe runs no source from the Stack's checkout. The running tooling owns a
-// prepared, synchronized checkout; a committed source checkout has neither.
 const TOOLING_REPO_DIR = fileURLToPath(new URL('../../../../../', import.meta.url));
 
 export const DEFAULT_QA_TARGET_NAMES = Object.freeze(['nl3', 'nl1', 'mac3-linux']);
@@ -102,7 +96,7 @@ export async function loadControlledRuntimeConfig({ stackName, sourceDir, preser
   const initialTargets = qaTargetNames(env);
   if (initializeQaDaemonPlacement && !isProducer && !own.daemonExplicitlySet && initialTargets.length && env.HAPPIER_STACK_NO_DEV_TARGETS !== '1') {
     assertQaPoolEligibility(targets, initialTargets, 'daemon');
-    const selected = await selectControlledTarget({ loaded, config,
+    const selected = await selectControlledTarget({ config,
       qa: { mode: 'prefer-target', targets: initialTargets }, retained: null,
       authorityLabel: 'daemon', selectMostAvailableMemory: true,
       env, logger, runCaptureResultImpl });
@@ -127,7 +121,7 @@ export async function resolveControlledQaBrowserTarget({ stackName, sourceDir, t
     qaTargetNames(env, resolveDefaultQaTargetNames(loaded.config.targets)),
     'HAPPIER_STACK_QA_BROWSER_TARGETS');
   assertQaPoolEligibility(loaded.config.targets, names, 'browser');
-  const selected = await selectControlledTarget({ loaded, config: loaded.config,
+  const selected = await selectControlledTarget({ config: loaded.config,
     qa: { mode: 'prefer-target', targets: names }, retained: null,
     authorityLabel: 'browser', selectMostAvailableMemory: !targetName,
     env, logger, runCaptureResultImpl });
@@ -162,27 +156,23 @@ function qaProbeFailure(message, result, env) {
   return new Error(`[dev-targets] ${message}; stdout=${JSON.stringify(redactFailureDiagnostic(result?.out, env))}; stderr=${JSON.stringify(redactFailureDiagnostic(result?.err, env))}`);
 }
 
-// Ask the existing commands-auto owner to select and run a read-only host
-// probe. The temporary config is only its invocation projection of the QA
-// policy, parsed by the same dev-targets owner, not a second placement store.
-async function probeControlledPlacement({ config, env, targetName, observeMemory = false }, runCaptureResultImpl) {
-  const directory = await mkdtemp(join(tmpdir(), 'hstack-qa-placement-'));
-  try {
-    const path = join(directory, 'dev-targets.json');
-    // The projection resolves the routing-owned daemon independently of this
-    // temporary QA configuration. Consumers need no private sync directory.
-    const qa = config.runtimePlacement.qa;
-    const commandExecution = targetName
-      ? { mode: 'prefer-target', target: targetName, fallback: 'local' }
-      : { ...qa, includeLocal: false };
-    await writeJsonAtomic(path, parseDevTargetsConfig({ ...config, commandExecution }));
-    return await runCaptureResultImpl(join(TOOLING_REPO_DIR, 'apps/stack/bin/hstack-exec-exact'), [
-      ...(targetName ? ['--allow-target', `--target=${targetName}`] : []), '--', 'node', '-e',
-      HOST_OBSERVATION_PROGRAMS[observeMemory ? 'memory' : 'identity'],
-    ], { cwd: TOOLING_REPO_DIR, env: { ...env, HAPPIER_EXEC_CONFIG_PATH: path } });
-  } finally {
-    await rm(directory, { recursive: true, force: true });
+const RUNTIME_TARGETS = {
+  'Linux x86_64': { platform: 'linux', arch: 'x64' }, 'Linux aarch64': { platform: 'linux', arch: 'arm64' },
+  'Darwin x86_64': { platform: 'darwin', arch: 'x64' }, 'Darwin arm64': { platform: 'darwin', arch: 'arm64' },
+};
+
+/** What a host is and how much memory it has free. macOS does not tell the latter. */
+async function probeHost(target, env, runCaptureResultImpl) {
+  const result = await runCaptureResultImpl('ssh', [...(target.sshConfigFile ? ['-F', target.sshConfigFile] : []),
+    '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', target.ssh,
+    "uname -sm; if [ -r /proc/meminfo ]; then awk '/^MemAvailable:/ { print $2 }' /proc/meminfo; fi"], { env });
+  if (!result.ok) {
+    throw new Error(`QA target ${target.name} unavailable: ${redactFailureDiagnostic(result.err || result.error?.message, env) || result.exitCode}`);
   }
+  const lines = String(result.out ?? '').split('\n').map(line => line.trim());
+  const at = lines.findIndex(line => Object.hasOwn(RUNTIME_TARGETS, line));
+  if (at < 0) throw qaProbeFailure('QA host probe returned an unsupported platform or architecture', result, env);
+  return { runtimeTarget: RUNTIME_TARGETS[lines[at]], availableMemoryKiB: Number.parseInt(lines[at + 1], 10) || null };
 }
 
 export async function resolveControlledRuntimePlacement({ stackName, stackBaseDir, sourceDir,
@@ -209,18 +199,17 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
     logger.warn?.('[dev-targets] QA targets unavailable; using local runtime placement');
   }
   const selected = qa.mode !== 'local' && qa.targets.length
-    ? await selectControlledTarget({ loaded, config, qa, retained, env, logger, runCaptureResultImpl }) : null;
+    ? await selectControlledTarget({ config, qa, retained, env, logger, runCaptureResultImpl }) : null;
   const runtimeTarget = selected?.runtimeTarget ?? local.runtimeTarget;
   const daemonOverride = loaded.daemonExplicitlySet ? config.runtimePlacement.daemon : null;
   if (daemonOverride?.mode === 'local-and-targets') {
     throw new Error('[dev-targets] controlled QA Machine placement requires one named daemon host');
   }
   const daemon = daemonOverride?.mode === 'prefer-target'
-    ? loaded.initializedQaDaemonPlacement ?? await selectControlledTarget({ loaded, config,
+    ? loaded.initializedQaDaemonPlacement ?? await selectControlledTarget({ config,
       qa: { mode: 'prefer-target', targets: [daemonOverride.target], fallback: 'error' },
       retained: daemonOverride.target, authorityLabel: 'daemon', env, logger, runCaptureResultImpl }) : null;
-  // Host probes run using the routing checkout. Runtime workers use this
-  // checkout's admitted replica on the selected hosts.
+  // Runtime workers use this checkout's admitted replica on the selected hosts.
   const syncConfig = selected || daemon
     ? resolveControlledRuntimeSyncConfig(config, sourceDir ?? getRepoDir(TOOLING_REPO_DIR, env))
     : config;
@@ -235,64 +224,29 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
     daemonTarget, daemonRuntimeTarget: daemon?.runtimeTarget ?? null };
 }
 
-async function selectControlledTarget({ loaded, config, qa, retained, authorityLabel = 'server',
-  selectMostAvailableMemory = false, env, logger, runCaptureResultImpl }) {
-  const attempts = qa.mode === 'auto' ? [null] : qa.targets;
+async function selectControlledTarget({ config, qa, retained, authorityLabel = 'server',
+  selectMostAvailableMemory = qa.mode === 'auto', env, logger, runCaptureResultImpl }) {
   let best = null;
-  for (const targetName of attempts) {
-    let result;
-    let probeError;
-    const failure = message => {
-      probeError = qaProbeFailure(message, result, env);
-      return probeError;
-    };
+  for (const targetName of qa.targets) {
     try {
-      result = await probeControlledPlacement({ config: retained ? config : { ...config, runtimePlacement: { ...config.runtimePlacement, qa } },
-        syncStackBaseDir: loaded.authority.producerStackBaseDir, env, targetName,
-        observeMemory: selectMostAvailableMemory }, runCaptureResultImpl);
-      const diagnostic = redactFailureDiagnostic(result.err, env);
-      if (diagnostic) logger.warn?.(diagnostic);
-      if (!result.ok) {
-        throw failure(`QA target ${targetName ?? 'pool'} unavailable: ${diagnostic || redactFailureDiagnostic(result.error?.message, env) || result.exitCode}`);
+      const target = config.targets.find(candidate => candidate.name === targetName);
+      if (!target) throw new Error(`QA target ${targetName} is not configured`);
+      const { runtimeTarget, availableMemoryKiB } = await probeHost(target, env, runCaptureResultImpl);
+      if (!selectMostAvailableMemory) return { target, runtimeTarget };
+      if (availableMemoryKiB === null) {
+        logger.warn?.(`[dev-targets] QA ${authorityLabel} host ${targetName} does not tell its free memory; trying the next host`);
+      } else if (!best || availableMemoryKiB > best.availableMemoryKiB) {
+        best = { target, runtimeTarget, availableMemoryKiB };
       }
-      let host;
-      const identity = String(result.out ?? '').split(/[\r\n]/).map(line => line.trim()).find(line => line.startsWith('HSTACK_QA_HOST='));
-      try { host = JSON.parse(identity?.slice('HSTACK_QA_HOST='.length)); } catch { throw failure('QA host probe returned malformed target identity'); }
-      if (!host || !['linux', 'darwin', 'win32'].includes(host.platform) || !['x64', 'arm64'].includes(host.arch) || typeof host.remote !== 'boolean') {
-        throw failure('QA host probe returned an unsupported platform or architecture');
-      }
-      if (host.remote !== true) {
-        if (retained) throw failure('QA host probe returned local execution for explicit remote server authority');
-        if (targetName) {
-          logger.warn?.(`[dev-targets] QA target ${targetName} unavailable; skipping its local fallback to try the next worker`);
-          continue;
-        }
-        logger.warn?.('[dev-targets] QA selector exhausted available targets; using local runtime placement');
-        return null;
-      }
-      if (selectMostAvailableMemory && (host.platform !== 'linux' || !Number.isSafeInteger(host.unreservedMemoryKiB))) {
-        logger.warn?.(`[dev-targets] QA ${authorityLabel} host ${targetName} has no valid unreserved-memory observation; trying the next host`);
-        continue;
-      }
-      const selected = targetName ?? [...diagnostic.matchAll(/\[preferred-execution\] selected ([a-z0-9._-]+) \(/g)].at(-1)?.[1];
-      const target = config.targets.find(candidate => candidate.name === selected);
-      if (!target || (qa.mode === 'auto' && !qa.targets.includes(target.name))) {
-        throw failure('QA host probe did not identify a configured selected target');
-      }
-      const candidate = { target, runtimeTarget: { platform: host.platform, arch: host.arch } };
-      if (!selectMostAvailableMemory) return candidate;
-      if (!best || host.unreservedMemoryKiB > best.unreservedMemoryKiB) best = { ...candidate, unreservedMemoryKiB: host.unreservedMemoryKiB };
     } catch (error) {
-      const message = error === probeError ? error.message : redactFailureDiagnostic(error instanceof Error ? error.message : String(error), env);
+      const message = error instanceof Error ? error.message : String(error);
       if (retained) throw new Error(`[dev-targets] persisted ${authorityLabel} placement is authoritative and ${retained} is unavailable: ${message}`);
-      logger.warn?.(selectMostAvailableMemory
-        ? `[dev-targets] QA ${authorityLabel} host skipped; no controller-local fallback: ${message}`
-        : `[dev-targets] QA placement skipped; keeping local fallback available: ${message}`);
+      logger.warn?.(`[dev-targets] QA ${authorityLabel} host skipped: ${message}`);
     }
   }
   if (best) return best;
-  logger.warn?.(selectMostAvailableMemory
-    ? `[dev-targets] QA ${authorityLabel} hosts unavailable; no controller-local fallback`
+  logger.warn?.(authorityLabel === 'browser'
+    ? '[dev-targets] QA browser hosts unavailable; no controller-local fallback'
     : '[dev-targets] QA targets unavailable; using local runtime placement');
   return null;
 }

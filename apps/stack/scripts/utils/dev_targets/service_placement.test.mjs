@@ -4,11 +4,9 @@ import test from 'node:test';
 import { mkdir, mkdtemp, readFile, lstat, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
 import * as placement from './service_placement.mjs';
 import { writeJsonAtomic } from '../fs/json.mjs';
 import { loadDevTargetsConfig } from './config.mjs';
-import { resolveRemoteCommandPolicy } from './remote_commands.mjs';
 
 import {
   resolveDevTargetServicePlans,
@@ -16,6 +14,11 @@ import {
 } from './service_placement.mjs';
 
 const targets = [{ name: 'mac' }, { name: 'windows' }];
+
+// What a host answers over ssh, and which host was asked.
+const linux = memoryKiB => ({ ok: true, out: `Linux x86_64\n${memoryKiB ?? ''}\n`, err: '' });
+const mac = { ok: true, out: 'Darwin arm64\n', err: '' };
+const asked = args => args.at(-2);
 
 async function withQaPlacementFixture(run) {
   const root = await mkdtemp(join(tmpdir(), 'hstack-qa-owner-'));
@@ -43,15 +46,15 @@ test('reload reconciles saved target snapshots and pools against the producer re
     }, commandExecution: { mode: 'auto', targets: ['linux2', 'nl1'] } });
     const probes = [];
     const dependencies = { logger: { warn() {} }, runCaptureResult: async (_command, args) => {
-      probes.push(args.find(arg => arg.startsWith('--target=')));
-      return { ok: true, out: 'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true}\n', err: '' };
+      probes.push(asked(args));
+      return linux();
     } };
     const loaded = await placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo', env }, dependencies);
     assert.deepEqual(loaded.config.targets.map(target => target.name), ['nl1', 'nl2']);
     assert.deepEqual(loaded.config.targets.map(target => target.ssh), ['current-nl1', 'current-nl2']);
     assert.deepEqual(loaded.config.commandExecution.targets, ['nl1']);
     assert.deepEqual(loaded.config.runtimePlacement.qa.targets, ['nl1']);
-    assert.deepEqual(probes, ['--target=nl1']);
+    assert.deepEqual(probes, ['current-nl1']);
     const saved = JSON.parse(await readFile(path, 'utf8'));
     assert.deepEqual(saved.targets, loaded.config.targets);
     assert.deepEqual(saved.commandExecution.targets, ['nl1']);
@@ -100,8 +103,7 @@ test('absent producer registries preserve standalone authority and retired saved
     const noProbe = { logger: { warn() {} }, runCaptureResult: async () => assert.fail('authority cannot move') };
     const standalone = await placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo',
       env: { ...env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'absent' } }, {
-      logger: { warn() {} }, runCaptureResult: async () => ({ ok: true,
-        out: 'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true}\n', err: '' }),
+      logger: { warn() {} }, runCaptureResult: async () => linux(),
     });
     assert.equal(standalone.daemonTarget?.name, 'linux2');
     assert.deepEqual(await readFile(path), before);
@@ -122,27 +124,16 @@ test('local QA daemon browser selects the most unreserved QA pool host without w
       } });
       const before = await readFile(path);
       const probes = [];
-      const policies = [];
       const result = await placement.resolveControlledQaBrowserTarget({ stackName: 'qa', sourceDir: '/repo',
         env: explicitDaemon ? { ...env, HAPPIER_STACK_QA_DAEMON_TARGETS: 'linux3,linux2,linux1' } : env }, {
         runCaptureResult: async (_command, args) => {
-          policies.push(resolveRemoteCommandPolicy(args.slice(args.indexOf('--') + 1)));
-          const target = args.find(arg => arg.startsWith('--target='));
+          const target = asked(args);
           probes.push(target);
-          const memory = target === '--target=linux1' ? [24900000, 3500000]
-            : ['--target=linux2', '--target=nl3'].includes(target) ? [10900000, 9000000] : [3800000, 3700000];
-          return { ok: true, out: `HSTACK_QA_HOST=${JSON.stringify({ platform: 'linux', arch: 'x64', remote: true,
-            availableMemoryKiB: memory[0], unreservedMemoryKiB: memory[1] })}\n`, err: '' };
+          return linux(target === 'linux1' ? 3500000 : ['linux2', 'nl3'].includes(target) ? 9000000 : 3700000);
         }, logger: { warn() {} },
       });
       assert.equal(result?.target?.name, explicitDaemon ? 'linux2' : 'nl3', 'browser must rank native unreserved memory within its configured QA pool');
-      for (const policy of policies) {
-        assert.equal(policy.commandClass, 'host-observation');
-        assert.equal(policy.heavyClass, '', 'host observations must not reserve heavyweight capacity');
-        assert.equal(policy.bootstrap, '0', 'host observations need no dependencies');
-        assert.equal(policy.workspaceSync, '0', 'host observations need no fresh checkout bytes');
-      }
-      assert.deepEqual(probes, explicitDaemon ? ['--target=linux3', '--target=linux2', '--target=linux1'] : ['--target=nl3', '--target=nl1', '--target=mac3-linux']);
+      assert.deepEqual(probes, explicitDaemon ? ['linux3', 'linux2', 'linux1'] : ['nl3', 'nl1', 'mac3-linux']);
       assert.deepEqual(await readFile(path), before, 'browser selection cannot move or initialize a daemon pin');
     }
   });
@@ -160,16 +151,15 @@ test('remote QA daemon browser ranks the pool without moving its fixed Machine',
       const probes = [];
       const result = await placement.resolveControlledQaBrowserTarget({ stackName: 'qa', sourceDir: '/repo', env }, {
         runCaptureResult: async (_command, args) => {
-          const target = args.find(arg => arg.startsWith('--target='));
+          const target = asked(args);
           probes.push(target);
-          if (target === '--target=linux3' && daemonHostUnavailable) return { ok: false, exitCode: 255, err: 'unavailable' };
-          const available = target === '--target=nl3' ? 180000000 : target === '--target=nl1' ? 90000000 : target === '--target=linux1' ? 30000000 : target === '--target=linux2' ? 8500000 : 700000;
-          return { ok: true, out: `HSTACK_QA_HOST=${JSON.stringify({ platform: 'linux', arch: 'x64', remote: true,
-            availableMemoryKiB: available, unreservedMemoryKiB: available })}\n`, err: '' };
+          if (target === 'linux3' && daemonHostUnavailable) return { ok: false, exitCode: 255, err: 'unavailable' };
+          const available = target === 'nl3' ? 180000000 : target === 'nl1' ? 90000000 : target === 'linux1' ? 30000000 : target === 'linux2' ? 8500000 : 700000;
+          return linux(available);
         }, logger: { warn() {} },
       });
       assert.equal(result.target.name, registeredHosts.at(-1));
-      assert.deepEqual(probes, [...['nl3', 'nl1'].filter(name => registeredHosts.includes(name)), 'mac3-linux'].map(name => `--target=${name}`));
+      assert.deepEqual(probes, [...['nl3', 'nl1'].filter(name => registeredHosts.includes(name)), 'mac3-linux']);
       assert.deepEqual(await readFile(path), before);
     }
   });
@@ -183,18 +173,14 @@ test('default browser pool reaches mac3-linux without probing the Darwin host', 
     const probes = [];
     const result = await placement.resolveControlledQaBrowserTarget({ stackName: 'qa', sourceDir: '/repo', env }, {
       logger: { warn() {} }, runCaptureResult: async (_command, args) => {
-        const name = args.find(arg => arg.startsWith('--target='));
+        const name = asked(args);
         probes.push(name);
-        if (name === '--target=nl1') return { ok: false, exitCode: 255, err: 'observation unavailable' };
-        const unreservedMemoryKiB = name === '--target=nl3' ? 9000000 : 90000000;
-        return { ok: true, err: '', out: `HSTACK_QA_HOST=${JSON.stringify({
-          platform: name === '--target=mac-host' ? 'darwin' : 'linux',
-          arch: name === '--target=nl3' ? 'x64' : 'arm64', remote: true, unreservedMemoryKiB,
-        })}\n` };
+        if (name === 'nl1') return { ok: false, exitCode: 255, err: 'observation unavailable' };
+        return name === 'nl3' ? linux(9000000) : { ok: true, out: 'Linux aarch64\n90000000\n', err: '' };
       },
     });
     assert.equal(result.target.name, 'mac3-linux');
-    assert.deepEqual(probes, ['--target=nl3', '--target=nl1', '--target=mac3-linux']);
+    assert.deepEqual(probes, ['nl3', 'nl1', 'mac3-linux']);
     assert.deepEqual(await readFile(path), before, 'selection cannot initialize or move the Machine');
   });
 });
@@ -206,13 +192,13 @@ test('explicit browser target selects a configured macOS host without moving the
     const before = await readFile(path);
     const probes = [];
     const boundaries = { logger: { warn() {} }, runCaptureResult: async (_command, args) => {
-      probes.push(args.find(arg => arg.startsWith('--target=')));
-      return { ok: true, out: 'HSTACK_QA_HOST={"platform":"darwin","arch":"arm64","remote":true}\n', err: '' };
+      probes.push(asked(args));
+      return mac;
     } };
     const result = await placement.resolveControlledQaBrowserTarget({ stackName: 'qa', sourceDir: '/repo',
       targetName: 'mac-host', env }, boundaries);
     assert.equal(result.target.name, 'mac-host');
-    assert.deepEqual(probes, ['--target=mac-host']);
+    assert.deepEqual(probes, ['mac-host']);
     assert.deepEqual(await readFile(path), before);
     await assert.rejects(placement.resolveControlledQaBrowserTarget({ stackName: 'qa', sourceDir: '/repo',
       targetName: 'missing', env }, boundaries), /configured targets/);
@@ -246,21 +232,19 @@ test('local QA daemon browser never falls back to the controller when no pool ho
   });
 });
 
-test('explicit fresh controlled QA uses the native automatic selector over its own pool', async () => {
+test('explicit fresh controlled QA takes the host with the most free memory in its own pool', async () => {
   await withQaPlacementFixture(async ({ root, config, env }) => {
     await writeJsonAtomic(join(root, 'qa', 'dev-targets.json'), { ...config,
       runtimePlacement: { ...config.runtimePlacement, daemon: { mode: 'local' } } });
+    const probes = [];
     const result = await placement.resolveControlledRuntimePlacement({ stackName: 'qa', stackBaseDir: join(root, 'qa'), sourceDir: '/repo', env }, {
-      runCaptureResult: async (command, args, options) => {
-        // A committed source checkout has no prepared packages, so it cannot launch the probe itself.
-        assert.equal(command, fileURLToPath(new URL('../../../bin/hstack-exec-exact', import.meta.url)));
-        const projection = JSON.parse(await readFile(options.env.HAPPIER_EXEC_CONFIG_PATH, 'utf8'));
-        assert.deepEqual(projection.commandExecution.targets, ['linux2', 'linux3']);
-        assert.equal(projection.commandExecution.includeLocal, false);
-        await assert.rejects(lstat(join(options.env.HAPPIER_EXEC_CONFIG_PATH, '..', 'mutagen')), { code: 'ENOENT' });
-        return { ok: true, out: `\rForcing synchronization cycle\r     \rHSTACK_QA_HOST=${JSON.stringify({ platform: 'linux', arch: 'x64', remote: true })}\n`, err: '[preferred-execution] selected linux3 (load=0.1, active=0, effective=0.1, fresh)\n' };
+      runCaptureResult: async (command, args) => {
+        assert.equal(command, 'ssh');
+        probes.push(asked(args));
+        return linux(asked(args) === 'linux3' ? 9000000 : 1000000);
       },
     });
+    assert.deepEqual(probes, ['linux2', 'linux3']);
     assert.equal(result.target.name, 'linux3');
     assert.deepEqual(result.runtimeTarget, { platform: 'linux', arch: 'x64' });
     assert.equal(result.targetPlans.length, 1);
@@ -329,11 +313,11 @@ test('shared database QA places only its server on the source host and keeps its
     const probes = [];
     const result = await placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo', env }, {
       runCaptureResult: async (command, args) => {
-        probes.push(args.find(arg => arg.startsWith('--target=')) ?? 'pool');
-        return { ok: true, out: 'HSTACK_QA_HOST={"platform":"darwin","arch":"arm64","remote":true}\n', err: '' };
+        probes.push(asked(args));
+        return mac;
       },
     });
-    assert.deepEqual(probes, ['--target=mac-host'], 'an explicit local daemon must not probe the command pool');
+    assert.deepEqual(probes, ['mac-host'], 'an explicit local daemon must not probe the command pool');
     assert.deepEqual(result.targetPlans[0].services, { server: true, daemon: false, expo: false });
     assert.equal(result.policy.daemons.mode, 'local');
   });
@@ -359,28 +343,25 @@ test('new opted-in QA pins the most unreserved available memory once and never f
     const probes = [];
     const dependencies = {
       runCaptureResult: async (_command, args) => {
-        const target = args.find(arg => arg.startsWith('--target='));
+        const target = asked(args);
         probes.push(target);
-        const memory = target === '--target=linux3' ? [14000000, 8000000]
-          : target === '--target=linux2' ? [10000000, 9000000] : [22000000, 7000000];
-        return { ok: true, out: `HSTACK_QA_HOST=${JSON.stringify({ platform: 'linux', arch: 'x64', remote: true,
-          availableMemoryKiB: memory[0], unreservedMemoryKiB: memory[1] })}\n`, err: '' };
+        return linux(target === 'linux3' ? 8000000 : target === 'linux2' ? 9000000 : 7000000);
       }, logger: { warn() {} },
     };
     const initial = await placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo', env }, dependencies);
     assert.equal(initial.daemonTarget?.name, 'linux2');
     const saved = JSON.parse(await readFile(join(root, 'qa', 'dev-targets.json'), 'utf8'));
     assert.deepEqual(saved.runtimePlacement.daemon, { mode: 'prefer-target', target: 'linux2', fallback: 'local' });
-    assert.deepEqual(probes, ['--target=linux3', '--target=linux2', '--target=linux1']);
+    assert.deepEqual(probes, ['linux3', 'linux2', 'linux1']);
     await writeJsonAtomic(join(root, 'producer', 'dev-targets.json'), { ...config, commandExecution: { mode: 'auto', targets: ['linux3'] } });
     probes.length = 0;
     await assert.rejects(placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo', env }, {
       ...dependencies, runCaptureResult: async (_command, args) => {
-        probes.push(args.find(arg => arg.startsWith('--target=')));
+        probes.push(asked(args));
         return { ok: false, exitCode: 255, err: 'unavailable' };
       },
     }), /daemon placement.*linux2.*unavailable/);
-    assert.deepEqual(probes, ['--target=linux2']);
+    assert.deepEqual(probes, ['linux2']);
     assert.equal(JSON.parse(await readFile(join(root, 'qa', 'dev-targets.json'), 'utf8')).runtimePlacement.daemon.target, 'linux2');
   });
 });
@@ -391,15 +372,13 @@ test('new QA ranks every initial host without imposing a validation admission fl
     const probes = [];
     const result = await placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo', env }, {
       runCaptureResult: async (_command, args) => {
-        const target = args.find(arg => arg.startsWith('--target='));
+        const target = asked(args);
         probes.push(target);
-        return { ok: true, out: `HSTACK_QA_HOST=${JSON.stringify({ platform: 'linux', arch: 'x64', remote: true,
-          availableMemoryKiB: target === '--target=linux3' ? 1 : 1000000,
-          unreservedMemoryKiB: target === '--target=linux3' ? 1 : 1000000 })}\n`, err: '' };
+        return linux(target === 'linux3' ? 1 : 1000000);
       }, logger: { warn() {} },
     });
     assert.equal(result.daemonTarget?.name, 'linux2');
-    assert.deepEqual(probes, ['--target=linux3', '--target=linux2']);
+    assert.deepEqual(probes, ['linux3', 'linux2']);
     assert.equal(JSON.parse(await readFile(join(root, 'qa', 'dev-targets.json'), 'utf8')).runtimePlacement.daemon.target, 'linux2');
   });
 });
@@ -413,7 +392,7 @@ test('QA creation policy never overrides an explicit Machine or the producer and
     assert.equal((await placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo', env }, noProbe)).daemonTarget, null);
     assert.equal((await placement.resolveControlledRuntimePlacement({ stackName: 'producer', sourceDir: '/repo', env }, noProbe)).daemonTarget, undefined);
     await assert.rejects(placement.resolveControlledRuntimePlacement({ stackName: 'no-capacity', sourceDir: '/repo', env }, {
-      runCaptureResult: async () => ({ ok: true, out: 'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true}\n', err: '' }), logger: { warn() {} },
+      runCaptureResult: async () => linux(), logger: { warn() {} },
     }), /no QA daemon host.*no Machine pin was written/);
     await assert.rejects(readFile(join(root, 'no-capacity', 'dev-targets.json')), { code: 'ENOENT' });
   });
@@ -429,7 +408,7 @@ test('automatic QA placement cannot infer outer Windows disk health from a confi
     await writeJsonAtomic(join(root, 'producer', 'dev-targets.json'), { ...config, targets: [...config.targets, wsl] });
     env.HAPPIER_STACK_QA_DAEMON_TARGETS = 'windows1-linux,linux3';
     await assert.rejects(placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo', env }, {
-      runCaptureResult: async () => ({ ok: true, out: 'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true,"unreservedMemoryKiB":14000000}\n', err: '' }),
+      runCaptureResult: async () => linux(14000000),
       logger: { warn() {} },
     }), /outer Windows disk health.*no Machine pin was written/);
     await assert.rejects(placement.resolveControlledQaBrowserTarget({ stackName: 'qa', sourceDir: '/repo', env }, {
@@ -455,16 +434,10 @@ test('shared database QA pins its Machine to one named host independently of cha
     const request = { stackName: 'qa', sourceDir: '/repo',
       env: { ...env, HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'producer' } };
     const probe = {
-      runCaptureResult: async (command, args, options) => {
-        const server = args.includes('--target=mac-host');
-        if (!server) {
-          const projection = JSON.parse(await readFile(options.env.HAPPIER_EXEC_CONFIG_PATH, 'utf8'));
-          assert.ok(args.includes('--target=mac3-linux'), 'Machine placement must use the exact pin');
-          assert.equal(projection.commandExecution.target, 'mac3-linux');
-        }
-        return { ok: true, out: `HSTACK_QA_HOST=${JSON.stringify({ platform: server ? 'darwin' : 'linux',
-          arch: server ? 'arm64' : 'x64', remote: true, hostAvailableMemoryKiB: 14 * 1024 * 1024 })}\n`,
-          err: server ? '' : '[preferred-execution] selected mac3-linux (load=0.1)\n' };
+      runCaptureResult: async (_command, args) => {
+        if (asked(args) === 'mac-host') return mac;
+        assert.equal(asked(args), 'mac3-linux', 'Machine placement must use the exact pin');
+        return linux();
       }, logger: { warn() {} },
     };
     const result = await placement.resolveControlledRuntimePlacement({
@@ -480,8 +453,8 @@ test('shared database QA pins its Machine to one named host independently of cha
     ]);
     await assert.rejects(placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo',
       env: { ...env, HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'producer' } }, {
-      runCaptureResult: async (_command, args) => args.includes('--target=mac-host')
-        ? { ok: true, out: 'HSTACK_QA_HOST={"platform":"darwin","arch":"arm64","remote":true}\n', err: '' }
+      runCaptureResult: async (_command, args) => asked(args) === 'mac-host'
+        ? mac
         : { ok: false, exitCode: 255, err: 'offline' }, logger: { warn() {} },
     }), /daemon placement.*mac3-linux.*unavailable/);
   });
@@ -524,17 +497,17 @@ test('malformed QA probe falls back locally with redacted stdout and stderr; exp
     env.K = 'private-development-account-key';
     const warnings = [];
     const dependencies = { runCaptureResult: async () => ({ ok: true,
-      out: 'private-development-account-key\n\rForcing synchronization\rHSTACK_QA_HOST=invalid token=qa-secret\n',
-      err: '[preferred-execution] selected linux3 (load=0) password=private-password\n',
+      out: 'private-development-account-key\nSunOS sun4u token=qa-secret\n',
+      err: 'password=private-password\n',
     }), logger: { warn: message => warnings.push(message) } };
     const result = await placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo', env }, dependencies);
     assert.equal(result.target, null);
     const diagnostic = warnings.join('\n');
-    assert.match(diagnostic, /malformed.*stdout=.*Forcing synchronization.*stderr=/s);
+    assert.match(diagnostic, /unsupported platform.*stdout=.*SunOS.*stderr=/s);
     assert.doesNotMatch(diagnostic, /qa-secret|private-password|private-development-account-key/);
     await writeJsonAtomic(join(root, 'qa', 'dev-targets.json'), { ...config, runtimePlacement: { ...config.runtimePlacement, server: { mode: 'prefer-target', target: 'linux3' } } });
     await assert.rejects(placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo', env }, dependencies), error => {
-      assert.match(error.message, /authoritative.*malformed.*stdout=.*stderr=/s);
+      assert.match(error.message, /authoritative.*unsupported platform.*stdout=.*stderr=/s);
       assert.doesNotMatch(error.message, /qa-secret|private-password|private-development-account-key/);
       return true;
     });
@@ -547,21 +520,19 @@ test('controlled QA ordered placement skips unavailable workers and uses local o
     const attempted = [];
     const diagnostics = [];
     const result = await placement.resolveControlledRuntimePlacement({ stackName: 'qa', stackBaseDir: join(root, 'qa'), sourceDir: '/repo', env }, {
-      runCaptureResult: async (command, args) => { attempted.push(args.find(arg => arg.startsWith('--target='))); return { ok: false, exitCode: 255, err: 'offline' }; },
+      runCaptureResult: async (command, args) => { attempted.push(asked(args)); return { ok: false, exitCode: 255, err: 'offline' }; },
       logger: { warn: message => diagnostics.push(message) },
     });
-    assert.deepEqual(attempted, ['--target=linux2', '--target=linux3']);
+    assert.deepEqual(attempted, ['linux2', 'linux3']);
     assert.equal(result.target, null);
     assert.deepEqual(result.runtimeTarget, { platform: process.platform, arch: process.arch });
     assert.ok(diagnostics.some(message => message.includes('linux2') && message.includes('offline')));
     assert.ok(diagnostics.some(message => message.includes('linux3') && message.includes('offline')));
     const next = await placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo', env }, {
-      runCaptureResult: async (command, args) => ({ ok: true,
-        out: `HSTACK_QA_HOST=${JSON.stringify({ platform: 'linux', arch: 'x64', remote: args.includes('--target=linux3') })}\n`,
-        err: args.includes('--target=linux2') ? '[preferred-execution] linux2 unavailable; using local fallback\n' : '',
-      }), logger: { warn: message => diagnostics.push(message) },
+      runCaptureResult: async (_command, args) => (asked(args) === 'linux3' ? linux() : { ok: false, exitCode: 255, err: 'offline' }),
+      logger: { warn: message => diagnostics.push(message) },
     });
-    assert.equal(next.target?.name, 'linux3', 'an exact-target local fallback must not skip the next ordered worker');
+    assert.equal(next.target?.name, 'linux3', 'an unavailable worker must not skip the next one');
   });
 });
 
@@ -576,12 +547,6 @@ test('controlled QA per-stack local override avoids target probes; retained remo
     await assert.rejects(placement.resolveControlledRuntimePlacement({ stackName: 'qa', stackBaseDir: join(root, 'qa'), sourceDir: '/repo', env }, {
       runCaptureResult: async () => ({ ok: false, exitCode: 255, err: 'offline' }),
     }), /persisted server placement.*linux2.*unavailable/);
-    await assert.rejects(placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo', env }, {
-      runCaptureResult: async () => ({ ok: true,
-        out: `HSTACK_QA_HOST=${JSON.stringify({ platform: process.platform, arch: process.arch, remote: false })}\n`,
-        err: '[preferred-execution] using local fallback\n',
-      }), logger: { warn() {} },
-    }), /authoritative.*linux2.*local/);
   });
 });
 
@@ -637,10 +602,9 @@ test('controlled QA failover excludes only failed workers and never excludes ret
   await withQaPlacementFixture(async ({ root, config, env }) => {
     await writeJsonAtomic(join(root, 'qa', 'dev-targets.json'), config);
     const result = await placement.resolveControlledRuntimePlacement({ stackName: 'qa', sourceDir: '/repo', env, excludeTargetNames: ['linux2'] }, {
-      runCaptureResult: async (command, args, options) => {
-        const projection = JSON.parse(await readFile(options.env.HAPPIER_EXEC_CONFIG_PATH, 'utf8'));
-        assert.deepEqual(projection.commandExecution.targets, ['linux3']);
-        return { ok: true, out: `HSTACK_QA_HOST=${JSON.stringify({ platform: 'linux', arch: 'x64', remote: true })}\n`, err: '[preferred-execution] selected linux3 (load=0.1)\n' };
+      runCaptureResult: async (_command, args) => {
+        assert.equal(asked(args), 'linux3');
+        return linux(1000000);
       },
     });
     assert.equal(result.target.name, 'linux3');
