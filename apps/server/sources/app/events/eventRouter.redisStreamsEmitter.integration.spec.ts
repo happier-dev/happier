@@ -190,7 +190,7 @@ async function connectClient(
 describe("eventRouter redis streams emitter integration", () => {
     it('retires remote preview credentials and an in-flight mint through the existing Redis push', async () => {
         const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'test', publicBaseUrl: 'https://app.happier.test',
-            hostOriginBaseDomain: 'preview.happier.test' });
+            hostOriginBaseDomain: 'preview.other.test' });
         const resource: LocalServicePreviewResourceV1 = { previewId: 'remote-preview', machineId: 'machine',
             owner: { kind: 'user', id: 'starter' }, serviceTarget: { kind: 'managed_service', machineId: 'machine',
                 managedServiceId: 'instance', cwd: '/workspace', declaration: { workspaceRefId: 'workspace', selection: { kind: 'manifest', name: 'web' } } },

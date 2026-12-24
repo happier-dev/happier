@@ -11,7 +11,7 @@ import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
 import { prepareAttachmentPayloads } from '../../../../../../ui/sources/sync/domains/attachments/prepareAttachmentPayloads';
 import { prepareDiscussionAttachmentUpload, requestDiscussionAttachmentUpload } from '../../../../../../ui/sources/sync/api/discussions/discussionAttachmentTransport';
-import { createDiscussionActionAdapter } from '../../../../../../ui/sources/sync/api/discussions/discussionActions';
+import { createDiscussionActionAdapter, readDiscussionExactMessages } from '../../../../../../ui/sources/sync/api/discussions/discussionActions';
 import { publishMountedDiscussionChanges } from '../../../../../../ui/sources/sync/domains/discussions/discussionChangeWatch';
 import { createDiscussionRepository } from '../../../../../../ui/sources/sync/ops/discussions/discussionRepository';
 import { client } from '../../../../../../ui/sources/sync/ops/discussions/discussionRepository.testkit';
@@ -96,19 +96,23 @@ describe('UI-prepared Discussion attachment transport (SQLite composition)', () 
             expect(later.statusCode, later.body).toBe(200);
             const scope = { serverId: 'test-home', accountId: reader.id };
             const reads: string[] = [];
-            const execute = createDiscussionActionAdapter({ scope, availability: 'available', accountMode: 'plain',
+            const adapter: Parameters<typeof createDiscussionActionAdapter>[0] = { scope, availability: 'available', accountMode: 'plain',
                 encryption: null, request: async (url, init) => {
-                    reads.push(url);
-                    const response = await participant.app.inject({ url, headers: Object.fromEntries(new Headers(init?.headers).entries()) });
+                    const messages = typeof init?.body === 'string' ? JSON.parse(init.body).messages as { messageId: string }[] : [];
+                    reads.push([url, ...messages.map(row => row.messageId)].join(' '));
+                    const response = await participant.app.inject({ url, headers: Object.fromEntries(new Headers(init?.headers).entries()),
+                        ...(typeof init?.body === 'string' ? { method: 'POST' as const, payload: init.body } : {}) });
                     return new Response(response.body, { status: response.statusCode });
                 },
-            });
+            };
+            const execute = createDiscussionActionAdapter(adapter);
             const context = { surface: 'ui' as const, serverId: scope.serverId };
             const repository = createDiscussionRepository({ scope, address: scope, client: client({
                 get: async id => ({ kind: 'succeeded', value: DiscussionDetailsResultV1Schema.parse(
                     await execute({ actionId: 'discussion.get', input: { discussionId: id }, context })) }),
                 read: async (id, input = {}) => ({ kind: 'succeeded', value: DiscussionReadResultV1Schema.parse(
                     await execute({ actionId: 'discussion.read', input: { discussionId: id, ...input }, context })) }),
+                exactMessages: (messages, signal, representation) => readDiscussionExactMessages(adapter, messages, signal, representation),
             }) });
             const unmount = repository.mount({ discussionId });
             try {
@@ -139,7 +143,7 @@ describe('UI-prepared Discussion attachment transport (SQLite composition)', () 
                 const next = await applyChanges(after);
                 await vi.waitFor(() => expect(attachmentMessage(naturalPost.message.id)?.removedAttachments)
                     .toEqual([{ blobId, removedByAccountId: owner.id }]));
-                expect(reads).toEqual([`${attachmentBase}?messageId=${naturalPost.message.id}`]);
+                expect(reads).toEqual([`/v1/discussions/messages/read ${naturalPost.message.id}`]);
 
                 // The Account feed coalesces both writes. Replaying the page must catch both old rows.
                 const secondBlobId = natural.leaves[1]!.blobId;
@@ -154,10 +158,8 @@ describe('UI-prepared Discussion attachment transport (SQLite composition)', () 
                     expect(attachmentMessage(otherPost.message.id)?.removedAttachments)
                         .toEqual([{ blobId: otherBlobId, removedByAccountId: owner.id }]);
                 });
-                expect(reads).toEqual([
-                    `${attachmentBase}?messageId=${naturalPost.message.id}`,
-                    `${attachmentBase}?messageId=${otherPost.message.id}`,
-                ]);
+                // One read opens every changed message.
+                expect(reads).toEqual([`/v1/discussions/messages/read ${naturalPost.message.id} ${otherPost.message.id}`]);
                 expect(thread().messages.map(row => row.seq)).toEqual([1, 2, 3, 4]);
             } finally { unmount(); repository.clear(); }
         } finally {

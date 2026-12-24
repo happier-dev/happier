@@ -11,7 +11,11 @@ import * as privateFiles from '@/storage/blob/files';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { sealEnrolledRecipientKey } from "@/app/deployments/deploymentAccountRecipient.testkit";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { readArtifactRecipientCensusInTx } from "./artifactAccessService";
@@ -44,17 +48,20 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
     const body = (value: string) => encodePlainArtifactStoredContent({ body: value });
 
     it.each(['plain', 'e2ee'] as const)('keeps durable approval history but settles live-only input out of the %s head and revisions (DBW R17)', async mode => {
-        const keys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: mode, ...createSignedAccountContentBinding(keys.publicKey) } });
+        const custody = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;
+        const owner = custody ? { id: custody.accountId } : await db.account.create({ data: { encryptionMode: mode } });
+        const serverIdentityId = await getOrCreateServerIdentityId();
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: owner.id })).toString('base64url')}.signature`;
         const app = createAuthenticatedTestApp();
         app.addHook('onRequest', async request => { request.headers['x-test-user-id'] = owner.id; });
         artifactsRoutes(app);
+        registerAccountEncryptionRoutes(app);
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
         try {
             await runWithServerHttpBaseUrl(origin, async () => {
-                const accountArtifactStore = createAccountArtifactStore({ credentials: { token, encryption: mode === 'plain' ? null
-                    : { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey } }, getAccountEncryptionMode: async () => mode,
+                const accountArtifactStore = createAccountArtifactStore({ credentials: { token, encryption: custody
+                    ? { type: 'dataKey', publicKey: custody.retiredContent.publicKey, machineKey: custody.retiredContent.secretKey,
+                        contentRoot: custody.rotatedRoot } : null }, serverIdentityId, getAccountEncryptionMode: async () => mode,
                     resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
                         features: { artifacts: { queryHints: { enabled: true } } }, capabilities: {},
                     }) }) });
@@ -590,7 +597,12 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                 sha256: createHash('sha256').update(bytes).digest('hex') } }),
             blob: { blobId, content: { t: 'plain' as const, v: privacyKit.encodeBase64(bytes) } } };
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
-            process.env.HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES = '1';
+            // The limit drops while the bytes are being stored, so the commit refuses an upload that already has custody.
+            const write = privateFiles.writePrivateFile;
+            const storing = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementationOnce(async (key, content) => {
+                await write(key, content);
+                process.env.HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES = '1';
+            });
             const deletion = vi.spyOn(privateFiles, 'deletePrivateFile').mockRejectedValueOnce(new Error('Storage unavailable'));
             try {
                 expect((await app.inject({ method: 'POST', url: '/v1/artifacts/content/binary', headers: headers(owner.id), payload })).statusCode).toBe(500);
@@ -611,7 +623,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                 await expect(readPrivateFile(custody[0]!.path)).rejects.toThrow();
                 expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${id}/blobs/${blobId}`, headers: headers(owner.id) })).json())
                     .toEqual({ blobId, content: { t: 'plain', v: privacyKit.encodeBase64(bytes) } });
-            } finally { deletion.mockRestore(); }
+            } finally { storing.mockRestore(); deletion.mockRestore(); }
         });
     });
 
@@ -1100,18 +1112,20 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
     });
 
     it("keeps E2EE history opaque and requires a current recipient envelope and edit grant for restore", async () => {
-        const owner = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
-        const editor = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const editor = await createEnrolledE2eeFixtureAccount();
         const id = crypto.randomUUID();
         const key = tweetnacl.randomBytes(32);
-        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }));
+        const ownerKey = await sealEnrolledRecipientKey(owner.id, key, 'artifact');
+        const editorKey = await sealEnrolledRecipientKey(editor.id, key, 'artifact');
         const original = new Uint8Array([1, 2, 3, 4]);
         const replacement = new Uint8Array([5, 6, 7, 8]);
         const restoredHeader = new Uint8Array([9, 10, 11, 12]);
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             expect((await app.inject({ method: "POST", url: "/v1/artifacts", headers: headers(owner.id), payload: {
                 id, header: privacyKit.encodeBase64(original), body: privacyKit.encodeBase64(original),
-                dataEncryptionKey: privacyKit.encodeBase64(wrap(owner.contentPublicKey!)),
+                dataEncryptionKey: ownerKey.encryptedDataKey,
+                expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint,
             } })).statusCode).toBe(200);
             expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}`, headers: headers(owner.id),
                 payload: { body: privacyKit.encodeBase64(replacement), expectedBodyVersion: 1 } })).statusCode).toBe(200);
@@ -1119,13 +1133,14 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             expect((await app.inject({ method: "GET", url: `/v1/artifacts/${id}/revisions`, headers: headers(editor.id) })).statusCode).toBe(503);
             expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}/revisions/1/restore`, headers: headers(editor.id),
                 payload: { header: privacyKit.encodeBase64(restoredHeader), body: privacyKit.encodeBase64(restoredHeader),
-                    expectedHeaderVersion: 1, expectedBodyVersion: 2 } })).statusCode).toBe(404);
+                    expectedHeaderVersion: 1, expectedBodyVersion: 2 } })).statusCode).toBe(503);
             expect((await db.artifact.findUniqueOrThrow({ where: { id } })).body).toEqual(replacement);
             const census = await inTx(tx => readArtifactRecipientCensusInTx(tx, { actorAccountId: owner.id, artifactId: id }));
             if (!census.ok) throw new Error(census.error);
-            const fingerprint = census.value.recipients.find(row => row.recipientAccountId === editor.id)!.contentPublicKeyFingerprint!;
+            expect(census.value.recipients).toContainEqual(expect.objectContaining({ recipientAccountId: editor.id, encryptedDataKey: null }));
             await db.artifactKeyEnvelope.create({ data: { artifactId: id, recipientAccountId: editor.id,
-                encryptedDataKey: wrap(editor.contentPublicKey!), recipientContentPublicKeyFingerprint: fingerprint } });
+                encryptedDataKey: privacyKit.decodeBase64(editorKey.encryptedDataKey),
+                recipientContentPublicKeyFingerprint: editorKey.recipientContentPublicKeyFingerprint } });
             const list = await app.inject({ method: "GET", url: `/v1/artifacts/${id}/revisions`, headers: headers(editor.id) });
             expect(list.statusCode).toBe(200);
             expect(list.json().revisions[0]).toMatchObject({ bodyVersion: 1, body: privacyKit.encodeBase64(original), sizeBytes: 4 });

@@ -137,7 +137,7 @@ it('exposes structural occurrences to the owner and current grantees, and refuse
             const response = await app.inject({ method: 'GET', url: `/v1/machines/${machine.id}/presence`,
                 headers: { 'x-test-user-id': actor.id } });
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toEqual({ kind: 'present', machineId: machine.id, transitions: null });
+            expect(response.json()).toEqual({ kind: 'present', machineId: machine.id, transitions: null, occurrences: [] });
         }
         const denied = await app.inject({ method: 'GET', url: `/v1/machines/${machine.id}/presence`,
             headers: { 'x-test-user-id': other.id } });
@@ -145,7 +145,7 @@ it('exposes structural occurrences to the owner and current grantees, and refuse
     });
 });
 
-it('shares one Account publication with the semantic writer recovering the Machine', async () => {
+it('publishes the semantic writer\'s change and the Machine coming online in one transaction', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}', active: false } });
     const daemonState = encodePlainMachineStoredContent({ status: 'running' });
@@ -155,7 +155,7 @@ it('shares one Account publication with the semantic writer recovering the Machi
             const accountChanges = await markAccountsChanged(transaction, { accountIds: [owner.id], kind: 'machine', entityId: machine.id });
             return { recipientAccountIds: [owner.id], wasOffline: !row.active, lastActiveAt: row.lastActiveAt, accountChanges };
         }));
-    expect(await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).toEqual({ seq: 1 });
+    expect(await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).toEqual({ seq: 2 });
     expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id }, select: { active: true, daemonState: true, daemonStateVersion: true } }))
         .toEqual({ active: true, daemonState, daemonStateVersion: 1 });
 });

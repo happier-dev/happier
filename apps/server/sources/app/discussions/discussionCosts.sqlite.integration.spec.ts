@@ -113,7 +113,7 @@ describe('Discussion owner cost contracts (SQLite; not PostgreSQL lock evidence)
                     { t: 'mention', participant: { kind: 'session', sessionId: session.id } },
                     { t: 'text', text: 'Question' },
                 ] } }, mentionedAccountIds: [], mentionedSessionIds: [session.id],
-            } }), 2);
+            } }), 3); // the Discussion, the addressed Session and its Follow demand
             expect(addressed).toMatchObject({ ok: true });
             expect(await db.accountChange.findUniqueOrThrow({ where: {
                 accountId_kind_entityId: { accountId: owner.id, kind: 'session', entityId: uninvolved.id },

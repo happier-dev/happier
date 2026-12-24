@@ -64,9 +64,9 @@ export function discussionFollowPublicationCostContracts(): void {
                 const publications = after.seq - before.seq;
                 console.info('DISCUSSION_FOLLOW_PUBLICATION_COST', JSON.stringify({ unrelatedAttachments: count,
                     publications, changedDestinations: changed.length, retry }));
-                // One real Discussion publication plus each changed destination;
-                // a retry publishes neither, independent of attachment inventory.
-                expect(publications).toBe(retry ? 0 : 1 + changedSessionIds.length);
+                // One Discussion publication plus, for each changed destination, its Session row and its
+                // Follow demand, independent of attachment inventory. A retry adds no message.
+                expect(publications).toBe((retry ? 0 : 1) + 2 * changedSessionIds.length);
                 expect(changed.map(row => row.entityId).sort()).toEqual([...changedSessionIds].sort());
                 for (const row of afterChanges) {
                     if (!changedSessionIds.includes(row.entityId)) expect(row).toEqual(baseline.get(row.entityId));
@@ -99,7 +99,8 @@ export function discussionFollowPublicationCostContracts(): void {
             }));
             expect((await observe(reader.id)).observations).toEqual([]);
             expect((await observe(unrelatedIds[0]!)).observations).toEqual([]);
-            await measure(addressedRequest, [], true);
+            // A retry only wakes the addressed Session that still owes its answer.
+            await measure(addressedRequest, [target.id], true);
         } finally {
             await db.discussion.deleteMany({ where: { ownerAccountId: owner.id } });
             await db.session.deleteMany({ where: { accountId: owner.id } });

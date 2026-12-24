@@ -42,6 +42,7 @@ describe("artifact publication grants performance contracts (W4-LOCAL-6)", () =>
                     id: "art-1",
                     kind: "note",
                     accountId: "owner-1",
+                    ownerTeamId: null,
                     sharedFolderId: null,
                     grants: [],
                 }),

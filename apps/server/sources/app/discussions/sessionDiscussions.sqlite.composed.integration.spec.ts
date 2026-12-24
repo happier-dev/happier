@@ -2521,7 +2521,7 @@ describe('First-class Discussions service (SQLite)', () => {
             const restoreHttp = installAxiosFastifyAdapter({ app, origin });
             const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: owner.id })).toString('base64url')}.fixture`, encryption: null };
             const admissions: string[] = [];
-            const session = createMutableApiSessionClientFixture({ sessionId: target.id, overrides: {
+            const session = createMutableApiSessionClientFixture({ sessionId: target.id, metadataPermissionMode: 'default', overrides: {
                 getServerBinding: () => ({ serverId, serverUrl: origin }),
                 getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {
                     sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } },
