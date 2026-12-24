@@ -424,7 +424,9 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     ...(externalAuthorization ? { externalActionExecutionAuthorization: externalAuthorization } : {}),
     // Ingress alone decides which admitted roots carry their signed envelope.
     // Replay resumes that same root, so retain exactly what its context holds.
+    // A readable envelope repeats the input, so live-only input stays with the waiting invocation.
     ...(externalAuthorization?.binding.actionId === params.actionId && params.context.originalActionEnvelope
+      && !(params.context.originalActionEnvelope.v === 1 && getActionSpec(params.actionId).approvalInputCustody === 'live_only')
       ? { originalActionEnvelope: params.context.originalActionEnvelope } : {}),
     ...(externalActionInputSignature ? { externalActionInputSignature } : {}),
     ...(targetSessionId ? { sessionId: targetSessionId } : {}),

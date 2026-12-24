@@ -2846,6 +2846,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? args.ctx.externalActionExecutionAuthorization : undefined;
     const deploymentRolloutSemanticInput = actionId === null ? undefined : readDeploymentApprovalSemanticInput(actionId,
       readRecord(request.preview).deploymentRolloutSemanticInput);
+    // Live-only input is never stored, so its waiting invocation supplies its own signed envelope.
+    const originalActionEnvelope = origin?.success ? origin.data.originalActionEnvelope
+      ?? (args.liveOnlyActionArgs === undefined ? undefined : args.ctx.originalActionEnvelope) : undefined;
     let executionContext: DaemonReplayContext = {
       ...(replayHome !== undefined ? { [verifiedDaemonReplayHome]: replayHome } : {}),
       approvalOrigin: request.origin ?? null,
@@ -2891,8 +2894,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ? { externalActionExecutionAuthorization: retainedLogsContext?.externalActionExecutionAuthorization
               ?? origin.data.externalActionExecutionAuthorization }
           : {}),
-        ...(approvalExecutor.kind !== 'app' && origin.data.originalActionEnvelope
-          ? { originalActionEnvelope: origin.data.originalActionEnvelope } : {}),
+        ...(approvalExecutor.kind !== 'app' && originalActionEnvelope ? { originalActionEnvelope } : {}),
         ...(origin.data.principalId && origin.data.credentialId && origin.data.accountId
           && origin.data.externalActionExecutionAuthorization
           && 'grant' in origin.data.externalActionExecutionAuthorization.binding
