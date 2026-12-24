@@ -7,6 +7,7 @@ import {
   type MachineScheduledState,
 } from '@/sync/domains/machines/scheduled/machineScheduledStore';
 import { useMachineDaemonReadTarget } from '@/sync/domains/machines/useMachineDaemonReadTarget';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 
 import { MachineScheduledList } from './MachineScheduledList';
 
@@ -21,6 +22,7 @@ const NO_SUBSCRIPTION = () => () => {};
 /**
  * Machine → Scheduled: the Scheduled store's read for this Machine (machines.scheduled.list/watch), demanded only
  * while the tab is presented; file events push cron/launchd changes, Read again re-reads on demand. No polling.
+ * The schedules are the computer owner's own: on somebody else's computer the section isn't there and nothing is read.
  */
 export function MachineScheduledTab(props: MachinePageTabBodyProps) {
   const { key: { serverId }, accountBinding: binding, enabled, offline } = useMachineDaemonReadTarget({
@@ -29,10 +31,11 @@ export function MachineScheduledTab(props: MachinePageTabBodyProps) {
     online: props.online,
     observeDaemonStateVersion: false,
   });
+  const shared = useServerScopedMachine(props.serverId, props.machineId, machine => machine?.isShared === true);
   const [pageSize, setPageSize] = React.useState(PAGE_ROWS);
   const key = React.useMemo<MachineScheduledKey | null>(
     () =>
-      binding && serverId
+      binding && serverId && !shared
         ? {
             serverId,
             machineId: props.machineId,
@@ -41,7 +44,7 @@ export function MachineScheduledTab(props: MachinePageTabBodyProps) {
             credentialKey: binding.credentialKey,
           }
         : null,
-    [binding, pageSize, props.machineId, serverId],
+    [binding, pageSize, props.machineId, serverId, shared],
   );
   const observe = React.useMemo(
     () =>
@@ -63,6 +66,7 @@ export function MachineScheduledTab(props: MachinePageTabBodyProps) {
   const more = React.useCallback(() => {
     if (enabled) setPageSize((rows) => rows + PAGE_ROWS);
   }, [enabled]);
+  if (shared) return null;
   return (
     <MachineScheduledList
       machineName={props.machineName}

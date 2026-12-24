@@ -1494,9 +1494,11 @@ describe('MCP servers collection and tools', () => {
         });
         const second = createMachineFixture({ id: 'machine-2', activeAt: Date.now(), access: machine.access, metadata: { ...machine.metadata!, host: 'nl2', displayName: 'nl2' } });
         const away = createMachineFixture({ id: 'machine-away', active: false, activeAt: 1, access: machine.access, metadata: { ...machine.metadata!, host: 'away', displayName: 'Away' } });
-        accountMachines = [second, away];
-        storage.getState().applyMachines([machine, second, away], true, { sourceServerId: scope.serverId });
-        observeMachinePresenceForTest(scope, [machine.id, second.id, away.id]);
+        // Another person's computer: the servers set up there are theirs, so it is never asked, not even by Check again.
+        const friends = createMachineFixture({ id: 'machine-friend', activeAt: Date.now(), isShared: true, access: targetMachine.access, metadata: { ...machine.metadata!, host: 'friend', displayName: 'Friend' } });
+        accountMachines = [second, away, friends];
+        storage.getState().applyMachines([machine, second, away, friends], true, { sourceServerId: scope.serverId });
+        observeMachinePresenceForTest(scope, [machine.id, second.id, away.id, friends.id]);
         detectedByMachine = {
             'machine-1': { ok: true, servers: [
                 server('codex', 'github', ['-y', '@modelcontextprotocol/server-github']),
@@ -1522,6 +1524,7 @@ describe('MCP servers collection and tools', () => {
         expect([...new Set(rowIds())]).toEqual(['mcp.found.row.machine-1.codex.github', 'mcp.found.row.machine-1.codex.linear',
             'mcp.found.row.machine-1.claude.playwright']);
         expect(screen.findByTestId('mcp.found.action.machine-1.claude.playwright')?.props.onPress).toBeUndefined();
+        expect(screen.findAll(node => String(node.props.testID ?? '').endsWith('.machine-friend'))).toEqual([]);
         // One machine's failed read stays in its own section.
         await vi.waitFor(() => expect(screen.findByTestId('mcp.found.failed.machine-2')).not.toBeNull());
         expect(screen.findByTestId('mcp.found.failed.machine-1')).toBeNull();

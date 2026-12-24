@@ -304,6 +304,18 @@ it.each([
     await expectQuietUnmount(screen);
 });
 
+// The computer's schedules are its owner's: a person it is shared with is neither shown the list nor asks for it.
+it.each([['alice', false], ['account-a', true]] as const)('shows the schedules of a computer owned by %s only to its owner', async (owner, shown) => {
+    onTestFinished(() => { router.setParams({ tab: 'overview' }); });
+    router.setParams({ tab: 'services' });
+    const { screen } = await mountMachinePage({ active: true, activeAt: Date.now(), isShared: owner !== 'account-a',
+        access: { custodian: { accountId: owner, displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+    await vi.waitFor(() => expect(screen.findByTestId('machine-page-tab-body.services')).not.toBeNull());
+    expect(screen.findByTestId('machine-scheduled') !== null).toBe(shown);
+    const asked = probe.rpc.mock.calls.some(call => JSON.stringify(call).includes('machines.scheduled.'));
+    if (!shown) expect(asked).toBe(false);
+});
+
 it.each(['network', 'sharing', 'isolation'] as const)('detail-navigation.Machine: Security pushes its %s page with a way back', async (page) => {
     const { screen } = await mountMachinePage();
     await act(async () => { router.setParams({ tab: 'security', page }); });

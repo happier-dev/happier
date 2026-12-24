@@ -22,6 +22,7 @@ import { Text } from '@/components/ui/text/Text';
 import type { FoundMachineScanOf } from '@/sync/domains/capabilities/found/useFoundMachineScans';
 import { useReachMachines, type ReachMachine } from '@/sync/domains/capabilities/reach/useReachProjection';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useMachineDisplayById } from '@/sync/store/hooks';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -49,7 +50,10 @@ export const McpDetectedServersScreen = React.memo(function McpDetectedServersSc
     const router = useRouter();
     const { approval: importApproval, scope: catalogScope } = useMcpServersSettings();
     const { machines } = useReachMachines();
-    const ordered = React.useMemo(() => [...machines].sort((a, b) => Number(a.online !== true) - Number(b.online !== true)), [machines]);
+    // What the Agents on another person's computer have set up is theirs: that computer refuses the read, so it isn't asked.
+    const sharedIds = useMachineDisplayById(displays => Object.values(displays).filter(machine => machine.isShared).map(machine => machine.id));
+    const ordered = React.useMemo(() => machines.filter(machine => !sharedIds.includes(machine.machineId))
+        .sort((a, b) => Number(a.online !== true) - Number(b.online !== true)), [machines, sharedIds]);
     const machineIds = React.useMemo(() => ordered.map((machine) => machine.machineId), [ordered]);
     const found = useFoundMcpServers(machineIds);
     const { scan, execution } = found;
