@@ -19928,7 +19928,7 @@ const polish: TeamsTranslationRoot = {
             shared: {
                 notShared: "Nieudostępnione",
                 totals: "Sumy",
-                totalsWithOutside: "Sumy, z użyciem poza Happier",
+                totalsWithOutside: "Sumy + użycie zewnętrzne",
                 shares: "Udostępnia",
                 membersDescription: "Każdy członek sam decyduje, co udostępnia.",
                 nothingUsed: "Brak użycia",

@@ -204,6 +204,26 @@ export function HappierDataRows(props: HappierDataRowsProps) {
           backgroundColor: props.theme.colors.control }}>
           <HappierText style={text.captionStrong} tabularNumbers>{formatHappierDataShare(rowShare, text.locale)}</HappierText>
         </View>;
+        const leadInk = lead ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{lead}</View> : null;
+        const titleLine = (leadInTitle: ReactNode) => (
+          <View style={{ flexDirection: 'row', alignItems: leadInTitle ? 'center' : 'baseline', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
+            {mark ? <RowMark mark={mark} theme={props.theme} styles={text} testID={props.testID ? `${props.testID}-mark-${rowIndex}` : undefined} /> : null}
+            {leadInTitle}
+            {props.renderIdentity ? <View style={{ flexShrink: 1, flexGrow: trail ? 0 : 1 }}>
+              {props.renderIdentity(row, <HappierText style={text.body} numberOfLines={1}>{title}</HappierText>, rowIndex)}
+            </View> : <HappierText style={{ ...text.body, flexShrink: 1, flexGrow: trail ? 0 : 1 }} numberOfLines={1}>{title}</HappierText>}
+            {trail ? <View style={{ alignSelf: 'center', flexGrow: 1, flexDirection: 'row' }} accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants">{trail}</View> : null}
+            {amountTarget}
+            {trailingInk}
+            {rowShare !== null && hiddenShare && exactShare !== null ? <ChartDatum
+              testID={props.testID ? `${props.testID}-share-datum-${rowIndex}` : undefined}
+              datum={{ label: title, value: exactShare, subtitle: [props.columns[proportionIndex]?.label,
+                amount === null || amount === undefined ? null : visibleValue(amount)].filter(Boolean).join(' · ') }}>{shareInk}</ChartDatum> : shareInk}
+          </View>
+        );
+        // The facts under a title wrap to a second line rather than losing the last ones to an ellipsis.
+        const factsLine = line ? <HappierText style={text.caption} numberOfLines={2}>{line}</HappierText> : null;
         const visual = (
           <View
             key={props.rowIds?.[rowIndex] ?? rowIndex}
@@ -219,23 +239,11 @@ export function HappierDataRows(props: HappierDataRowsProps) {
               ...(shownShare === null ? [] : [formatHappierDataShare(shownShare, text.locale)])].join(', ')}
             testID={props.testID ? `${props.testID}-row-${rowIndex}` : undefined}
           >
-            <View style={{ flexDirection: 'row', alignItems: 'baseline', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
-              {mark ? <RowMark mark={mark} theme={props.theme} styles={text} testID={props.testID ? `${props.testID}-mark-${rowIndex}` : undefined} /> : null}
-              {lead ? <View style={{ alignSelf: 'center' }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{lead}</View> : null}
-              {props.renderIdentity ? <View style={{ flexShrink: 1, flexGrow: trail ? 0 : 1 }}>
-                {props.renderIdentity(row, <HappierText style={text.body} numberOfLines={1}>{title}</HappierText>, rowIndex)}
-              </View> : <HappierText style={{ ...text.body, flexShrink: 1, flexGrow: trail ? 0 : 1 }} numberOfLines={1}>{title}</HappierText>}
-              {trail ? <View style={{ alignSelf: 'center', flexGrow: 1, flexDirection: 'row' }} accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants">{trail}</View> : null}
-              {amountTarget}
-              {trailingInk}
-              {rowShare !== null && hiddenShare && exactShare !== null ? <ChartDatum
-                testID={props.testID ? `${props.testID}-share-datum-${rowIndex}` : undefined}
-                datum={{ label: title, value: exactShare, subtitle: [props.columns[proportionIndex]?.label,
-                  amount === null || amount === undefined ? null : visibleValue(amount)].filter(Boolean).join(' · ') }}>{shareInk}</ChartDatum> : shareInk}
-            </View>
-            {/* The facts under a title wrap to a second line rather than losing the last ones to an ellipsis. */}
-            {line ? <HappierText style={text.caption} numberOfLines={2}>{line}</HappierText> : null}
+            {/* The identity mark is centred on the name's line; the facts start under the name, not under the mark. */}
+            {lead && line ? <View style={{ flexDirection: 'row', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
+              <View style={{ height: text.drawn.body.lineHeight, justifyContent: 'center' }}>{leadInk}</View>
+              <View style={{ flex: 1, minWidth: 0 }}>{titleLine(null)}{factsLine}</View>
+            </View> : <>{titleLine(leadInk)}{factsLine}</>}
             {share === null ? null : (
               <HappierProgress theme={props.theme} label={title} semantics="none" value={share}
                 testID={props.testID ? `${props.testID}-bar-${rowIndex}` : undefined}
@@ -424,7 +432,7 @@ export function HappierDataTable(props: HappierDataRowsProps) {
         const nameCell = (
           <>
             {mark ? <RowMark mark={mark} theme={props.theme} styles={text} testID={props.testID ? `${props.testID}-mark-${rowIndex}` : undefined} /> : null}
-            {lead ? <View style={{ alignSelf: 'center' }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{lead}</View> : null}
+            {lead ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{lead}</View> : null}
             {props.renderIdentity ? <View style={{ flexShrink: 1, minWidth: 0 }}>{props.renderIdentity(row, titleInk, rowIndex, rowLabel)}</View> : titleInk}
             {trail && marksIndex < 0 ? <View style={{ alignSelf: 'center', flexGrow: 1, flexDirection: 'row' }} accessibilityElementsHidden
               importantForAccessibility="no-hide-descendants" testID={props.testID ? `${props.testID}-trail-${rowIndex}` : undefined}>{trail}</View> : null}
@@ -438,14 +446,14 @@ export function HappierDataTable(props: HappierDataRowsProps) {
           accessible={!(props.renderIdentity || (interactive && datumTarget))}
           accessibilityLabel={rowLabel}
           testID={props.testID ? `${props.testID}-row-${rowIndex}` : undefined}
-          style={{ flexDirection: 'row', columnGap: HAPPIER_DATA_METRICS.columnGapPx, paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx,
-            ...(rowIndex < props.rows.length - 1 ? divider : {}) }}
+          style={{ flexDirection: 'row', ...(lead ? { alignItems: 'center' as const } : {}), columnGap: HAPPIER_DATA_METRICS.columnGapPx,
+            paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx, ...(rowIndex < props.rows.length - 1 ? divider : {}) }}
         >
           {visible.map((index, position) => {
             const value = row[index];
             if (position === 0) {
               return (
-                <View key={index} role="cell" style={{ ...cellStyle(index, position), flexDirection: 'row', alignItems: 'baseline',
+                <View key={index} role="cell" style={{ ...cellStyle(index, position), flexDirection: 'row', alignItems: lead ? 'center' : 'baseline',
                   columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
                   {nameCell}
                 </View>

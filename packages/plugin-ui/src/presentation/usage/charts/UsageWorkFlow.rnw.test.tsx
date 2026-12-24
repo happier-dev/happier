@@ -81,14 +81,31 @@ it('reads every band through one keyboard stop and opens the exact amounts as ro
   } finally { view.unmount(); }
 });
 
-it('keeps the names of the rest bands whole beside a long amount', () => {
+it('cuts a long name, never its amount, and keeps the names of the rest bands whole', () => {
   const long = { ...model, outcomes: [entry('merged'), { ...entry('not linked'), label: 'Not linked to a PR' }],
-    agents: [entry('claude'), entry('codex'), { ...entry('no agent'), label: 'Agent not reported' }] };
+    agents: [entry('claude'), entry('codex'), { ...entry('no agent'), label: 'Agent not reported' }],
+    projects: [{ ...entry('app'), label: 'happier-stack-workspace-with-a-long-name' }, entry('docs'), entry('no project')] };
   const view = mountThroughReactNativeWeb(<UsageWorkFlow theme={theme} paint={{ accent: '#007aff', paper: '#fff', dark: false }} width={1000} label="Flow"
     testID="flow" model={long} agentMarks={new Map()} labels={{ agentColumn: 'Agent', projectColumn: 'Project', outcomeColumn: 'Outcome', amountColumn: 'Cost',
       amount: (value, least) => `${least ? 'at least ' : ''}$${value}.40`, values: { show: 'Exact values', hide: 'Hide' } }} />);
   try {
     const drawn = [...view.container.querySelectorAll('svg text')].map(node => node.textContent);
-    expect(drawn).toEqual(expect.arrayContaining(['Not linked to a PR', 'Agent not reported', 'at least $60.40']));
+    expect(drawn).toEqual(expect.arrayContaining(['Not linked to a PR  at least $60.40', 'Agent not reported', '$20.40']));
+    expect(drawn.find(text => text?.startsWith('happier-stack'))).toMatch(/…  at least \$70\.40$/u);
+  } finally { view.unmount(); }
+});
+
+it('lights every band of the selected Agent and no other', () => {
+  const view = mountThroughReactNativeWeb(<UsageWorkFlow theme={theme} paint={{ accent: '#007aff', paper: '#fff', dark: false }} width={1000} label="Flow" testID="flow"
+    model={model} labels={{ agentColumn: 'Agent', projectColumn: 'Project', outcomeColumn: 'Outcome', amountColumn: 'Tokens', amount: value => String(value),
+      values: { show: 'Exact values', hide: 'Hide' } }} />);
+  try {
+    const plot = view.container.querySelector<HTMLElement>('[aria-label="claude: 50"]')!;
+    act(() => plot.focus());
+    act(() => plot.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' })));
+    act(() => plot.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowLeft' })));
+    const lit = [...view.container.querySelectorAll('path[data-testid]')].filter(node => node.getAttribute('fill-opacity') === '0.55')
+      .map(node => node.getAttribute('data-testid'));
+    expect(lit).toEqual(['flow-path-band-project-claude-app', 'flow-path-band-project-claude-docs']);
   } finally { view.unmount(); }
 });

@@ -19836,7 +19836,7 @@ const japanese: TeamsTranslationRoot = {
             shared: {
                 notShared: "共有なし",
                 totals: "合計",
-                totalsWithOutside: "合計（Happier外の利用を含む）",
+                totalsWithOutside: "合計 + 外部利用",
                 shares: "共有内容",
                 membersDescription: "何を共有するかは、各メンバーが決めます。",
                 nothingUsed: "利用なし",

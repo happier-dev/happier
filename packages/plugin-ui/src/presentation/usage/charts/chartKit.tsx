@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Easing, View } from 'react-native';
-import { G, Text as SvgText } from 'react-native-svg';
+import { G, Text as SvgText, TSpan } from 'react-native-svg';
 
 import type { HappierUiTheme } from '../../../environment/types.js';
 import { useWidgetPresentation } from '../../../components/WidgetPresentation.js';
@@ -124,6 +124,8 @@ export type UsageChartSvgLabel = Readonly<{
   mark?: string;
   /** Paper behind a label that sits over drawn marks. */
   halo?: string;
+  /** The label's figure, straight after its words in the quieter ink. */
+  figure?: string;
 }>;
 
 /** Axis and in-chart labels in the data caption role, so charts use the host's real face and size. */
@@ -135,10 +137,13 @@ export function useUsageChartSvgText(theme: HappierUiTheme) {
     const face = strong ? (label.size === 'body' ? text.strong : text.captionStrong) : role;
     const common = { x: label.x, y: label.y, textAnchor: label.anchor ?? 'start', fontSize: role.fontSize,
       fontFamily: face.fontFamily as string | undefined, fontWeight: (face.fontWeight as string | undefined) ?? (strong ? '600' : '400') } as const;
+    const figure = label.figure === undefined ? null : `  ${label.figure}`;
     // A label over drawn data sits on a paper halo (a stroked copy behind it), never on the marks.
     return <G key={key}>
-      {label.halo ? <SvgText {...common} fill={label.halo} stroke={label.halo} strokeWidth={3} strokeLinejoin="round">{label.text}</SvgText> : null}
-      <SvgText {...common} fill={label.tone === 'muted' || label.tone === undefined ? theme.colors.mutedText : label.tone === 'secondary' ? theme.colors.secondaryText : label.tone === 'onMark' ? (label.mark ? happierInkOn(label.mark, [theme.colors.onAccent, theme.colors.text]) : theme.colors.onAccent) : theme.colors.text}>{label.text}</SvgText>
+      {label.halo ? <SvgText {...common} fill={label.halo} stroke={label.halo} strokeWidth={3} strokeLinejoin="round">{label.text}{figure}</SvgText> : null}
+      <SvgText {...common} fill={label.tone === 'muted' || label.tone === undefined ? theme.colors.mutedText : label.tone === 'secondary' ? theme.colors.secondaryText : label.tone === 'onMark' ? (label.mark ? happierInkOn(label.mark, [theme.colors.onAccent, theme.colors.text]) : theme.colors.onAccent) : theme.colors.text}>
+        {label.text}{figure === null ? null : <TSpan fill={theme.colors.secondaryText}>{figure}</TSpan>}
+      </SvgText>
     </G>;
   };
   return { styles: text, draw, fontSize: text.caption.fontSize ?? theme.typography.body.fontSize };

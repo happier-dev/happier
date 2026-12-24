@@ -19796,7 +19796,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             shared: {
                 notShared: "未分享",
                 totals: "總計",
-                totalsWithOutside: "總計，含 Happier 外的使用",
+                totalsWithOutside: "總計 + 外部使用",
                 shares: "分享內容",
                 membersDescription: "每位成員自行決定分享什麼。",
                 nothingUsed: "沒有使用",

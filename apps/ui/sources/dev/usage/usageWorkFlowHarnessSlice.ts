@@ -9,11 +9,11 @@ type State = NonNullable<UsageWorkEvidence['pullRequest']>['state'];
 const TURNS: readonly (readonly [string | null, string | null, State | null, number | null])[] = [
   ['claude', 'relay', 'merged', 182.4], ['claude', 'relay', 'open', 41.2], ['claude', 'relay', null, 38.5],
   ['codex', 'relay', 'merged', 66.1], ['codex', 'relay', 'closed', 12.6], ['claude', 'mobile', 'merged', 71.9],
-  ['codex', 'mobile', 'draft', 24.7], ['gemini', 'mobile', null, 17.3], ['claude', 'website', 'merged', 44.8],
-  ['opencode', 'website', null, 21.6], ['codex', 'billing', 'merged', 39.4], ['claude', 'billing', null, 18.2],
+  ['codex', 'mobile', 'draft', 24.7], ['gemini', 'mobile', null, 17.3], ['claude', 'happier-stack-workspace-website', 'merged', 44.8],
+  ['opencode', 'happier-stack-workspace-website', null, 21.6], ['codex', 'billing', 'merged', 39.4], ['claude', 'billing', null, 18.2],
   ['gemini', 'docs', 'open', 14.9], ['claude', 'infra', 'merged', 13.1], ['codex', 'research', null, 9.4],
   ['opencode', 'icons', 'merged', 6.2], ['claude', 'sandbox', null, 4.1], ['claude', null, null, 33.7], ['codex', null, null, 11.2], [null, null, null, 5.3],
-  ['codex', 'website', null, null],
+  ['codex', 'happier-stack-workspace-website', null, null],
 ];
 
 export function createUsageWorkFlowHarnessSlice(): Readonly<{ slice: UsageQueryResultSlice; query: UsageQuery }> {
@@ -40,7 +40,8 @@ export function createUsageWorkFlowHarnessSlice(): Readonly<{ slice: UsageQueryR
   const project = [...new Set(TURNS.flatMap(([, name]) => name === null ? [] : [name]))]
     .map(name => ({ key: `project-${name}`, label: name, ...sum(TURNS.filter(turn => turn[1] === name)) }));
   const slice = resolveUsagePageAggregation({ queries: [query], nowMs,
-    accounting: [{ query, status: 'available', value: { v: 1, totals: sum(TURNS), contributions, breakdowns: { project } } }],
+    accounting: [{ query, status: 'available', value: { v: 1, totals: sum(TURNS), contributions, breakdowns: { project },
+      coverage: { status: 'complete', reasons: [], sources: [], missingDimensions: [], range: { complete: true }, ranked: [] } } }],
     work: [{ query, status: 'available', asOfMs: nowMs, evidence, pullRequestReadSessions: contributions.map(row => row.sessionId!) }],
   }, bundledUsageModelPriceCatalog).results[0]!;
   return { slice, query };

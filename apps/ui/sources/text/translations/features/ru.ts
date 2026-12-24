@@ -19939,7 +19939,7 @@ const russian: TeamsTranslationRoot = {
             shared: {
                 notShared: "Не делится",
                 totals: "Итоги",
-                totalsWithOutside: "Итоги, включая использование вне Happier",
+                totalsWithOutside: "Итоги + вне Happier",
                 shares: "Доступно",
                 membersDescription: "Каждый участник сам решает, чем делиться.",
                 nothingUsed: "Не использовалось",

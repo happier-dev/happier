@@ -134,6 +134,12 @@ describe('shared data presentation rules', () => {
     expect(share).toBeGreaterThanOrEqual(46);
   });
 
+  it('gives a phrase of one-em glyphs its room, so a short Chinese phrase is not cut', () => {
+    const [, shares] = estimateHappierDataColumnWidths({ columns: [{ label: 'Member' }, { label: 'Shares' }], rows: [['Sam', '\u603b\u8ba1 + \u5916\u90e8\u4f7f\u7528']], characterWidth: 14 * 0.6 });
+    // Six glyphs of 14 px, and " + " between them.
+    expect(shares).toBeGreaterThanOrEqual(6 * 14 + 16);
+  });
+
   it('takes the measured header width when the estimate falls short, and never narrows below the estimate', () => {
     // Live: a header of wide glyphs ("Copper" over short counts) drew as "Cop…" under a character-count estimate.
     const input = { columns: [{ label: 'Channel' }, { label: 'Copper' }, { label: 'Iron' }], rows: [['Day', 1, 2]], characterWidth: 7.2 };

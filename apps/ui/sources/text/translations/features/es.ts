@@ -19835,7 +19835,7 @@ const spanish: TeamsTranslationRoot = {
             shared: {
                 notShared: "No compartido",
                 totals: "Totales",
-                totalsWithOutside: "Totales, con el uso fuera de Happier",
+                totalsWithOutside: "Totales + uso externo",
                 shares: "Comparte",
                 membersDescription: "Cada miembro decide qué comparte.",
                 nothingUsed: "Sin uso",

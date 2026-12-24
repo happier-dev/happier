@@ -104,25 +104,33 @@ export function UsageWorkFlow(props: UsageChartBaseProps & Readonly<{
     });
     return node ? nodeHit(node) : undefined;
   };
+  // A selected Agent, Project or outcome lights every band it takes part in, as a selected band lights itself.
+  const lit = (band: UsageWorkFlowBand) => {
+    const [from, to] = band.side === 'project' ? [0, 1] : [1, 2];
+    return selected !== null && [bandKey(band), `node-${from}-${band.from.id}`, `node-${to}-${band.to.id}`].includes(selected);
+  };
   return <UsageChartColumn testID={testID} onLayout={onLayout}>
     <ChartDrawing accessibilityLabel={props.label} style={{ height, width: width ?? undefined }}>
       {flow && width !== null ? <Svg width={width} height={height}>
         {flow.bands.map(band => <Path key={bandKey(band)} testID={testID ? `${testID}-path-${bandKey(band)}` : undefined}
           d={bandPath({ ...band, y0: band.y0 + inset, y1: band.y1 + inset, height: Math.max(0.75, band.height) })}
-          fill={band.side === 'project' ? band.from.color : band.to.color} fillOpacity={selected === bandKey(band) ? 0.55 : 0.28} />)}
+          fill={band.side === 'project' ? band.from.color : band.to.color} fillOpacity={lit(band) ? 0.55 : 0.28} />)}
         {flow.nodes.map(node => <Rect key={nodeKey(node)} x={node.x} y={r1(inset + node.y)} width={NODE_WIDTH}
           height={r1(Math.max(1.5, node.height))} rx={1.5} fill={node.entry.color} stroke={selected === nodeKey(node) ? props.theme.colors.text : 'none'} />)}
         {flow.nodes.flatMap(node => {
           const y = r1(inset + node.y + node.height / 2 + fontSize * 0.35);
           const amount = labels.amount(node.value, node.partial);
           const key = nodeKey(node);
-          if (node.column === 1) return [svgText.draw({ x: node.x + NODE_WIDTH + LABEL_GAP, y, size: 'body', tone: 'text', halo: props.paint.paper,
-            text: usageChartFitText(`${node.entry.label}  ${amount}`, (width - left - right) / 2 - 2 * LABEL_GAP, fontSize) }, key)];
-          const edge = node.column === 0;
-          const start = edge ? markRoom : node.x + NODE_WIDTH + LABEL_GAP;
-          const end = edge ? node.x - LABEL_GAP : width;
-          return [svgText.draw({ x: start, y, size: 'body', tone: 'text', text: usageChartFitText(node.entry.label, end - start - amountRoom(node), fontSize) }, key),
-            ...(showAmounts ? [svgText.draw({ x: end, y, size: 'body', anchor: 'end', tone: 'secondary', text: amount }, `${key}-amount`)] : [])];
+          // Only a name is ever cut: its amount keeps its own room.
+          if (node.column === 1) return [svgText.draw({ x: node.x + NODE_WIDTH + LABEL_GAP, y, size: 'body', tone: 'text', halo: props.paint.paper, figure: amount,
+            text: usageChartFitText(node.entry.label, (width - left - right) / 2 - 2 * LABEL_GAP - (amount.length + 2) * fontSize * CHARACTER_WIDTH, fontSize) }, key)];
+          const start = node.column === 0 ? markRoom : node.x + NODE_WIDTH + LABEL_GAP;
+          const end = node.column === 0 ? node.x - LABEL_GAP : width;
+          const name = { x: start, y, size: 'body', tone: 'text', text: usageChartFitText(node.entry.label, end - start - amountRoom(node), fontSize) } as const;
+          if (!showAmounts) return [svgText.draw(name, key)];
+          // An Agent's amount stands at its node, an outcome's straight after its name: each beside the bands it sums.
+          return node.column === 2 ? [svgText.draw({ ...name, figure: amount }, key)]
+            : [svgText.draw(name, key), svgText.draw({ x: end, y, size: 'body', anchor: 'end', tone: 'secondary', text: amount }, `${key}-amount`)];
         })}
       </Svg> : null}
       {flow && props.agentMarks ? flow.nodes.flatMap(node => {

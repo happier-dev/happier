@@ -19900,7 +19900,7 @@ const italian: TeamsTranslationRoot = {
             shared: {
                 notShared: "Non condiviso",
                 totals: "Totali",
-                totalsWithOutside: "Totali, con l’uso fuori da Happier",
+                totalsWithOutside: "Totali + uso esterno",
                 shares: "Condivide",
                 membersDescription: "Ogni membro decide che cosa condividere.",
                 nothingUsed: "Nessun uso",

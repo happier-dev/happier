@@ -316,6 +316,22 @@ describe('public data nodes through React Native Web', () => {
     } finally { mount.unmount(); }
   });
 
+  it('starts a list row\u2019s facts under the name, not under its picture', () => {
+    const context = createSurfaceContext();
+    const mount = mountThroughReactNativeWeb(<HappierDataRows testID="people" theme={context.theme} label="Members"
+      columns={[{ label: 'Member' }, { label: '' }, { label: 'Cost', trailing: true }]} rows={[['Nora', 'Totals', '$47.50'], ['Theo', 'Not shared', '\u2014']]}
+      rowLeads={[<span key="picture" data-testid="picture">N</span>, undefined]} />);
+    try {
+      const picture = query(mount.container, 'picture')!;
+      expect(mount.container.querySelectorAll('[data-testid="picture"]')).toHaveLength(1);
+      const column = [...query(mount.container, 'people-row-0')!.querySelectorAll<HTMLElement>('div')]
+        .find(node => node.textContent === 'Nora$47.50Totals' && !node.contains(picture));
+      // Name, amount and facts share the column beside the picture.
+      expect(column).toBeDefined();
+      expect(query(mount.container, 'people-row-1')!.textContent).toBe('Theo\u2014Not shared');
+    } finally { mount.unmount(); }
+  });
+
   // Lab d2work (USAGE-LAB-FIDELITY-1202 D16): a wide ledger is a table whose rows keep what a list row has — its
   // identity marks around the name, the compared figure with its bar, the name as a disclosure, and detail beneath.
   it('draws a table row with the identity marks, proportion bar, compact figure and detail a list row has', () => {

@@ -147,7 +147,7 @@ export const english = {
             shared: {
                 notShared: "Not shared",
                 totals: "Totals",
-                totalsWithOutside: "Totals, with use outside Happier",
+                totalsWithOutside: "Totals + outside use",
                 shares: "Shares",
                 membersDescription: "Each member decides what they share.",
                 nothingUsed: "Nothing used",

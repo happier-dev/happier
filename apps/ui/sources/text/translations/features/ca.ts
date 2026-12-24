@@ -19913,7 +19913,7 @@ const catalan: TeamsTranslationRoot = {
             shared: {
                 notShared: "No compartit",
                 totals: "Totals",
-                totalsWithOutside: "Totals, amb l’ús fora de Happier",
+                totalsWithOutside: "Totals + ús extern",
                 shares: "Comparteix",
                 membersDescription: "Cada membre decideix què comparteix.",
                 nothingUsed: "Sense ús",

@@ -19706,7 +19706,7 @@ const german: TeamsTranslationRoot = {
             shared: {
                 notShared: "Nicht geteilt",
                 totals: "Summen",
-                totalsWithOutside: "Summen, mit Nutzung außerhalb von Happier",
+                totalsWithOutside: "Summen + externe Nutzung",
                 shares: "Teilt",
                 membersDescription: "Jedes Mitglied entscheidet selbst, was es teilt.",
                 nothingUsed: "Nichts genutzt",
