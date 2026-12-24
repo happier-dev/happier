@@ -548,7 +548,7 @@ export const en = {
         setupTrustSubtitle: 'Happier listens only to your gateway’s own addresses.',
         setupTrustNeedsAddress: 'Add your gateway’s address to continue.',
         setupTrustNeedsSingleAddress: 'Enter your gateway’s own address, like 10.20.0.4. A range doesn’t work for certificates.',
-        setupTrustNeedsForwarded: 'Turn on forwarded certificates to continue.',
+        setupTrustNeedsForwarded: ({ choice }: { choice: string }) => `Turn on “${choice}” to continue.`,
         setupTrustFixedOff: 'Your deployment turns forwarded certificates off, so a gateway can’t sign anyone in here.',
         setupRecogniseTitle: 'How should Happier recognise people?',
         setupOpeningTitle: 'What happens when people open Happier?',
@@ -1580,7 +1580,7 @@ export const en = {
         errorWideningUnconfirmed: 'This change lets more people in, so it needs your confirmation. Nothing was changed.',
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} stays on`,
-            onlyWayIn: 'Someone would lose their only way to sign in. Ask them to add another sign-in method first.',
+            onlyWayIn: 'At least one person can only sign in this way. Ask people to add another sign-in method first.',
             teamRequires: 'A Team requires certificate sign-in. Keep a working certificate route for its members.',
             certificateStops: 'Saving stops new sign-ins with a certificate. The setup is kept.',
         },

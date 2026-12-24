@@ -1,13 +1,11 @@
 import * as React from 'react';
-import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { SectionLeadingColumnProvider } from '@/components/ui/lists/sectionLeadingColumn';
-import { usePopoverScrollSourceRef } from '@/components/ui/popover';
-import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
-import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+
+import { HomeRevealOnAppear } from './HomeRevealOnAppear';
 
 /**
  * The console's one inline "what this change does" card, placed in the page flow right under the
@@ -29,13 +27,6 @@ export const HomeConsequenceNotice = React.memo(function HomeConsequenceNotice(p
     revealOnAppear?: boolean;
 }>) {
     const { theme } = useUnistyles();
-    const hostRef = React.useRef<View>(null);
-    const scrollSource = usePopoverScrollSourceRef();
-    const reducedMotion = useReducedMotionPreference();
-    const revealOnAppear = props.revealOnAppear === true;
-    React.useEffect(() => {
-        if (revealOnAppear) revealInScrollSource(hostRef.current, scrollSource, { reducedMotion });
-    }, [reducedMotion, revealOnAppear, scrollSource]);
     const card = (
         <SectionLeadingColumnProvider>
             <Item
@@ -53,7 +44,5 @@ export const HomeConsequenceNotice = React.memo(function HomeConsequenceNotice(p
             />
         </SectionLeadingColumnProvider>
     );
-    return revealOnAppear
-        ? <View ref={hostRef} testID={`${props.testID}.host`} collapsable={false}>{card}</View>
-        : card;
+    return props.revealOnAppear === true ? <HomeRevealOnAppear testID={props.testID}>{card}</HomeRevealOnAppear> : card;
 });

@@ -37,6 +37,7 @@ import {
     type HomeStoragePolicy,
 } from './homeGovernanceLabels';
 import { HomeConsequenceNotice } from './HomeConsequenceNotice';
+import { HomeRevealOnAppear } from './HomeRevealOnAppear';
 import { homePolicyWideningCopy, type HomePolicyWideningIntent } from './homePolicyWidening';
 
 type AccountMode = 'plain' | 'e2ee';
@@ -754,7 +755,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
             {editable && (dirty || saving || widening?.anchor === 'form' || context.approvalPending) ? (
                 <ItemGroup surface="none">
                     {wideningCard('form')}
-                    {dirty || saving ? <SectionButtonRow>
+                    {dirty || saving ? <HomeRevealOnAppear testID="home-policy-auth-save" nearest><SectionButtonRow>
                         <RoundButton
                             testID="home-policy-auth-cancel"
                             size="small"
@@ -772,7 +773,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                             disabled={!dirty || !valid || saving}
                             onPress={() => { void save(); }}
                         /></SettingAnchor>
-                    </SectionButtonRow> : null}
+                    </SectionButtonRow></HomeRevealOnAppear> : null}
                     {context.approvalPending ? (
                         <Item testID="home-policy-auth-approval-pending" title={t('connect.waitingForApproval')} showChevron={false} />
                     ) : null}

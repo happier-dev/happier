@@ -47,6 +47,7 @@ const notSetUp = (overrides: Readonly<Record<string, Partial<HomeSettingEntryV1>
     [`${MTLS}IDENTITY_SOURCE`]: { value: 'san_email', declaration: { type: 'enum', section: 'features', group: 'mtls', bounds: { values: ['san_email', 'fingerprint'] } } },
     [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: false, declaration: { type: 'boolean', section: 'features', group: 'mtls' } },
     [`${MTLS}AUTO_PROVISION`]: { value: false, declaration: { type: 'boolean', section: 'features', group: 'mtls' } },
+    [`${MTLS}ALLOWED_ISSUERS`]: { declaration: { type: 'string', section: 'features', group: 'mtls' } },
     HAPPIER_SERVER_TRUST_PROXY: { apply: 'restart', applied: { value: null, pending: false }, declaration: { type: 'string', section: 'server' } },
 } satisfies Record<string, Partial<HomeSettingEntryV1>>).map(([key, base]) => homeSettingEntryFixture(key, { ...base, ...overrides[key] } as Partial<HomeSettingEntryV1>));
 
@@ -110,6 +111,11 @@ describe('Certificate first setup', () => {
         expect(screen.findByTestId(`${SHEET}.trust`)).not.toBeNull();
         expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).toBe(true);
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.setupTrustNeedsAddress');
+        // What the step needs comes first; the optional issuers are last.
+        const step = screen.getTextContent();
+        const at = ['trustedProxies', 'forwardedTrustChoice', 'onlyTheseIssuers'].map((key) => step.indexOf(`homeGovernance.certificate.${key}`));
+        expect(at).not.toContain(-1);
+        expect(at).toEqual([...at].sort((a, b) => a - b));
         await screen.pressByTestIdAsync(`${SHEET}.trust.proxies.add`);
         // A network range is what the server refuses for certificates: the setup says what to enter instead.
         await act(async () => { screen.changeTextByTestId(`${SHEET}.trust.proxies.item.0`, '10.20.0.0/16'); });
@@ -120,7 +126,7 @@ describe('Certificate first setup', () => {
         expect(trust?.props.value).toBe(false);
         // An address alone is not enough: with forwarded certificates off the gateway cannot sign anyone in.
         expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).toBe(true);
-        expect(screen.getTextContent()).toContain('homeGovernance.certificate.setupTrustNeedsForwarded');
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.setupTrustNeedsForwarded(choice=homeGovernance.certificate.forwardedTrustChoice)');
         await act(async () => { trust?.props.onValueChange(true); });
         expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).not.toBe(true);
         await screen.pressByTestIdAsync(`${SHEET}.continue`);

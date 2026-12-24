@@ -183,7 +183,7 @@ function GatewayReadyPart(props: SectionProps) {
     );
 }
 
-/** Which gateway this Home trusts: its issuers and its own addresses (setup step 2; the rest of Your gateway). */
+/** Which gateway this Home trusts: its own addresses, then the optional issuers (setup step 2; the rest of Your gateway). */
 function GatewayTrustPart(props: SectionProps) {
     const { editor, entries, testID } = props;
     const { theme } = useUnistyles();
@@ -197,20 +197,6 @@ function GatewayTrustPart(props: SectionProps) {
     const proxiesEntry = entries.trustedProxies;
     return (
         <>
-            {issuersEntry ? (
-                <BodyGroup title={t('homeGovernance.certificate.onlyTheseIssuers')} hint={t('homeGovernance.certificate.issuersHint')}>
-                    <DraftListField
-                        testID={`${testID}.issuers`}
-                        values={issuers}
-                        disabled={!canWrite(editor, issuersEntry)}
-                        onChange={(next) => editor.stage(issuersEntry.key, stageIssuers(issuersEntry, next))}
-                        itemLabel={() => t('homeGovernance.certificate.issuer')}
-                        removeLabel={() => t('homeGovernance.certificate.removeIssuer')}
-                        addLabel={t('homeGovernance.certificate.addIssuer')}
-                    />
-                    <FieldErrors editor={editor} keys={[issuersEntry.key]} testID={`${testID}.issuers`} />
-                </BodyGroup>
-            ) : null}
             {proxiesEntry ? (
                 <BodyGroup title={t('homeGovernance.certificate.trustedProxies')} hint={t('homeGovernance.certificate.proxiesHint')}>
                     <DraftListField
@@ -257,6 +243,20 @@ function GatewayTrustPart(props: SectionProps) {
                     />
                     <FieldErrors editor={editor} keys={[trust.key]} testID={`${testID}.forwarded-trust`} />
                 </ItemGroup>
+            ) : null}
+            {issuersEntry ? (
+                <BodyGroup title={t('homeGovernance.certificate.onlyTheseIssuers')} hint={t('homeGovernance.certificate.issuersHint')}>
+                    <DraftListField
+                        testID={`${testID}.issuers`}
+                        values={issuers}
+                        disabled={!canWrite(editor, issuersEntry)}
+                        onChange={(next) => editor.stage(issuersEntry.key, stageIssuers(issuersEntry, next))}
+                        itemLabel={() => t('homeGovernance.certificate.issuer')}
+                        removeLabel={() => t('homeGovernance.certificate.removeIssuer')}
+                        addLabel={t('homeGovernance.certificate.addIssuer')}
+                    />
+                    <FieldErrors editor={editor} keys={[issuersEntry.key]} testID={`${testID}.issuers`} />
+                </BodyGroup>
             ) : null}
         </>
     );

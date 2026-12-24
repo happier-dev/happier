@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { HomeAdmissionModeV1, HomeGovernanceProjectionV1 } from '@happier-dev/protocol/home/governance';
 
 import { Item } from '@/components/ui/lists/Item';
+import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
@@ -32,14 +33,14 @@ export const HomeCertificateAccountCreationRow = React.memo(function HomeCertifi
             testID="home-policy-certificate-create-account"
             title={t('homeGovernance.certificate.createAccount')}
             subtitle={(
-                <Text>
+                <SubtitleText>
                     {`${value} `}
                     <HomeCertificateLink
                         testID="home-policy-certificate-create-account.link"
                         label={t('homeGovernance.certificate.changeInCertificateSettings')}
                         href={homeAdministrationCertificateSectionPath(serverId, 'newAccounts')}
                     />
-                </Text>
+                </SubtitleText>
             )}
             subtitleLines={0}
             showChevron={false}
@@ -47,3 +48,8 @@ export const HomeCertificateAccountCreationRow = React.memo(function HomeCertifi
         />
     );
 });
+
+/** The row's own description style, for a description that ends in a link. */
+function SubtitleText(props: Readonly<{ children: React.ReactNode }>) {
+    return <Text style={useItemSubtitleTextStyle()}>{props.children}</Text>;
+}

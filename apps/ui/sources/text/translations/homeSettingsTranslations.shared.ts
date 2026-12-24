@@ -432,7 +432,7 @@ export const en = {
         HAPPIER_API_RATE_LIMITS_GLOBAL_WINDOW: 'Rate limit window',
         HAPPIER_API_RATE_LIMITS_GLOBAL_KEY_STRATEGY: 'Count requests by',
         HAPPIER_API_RATE_LIMITS_ROUTE_KEY_STRATEGY: 'Count route requests by',
-        HAPPIER_SERVER_TRUST_PROXY: 'Trust proxy headers',
+        HAPPIER_SERVER_TRUST_PROXY: 'Trusted proxies',
         HAPPIER_SERVER_RETENTION__INTERVAL_MS: 'Time between sweeps',
         HAPPIER_SERVER_RETENTION__BATCH_SIZE: 'Rows per batch',
         HAPPIER_SERVER_RETENTION__MAX_DELETES_PER_RULE_PER_RUN: 'Most deletions per rule',

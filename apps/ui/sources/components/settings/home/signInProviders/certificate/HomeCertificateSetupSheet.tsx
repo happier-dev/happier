@@ -60,7 +60,7 @@ function gatewayBlocker(entries: HomeCertificateEntries, values: HomeCertificate
     const proxies = draftedTrustedProxies(entries, values);
     if (proxies.kind !== 'list') return t('homeGovernance.certificate.setupTrustNeedsAddress');
     if (!isDedicatedCertificateGatewayList(proxies)) return t('homeGovernance.certificate.setupTrustNeedsSingleAddress');
-    if (trust && draftedValue(trust, values) !== true) return t('homeGovernance.certificate.setupTrustNeedsForwarded');
+    if (trust && draftedValue(trust, values) !== true) return t('homeGovernance.certificate.setupTrustNeedsForwarded', { choice: t('homeGovernance.certificate.forwardedTrustChoice') });
     return null;
 }
 

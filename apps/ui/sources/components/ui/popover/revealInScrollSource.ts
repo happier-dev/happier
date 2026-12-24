@@ -5,7 +5,7 @@ import type { usePopoverScrollSourceRef } from './PopoverScrollSource';
 
 type RevealHost = {
   scrollIntoView?: (
-    options: Readonly<{ block: 'center' | 'start'; behavior: 'instant' }>,
+    options: Readonly<{ block: 'center' | 'start' | 'nearest'; behavior: 'instant' }>,
   ) => void;
   measureLayout?: (
     relativeTo: unknown,
@@ -34,13 +34,13 @@ function revealWebBlock(host: unknown): 'center' | 'start' {
 export function revealInScrollSource(
   host: unknown,
   scrollSource: ReturnType<typeof usePopoverScrollSourceRef>,
-  options: Readonly<{ reducedMotion: boolean }>,
+  options: Readonly<{ reducedMotion: boolean; /** Web: move no further than it takes to show the host. */ nearest?: boolean }>,
 ): void {
   const node = host as RevealHost | null;
   if (!node) return;
   if (Platform.OS === 'web') {
     // Land at once: a long smooth scroll can outlast whatever the reveal is for.
-    node.scrollIntoView?.({ block: revealWebBlock(host), behavior: 'instant' });
+    node.scrollIntoView?.({ block: options.nearest ? 'nearest' : revealWebBlock(host), behavior: 'instant' });
     return;
   }
   const scroll = scrollSource?.current as
