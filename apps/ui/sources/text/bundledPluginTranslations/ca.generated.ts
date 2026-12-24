@@ -6063,7 +6063,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.noNarrator": "Cap motor disponible pot escriure una explicació. Tria només troballes per iniciar la revisió.",
   "plugins.triage.surface.reviewChooser.open": "Obre la sessió",
   "plugins.triage.surface.reviewChooser.openFailed": "No s’ha pogut obrir la sessió enllaçada.",
-  "plugins.triage.surface.reviewChooser.opening": "S’està obrint la sessió…",
+  "plugins.triage.surface.reviewChooser.opening": "S’està obrint…",
   "plugins.triage.surface.reviewChooser.partial": "Alguns dels motors de revisió que has triat no s’han iniciat. Tornar-ho a provar només inicia aquests i deixa intactes les revisions ja en curs.",
   "plugins.triage.surface.reviewChooser.refused": "La pull request ha canviat o no s’ha pogut iniciar la revisió. La sessió enllaçada continua disponible.",
   "plugins.triage.surface.reviewChooser.required": "Trieu com a mínim un motor de revisió abans de començar.",

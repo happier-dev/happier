@@ -6063,7 +6063,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.noNarrator": "Aucun moteur disponible ne peut rédiger une explication. Choisis les constats uniquement pour lancer la revue.",
   "plugins.triage.surface.reviewChooser.open": "Ouvrir la session",
   "plugins.triage.surface.reviewChooser.openFailed": "La session liée n’a pas pu être ouverte.",
-  "plugins.triage.surface.reviewChooser.opening": "Ouverture de la session…",
+  "plugins.triage.surface.reviewChooser.opening": "Ouverture…",
   "plugins.triage.surface.reviewChooser.partial": "Certains des moteurs de revue choisis n’ont pas démarré. Réessayer ne lance que ceux-là et laisse intactes les revues déjà en cours.",
   "plugins.triage.surface.reviewChooser.refused": "La pull request a changé ou la revue n’a pas pu démarrer. La session liée reste disponible.",
   "plugins.triage.surface.reviewChooser.required": "Choisis au moins un moteur de revue avant de commencer.",

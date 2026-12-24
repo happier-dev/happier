@@ -6063,7 +6063,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.noNarrator": "解説を書けるエンジンがありません。指摘のみを選択してレビューを開始してください。",
   "plugins.triage.surface.reviewChooser.open": "セッションを開く",
   "plugins.triage.surface.reviewChooser.openFailed": "リンク済みセッションを開けませんでした。",
-  "plugins.triage.surface.reviewChooser.opening": "セッションを開いています…",
+  "plugins.triage.surface.reviewChooser.opening": "開いています…",
   "plugins.triage.surface.reviewChooser.partial": "選んだレビューエンジンの一部が開始しませんでした。もう一度試すとそれらだけを開始し、すでに実行中のレビューはそのままです。",
   "plugins.triage.surface.reviewChooser.refused": "プルリクエストが変更されたか、レビューを開始できませんでした。リンク済みセッションは引き続き利用できます。",
   "plugins.triage.surface.reviewChooser.required": "開始する前にレビューエンジンを 1 つ以上選択してください。",

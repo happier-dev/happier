@@ -6063,7 +6063,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.noNarrator": "Nessun motore disponibile può scrivere una spiegazione. Scegli solo i risultati per avviare la revisione.",
   "plugins.triage.surface.reviewChooser.open": "Apri sessione",
   "plugins.triage.surface.reviewChooser.openFailed": "Impossibile aprire la sessione collegata.",
-  "plugins.triage.surface.reviewChooser.opening": "Apertura della sessione…",
+  "plugins.triage.surface.reviewChooser.opening": "Apertura…",
   "plugins.triage.surface.reviewChooser.partial": "Alcuni dei motori di revisione scelti non sono partiti. Riprovare avvia solo quelli e lascia intatte le revisioni già in corso.",
   "plugins.triage.surface.reviewChooser.refused": "La pull request è cambiata o non è stato possibile avviare la revisione. La sessione collegata resta disponibile.",
   "plugins.triage.surface.reviewChooser.required": "Scegli almeno un motore di revisione prima di iniziare.",

@@ -6063,7 +6063,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.noNarrator": "Ни один доступный движок не может написать объяснение. Начните проверку только с замечаниями.",
   "plugins.triage.surface.reviewChooser.open": "Открыть сессию",
   "plugins.triage.surface.reviewChooser.openFailed": "Не удалось открыть связанную сессию.",
-  "plugins.triage.surface.reviewChooser.opening": "Открытие сессии…",
+  "plugins.triage.surface.reviewChooser.opening": "Открытие…",
   "plugins.triage.surface.reviewChooser.partial": "Некоторые из выбранных движков проверки не запустились. Повторная попытка запустит только их, а уже идущие проверки останутся без изменений.",
   "plugins.triage.surface.reviewChooser.refused": "Запрос на слияние изменился или проверку не удалось запустить. Связанная сессия по-прежнему доступна.",
   "plugins.triage.surface.reviewChooser.required": "Перед запуском выберите хотя бы одно средство проверки.",

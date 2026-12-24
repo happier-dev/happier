@@ -6063,7 +6063,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.noNarrator": "没有可用的引擎能够撰写讲解。请选择仅审查结果以开始审查。",
   "plugins.triage.surface.reviewChooser.open": "打开会话",
   "plugins.triage.surface.reviewChooser.openFailed": "无法打开已关联的会话。",
-  "plugins.triage.surface.reviewChooser.opening": "正在打开会话…",
+  "plugins.triage.surface.reviewChooser.opening": "正在打开…",
   "plugins.triage.surface.reviewChooser.partial": "你选择的部分审查引擎没有启动。再次尝试只会启动这些引擎，已在运行的审查不受影响。",
   "plugins.triage.surface.reviewChooser.refused": "拉取请求已更改，或无法开始审查。已关联的会话仍然可用。",
   "plugins.triage.surface.reviewChooser.required": "开始前请至少选择一个审查引擎。",

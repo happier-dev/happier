@@ -6063,7 +6063,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.noNarrator": "Żaden dostępny silnik nie może napisać objaśnienia. Wybierz same uwagi, aby rozpocząć przegląd.",
   "plugins.triage.surface.reviewChooser.open": "Otwórz sesję",
   "plugins.triage.surface.reviewChooser.openFailed": "Nie udało się otworzyć powiązanej sesji.",
-  "plugins.triage.surface.reviewChooser.opening": "Otwieranie sesji…",
+  "plugins.triage.surface.reviewChooser.opening": "Otwieranie…",
   "plugins.triage.surface.reviewChooser.partial": "Część wybranych silników przeglądu nie wystartowała. Ponowna próba uruchomi tylko je, a już działające przeglądy pozostaną nietknięte.",
   "plugins.triage.surface.reviewChooser.refused": "Pull request się zmienił lub nie udało się rozpocząć przeglądu. Powiązana sesja jest nadal dostępna.",
   "plugins.triage.surface.reviewChooser.required": "Przed rozpoczęciem wybierz co najmniej jeden silnik przeglądu.",

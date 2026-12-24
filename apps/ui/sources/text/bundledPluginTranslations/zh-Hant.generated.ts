@@ -6063,7 +6063,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.noNarrator": "沒有可用的引擎能夠撰寫講解。請選擇僅審查結果以開始審查。",
   "plugins.triage.surface.reviewChooser.open": "開啟工作階段",
   "plugins.triage.surface.reviewChooser.openFailed": "無法開啟已關聯的工作階段。",
-  "plugins.triage.surface.reviewChooser.opening": "正在開啟工作階段…",
+  "plugins.triage.surface.reviewChooser.opening": "正在開啟…",
   "plugins.triage.surface.reviewChooser.partial": "你選擇的部分審查引擎沒有啟動。再試一次只會啟動這些引擎，已在執行的審查不受影響。",
   "plugins.triage.surface.reviewChooser.refused": "提取請求已變更，或無法開始審查。已關聯的工作階段仍可使用。",
   "plugins.triage.surface.reviewChooser.required": "開始前請至少選擇一個審查引擎。",

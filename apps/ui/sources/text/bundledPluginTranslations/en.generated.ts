@@ -6063,7 +6063,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.noNarrator": "No available engine can write a walkthrough. Choose findings only to start this review.",
   "plugins.triage.surface.reviewChooser.open": "Open session",
   "plugins.triage.surface.reviewChooser.openFailed": "The linked session could not be opened.",
-  "plugins.triage.surface.reviewChooser.opening": "Opening the session…",
+  "plugins.triage.surface.reviewChooser.opening": "Opening…",
   "plugins.triage.surface.reviewChooser.partial": "Some of the review engines you chose did not start. Trying again starts only those, and the reviews already running are left alone.",
   "plugins.triage.surface.reviewChooser.refused": "The pull request changed or the review could not be started. The linked session is still available.",
   "plugins.triage.surface.reviewChooser.required": "Choose at least one review engine before starting.",

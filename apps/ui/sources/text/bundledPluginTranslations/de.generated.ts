@@ -6063,7 +6063,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.noNarrator": "Keine verfügbare Engine kann eine Erklärung schreiben. Starte das Review nur mit Befunden.",
   "plugins.triage.surface.reviewChooser.open": "Session öffnen",
   "plugins.triage.surface.reviewChooser.openFailed": "Die verknüpfte Session konnte nicht geöffnet werden.",
-  "plugins.triage.surface.reviewChooser.opening": "Session wird geöffnet…",
+  "plugins.triage.surface.reviewChooser.opening": "Wird geöffnet…",
   "plugins.triage.surface.reviewChooser.partial": "Einige der gewählten Review-Engines wurden nicht gestartet. Ein erneuter Versuch startet nur diese; die bereits laufenden Reviews bleiben unberührt.",
   "plugins.triage.surface.reviewChooser.refused": "Der Pull Request hat sich geändert oder das Review konnte nicht gestartet werden. Die verknüpfte Session ist weiterhin verfügbar.",
   "plugins.triage.surface.reviewChooser.required": "Wähle vor dem Start mindestens eine Review-Engine aus.",
