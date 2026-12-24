@@ -6112,6 +6112,98 @@ describe('runHostSessionRuntime', () => {
     expect(harness.runtime.setGoal).toHaveBeenCalledWith('Finish the review');
   });
 
+  it.each([
+    { name: 'the owner’s resumed Goal continues in a private Session', scope: 'private', allowed: true },
+    { name: 'a guest can still edit the resumed Goal without ever having written a message', scope: 'account', allowed: false },
+    { name: 'a Team can edit the resumed Goal', scope: 'team', allowed: false },
+    { name: 'a Group can edit the resumed Goal', scope: 'group', allowed: false },
+    { name: 'a former guest wrote before the restart', scope: 'history', allowed: false },
+    { name: "the Home only returns the caller's access", scope: 'partial', allowed: false },
+    { name: 'the Home recovers after the first grant read', scope: 'unavailable', allowed: true },
+  ] as const)('uses the owner’s Session access after a restart when $name', async ({ scope, allowed }) => {
+    const { projectSessionAccessCapabilitiesV1 } = await import('@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1');
+    const { readSessionWorkStateV1FromMetadata } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateV1');
+    const before = createHarness();
+    delete before.deps.createPermissionModeQueueStateFn;
+    Object.assign(before.session, { ownAccountId: 'owner', createdHere: true });
+    before.runtime.setGoal = vi.fn(async () => ({ status: 'applied' }));
+    before.deps.runSessionLoopLifecycleFn = async () => {
+      const controls: SessionRuntimeControls = before.session.setSessionRuntimeControls.mock.calls[0][0];
+      const setter = scope === 'account' ? 'guest' : 'owner';
+      expect(await controls.setGoal!('Finish the review', { setter: { accountId: setter, objective: 'Finish the review' } }))
+        .toMatchObject({ status: 'applied' });
+      await before.session.updateMetadata((metadata: Metadata) => ({
+        ...metadata,
+        sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [
+          { id: 'goal', kind: 'goal', origin: 'vendor', status: 'active', title: 'Finish the review', updatedAt: 1 },
+        ] },
+      }));
+    };
+    await runHostSessionRuntime(before.opts, before.config, before.deps);
+
+    const after = createHarness(before.session.sessionId);
+    delete after.deps.createPermissionModeQueueStateFn;
+    const projectAccount = (accountId: string) => ({
+      kind: 'account' as const, accountId, name: accountId, firstName: accountId, lastName: null, username: accountId, avatarUrl: null,
+    });
+    const owner = projectAccount('owner');
+    const principal = scope === 'account' ? projectAccount('guest')
+      : scope === 'team' ? { kind: 'team' as const, teamId: 'team', name: 'Team' }
+      : scope === 'group' ? { kind: 'group' as const, teamId: 'team', groupId: 'group', name: 'Group', teamName: 'Team' }
+      : null;
+    const allowedTransitions = { accessLevels: ['view', 'edit', 'admin'] as const, canChangePermissionDelegation: true, canRemove: true };
+    const grantOptions = { accessLevel: 'edit' as const, canApprovePermissions: false };
+    const grant = principal?.kind === 'account'
+      ? { ...grantOptions, subject: { kind: 'account' as const, accountId: principal.accountId } }
+      : principal?.kind === 'team'
+        ? { ...grantOptions, subject: { kind: 'team' as const, teamId: principal.teamId }, requiredByTeamPolicy: false }
+        : principal?.kind === 'group'
+          ? { ...grantOptions, subject: { kind: 'group' as const, teamId: principal.teamId, groupId: principal.groupId } }
+          : null;
+    const readAccess = vi.fn(async (): Promise<import('@happier-dev/protocol/sessions/access/sessionAccessOperationsV1').SessionAccessGrantsListResponseV1> => {
+      const base = {
+        owner, primaryTeamId: null,
+        effectiveAccess: { v: 1 as const, level: 'owner' as const, sources: [{ kind: 'owner' as const }],
+          capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+      };
+      if (scope === 'partial') return { ...base, visibility: 'self', grants: [] };
+      return { ...base, visibility: 'complete',
+        grants: grant && principal ? [{ grant, principal, allowedTransitions: { ...allowedTransitions, accessLevels: [...allowedTransitions.accessLevels] } }] : [],
+      };
+    });
+    if (scope === 'unavailable') readAccess.mockRejectedValueOnce(new Error('Home unavailable'));
+    Object.assign(after.session, { ownAccountId: 'owner', createdHere: false,
+      readSessionAccessGrants: readAccess, didOthersWrite: async () => scope === 'history',
+    });
+    const reopened = before.session.getMetadataSnapshot();
+    if (!reopened) throw new Error('The Goal was not saved before reopening the Session');
+    expect(readSessionWorkStateV1FromMetadata(reopened)?.items[0]?.status).toBe('active');
+    await after.session.updateMetadata(() => reopened);
+
+    after.runtime.setGoal = vi.fn(async () => ({ status: 'applied' }));
+    let whose!: (turnId: string) => Promise<unknown>;
+    after.runtime.setSelfStartedTurnLimit = (_limit: unknown, _typed: unknown, withoutCause: typeof whose) => { whose = withoutCause; };
+    after.deps.runSessionLoopLifecycleFn = async () => {
+      if (scope === 'unavailable') {
+        expect(await whose('resumed-while-home-unavailable')).toBeNull();
+        expect(readAccess).toHaveBeenCalledTimes(1);
+      }
+      for (const id of ['resumed-first', 'resumed-next']) {
+        const turn = await whose(id);
+        if (allowed) expect(turn).toMatchObject({ person: { requestRef: id, requester: { accountId: 'owner' } } });
+        else expect(turn).toBeNull();
+      }
+      const expectedReads = scope === 'history' ? 0 : scope === 'unavailable' || scope === 'partial' ? 2 : 1;
+      expect(readAccess).toHaveBeenCalledTimes(expectedReads);
+      if (scope === 'private') {
+        const controls: SessionRuntimeControls = after.session.setSessionRuntimeControls.mock.calls[0][0];
+        await controls.setGoal!('Finish the review', { setter: { accountId: 'owner', objective: 'Finish the review' } });
+        expect(await whose('after-local-goal-set')).toBeNull();
+      }
+    };
+    await runHostSessionRuntime(after.opts, after.config, after.deps);
+  });
+
   it('applies a resumed initial goal after runtime open and before prompt admission', async () => {
     const harness = createHarness();
     delete harness.deps.createPermissionModeQueueStateFn;

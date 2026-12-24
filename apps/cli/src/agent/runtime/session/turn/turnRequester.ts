@@ -1,3 +1,6 @@
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { readCurrentSessionGoalItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
@@ -7,7 +10,7 @@ import { isContinuationLocalId } from '@/daemon/connectedServices/continuation/c
 import { isWrittenByAnother, keepsItsSender, readRelayedSender, readTypedSender, type TypedSender } from '@/session/services/transcript/typedSender';
 
 type RequesterSession = Pick<ApiSessionClient, 'sessionId' | 'ownAccountId' | 'createdHere' | 'readLastTypedSender' | 'didOthersWrite'>
-  & Partial<Pick<ApiSessionClient, 'getServerIdentityId'>>;
+  & Partial<Pick<ApiSessionClient, 'getServerIdentityId' | 'getMetadataSnapshot' | 'readSessionAccessGrants'>>;
 
 /**
  * Whose turn it is: the Session's own Account's, or another person's. A turn belongs to the person who sent its message or
@@ -34,16 +37,31 @@ export type TurnRequester = Readonly<{
   typedInTerminal: (turnId: string) => Readonly<{ person?: ActionRequestAttributionV1 }>;
   /**
    * A turn the Agent began without saying why is the Session's own Account's where nobody else ever wrote. Null where
-   * another person did, or while the Home can't answer. Asks the stored messages at most once.
+   * another person did, or while the Home can't answer. A Goal resumed from a previous process also needs
+   * a complete Home grant list with no other writers.
    */
   withoutCause: (turnId: string) => Promise<Readonly<{ person?: ActionRequestAttributionV1 }> | null>;
-  /** Anybody with access can set a goal without a message, and who did isn't known here. It counts as somebody else's. */
-  goalSet: () => void;
+  /** A known owner Goal disables the no-cause fallback. Other and unknown setters count as other writers. */
+  goalSet: (setterAccountId?: string) => void;
 }>;
 
 /** An Embed's visitor has no Account to name, but is known to be another person. */
 const namesPerson = (attribution: ActionRequestAttributionV1 | undefined): boolean =>
   Boolean(attribution?.requester || attribution?.fromAnotherPerson);
+
+function readActiveGoal(session: RequesterSession) {
+  const work = readSessionWorkStateV1FromMetadata(session.getMetadataSnapshot?.());
+  return readCurrentSessionGoalItemV1(work?.items ?? []);
+}
+
+async function canResumeOwnerGoal(session: RequesterSession): Promise<boolean | undefined> {
+  const access = await session.readSessionAccessGrants?.();
+  if (access?.visibility !== 'complete' || access.owner.accountId !== session.ownAccountId) return undefined;
+  const otherGrants = access.grants.map(({ grant }) => grant).filter(({ subject }) =>
+    subject.kind !== 'account' || subject.accountId !== session.ownAccountId);
+  const capabilities = projectSessionAccessCapabilitiesV1({ owner: false, grants: otherGrants });
+  return !capabilities.submitAgentInput && !capabilities.editSessionRecords;
+}
 
 export function createTurnRequester(openedSession: RequesterSession): TurnRequester {
   let session = openedSession;
@@ -55,6 +73,12 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
   let relayed: ActionRequestAttributionV1 | null | undefined = whenOpened();
   /** Whether another person ever wrote here; undefined until that is known. */
   let othersWrote: boolean | undefined = session.createdHere ? false : undefined;
+  let openingGoal = session.createdHere ? null : readActiveGoal(session);
+  let ownGoalSetHere = false;
+  let ownerGoalAccess: Promise<boolean | undefined> | undefined;
+  const mayClaim = () => othersWrote === false && !ownGoalSetHere;
+  const isOpeningGoal = (goal: NonNullable<ReturnType<typeof readActiveGoal>>) =>
+    openingGoal?.id === goal.id && openingGoal.title === goal.title;
   const ownAccount = (turnId: string): Readonly<{ person?: ActionRequestAttributionV1 }> => {
     const { sessionId, ownAccountId: accountId } = session;
     const serverId = session.getServerIdentityId?.();
@@ -81,6 +105,9 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
       if (!same) {
         [lastTyped, relayed, othersWrote] = [whenOpened(), whenOpened(), session.createdHere ? false : undefined];
         hasLocallyAdmittedInput = false;
+        openingGoal = session.createdHere ? null : readActiveGoal(session);
+        ownGoalSetHere = false;
+        ownerGoalAccess = undefined;
       }
     },
     observe: (message) => {
@@ -131,10 +158,26 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
         const asked = session.sessionId;
         const stored = await session.didOthersWrite().catch(() => undefined);
         // Another person may have written meanwhile.
-        if (asked === session.sessionId) othersWrote ??= stored;
+        if (asked !== session.sessionId) return null;
+        othersWrote ??= stored;
       }
-      return othersWrote === false ? ownAccount(turnId) : null;
+      if (!mayClaim()) return null;
+      const goal = readActiveGoal(session);
+      if (goal) {
+        if (!isOpeningGoal(goal)) return null;
+        const access = ownerGoalAccess ??= canResumeOwnerGoal(session).catch(() => undefined);
+        const allowed = await access;
+        if (ownerGoalAccess !== access) return null;
+        if (allowed === undefined) ownerGoalAccess = undefined;
+        if (!allowed || !mayClaim()) return null;
+        const currentGoal = readActiveGoal(session);
+        if (!currentGoal || !isOpeningGoal(currentGoal)) return null;
+      }
+      return ownAccount(turnId);
     },
-    goalSet: () => { othersWrote = true; },
+    goalSet: (setterAccountId) => {
+      if (setterAccountId && setterAccountId === session.ownAccountId) ownGoalSetHere = true;
+      else othersWrote = true;
+    },
   };
 }

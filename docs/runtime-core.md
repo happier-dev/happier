@@ -4654,8 +4654,21 @@ CLI writes. An Agent write uses its current turn's requester. The Session
 host uses the setter only while its latest locally admitted input is also
 from that Account. A Goal Codex creates or replaces itself has no setter.
 A clear or edit by a different Account withdraws the previous setter.
-The host keeps these facts in memory. After a restart a fresh Happier Goal
-write and input establish them again.
+The host keeps the setter and latest input in memory. After a restart a
+fresh Happier Goal write and input establish them again. While the Goal
+that was active at Session open is still active, the host can use the
+Session Account for a turn with no known cause. It does so only when the
+stored messages show no other writer and the owner's complete Home grant
+list shows nobody else can write through a direct, Team or Group grant.
+The host reuses a confirmed roster decision for that process and Session.
+If Home cannot confirm the roster, the turn has no Happier Action witness
+and the next eligible self-started turn asks for the roster again.
+
+A known owner Goal write in this process disables that fallback. A Goal
+write by a guest or an unknown setter counts as another writer. If a
+guest only set the Goal and their write grant was removed before the
+restart, the new process sees neither evidence and may run the resumed
+Goal as the Session Account.
 
 Codex does not tag the turns it starts for a Goal. Any self-started primary
 turn while the Goal and input match uses those same Agent rights, until the

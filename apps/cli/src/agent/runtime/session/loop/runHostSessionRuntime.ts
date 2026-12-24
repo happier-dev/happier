@@ -331,7 +331,6 @@ import { measureSessionFollowUtf8Bytes, resolveSessionFollowContextUtf8Allowance
 import { createLiveWorkPrompt } from '@/agent/prompting/coding/liveWorkPrompt';
 import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
-import { readCurrentSessionGoalItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 
 type TransformSessionInputBeforeCommit = NonNullable<
   ApiSessionClientOptions['transformSessionInputBeforeCommit']
@@ -3753,9 +3752,6 @@ async function runHostedSessionRuntime(
       ...(starterDepth === undefined ? {} : { agentStartCaller: { kind: 'session' as const, sessionId, starterDepth, turnDepth: 0 } }) };
   };
   hookRuntime.setSelfStartedTurnLimit?.(turnRequester.limit, turnId => startOwnTurn(turnRequester.typedInTerminal(turnId)), async turnId => {
-    // The Agent goes on with a goal by itself, and who set the goal isn't known here.
-    const workState = readSessionWorkStateV1FromMetadata(currentLifecycleSession.getMetadataSnapshot());
-    if (readCurrentSessionGoalItemV1(workState?.items ?? [])) return null;
     const whose = await turnRequester.withoutCause(turnId);
     return whose && startOwnTurn(whose);
   });
@@ -4535,7 +4531,7 @@ async function runHostedSessionRuntime(
       ...(typeof nativeRuntime.refreshGoal === 'function' ? { refreshGoal: nativeRuntime.refreshGoal.bind(nativeRuntime) } : {}),
       ...(nativeRuntime.observeCloudTranscript ? { observeCloudTranscript: nativeRuntime.observeCloudTranscript } : {}),
       ...(typeof nativeRuntime.setGoal === 'function' ? { setGoal: async (...goal: Parameters<NonNullable<typeof nativeRuntime.setGoal>>) => {
-        turnRequester.goalSet();
+        turnRequester.goalSet(goal[1]?.setter?.accountId);
         return await nativeRuntime.setGoal!(...goal);
       } } : {}),
       ...(typeof nativeRuntime.clearGoal === 'function' ? { clearGoal: nativeRuntime.clearGoal.bind(nativeRuntime) } : {}),

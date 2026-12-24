@@ -1,4 +1,5 @@
 import { isAxiosError } from 'axios';
+import { readSessionAccessGrants } from '@/api/sessionAccessGrantEnvelopeHost';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/control/sessionLifecycleStateReason';
 import { isSessionTranscriptKeptOutsideHomeV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { updateMetadataWithExternalSessionObservedProgress } from './external/backgroundFollow/externalSessionBackgroundFollowMetadata';
@@ -3797,6 +3798,14 @@ export class ApiSessionClient extends EventEmitter {
     /** Whether anybody but the Session's own Account ever wrote in this Session, from its stored messages. */
     async didOthersWrite(signal?: AbortSignal) {
         return await this.runSessionRequest(async () => await readWhetherOthersWrote(this.storedSenderQuery(signal)));
+    }
+
+    /** The Session’s current Home grant roster, using only this Session’s owner connection. */
+    async readSessionAccessGrants() {
+        if (!this.hasOwnerMetadataAuthority()) return null;
+        return await readSessionAccessGrants({
+            token: this.token, serverHttpBaseUrl: this.transport.serverUrl, sessionId: this.sessionId,
+        });
     }
 
     private async readLastOtherSender(signal?: AbortSignal) {
