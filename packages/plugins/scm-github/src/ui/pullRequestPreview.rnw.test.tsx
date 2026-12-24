@@ -17,6 +17,7 @@ import { GITHUB_PLUGIN_ID } from '../observations/githubProviderContracts.js';
 import { GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1, GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from '../triage/contribution.js';
 import { GithubPreviewResultV1Schema } from '../triage/detail/contracts.js';
 import {
+  ADVANCED_HEAD,
   OBSERVED_HEAD,
   previewStatusInput,
   previewStatusTransport,
@@ -468,6 +469,24 @@ describe('the PR Overview Preview step', () => {
     });
     await vi.waitFor(() => detail.getByText('Last run failed'));
     expect(await agentRead()).toMatchObject({ kind: 'preview', previews: [{ state: 'failed' }] });
+  });
+
+  it.each([
+    ['the failed commit is the head', OBSERVED_HEAD],
+    ['a newer push has not deployed yet', ADVANCED_HEAD],
+  ] as const)('says which commit failed and keeps the address of the one still served (%s)', async (_name, headSha) => {
+    const servingSha = 'a1b2c3d4'.repeat(5);
+    const { detail, agentRead, requests } = await mountOverview({
+      operation: 'deploy', receiptState: 'failed', stillServingSha: servingSha, headSha,
+    });
+    await vi.waitFor(() => detail.getByText('pr-1284.example.test'));
+    await detail.getByText('Last run failed');
+    await detail.getByText(`${OBSERVED_HEAD.slice(0, 7)} didn’t deploy. Its log says which step stopped.`);
+    await detail.getByText('a1b2c3d is still live');
+    await detail.getByRole('button', { name: 'Open' });
+    expect(await agentRead()).toMatchObject({ kind: 'preview', previews: [{ state: 'failed', targetUrl: null,
+      serving: { sha: servingSha, targetUrl: 'https://pr-1284.example.test/' } }] });
+    expect(requests.filter(request => request.method === 'POST' && request.url.includes('/statuses'))).toHaveLength(0);
   });
 
   it('says a preview cleaned up after the pull request is removed', async () => {

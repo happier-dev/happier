@@ -1113,6 +1113,7 @@
   "plugins.github.ui.preview.needsApproval.reason": "Un déployeur approuve {sha} avant son déploiement.",
   "plugins.github.ui.preview.failed": "Dernière exécution échouée",
   "plugins.github.ui.preview.failed.reason": "{sha} n’a pas été déployé. Son journal indique quelle étape s’est arrêtée.",
+  "plugins.github.ui.preview.stillServing": "{sha} est toujours en ligne",
   "plugins.github.ui.preview.removed": "Supprimé",
   "plugins.github.ui.preview.removed.reason": "Supprimé à la fermeture de #{number}",
   "plugins.github.ui.preview.outdated": "Sert un commit plus ancien",

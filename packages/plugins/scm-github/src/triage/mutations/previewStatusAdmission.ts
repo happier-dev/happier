@@ -29,6 +29,7 @@ type Receipt = Extract<DeploymentsActionResultById['deployments.receipts.get'], 
 type PreviewDeployment = (Refusal | Readonly<{ kind: 'deployment'; environment: Environment['environment'];
   deployment: Receipt['deployment']; provenance: NonNullable<Receipt['previewStatus']>;
   servingSha: string; targetUrl: string | null;
+  activeDeploymentId?: string | null;
   state: ReturnType<typeof projectDeploymentPreviewStateV1>;
   machineId?: string; health?: 'healthy' | 'unhealthy'; services?: readonly string[]; }>) & Pick<Environment, 'controller'>;
 
@@ -133,7 +134,19 @@ export async function readGithubPreviewDeployment(request: Pick<Request, 'server
   const { targetUrl, deployedSha: servingSha, machineId, health, services } = provenance;
   return { kind: 'deployment' as const, environment, deployment: current, provenance, servingSha,
     state: projectDeploymentPreviewStateV1(current, targetUrl), targetUrl, ...controller,
+    activeDeploymentId: child.targetLinks.find(value => value.id === current.targetLinkId)?.activeDeploymentId,
     ...(machineId ? { machineId } : {}), ...(health ? { health } : {}), ...(services?.length ? { services } : {}) };
+}
+
+/** A failed deploy leaves the one before it running. The same private projection says which commit that is, and where. */
+export async function readGithubStillServingPreview(preview: Extract<PreviewDeployment, { kind: 'deployment' }>,
+  context: GithubTriageInvocationContext): Promise<Readonly<{ sha: string; targetUrl: string }> | null> {
+  const { activeDeploymentId, deployment, environment } = preview;
+  if (preview.state !== 'failed' || deployment.operation === 'teardown' || !activeDeploymentId || activeDeploymentId === deployment.id) return null;
+  const receipt = await context.services.actions.execute('deployments.receipts.get', { serverId: environment.serverId,
+    environmentId: environment.id, deploymentId: activeDeploymentId, projection: 'previewStatus' }, { signal: context.signal });
+  if (isPluginActionApprovalRequestCreated(receipt) || !receipt.ok || !receipt.previewStatus?.targetUrl) return null;
+  return { sha: receipt.previewStatus.deployedSha, targetUrl: receipt.previewStatus.targetUrl };
 }
 
 /** Caller text can assert an address, but only the shared private owner supplies it. */

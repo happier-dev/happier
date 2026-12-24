@@ -1113,6 +1113,7 @@
   "plugins.github.ui.preview.needsApproval.reason": "Um responsável aprova {sha} antes da implantação.",
   "plugins.github.ui.preview.failed": "A última execução falhou",
   "plugins.github.ui.preview.failed.reason": "{sha} não foi implantado. O log mostra qual etapa parou.",
+  "plugins.github.ui.preview.stillServing": "{sha} continua no ar",
   "plugins.github.ui.preview.removed": "Removida",
   "plugins.github.ui.preview.removed.reason": "Removida quando #{number} foi fechado",
   "plugins.github.ui.preview.outdated": "Servindo um commit anterior",

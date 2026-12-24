@@ -1113,6 +1113,7 @@
   "plugins.github.ui.preview.needsApproval.reason": "Osoba wdrażająca zatwierdza {sha} przed wdrożeniem.",
   "plugins.github.ui.preview.failed": "Ostatnie uruchomienie nie powiodło się",
   "plugins.github.ui.preview.failed.reason": "{sha} nie został wdrożony. Log pokazuje, który krok się zatrzymał.",
+  "plugins.github.ui.preview.stillServing": "{sha} nadal działa",
   "plugins.github.ui.preview.removed": "Usunięto",
   "plugins.github.ui.preview.removed.reason": "Usunięty po zamknięciu #{number}",
   "plugins.github.ui.preview.outdated": "Działa starszy commit",

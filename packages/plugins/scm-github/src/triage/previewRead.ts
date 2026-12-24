@@ -5,7 +5,7 @@ import { readGithubNativePreviews, readGithubPreviewEnvironments } from './previ
 import { applyDeploymentPreviewHeadV1, deploymentPreviewHeadNeedsRedeployV1 } from '@happier-dev/plugin-sdk/protocol';
 import { readGithubPullRequest } from './get.js';
 import { createGithubRepositoryReader } from './repositories.js';
-import { classifyGithubPreviewReadFailure, readGithubPreviewDeployment, readGithubPreviewPublicationStatus } from './mutations/previewStatusAdmission.js';
+import { classifyGithubPreviewReadFailure, readGithubPreviewDeployment, readGithubPreviewPublicationStatus, readGithubStillServingPreview } from './mutations/previewStatusAdmission.js';
 import type { GithubTriageInvocationContext } from './invocation.js';
 import { readGithubPullRequestPreviewPublication } from './mutations/previewStatus.js';
 import { GithubPullRequestPreviewStatusInputV1Schema } from './mutations/contracts.js';
@@ -62,8 +62,8 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
         }
         const { operation } = preview.deployment;
         const { state, targetUrl } = applyDeploymentPreviewHeadV1({ ...preview, operation }, headSha);
-        const stalePublication = state === 'outdated'
-          || (operation === 'teardown' && deploymentPreviewHeadNeedsRedeployV1(preview.servingSha, headSha));
+        const serving = await readGithubStillServingPreview(preview, context);
+        const stalePublication = deploymentPreviewHeadNeedsRedeployV1(preview.servingSha, headSha);
         const status = stalePublication ? null : readGithubPreviewPublicationStatus(preview);
         let publication;
         if (status !== null) {
@@ -81,7 +81,7 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
         }
         return { kind: 'preview' as const, operation, state, environmentId, deploymentId: preview.deployment.id,
           ...(preview.controller ? { controller: preview.controller } : {}),
-          servingSha: preview.servingSha, targetUrl,
+          servingSha: preview.servingSha, targetUrl, ...(serving ? { serving } : {}),
           ...(preview.machineId ? { machineId: preview.machineId } : {}),
           ...(preview.health ? { health: preview.health } : {}),
           ...(preview.services ? { services: preview.services } : {}),

@@ -1113,6 +1113,7 @@
   "plugins.github.ui.preview.needsApproval.reason": "Eine berechtigte Person gibt {sha} frei, bevor es bereitgestellt wird.",
   "plugins.github.ui.preview.failed": "Letzter Lauf fehlgeschlagen",
   "plugins.github.ui.preview.failed.reason": "{sha} wurde nicht bereitgestellt. Das Log zeigt, welcher Schritt angehalten hat.",
+  "plugins.github.ui.preview.stillServing": "{sha} ist weiterhin live",
   "plugins.github.ui.preview.removed": "Entfernt",
   "plugins.github.ui.preview.removed.reason": "Entfernt, als #{number} geschlossen wurde",
   "plugins.github.ui.preview.outdated": "Läuft mit einem älteren Commit",

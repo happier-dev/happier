@@ -78,6 +78,8 @@ export function previewStatusTransport(options: Readonly<{
   domainState?: 'active' | 'failed'; domainHostname?: string; domainPath?: string; supersededReceipt?: boolean; inactiveReceipt?: boolean;
   multiplePreviews?: boolean; unavailableFirstPreview?: boolean; previewQueryError?: 'deployment_access_denied'; previewReadDenied?: boolean;
   publicationDispatchFailure?: boolean;
+  /** The commit an earlier deployment still serves while the newest receipt did not take over. */
+  stillServingSha?: string;
   publicationReadDenied?: boolean; publicationReadFailure?: 'transport' | 'malformed';
   controllerState?: 'available' | 'paused' | 'unknown';
   noReceipt?: boolean; headerOnlyReceipt?: boolean;
@@ -103,6 +105,7 @@ export function previewStatusTransport(options: Readonly<{
   const runtimeLink = (id: string, environmentId: string) => ({ v: 1, id, environmentId, revision: 1, role: 'runtime',
     ...(environmentId === childId && options.operation === 'deploy' && !options.receiptState
       ? { activeDeploymentId: options.inactiveReceipt ? 'other-active-deployment' : 'preview-teardown' } : {}),
+    ...(environmentId === childId && options.stillServingSha ? { activeDeploymentId: 'preview-serving' } : {}),
     source: options.native ? { kind: 'plugin', contribution: { pluginId: 'native-provider', localId: 'runtime' } }
       : { kind: 'host', id: 'own-server' }, targetKind: 'ownServer', state: 'none', machines: ['preview-machine'],
     members: [{ machineId: 'preview-machine', installationId: 'preview-installation', state: 'active' }],
@@ -179,6 +182,12 @@ export function previewStatusTransport(options: Readonly<{
       }
       if (actionId === 'deployments.receipts.get' || actionId === 'deployments.receipts.list') {
         const second = request.environmentId === 'preview-second';
+        if (options.stillServingSha && request.deploymentId === 'preview-serving') return { ok: true,
+          deployment: { v: 1, id: 'preview-serving', environmentId: childId, targetLinkId: 'preview-runtime', revision: 1,
+            operation: 'deploy', state: 'succeeded', requestKey: 'preview-serving-request', requestedByAccountId: 'preview-owner',
+            actionOperationId: 'preview-serving-operation', requestedAtMs: 0, startedAtMs: 0, settledAtMs: 0, ...reference('preview-serving') },
+          previewStatus: { templateEnvironmentId: 'preview-template', runtimeTargetLinkId: 'template-runtime', repository, pullRequestId,
+            pullRequestNumber: 1284, deployedSha: options.stillServingSha, targetUrl: 'https://pr-1284.example.test/' } };
         const deploymentId = second ? 'preview-second-deployment' : options.supersededReceipt ? 'newer-deployment' : 'preview-teardown';
         const deployment = { v: 1, id: deploymentId, environmentId: second ? 'preview-second' : options.foreignReceipt ? 'foreign-child' : childId,
           targetLinkId: second ? 'preview-second-runtime' : 'preview-runtime', revision: 1,

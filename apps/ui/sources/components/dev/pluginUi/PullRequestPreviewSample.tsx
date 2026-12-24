@@ -60,6 +60,14 @@ const STATES: readonly Readonly<{
     previews: [preview('web', 'failed')],
   },
   {
+    id: 'failed-still-serving',
+    title: 'One preview · failed, the one before is still live',
+    closed: false,
+    previews: [preview('web', 'failed', {
+      serving: { sha: 'a1b2c3d4e5f6', targetUrl: 'https://pr-142.preview.happier.dev' },
+    })],
+  },
+  {
     id: 'grouped-ready',
     title: 'Two previews · ready',
     closed: false,

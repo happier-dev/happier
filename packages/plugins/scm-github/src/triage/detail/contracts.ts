@@ -193,6 +193,9 @@ export const GithubPreviewResultV1Schema = defineProtocolUnion([
           defineProtocolLiteral('outdated'),
         ]),
         targetUrl: defineProtocolUnion([defineProtocolString({ minLength: 1 }), defineProtocolLiteral(null)]),
+        serving: defineProtocolObject({
+          sha: defineProtocolString({ minLength: 1 }), targetUrl: defineProtocolString({ minLength: 1 }),
+        }, { policy: 'closed' }).optional(),
         machineId: defineProtocolString({ minLength: 1 }).optional(),
         health: defineProtocolUnion([
           defineProtocolLiteral('healthy'),

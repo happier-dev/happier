@@ -1113,6 +1113,7 @@
   "plugins.github.ui.preview.needsApproval.reason": "部署前，部署者需批准 {sha}。",
   "plugins.github.ui.preview.failed": "上次运行失败",
   "plugins.github.ui.preview.failed.reason": "{sha} 未能部署。日志会说明停在了哪一步。",
+  "plugins.github.ui.preview.stillServing": "{sha} 仍在线上",
   "plugins.github.ui.preview.removed": "已移除",
   "plugins.github.ui.preview.removed.reason": "已在 #{number} 关闭时移除",
   "plugins.github.ui.preview.outdated": "正在提供较旧的提交",

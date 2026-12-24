@@ -1113,6 +1113,7 @@
   "plugins.github.ui.preview.needsApproval.reason": "Un responsabile approva {sha} prima della distribuzione.",
   "plugins.github.ui.preview.failed": "Ultima esecuzione non riuscita",
   "plugins.github.ui.preview.failed.reason": "{sha} non è stato distribuito. Il log indica quale passaggio si è fermato.",
+  "plugins.github.ui.preview.stillServing": "{sha} è ancora attivo",
   "plugins.github.ui.preview.removed": "Rimossa",
   "plugins.github.ui.preview.removed.reason": "Rimossa alla chiusura di #{number}",
   "plugins.github.ui.preview.outdated": "Serve un commit precedente",

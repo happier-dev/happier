@@ -1113,6 +1113,7 @@
   "plugins.github.ui.preview.needsApproval.reason": "Ответственный подтверждает {sha} перед развёртыванием.",
   "plugins.github.ui.preview.failed": "Последний запуск завершился ошибкой",
   "plugins.github.ui.preview.failed.reason": "{sha} не развёрнут. В логе видно, на каком шаге он остановился.",
+  "plugins.github.ui.preview.stillServing": "{sha} всё ещё работает",
   "plugins.github.ui.preview.removed": "Удалено",
   "plugins.github.ui.preview.removed.reason": "Удалено при закрытии #{number}",
   "plugins.github.ui.preview.outdated": "Работает более старый коммит",

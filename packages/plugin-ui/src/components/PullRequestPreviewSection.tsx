@@ -31,6 +31,8 @@ export type PullRequestPreviewChild<Failure = unknown> = Environment & (
       servingSha: string;
       state: PreviewState;
       targetUrl: string | null;
+      /** The commit an earlier deployment still serves after this one failed, and its address. */
+      serving?: Readonly<{ sha: string; targetUrl: string }>;
       machineId?: string;
       machineName?: string;
       health?: PreviewHealth;
@@ -339,6 +341,7 @@ function previewRows<Failure, Child extends PullRequestPreviewChild<Failure>>({
   const url = readyChild ? readyChild.targetUrl : null;
   const cleanup = needsCleanup(child, closed);
   const phase = childPhase(child);
+  const serving = previewChild.kind === 'preview' && phase === 'failed' ? previewChild.serving : undefined;
   const removedReason = phase === 'removed' && pullRequest
     ? text('preview.removed.reason', 'Removed when #{number} closed', { number: pullRequest.number }) : null;
   const reason = removedReason ?? previewReason(text, child, headSha, closed, describeFailure);
@@ -358,6 +361,10 @@ function previewRows<Failure, Child extends PullRequestPreviewChild<Failure>>({
               {...(grouped && reason !== null ? { subtitle: reason } : {})} accessoryWraps
               {...(next === null ? {} : { accessory: next })} />
           : null}
+      {serving
+        ? <PreviewAddress url={serving.targetUrl} logs={null} text={text}
+            facts={text('preview.stillServing', '{sha} is still live', { sha: shortSha(serving.sha) })} />
+        : null}
       {url !== null && cleanup
         ? <Item title={reason ?? previewSentence(text, child)} accessoryWraps {...(next === null ? {} : { accessory: next })} />
         : null}

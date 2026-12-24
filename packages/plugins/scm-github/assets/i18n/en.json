@@ -1114,6 +1114,7 @@
   "plugins.github.ui.preview.needsApproval.reason": "A deployer approves {sha} before it deploys.",
   "plugins.github.ui.preview.failed": "Last run failed",
   "plugins.github.ui.preview.failed.reason": "{sha} didn’t deploy. Its log says which step stopped.",
+  "plugins.github.ui.preview.stillServing": "{sha} is still live",
   "plugins.github.ui.preview.removed": "Removed",
   "plugins.github.ui.preview.removed.reason": "Removed when #{number} closed",
   "plugins.github.ui.preview.outdated": "Serving an older commit",
