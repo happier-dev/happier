@@ -825,10 +825,10 @@ describe('workflow detached Execution Run step executor', () => {
       conversation: { kind: 'fresh' } } });
     const refusal = refuseAgentActionWithoutRequesterSignInV1();
     // The Machine's answer is the boundary; the preflight, the Action executor and the coordinator stay real.
-    const actionExecutor = createActionExecutor({
+    const executionRunCheckProtocolV2: NonNullable<ActionExecutorDeps['executionRunCheckProtocolV2']> =
+      async (_sessionId, requirement, opts) => await describeExecutionRunProtocolV2(async () => refusal, 'machine-1', requirement, opts);
+    const actionExecutor = createActionExecutor({ executionRunCheckProtocolV2,
       executionRunStart: async () => { throw new Error('refused target must not launch'); },
-      executionRunCheckProtocolV2: async (_sessionId, requirement, opts) => await describeExecutionRunProtocolV2(
-        async () => refusal, 'machine-1', requirement, opts),
     } as unknown as ActionExecutorDeps);
     const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
       buildActionContext, resolveSharedRunConversation: async () => null,
