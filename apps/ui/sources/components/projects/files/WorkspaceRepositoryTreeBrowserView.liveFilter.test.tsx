@@ -1,35 +1,39 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createReducer } from '@happier-dev/session-core/reducer';
-import { DaemonFilesystemListDirectoryRequestSchema } from '@happier-dev/protocol/machines/fileBrowser';
 
-import { createCapturingLegendListMock, createMachineFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
 import { installSessionDetailsPanelCommonModuleMocks } from '@/components/sessions/panes/sessionDetailsPanelTestHelpers';
-import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
+import { addFolderListingHomeForTests } from '@/dev/testkit/harness/folderListingHome';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { storage } from '@/sync/domains/state/storageStore';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 
 installSessionDetailsPanelCommonModuleMocks();
-const runtime = installSessionPaneRuntimeTestHarness();
-type RpcRequest = Parameters<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc').machineRpcWithServerScope>[0];
-const rpc = vi.hoisted(() => vi.fn<(request: RpcRequest) => Promise<unknown>>());
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
-    const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
-    return createServerScopedMachineRpcBoundaryMock(rpc);
-});
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+installDisconnectedServerSocketBoundary();
+const listDirectory = vi.fn<Parameters<typeof addFolderListingHomeForTests>[1]['list']>();
 // Virtualization is a native boundary; tree, settlement and search owners stay real.
-vi.mock('@legendapp/list/react-native', () => createCapturingLegendListMock({ renderItems: true }).module);
-// Prepare cold runtime modules before the Account lifecycle starts its hook budget.
-await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+// Collect the real Action graph once, outside the timed case.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { WorkspaceRepositoryTreeBrowserView } = await import('./WorkspaceRepositoryTreeBrowserView');
 
 describe('WorkspaceRepositoryTreeBrowserView live filtering', () => {
+    let filterServerId = '';
+    beforeEach(async () => {
+        await homes.reset();
+        filterServerId = await addFolderListingHomeForTests(homes, { serverIdentityId: 'srv_filter_home', machineIds: ['filter-machine'],
+            list: request => listDirectory(request) });
+    });
     it('reconciles an ignored cached child directory while inline results replace the rows', async () => {
-        const scope = { serverId: runtime.serverId, machineId: 'filter-machine', rootPath: '/filter-repo' };
+        const scope = { serverId: 'srv_filter_home', machineId: 'filter-machine', rootPath: '/filter-repo' };
         const machine = createMachineFixture({ id: scope.machineId, activeAt: Date.now() });
         storage.setState({
-            machines: { [machine.id]: machine }, machineListByServerId: { [scope.serverId]: [machine] },
             sessions: { s1: createSessionFixture({ id: 's1', serverId: scope.serverId,
                 active: true, activeAt: Date.now(), thinking: true, thinkingAt: Date.now(), latestTurnStatus: 'in_progress',
                 metadata: { path: scope.rootPath, machineId: scope.machineId, host: 'test' } }) },
@@ -38,22 +42,19 @@ describe('WorkspaceRepositoryTreeBrowserView live filtering', () => {
                 latestThinkingMessageId: null, latestThinkingMessageActivityAtMs: null } },
             sessionListRowsByServerId: {}, sessionListIndexByServerId: {}, ordinarySessionListMembershipByServerId: {},
         });
+        await publishMachineInventoryForTest({ serverId: filterServerId, accountId: 'folder-reader' }, [machine]);
         let children = ['before.txt'];
-        rpc.mockImplementation(async request => {
-            const parsed = DaemonFilesystemListDirectoryRequestSchema.safeParse(request.payload);
-            if (!parsed.success) return { ok: true, paths: [], truncated: false };
-            const path = parsed.data.path;
-            return { ok: true, path, truncated: false, gitIgnoreAvailable: true, entries: path === scope.rootPath
-                ? [{ name: 'tmp', path: `${path}/tmp`, type: 'directory', gitIgnored: true }]
-                : children.map(name => ({ name, path: `${path}/${name}`, type: 'file', gitIgnored: true })) };
-        });
+        listDirectory.mockImplementation(async ({ payload }) => ({ success: true, truncated: false, gitIgnoreAvailable: true,
+            entries: payload.path === scope.rootPath
+                ? [{ name: 'tmp', type: 'directory', gitIgnored: true }]
+                : children.map(name => ({ name, type: 'file' as const, gitIgnored: true })) }));
         const expandedPaths = ['tmp'];
         const onExpandedPathsChange = () => {};
-        const render = (query: string) => <runtime.Wrapper><WorkspaceRepositoryTreeBrowserView
+        const render = (query: string) => <WorkspaceRepositoryTreeBrowserView
             scope={scope} searchQuery={query} onSearchQueryChange={() => {}} onOpenFile={() => {}}
             scmSnapshot={null} expandedPaths={expandedPaths} onExpandedPathsChange={onExpandedPathsChange}
             transferEffectsEnabled={false}
-        /></runtime.Wrapper>;
+        />;
         const screen = await renderScreen(render(''));
         // All files admits the ignored directory, so SCM signatures cannot repair it incidentally.
         const { useRepositoryTreeBrowserState } = await import('@/hooks/workspaces/files/repositoryTreeBrowserState');
@@ -61,7 +62,7 @@ describe('WorkspaceRepositoryTreeBrowserView live filtering', () => {
         const { buildWorkspaceCacheKey } = await import('@/sync/domains/workspaces/workspaceScope');
         const state = await renderHook(() => useRepositoryTreeBrowserState(buildWorkspaceCacheKey(scope)));
         await act(async () => state.getCurrent().setVisibilityMode('all'));
-        await vi.waitFor(() => expect(screen.findHostByTestId(`repository-tree-row-${toTestIdSafeValue('tmp/before.txt')}`) !== null).toBe(true));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(`repository-tree-row-${toTestIdSafeValue('tmp/before.txt')}`) !== null).toBe(true));
         await screen.update(render('needle'));
         await act(async () => {
             storage.getState().applyMessages('s1', [{
@@ -79,6 +80,6 @@ describe('WorkspaceRepositoryTreeBrowserView live filtering', () => {
             }]);
         });
         await screen.update(render(''));
-        await vi.waitFor(() => expect(screen.findHostByTestId(`repository-tree-row-${toTestIdSafeValue('tmp/new.txt')}`) !== null).toBe(true));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(`repository-tree-row-${toTestIdSafeValue('tmp/new.txt')}`) !== null).toBe(true));
     });
 });
