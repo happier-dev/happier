@@ -1,3 +1,4 @@
+import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import * as React from 'react';
 import { StyleSheet } from 'react-native';
@@ -1210,6 +1211,11 @@ describe('plugin app page host route (EU-5b)', () => {
         const screen = await renderPage({ machineId: null, serverId: null });
         await vi.waitFor(() => expect(screen.findByTestId('plugin-react-native-surface-proxy')?.props.offeredAction)
             .toBe('settings.addMachine'));
+        // A page whose own Resource failed for the same reason asks here instead (live 2026-12-24: Channels named the computer, no way on).
+        const mounted = reactNativeSurfaceProps.at(-1) as {
+            privateHostBindings?: { presentationHost?: Pick<PluginUiPresentationHost, 'readMachineResourceRecovery'> };
+        };
+        expect(mounted.privateHostBindings?.presentationHost?.readMachineResourceRecovery?.()?.action?.label).toBe('settings.addMachine');
         await screen.unmount();
     });
 
@@ -2403,6 +2409,11 @@ describe('plugin app page host route (EU-5b)', () => {
         expect(dispatchEscapeToLayerStack({ key: 'Escape' })).toBe(false);
 
         await journey.openDetail();
+
+        // Escape in a code editor on the page (a database Console) is not a way off the page.
+        const editorLine = { tagName: 'DIV', closest: (selector: string) => selector === '[role="textbox"]' ? {} : null };
+        expect(dispatchEscapeToLayerStack({ key: 'Escape', target: editorLine })).toBe(false);
+        expect(routerBack).not.toHaveBeenCalled();
 
         await act(async () => { expect(dispatchEscapeToLayerStack({ key: 'Escape' })).toBe(true); });
         expect(routerBack).toHaveBeenCalledOnce();

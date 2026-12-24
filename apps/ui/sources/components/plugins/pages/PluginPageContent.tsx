@@ -34,6 +34,7 @@ import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBa
 import { navigateRetainingDraft } from '@/utils/navigation/runGuardedNavigation';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiMethodHandler } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
+import { isHappierTextEntryTarget } from '@happier-dev/plugin-ui/presentation';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
@@ -351,7 +352,10 @@ export function PluginPageContent(props: Readonly<{
     // so the page joins it at pane priority rather than installing a key
     // listener of its own. Yielding (`false`) when the page has no step is what
     // lets a lower layer — a session surface, a draft — answer the same press.
-    const consumePageEscape = React.useCallback(() => consumePageBack(), [consumePageBack]);
+    // The stack lets a code editor's Escape through so a pane around it can close; a page is where the person is
+    // writing, so there it never leads away.
+    const consumePageEscape = React.useCallback((event: unknown) =>
+        !isHappierTextEntryTarget((event as { target?: unknown } | null)?.target) && consumePageBack(), [consumePageBack]);
     useEscapeLayer({
         priority: ESCAPE_LAYER_PRIORITIES.pane,
         enabled: isFocused && pageIsLive,
