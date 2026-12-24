@@ -75,7 +75,7 @@ export function roborevRunnerAccess(request: AgentExecutionRunOpenRequest, agent
   return refusal;
 }
 
-function isAnthropicItself(address: string | undefined): boolean {
+function isAnthropicItself(address: string | null | undefined): boolean {
   if (!address || !URL.canParse(address)) return false;
   const url = new URL(address);
   return url.origin === 'https://api.anthropic.com' && /^\/?$/u.test(projectAnthropicNativeBasePath(url.pathname));

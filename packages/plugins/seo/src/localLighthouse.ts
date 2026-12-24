@@ -52,7 +52,7 @@ export async function collectLocalLighthouse(url: URL, strategy: LabStrategy, si
         for (let pass = 0; pass < LOCAL_LAB_PASSES; pass++) {
             signal.throwIfAborted();
             const result = await runPass(url, strategy, directory, pass, signal);
-            if ('missing' in result) return result;
+            if (result.missing) return { missing: result.missing };
             reports.push(result.report);
         }
         return { reports };

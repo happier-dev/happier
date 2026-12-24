@@ -926,6 +926,7 @@ export function TriageDetailRouteReading(props: Readonly<{
     [workflowSubject, entryTabs]);
   const facts = React.useMemo(() => ({
     attention: null,
+    sourceLabel: null,
     pullRequestFacts: workflowSubject === 'pullRequest' ? projectPullRequestStatusFactsV1(null, undefined, { reading: true }) : null,
   }), [workflowSubject]);
   const readingLines = (
