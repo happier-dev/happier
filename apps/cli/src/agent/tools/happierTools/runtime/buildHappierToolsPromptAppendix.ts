@@ -86,15 +86,18 @@ export function buildHappierToolsPromptAppendix(params: Readonly<{
     '--source',
     'happier',
     '--tool',
-    'memory_search',
+    'action_execute',
     '--args-json',
     JSON.stringify({
-      machineId: memoryMachineId || '<machine-id>',
-      query: {
-        v: 1,
-        query: 'topic from user',
-        scope: { type: 'global' },
-        mode: 'auto',
+      actionId: 'memory.search',
+      input: {
+        machineId: memoryMachineId || '<machine-id>',
+        query: {
+          v: 1,
+          query: 'topic from user',
+          scope: { type: 'global' },
+          mode: 'auto',
+        },
       },
     }),
     '--json',
@@ -108,13 +111,16 @@ export function buildHappierToolsPromptAppendix(params: Readonly<{
     '--source',
     'happier',
     '--tool',
-    'memory_get_window',
+    'action_execute',
     '--args-json',
     JSON.stringify({
-      machineId: memoryMachineId || '<machine-id>',
-      sessionId: '<session-id-from-hit>',
-      seqFrom: '<seq-from-hit>',
-      seqTo: '<seq-to-hit>',
+      actionId: 'memory.get_window',
+      input: {
+        machineId: memoryMachineId || '<machine-id>',
+        sessionId: '<session-id-from-hit>',
+        seqFrom: '<seq-from-hit>',
+        seqTo: '<seq-to-hit>',
+      },
     }),
     '--json',
   ]);
@@ -136,13 +142,13 @@ export function buildHappierToolsPromptAppendix(params: Readonly<{
     '--json',
   ]);
   const memoryGuidance = params.memoryRecallGuidance?.enabled === true
-    ? `For recall questions about earlier conversations, use the Happier memory bridge tools before provider-native memory files, workspace search, or guesses from model memory.
+    ? `For recall questions about earlier conversations, use the Happier memory Actions before provider-native memory files, workspace search, or guesses from model memory.
 
 Use \`${memorySearchCommand}\` first. ${memoryMachineId ? `Use machineId \`${memoryMachineId}\` for this session's daemon memory index.` : 'Fill in the current daemon machine id before running the command.'}
 
-If \`memory_search\` returns a hit that you need to verify, use \`${memoryWindowCommand}\` with the returned \`sessionId\`, \`seqFrom\`, and \`seqTo\`.
+If \`memory.search\` returns a hit that you need to verify, use \`${memoryWindowCommand}\` with the returned \`sessionId\`, \`seqFrom\`, and \`seqTo\`.
 
-Do not use provider-native memory files or ad-hoc workspace search as a substitute for \`memory_search\`. If \`memory_search\` returns no hits, say that plainly.`
+Do not use provider-native memory files or ad-hoc workspace search as a substitute for \`memory.search\`. If \`memory.search\` returns no hits, say that plainly.`
     : '';
 
   const titleMode = params.sessionTitleUpdatesMode ?? DEFAULT_CODING_PROMPT_BEHAVIOR_V1.sessionTitleUpdates;

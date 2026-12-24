@@ -15,6 +15,8 @@ import { HomeIdentityConnectionListInputV1Schema } from '@happier-dev/protocol/h
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createActionToolExecutorBridge } from './createActionToolExecutorBridge';
 import { createChangeTitleToolHandler } from './createChangeTitleToolHandler';
+import { buildHappierToolsPromptAppendix } from './runtime/buildHappierToolsPromptAppendix';
+import { parseTrustedHappierToolsShellBridgeCommand } from './runtime/buildHappierToolsShellBridgeCommand';
 
 import { listBuiltInHappierTools } from './listBuiltInHappierTools';
 import { dispatchBuiltInHappierTool } from './dispatchBuiltInHappierTool';
@@ -43,6 +45,25 @@ function expectActionDisabled(result: HappierBuiltInToolDispatchResult): void {
 }
 
 describe('built-in Happier tools', () => {
+  it('runs the memory commands of the command-line instructions with the tools an Agent is offered by default', async () => {
+    const prompt = buildHappierToolsPromptAppendix({ sessionId: 'session-1', directory: '/workspace',
+      memoryRecallGuidance: { enabled: true, machineId: 'machine-1' } });
+    const commands = [...prompt.matchAll(/`([^`\n]+)`/g)]
+      .map(match => parseTrustedHappierToolsShellBridgeCommand(match[1]!))
+      .filter(command => command?.kind === 'call' && command.argsJson?.includes('"machineId":"machine-1"'));
+    // Stands in for the separate daemon that owns the memory index.
+    const execute = vi.fn(async (_actionId: string, _input: unknown) => ({ ok: true as const, result: { hits: [] } }));
+    const { executeActionByToolName } = createActionToolExecutorBridge({ executor: { execute }, surface: 'agent' });
+    for (const command of commands) {
+      if (command?.kind !== 'call' || !command.argsJson) throw new Error('Missing memory command');
+      expect(await dispatchBuiltInHappierTool({ toolName: command.tool, args: JSON.parse(command.argsJson), sessionId: 'session-1',
+        surface: 'agent', deps: { changeTitle: async () => ({ success: true }), executeActionByToolName },
+      })).toMatchObject({ ok: true });
+    }
+    expect(execute.mock.calls.map(([actionId]) => actionId)).toEqual(['memory.search', 'memory.get_window']);
+    expect(execute.mock.calls[0]![1]).toMatchObject({ machineId: 'machine-1', query: { v: 1, query: 'topic from user' } });
+  });
+
   it.each(['agent', 'mcp'] as const)('advertises the same Home identity schema that the named tool executes on %s', async (surface) => {
     const actionId = 'home.identity.connections.list';
     const toolName = 'teams_identity_connections_list';
