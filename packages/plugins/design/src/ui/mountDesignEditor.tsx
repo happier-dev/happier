@@ -14,10 +14,11 @@ import { computeCanonicalDomainSeparatedDigest, computeSha256HexDigest, isPlugin
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SIDE_CHAT_ACTION_IDS, SideChatListResultSchema } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
+import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi, PluginUiActionExecutionOptions, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactActionOutputSchemasV1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactRevisionV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
   type ArtifactRevisionV1, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
-import { DiscussionDetailsResultV1Schema, DiscussionPostResultV1Schema,
+import { DiscussionDetailsResultV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
 import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/plugin-sdk/actions';
@@ -425,6 +426,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         error: discussionErrors[discussionState],
         retry: loadMoreDiscussions,
         ...(!input.readOnly ? { reopenThread: reopenDiscussion } : {}),
+        readPeople,
       } : {}),
       viewerAccountId: input.selfAccountId ?? null,
       ...(artifact && input.selfAccountId && input.expressionHost?.mutateDiscussionReaction && !input.frozenPreview && !input.readOnly
@@ -670,6 +672,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function loadMoreDiscussions() { void loadDiscussions(); }
+
+  async function readPeople(discussionId: string): Promise<ReadonlyMap<string, string>> {
+    const { accountActors = [] } = DiscussionParticipantsListResponseV1Schema.parse(
+      await input.executeAction('discussion.participants.list', { discussionId }, { signal: observationSignal }));
+    return new Map(accountActors.flatMap(actor => {
+      const label = classifyAccountActorLabelV1(actor, false);
+      return label.kind === 'profile' ? [[actor.accountId, label.label] as const] : [];
+    }));
+  }
 
   async function changeReaction(discussionId: string, messageId: string, change: DesignReactionChange) {
     const discussion = discussions.get(discussionId);

@@ -1603,7 +1603,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Reads fine to me.');
     });
 
-    it('adds and removes a reaction on an open Design comment without reloading the discussion history', async () => {
+    it('offers quick reactions and the full picker on a Design comment, and names who reacted', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -1646,6 +1646,11 @@ describe('hosted Design editor mounted observation', () => {
                         { actorId: 'reviewer', equalityToken: 'B'.repeat(42) + 'A', reaction: packReaction }] } : message],
                 hasMoreOlder: false, messageSeq: 1, incomplete: false,
             };
+            if (id === 'discussion.participants.list') return {
+                discussionId, ownerAccountId: 'designer', access: 'owner', grants: [], participants: [],
+                accountActors: [{ v: 1, accountId: 'reviewer', accessibility: 'current',
+                    profile: { name: 'Mika Tanaka', firstName: null, lastName: null, username: 'mika', avatarUrl: null } }],
+            };
             throw new Error(id);
         });
         let detach: (() => void) | undefined;
@@ -1671,12 +1676,23 @@ describe('hosted Design editor mounted observation', () => {
         const add = host.querySelector<HTMLButtonElement>('[aria-label="Add reaction"]');
         expect(add).not.toBeNull();
         await act(async () => add!.click());
+        const quick = () => [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Quick reactions"] button')];
+        expect(quick().map(button => button.getAttribute('aria-label'))).toEqual(['👍', '❤️', '😂', '🎉', '👀', '🚀', 'More reactions']);
+        await act(async () => quick()[1]!.click());
+        expect(mutateDiscussionReaction).toHaveBeenLastCalledWith({
+            discussionId, messageId: 'comment', change: { operation: 'add', reaction: { kind: 'unicode', emoji: '❤️' } },
+        }, expect.anything());
+        expect(pickExpression).not.toHaveBeenCalled();
+        expect(quick()).toEqual([]);
+        await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Add reaction"]')!.click());
+        await act(async () => quick().at(-1)!.click());
         expect(pickExpression).toHaveBeenCalledWith(expect.any(AbortSignal), 'react');
         expect(mutateDiscussionReaction).toHaveBeenLastCalledWith({
             discussionId, messageId: 'comment', change: { operation: 'add', reaction },
         }, expect.anything());
         const remove = host.querySelector<HTMLButtonElement>('[aria-label^="Remove reaction"]');
-        expect(remove?.textContent).toContain('👍 1');
+        expect(remove?.textContent).toBe('👍');
+        expect(remove?.title).toBe('You');
         await act(async () => remove!.click());
         expect(mutateDiscussionReaction).toHaveBeenLastCalledWith({
             discussionId, messageId: 'comment', change: { operation: 'remove', equalityToken },
@@ -1684,8 +1700,11 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('[aria-label^="Remove reaction"]')).toBeNull();
         expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.read')).toHaveLength(1);
         await act(async () => pushChange?.([1]));
-        expect(executeAction).toHaveBeenLastCalledWith('discussion.read', { discussionId, afterSeq: 0, throughSeq: 1 }, expect.anything());
-        expect(host.querySelector('[aria-label="Add reaction 👍, 1"]')?.textContent).toBe('👍 1');
+        expect(executeAction).toHaveBeenCalledWith('discussion.read', { discussionId, afterSeq: 0, throughSeq: 1 }, expect.anything());
+        expect(host.querySelector('[aria-label="Add reaction 👍, 1"]')?.textContent).toBe('👍');
+        expect(host.querySelector<HTMLButtonElement>('[aria-label="Add reaction 👍, 1"]')?.title).toBe('Mika Tanaka');
+        await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Add reaction"]')!.click());
+        expect(host.querySelector('[aria-label="Who reacted"] li')?.textContent).toBe('👍Mika Tanaka');
         expect(resolvePackAsset).toHaveBeenCalledWith(packReaction);
         expect(host.querySelector('[aria-label="Add reaction :celebrate:, 1"] img')?.getAttribute('alt')).toBe(':celebrate:');
     });

@@ -33,6 +33,7 @@ export {
     DiscussionCreateResultV1Schema,
     DiscussionDetailsResultV1Schema,
     DiscussionListResultV1Schema,
+    DiscussionParticipantsListResponseV1Schema,
     DiscussionMessageRefV1Schema,
     DiscussionPostResultV1Schema,
     DiscussionReadResultV1Schema,

@@ -16,7 +16,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { DesignDraftDevice } from './designMarkupDrafts.js';
-import { formatExpressionFallbackV1, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
+import { DISCUSSION_QUICK_REACTIONS, formatExpressionFallbackV1, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import { summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
 
 import { designLayerLocation, editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
@@ -25,6 +25,7 @@ import { DesignFramePreview, designPreviewViewport, type DesignPanelPreview } fr
 import { useDesignCommentShortcodes, type ReadDesignCommentShortcodes } from './designCommentShortcodes.js';
 import { Segmented } from './designEffectControls.js';
 import { DesignIcon } from './designIcons.js';
+import { DesignMenu } from './DesignMenu.js';
 import { DesignPreviousLinkReviews, type DesignLinkReviewHistoryEntry } from './designLinkReviewHistory.js';
 import { designLayerName } from './designWorkProjection.js';
 import { useDesignPointerDrag } from './useDesignPointerDrag.js';
@@ -191,6 +192,8 @@ export const DesignDiscussionDemand = createContext<Readonly<{
     reopenThread?: (threadId: string) => Promise<void>;
     viewerAccountId?: string | null;
     changeReaction?: (threadId: string, messageId: string, change: DesignReactionChange) => Promise<void>;
+    /** Names of the people in one Work Discussion by Account id, for who reacted. */
+    readPeople?: (threadId: string) => Promise<ReadonlyMap<string, string>>;
     loadMore?: () => void;
     /** Read the guest comments on the Work's preview link; called when the comment list is shown. */
     openLinkReview?: () => void;
@@ -337,9 +340,21 @@ function DesignPostedGif({ expression: { providerId, vendorId, label, attributio
     return <span>{state.label}{state.kind === 'unavailable' ? ' · GIF unavailable' : ''}</span>;
 }
 
-function DesignCommentReactions({ reactions, viewerAccountId, expressionHost, changeReaction, pickReaction }: {
+const NO_PEOPLE: ReadonlyMap<string, string> = new Map();
+
+/** Who a reaction is from: you first, then the people we can name, then how many others. */
+function designReactors(actorIds: readonly string[], viewerAccountId: string | null, people: ReadonlyMap<string, string>): string {
+    const names = actorIds.flatMap(id => id === viewerAccountId ? [] : people.get(id) ?? []);
+    if (viewerAccountId !== null && actorIds.includes(viewerAccountId)) names.unshift('You');
+    const others = actorIds.length - names.length;
+    if (others) names.push(names.length ? `${others} other${others === 1 ? '' : 's'}` : `${others} ${others === 1 ? 'person' : 'people'}`);
+    return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? '';
+}
+
+function DesignCommentReactions({ reactions, viewerAccountId, people, expressionHost, changeReaction, pickReaction }: {
     reactions: readonly DesignCommentReaction[];
     viewerAccountId: string | null;
+    people: ReadonlyMap<string, string>;
     expressionHost?: DesignCommentExpressionHost;
     changeReaction?: (change: DesignReactionChange) => Promise<void>;
     pickReaction?: () => Promise<DesignCommentExpressionPick | undefined>;
@@ -351,34 +366,56 @@ function DesignCommentReactions({ reactions, viewerAccountId, expressionHost, ch
         try { await operation(); }
         finally { setPending(false); }
     };
-    if (!pills.length && !pickReaction) return null;
+    if (!pills.length && !changeReaction) return null;
+    const toggle = ({ reaction, viewerToken }: Pick<(typeof pills)[number], 'reaction' | 'viewerToken'>) => void run(() => changeReaction!(viewerToken
+        ? { operation: 'remove', equalityToken: viewerToken }
+        : { operation: 'add', reaction }));
     return (
         <div className="reactions" role="list" aria-label="Reactions">
-            {pills.map(({ key, reaction, count, mine, viewerToken }) => {
+            {pills.map(({ key, reaction, count, mine, viewerToken, actorIds }) => {
                 const label = reaction.kind === 'unicode' ? reaction.emoji : formatExpressionFallbackV1(reaction);
                 const summary = `${label}, ${count} ${count === 1 ? 'reaction' : 'reactions'}${mine ? ', including yours' : ''}`;
                 const expression = reaction.kind === 'unicode' ? label
                     : <DesignCommentPartView part={{ text: label, expression: reaction }} expressionHost={expressionHost} />;
+                const who = designReactors(actorIds, viewerAccountId, people);
                 if (changeReaction) {
                     return <div key={key} role="listitem" aria-label={summary}><button type="button" className={mine ? 'mine' : undefined}
-                        aria-pressed={mine} aria-label={`${mine ? 'Remove' : 'Add'} reaction ${label}, ${count}`}
-                        disabled={pending} onClick={() => void run(() => changeReaction(viewerToken
-                            ? { operation: 'remove', equalityToken: viewerToken }
-                            : { operation: 'add', reaction }))}>{expression} {count}</button></div>;
+                        aria-pressed={mine} aria-label={`${mine ? 'Remove' : 'Add'} reaction ${label}, ${count}`} title={who}
+                        disabled={pending} onClick={() => toggle({ reaction, viewerToken })}>{expression}{count > 1 ? ` ${count}` : ''}</button></div>;
                 }
                 return (
-                    <span key={key} role="listitem" className={mine ? 'mine' : undefined} aria-label={summary}>
-                        {expression} {count}
+                    <span key={key} role="listitem" className={mine ? 'mine' : undefined} aria-label={summary} title={who}>
+                        {expression}{count > 1 ? ` ${count}` : ''}
                     </span>
                 );
             })}
-            {pickReaction && changeReaction ? <div role="listitem">
-                {/* ☺+ as in Session and Discussion rows (Plan E): a quiet glyph after the pills, opened only on press. */}
-                <button type="button" className="react" disabled={pending} aria-label="Add reaction" title="Add reaction"
-                    aria-haspopup="dialog" onClick={() => void run(async () => {
-                        const picked = await pickReaction();
-                        if (picked && picked.kind !== 'linked_gif') await changeReaction({ operation: 'add', reaction: picked });
-                    })}><DesignIcon name="react" size={14} /></button>
+            {changeReaction ? <div role="listitem">
+                {/* ☺+ as in Session and Discussion rows (Plan E): a quiet glyph after the pills. It opens the six quick
+                    reactions, the full picker behind +, and who reacted so far (a phone has no tooltip to say it). */}
+                <DesignMenu label="Add reaction" role="dialog" triggerClassName="react" menuClassName="dce-react" disabled={pending}
+                    trigger={<DesignIcon name="react" size={14} />}>
+                    {(close) => <>
+                        <div className="quick" role="group" aria-label="Quick reactions">
+                            {DISCUSSION_QUICK_REACTIONS.map((emoji) => {
+                                const own = pills.find(pill => pill.mine && pill.reaction.kind === 'unicode' && pill.reaction.emoji === emoji);
+                                return <button key={emoji} type="button" aria-label={emoji} aria-pressed={Boolean(own)}
+                                    onClick={() => { close(); toggle(own ?? { reaction: { kind: 'unicode', emoji }, viewerToken: null }); }}>{emoji}</button>;
+                            })}
+                            {pickReaction ? <button type="button" className="more" aria-label="More reactions" aria-haspopup="dialog" onClick={() => {
+                                close();
+                                void run(async () => {
+                                    const picked = await pickReaction();
+                                    if (picked && picked.kind !== 'linked_gif') await changeReaction({ operation: 'add', reaction: picked });
+                                });
+                            }}><DesignIcon name="plus" size={14} /></button> : null}
+                        </div>
+                        {pills.length ? <ul className="who-reacted" aria-label="Who reacted">{pills.map(({ key, reaction, actorIds }) => <li key={key}>
+                            <span>{reaction.kind === 'unicode' ? reaction.emoji
+                                : <DesignCommentPartView part={{ text: formatExpressionFallbackV1(reaction), expression: reaction }} expressionHost={expressionHost} />}</span>
+                            {designReactors(actorIds, viewerAccountId, people)}
+                        </li>)}</ul> : null}
+                    </>}
+                </DesignMenu>
             </div> : null}
         </div>
     );
@@ -447,6 +484,17 @@ export function DesignCommentPopover(props: {
     useEffect(() => {
         return threadId ? openThread?.(threadId) : undefined;
     }, [threadId, openThread]);
+    // Names are read only for a thread somebody else reacted in; a failed read leaves them as a number.
+    const readPeople = props.thread && props.thread.source !== 'link' ? discussionDemand?.readPeople : undefined;
+    const [people, setPeople] = useState(NO_PEOPLE);
+    const unnamed = [...new Set((props.thread?.messages ?? []).flatMap(message => (message.reactions ?? []).map(reaction => reaction.actorId)))]
+        .filter(id => id !== discussionDemand?.viewerAccountId && !people.has(id)).sort().join();
+    useEffect(() => {
+        if (!threadId || !readPeople || !unnamed) return;
+        let open = true;
+        void readPeople(threadId).then(next => { if (open) setPeople(next); }, () => {});
+        return () => { open = false; };
+    }, [threadId, readPeople, unnamed]);
     const [value, setValue] = useState<DesignCommentDraft>({ text: '', expressions: [] });
     const latestDraft = useRef(value);
     const { request: draftDevice, key: draftKey } = props.draftDevice ?? {};
@@ -603,7 +651,7 @@ export function DesignCommentPopover(props: {
                             <p>{message.parts ? message.parts.map((part, index) => (
                                 <DesignCommentPartView key={index} part={part} expressionHost={props.expressionHost} />
                             )) : message.text}</p>
-                            <DesignCommentReactions reactions={message.reactions ?? []} expressionHost={props.expressionHost}
+                            <DesignCommentReactions reactions={message.reactions ?? []} people={people} expressionHost={props.expressionHost}
                                 viewerAccountId={props.thread?.source === 'link'
                                     ? message.reactions?.find(reaction => reaction.mine)?.actorId ?? null
                                     : discussionDemand?.viewerAccountId ?? null}
@@ -1020,6 +1068,13 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-thread .reactions .mine{box-shadow:inset 0 0 0 1px var(--dce-accent)}
 .dce-thread .reactions button.react{display:inline-grid;place-items:center;padding:1px 4px;background:transparent;color:var(--dce-text3)}
 .dce-thread .reactions button.react:hover,.dce-thread .reactions button.react:focus-visible{background:var(--dce-field)}
+.dce-react{width:auto;max-width:264px}
+.dce-react .quick{display:flex;gap:2px}
+.dce-react .quick button{display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:transparent;font:inherit;font-size:18px;line-height:1;color:inherit}
+.dce-react .quick button:hover,.dce-react .quick button[aria-pressed=true]{background:var(--dce-field)}
+.dce-react .quick .more{color:var(--dce-text2)}
+.dce-react .who-reacted{display:grid;gap:6px;margin:4px 0 0;padding:8px 8px 6px;border-top:1px solid var(--dce-divider);list-style:none;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dce-react .who-reacted li{display:flex;gap:8px}
 .dce-expr-suggestions{display:flex;flex-direction:column;flex:none;max-height:180px;margin:0 8px 8px;overflow-y:auto}
 .dce-thread .aud{display:flex;flex-direction:column;gap:6px;padding:4px 12px 10px}
 .dce-thread .aud p{display:flex;gap:6px;margin:0;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
