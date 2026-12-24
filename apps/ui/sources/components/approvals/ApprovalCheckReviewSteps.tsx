@@ -159,37 +159,26 @@ export const ApprovalCheckReviewSteps = React.memo(
     return (
       <View style={styles.list} testID={props.testID}>
         {workflowDefinitionInvocationBlocksV1(definition).map((block, index) => {
-          const changed = props.changedBlockIds.has(block.id);
+          const [, ...inside] = walkWorkflowBlocks([block], 'execution');
+          const isChanged = (id: string) => props.changedBlockIds.has(id);
+          const changed = isChanged(block.id);
+          const stepTestID = (id: string) => props.testID
+            ? `${props.testID}:step:${id}${isChanged(id) ? ':changed' : ''}` : undefined;
           return (
             <View
               key={block.id}
-              style={[styles.step, changed && styles.changed]}
-              testID={
-                props.testID
-                  ? `${props.testID}:step:${block.id}${changed ? ':changed' : ''}`
-                  : undefined
-              }
+              style={[styles.step, (changed || inside.some(({ id }) => isChanged(id))) && styles.changed]}
+              testID={stepTestID(block.id)}
             >
               <Text variant="meta" style={[styles.secondary, styles.ordinal]}>
                 {index + 1}
               </Text>
               <View style={styles.stepBody}>
-                <View style={styles.titleLine}>
-                  <Text variant="body" emphasis="medium" style={styles.title}>
-                    {workflowBlockReferenceLabel(block)}
-                  </Text>
-                  {changed ? (
-                    <Text variant="micro" emphasis="medium" style={styles.tag}>
-                      {t('workflows.triggers.checks.stepChanged')}
-                    </Text>
-                  ) : null}
-                </View>
+                <ReviewStepTitle block={block} changed={changed} emphasis="medium" />
                 <ReviewStepBody definition={definition} block={block} serverId={props.serverId} />
-                {walkWorkflowBlocks([block], 'execution').slice(1).map((inner) => (
-                  <View key={inner.id} style={styles.inner}>
-                    <Text variant="body" style={styles.primary}>
-                      {workflowBlockReferenceLabel(inner)}
-                    </Text>
+                {inside.map((inner) => (
+                  <View key={inner.id} style={styles.inner} testID={stepTestID(inner.id)}>
+                    <ReviewStepTitle block={inner} changed={isChanged(inner.id)} />
                     <ReviewStepBody definition={definition} block={inner} serverId={props.serverId} />
                   </View>
                 ))}
@@ -201,6 +190,22 @@ export const ApprovalCheckReviewSteps = React.memo(
     );
   },
 );
+
+function ReviewStepTitle(props: Readonly<{ block: WorkflowBlock; changed: boolean; emphasis?: 'medium' }>) {
+  const styles = stylesheet;
+  return (
+    <View style={styles.titleLine}>
+      <Text variant="body" emphasis={props.emphasis} style={styles.title}>
+        {workflowBlockReferenceLabel(props.block)}
+      </Text>
+      {props.changed ? (
+        <Text variant="micro" emphasis="medium" style={styles.tag}>
+          {t('workflows.triggers.checks.stepChanged')}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
 
 /** What one step does, under its name. */
 function ReviewStepBody(props: Readonly<{ definition: WorkflowDefinitionV1; block: WorkflowBlock; serverId: string | null }>) {

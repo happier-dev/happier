@@ -15,14 +15,15 @@ const { ApprovalCheckReviewSteps } = await import('./ApprovalCheckReviewSteps');
 
 afterEach(() => standardCleanup());
 
-async function renderSteps(blocks: readonly unknown[], more: Readonly<Record<string, unknown>> = {}) {
+async function renderSteps(blocks: readonly unknown[], more: Readonly<Record<string, unknown>> = {},
+  changed: readonly string[] = []) {
   const definition: WorkflowDefinitionV1 = WorkflowDefinitionV1Schema.parse({
     version: 1, inputs: [], defaults: {}, blocks, ...more,
   });
   return renderScreen(
     <ApprovalCheckReviewSteps
       review={{ definition, status: 'ready', retry: () => undefined }}
-      changedBlockIds={new Set()}
+      changedBlockIds={new Set(changed)}
       serverId={null}
       testID="steps"
     />,
@@ -72,5 +73,17 @@ describe('ApprovalCheckReviewSteps', () => {
   it('shows the steps that always run at the end', async () => {
     const screen = await renderSteps([command('check', 'cat oven.txt')], { alwaysAtEnd: [command('last', 'rm -r pantry')] });
     expect(screen.getTextContent()).toContain('rm -r pantry');
+  });
+
+  it('tags a changed step that stands inside a group', async () => {
+    const screen = await renderSteps([
+      { kind: 'parallel', id: 'both', failurePolicy: 'fail_stop', branches: [
+        { id: 'left', blocks: [command('one', 'cat oven.txt')] },
+        { id: 'right', blocks: [command('two', 'cat pantry.txt')] },
+      ] },
+    ], {}, ['two']);
+    expect(screen.findByTestId('steps:step:two:changed')).not.toBeNull();
+    expect(screen.findByTestId('steps:step:one')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('workflows.triggers.checks.stepChanged');
   });
 });
