@@ -151,7 +151,7 @@ import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useW
 import { useDiscussionManagedWorkflowRuns } from '@/components/discussions/useDiscussionManagedWorkflowRuns';
 import { useDiscussionRunChips } from '@/components/discussions/useDiscussionRunChips';
 import { buildDiscussionContent } from '@/components/discussions/discussionComposerDocument';
-import { buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
+import { buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, readDiscussionPublicGuest, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
 import { DiscussionWorkflowInvocationRetry, DiscussionWorkflowResult } from '@/components/discussions/DiscussionWorkflowResult';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
@@ -2098,6 +2098,9 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 {/* An unnamed Run already reads "Workflow run"; the tag would only repeat it. */}
                 {message.producerV1 && (message.producerV1.kind === 'agent' || props.workflowRunNamed) ? <Text testID={`session-discussion-message-producer-${message.id}`} style={styles.meta}>
                     {message.producerV1.kind === 'agent' ? t('session.collaboration.discussion.viaAgent') : t('workflows.start.workflow')}</Text> : null}
+                {/* A guest without a name already reads "Guest". */}
+                {readDiscussionPublicGuest(message)?.name ? <Text testID={`session-discussion-message-guest-${message.id}`} style={styles.meta}>
+                    {t('teams.role.guest')}</Text> : null}
                 {external ? <Text testID={`session-discussion-message-external-${message.id}`} style={styles.meta}>
                     {t('session.collaboration.discussion.viaExternal', { conversation: external.conversationDisplayName })}</Text> : null}
                 {pendingMutation && isTransientMutationStatus(pendingMutation)

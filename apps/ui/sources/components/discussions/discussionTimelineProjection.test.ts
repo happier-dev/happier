@@ -222,6 +222,29 @@ describe('resolveDiscussionMessageSpeakerLabel', () => {
     });
 });
 
+describe('public link guest', () => {
+    const guest = (name?: string) => ({
+        authorAccountId: null, accountActor: null, createdAt: 1,
+        producerV1: { v: 1 as const, kind: 'public_share_guest' as const, shareId: 'share' },
+        content: { v: 1 as const, parts: [{ t: 'text' as const, text: 'Please plant roses by the gate' }],
+            ...(name ? { publicReview: { name } } : {}) },
+    });
+    const labels = { session: () => null, workflowRun: () => null };
+
+    it('shows the name the guest typed, as someone outside Happier', () => {
+        expect(resolveDiscussionMessageSpeakerLabel(guest('Marta'), labels)).toBe('Marta');
+        expect(resolveDiscussionMessageSpeakerKind(guest('Marta'))).toBe('external');
+        // A comment whose content can't be read still says that a guest wrote it.
+        expect(resolveDiscussionMessageSpeakerLabel({ ...guest(), content: null }, labels)).toBe(t('teams.role.guest'));
+    });
+
+    it('never takes a guest name from a message its Account wrote', () => {
+        const owner = { v: 1 as const, accountId: 'owner', profile: { name: 'Maya Chen', firstName: null, lastName: null, username: null, avatarUrl: null } };
+        expect(resolveDiscussionMessageSpeakerLabel({ ...guest('Owner'), authorAccountId: 'owner', accountActor: owner, producerV1: null }, labels))
+            .toBe('Maya Chen');
+    });
+});
+
 describe('external channel provenance', () => {
     // The connection owner's Account posts an inbound email or chat message; the sender picks their own name.
     const owner = { v: 1 as const, accountId: 'owner', profile: { name: 'Maya Chen', firstName: null, lastName: null, username: null, avatarUrl: null } };

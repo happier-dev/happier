@@ -360,6 +360,15 @@ export function readDiscussionExternalSource(message: DiscussionExternalSourceCa
   return content && 'externalSource' in content && content.externalSource ? content.externalSource : null;
 }
 
+/** A comment written through a public link: the guest typed this name, so it is shown with a Guest mark and never stands for a member. */
+export function readDiscussionPublicGuest(
+  message: DiscussionExternalSourceCarrier & Partial<Pick<DiscussionOpenedMessageV1, 'producerV1'>>,
+): Readonly<{ name: string | null }> | null {
+  if (message.producerV1?.kind !== 'public_share_guest') return null;
+  const content = message.content;
+  return { name: content && 'publicReview' in content && content.publicReview ? content.publicReview.name : null };
+}
+
 export type DiscussionMessageSpeakerKind = 'person' | 'agent' | 'workflow' | 'external';
 
 /** The kind of speaker a message shows: a member, an Agent's Session, a Workflow Run, or someone outside Happier. */
@@ -368,7 +377,7 @@ export function resolveDiscussionMessageSpeakerKind(
 ): DiscussionMessageSpeakerKind {
   if (message.producerV1?.kind === 'agent') return 'agent';
   if (message.producerV1?.kind === 'workflow') return 'workflow';
-  return readDiscussionExternalSource(message) ? 'external' : 'person';
+  return readDiscussionExternalSource(message) || readDiscussionPublicGuest(message) ? 'external' : 'person';
 }
 
 /**
@@ -420,6 +429,8 @@ export function resolveDiscussionMessageSpeakerLabel(
   if (producer?.kind === 'workflow') {
     return labels.workflowRun(producer.runId) ?? t('workflows.run.untitled');
   }
+  const guest = readDiscussionPublicGuest(message);
+  if (guest) return guest.name ?? t('teams.role.guest');
   const external = readDiscussionExternalSource(message);
   if (external) return external.senderDisplayName ?? t('session.collaboration.discussion.externalSender');
   if (message.authorAccountId) {

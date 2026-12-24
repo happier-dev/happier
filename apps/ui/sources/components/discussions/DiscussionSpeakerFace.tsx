@@ -10,6 +10,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { resolveAccountActorAvatar } from '@/sync/domains/account/accountActorPresentation';
 import {
   readDiscussionExternalSource,
+  readDiscussionPublicGuest,
   resolveDiscussionWorkflowAttribution,
 } from './discussionTimelineProjection';
 
@@ -25,7 +26,7 @@ export function resolveDiscussionSpeakerKind(
 ): DiscussionSpeakerKind {
   if (message.producerV1?.kind === 'agent') return 'agent';
   if (resolveDiscussionWorkflowAttribution(message)) return 'workflow';
-  return readDiscussionExternalSource(message) ? 'external' : 'person';
+  return readDiscussionExternalSource(message) || readDiscussionPublicGuest(message) ? 'external' : 'person';
 }
 
 /**
