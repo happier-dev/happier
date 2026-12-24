@@ -29,6 +29,7 @@ import {
     openExternalActionInvocationTransportKeyV1,
     openExternalActionRequesterAccountContextV1,
     openManagedControllerActionCodecV1,
+    type ExternalActionRequesterInvocationV1,
 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -565,7 +566,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                 custodianAccountId: custodian.accountId, accountEncryptionMode: 'e2ee', admittedMachineRole: 'use',
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
         } });
-        let received: ReturnType<typeof openExternalActionRequesterAccountContextV1> | undefined;
+        let received: Readonly<{ credentials: object; invocation?: ExternalActionRequesterInvocationV1 }> | null | undefined;
         homes.answer(serverId, path, { select: (body) => {
             const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             const recipient = { authorization: executionAuthorization!, machineId, installationId, serverIdentityId, installationPrivateKey: installation.secretKey };

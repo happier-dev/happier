@@ -220,7 +220,8 @@ export type RuntimeProviderAccountModelProjectionContext = Readonly<{
   managedRuntimeAccount?: NonNullable<RuntimeProviderOperationScope['managedRuntimeAccount']>;
 }>;
 
-export function createProviderAccountOperationScope(context: RuntimeProviderAccountModelProjectionContext): Omit<RuntimeProviderOperationScope, 'lifetime'> {
+export function createProviderAccountOperationScope(context: RuntimeProviderAccountModelProjectionContext):
+  Omit<RuntimeProviderOperationScope, 'lifetime'> & Pick<RuntimeProviderAccountModelProjectionContext, 'getAccountSettingsSnapshot'> {
   const operation = context.savedSecretOperationContext;
   const selected = operation?.selectedProviderConnection ? readProviderProjectionSnapshot(operation) : null;
   return { getAccountSettingsSnapshot: selected ? () => selected : context.getAccountSettingsSnapshot,
