@@ -78,3 +78,26 @@ it('names the Home sign-in provider a request selects from the reviewer’s cata
         expect(screen.getTextContent()).toContain(providerId);
     } finally { await screen.unmount(); }
 });
+
+it.each([
+    ['teams.identity.connections.enable', { v: 1, teamId, connectionId, expectedRevision: 1 }, connectionName, connectionId],
+    ['identity.providers.enable', { owner: { kind: 'team', teamId }, id: providerId, expectedRevision: 1, expectedSecurityRevision: 1 },
+        providerName, providerId],
+] as const)('asks the Home for the name of a sign-in this App has not shown yet (%s)', async (actionId, input, name, id) => {
+    const home = await harness.addHome({ name: 'Review Home', serverUrl: 'https://identity-review.test', accountId: 'reviewer' });
+    harness.answer(home, 'POST /v1/teams/identity/connections/list', { body: {
+        items: [teamIdentityConnectionFixture({ id: connectionId, teamId, provider: { id: providerId, kind: 'oidc', displayName: connectionName } })],
+        eligibleProviders: [],
+        admissionModeApplicability: { v: 1, modes: { invite_only: { status: 'available' }, provisioned: { status: 'available' }, jit: { status: 'available' } } },
+        memberSignInUrl: null,
+    } });
+    harness.answer(home, 'POST /v1/identity/providers/list', { body: {
+        items: [managedIdentityProviderFixture({ id: providerId, owner: { kind: 'team', teamId }, displayName: providerName })], unreadableCount: 0,
+    } });
+    const screen = await renderScreen(<ApprovalReviewFacts actionId={actionId} actionArgs={getActionSpec(actionId).inputSchema.parse(input)}
+        preview={null} status="open" serverId={home} testID="agent-made-review" />);
+    try {
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(name));
+        expect(screen.getTextContent()).not.toContain(id);
+    } finally { await screen.unmount(); }
+});

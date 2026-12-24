@@ -10,6 +10,7 @@ import {
 } from '../../identity/providers.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 
 const METADATA = {
   'identity.providers.list': {
@@ -78,6 +79,13 @@ const personDescriptions: Partial<Record<ManagedIdentityProviderActionIdV1, stri
   'identity.providers.test.start': 'Open a test sign-in for the selected identity provider without changing its configuration.',
 };
 
+/** An approval names the provider it acts on, under the Home or Team that owns it. */
+const providerReferenceForField: NonNullable<NonNullable<PreNormalizedActionSpec['approvalPresentation']>['referenceForField']> = (path, value, input) => {
+  if (path !== 'id' || typeof value !== 'string') return undefined;
+  const owner = readRecord(readRecord(input).owner);
+  return { kind: 'signInProvider', id: value, teamId: typeof owner.teamId === 'string' ? owner.teamId : null };
+};
+
 export const MANAGED_IDENTITY_PROVIDER_ACTION_SPECS: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => Object.freeze(
   MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1.map((id): PreNormalizedActionSpec => {
     const metadata = METADATA[id];
@@ -116,9 +124,12 @@ export const MANAGED_IDENTITY_PROVIDER_ACTION_SPECS: readonly PreNormalizedActio
       outputSchema: MANAGED_IDENTITY_PROVIDER_ACTION_OUTPUT_SCHEMAS_V1[id],
       // The executable input retains the write-only secret. Review declares
       // only its safe operands, rather than requiring the redacted material.
-      ...(reviewSchema ? { approvalPresentation: { summary: () => null, inputSchema: reviewSchema, inputHints: { fields: [] },
-        projectInput: (input: unknown) => reviewSchema.parse(redactObservationInputPaths('clientSecret')(input)),
-      } } : {}),
+      approvalPresentation: {
+        referenceForField: providerReferenceForField,
+        ...(reviewSchema ? { summary: () => null, inputSchema: reviewSchema, inputHints: { fields: [] },
+          projectInput: (input: unknown) => reviewSchema.parse(redactObservationInputPaths('clientSecret')(input)),
+        } : {}),
+      },
       ...(id === 'identity.providers.test.start'
         ? { projectObservationOutput: () => ({ redacted: true }) }
         : {}),

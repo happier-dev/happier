@@ -261,8 +261,8 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         }
     }
     if (reference.kind === 'signInConnection' || reference.kind === 'signInProvider') {
+        sources.signInIdentityName = await readApprovalSignInIdentityName(reference, account, signal);
         account.assertCurrent();
-        sources.signInIdentityName = readSignInIdentityName(scope, reference);
     }
     if (reference.kind === 'teamDirectorySource') {
         account.assertCurrent();
@@ -389,6 +389,32 @@ async function readApprovalDatabaseConnectionName(reference: Extract<ApprovalRef
         const value = own ? own.status === 'ready' ? own.row?.value : undefined
             : (await collection.client.sharing.get({ ownerAccountId, rowId }, { signal }))?.value;
         return typeof value?.label === 'string' ? value.label.trim() || null : null;
+    } catch {
+        return null;
+    }
+}
+
+/** A sign-in provider or connection by its name. The Home is asked when this App has not shown it yet; null when it can't be read. */
+async function readApprovalSignInIdentityName(reference: Extract<ApprovalReference, { kind: 'signInConnection' | 'signInProvider' }>,
+    account: LazyActionAccountContext, signal?: AbortSignal): Promise<string | null> {
+    account.assertCurrent();
+    const scope = { serverId: account.serverId, accountId: account.accountId };
+    const { id, kind, teamId } = reference;
+    const shown = readSignInIdentityName(scope, reference);
+    if (shown) return shown;
+    try {
+        if (kind === 'signInConnection') {
+            const { createIdentityAdministrationClient, identityAdministrationActionId } =
+                await import('@/components/settings/teams/identity/identityAdministrationClient');
+            const read = await readConfirmationGetUnlessAskFirst(account, identityAdministrationActionId('teams.identity.connections.list', teamId), () =>
+                createIdentityAdministrationClient(scope).execute('teams.identity.connections.list', { v: 1, teamId }, { signal }));
+            return read?.ok ? read.value.items.find(connection => connection.id === id)?.provider.displayName ?? null : null;
+        }
+        const { createManagedIdentityProviderClient } = await import('@/components/settings/home/identity/managedIdentityProviderClient');
+        const read = await readConfirmationGetUnlessAskFirst(account, 'identity.providers.list', () =>
+            createManagedIdentityProviderClient(scope).execute('identity.providers.list',
+                { owner: teamId === null ? { kind: 'home' } : { kind: 'team', teamId } }, { signal }));
+        return read?.kind === 'succeeded' ? read.value.items.find(provider => provider.id === id)?.displayName ?? null : null;
     } catch {
         return null;
     }
@@ -637,6 +663,9 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
     if (reference.kind === 'accountApiToken') return { key, read: account => readApprovalApiTokenName(reference.id, account) };
     if (reference.kind === 'reviewComment') return { key, read: account => readApprovalReviewCommentName(reference.id, account) };
     if (reference.kind === 'databaseConnection') return { key, read: account => readApprovalDatabaseConnectionName(reference, account) };
+    if (reference.kind === 'signInConnection' || reference.kind === 'signInProvider') {
+        return { key, read: account => readApprovalSignInIdentityName(reference, account) };
+    }
     if (reference.kind === 'privateLabel') return { key, read: account => readApprovalPrivateLabel(reference, account) };
     if (reference.kind === 'machinePreset' && reference.makesMachine) return null;
     if (reference.kind === 'machinePreset' || reference.kind === 'machinePool') {
@@ -793,11 +822,13 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         approvalProfileName: reference?.kind !== 'approvalProfile' ? undefined : lookup.value ?? undefined,
         approvalProfileResolving: reference?.kind === 'approvalProfile' && lookup.resolving,
         nativeModelCatalog,
-        teamCredentialResourceName, teamCredentialExternalKeyName, signInIdentityName, teamDirectorySourceName, teamInvitationName, homeLayoutItemName,
+        teamCredentialResourceName, teamCredentialExternalKeyName, teamDirectorySourceName, teamInvitationName, homeLayoutItemName,
         apiTokenName: reference?.kind === 'accountApiToken' ? lookup.value : null,
         apiTokenResolving: reference?.kind === 'accountApiToken' && lookup.resolving,
         reviewCommentName: reference?.kind === 'reviewComment' ? lookup.value : null,
         reviewCommentResolving: reference?.kind === 'reviewComment' && lookup.resolving,
+        signInIdentityName: signInIdentityName ?? (signInReference ? lookup.value : null),
+        signInIdentityResolving: signInReference !== null && !signInIdentityName && lookup.resolving,
         databaseConnectionName: reference?.kind === 'databaseConnection' ? lookup.value : null,
         databaseConnectionResolving: reference?.kind === 'databaseConnection' && lookup.resolving,
         privateLabelName: privateLabel ? lookup.value : null,
@@ -967,6 +998,7 @@ type ApprovalReferenceSources = {
     teamCredentialResourceName?: string | null;
     teamCredentialExternalKeyName?: string | null;
     signInIdentityName?: string | null;
+    signInIdentityResolving?: boolean;
     signIns?: readonly AccountSignIn[] | null;
     signInMachineNames?: Readonly<Record<string, string>>;
     teamDirectorySourceName?: string | null;
@@ -1117,7 +1149,8 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     }
     if (reference?.kind === 'signInConnection' || reference?.kind === 'signInProvider') {
         const name = sources.signInIdentityName;
-        return { text: name ?? t('common.unavailable'), named: Boolean(name) };
+        return { text: name ?? t(sources.signInIdentityResolving ? 'common.loading' : 'common.unavailable'), named: Boolean(name),
+            ...(sources.signInIdentityResolving ? { resolving: true } : {}) };
     }
     if (reference?.kind === 'teamInvitation') {
         const name = sources.teamInvitationName;
