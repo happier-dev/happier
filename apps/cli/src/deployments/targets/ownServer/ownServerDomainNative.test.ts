@@ -1,4 +1,3 @@
-import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import axios from 'axios';
 import { createHash } from 'node:crypto';
 import { createDeploymentSourceMaterializationPort } from './exactCommitRelease';
@@ -196,8 +195,7 @@ it.each([
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'foreign' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'retain' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, collectorTopology: 'settled' },
-    { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, collectorTopology: 'rewritesSource' },
-    { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, collectorTopology: 'unreadableSource' },
+    { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, collectorTopology: 'stockSettings' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, collectorTopology: 'missing' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, collectorTopology: 'ask' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, collectorTopology: 'wrongAddress' },
@@ -231,10 +229,9 @@ it.each([
     const listener = publicListener ? 'public' as const : 'privateOrigin' as const;
     const collectorTopology = 'collectorTopology' in scenario && scenario.collectorTopology;
     const repeatedOrdinaryDomain = 'repeatedOrdinaryDomain' in scenario && scenario.repeatedOrdinaryDomain;
-    if (collectorTopology) {
+    if (collectorTopology === 'stockSettings') {
         const tailscale = join(directory, 'tailscale');
-        const prefs = collectorTopology === 'unreadableSource' ? '{}' :
-            JSON.stringify({ NetfilterMode: 2, NoSNAT: collectorTopology !== 'rewritesSource' });
+        const prefs = JSON.stringify({ NetfilterMode: 2, NoSNAT: false });
         await writeFile(tailscale, '#!/bin/sh\n[ "$*" = "debug prefs" ] || exit 1\nprintf "%s" \'' + prefs + '\'\n', { mode: 0o700 });
         vi.stubEnv('HAPPIER_TAILSCALE_BIN', tailscale);
     }
@@ -567,7 +564,10 @@ it.each([
             const child = { ...job, topology: { members: [member], machines: [DeploymentDomainMachineTopologyV1Schema.parse({
                 ...member, dockerEngineId: job.capture.dockerEngineId, privateNetworks: [actualNetwork],
                 caddy: { status: 'ready', containerId: 'caddy', containerName: 'observed-caddy',
-                    adminSocketPath: socketPath, networkNames: [], servers: [] },
+                    adminSocketPath: socketPath, networkNames: [], servers: [],
+                    // Discovery returns the private origin it observed beside the settled binding.
+                    ...(collectorTopology === 'boundAdd' ? { privateOrigins: [{ serverId: placement.nativeServer,
+                        endpoint: `${binding.exposure.hostAddress}:${privatePort.hostPort}`, network }] } : {}) },
                 replicas: [], telemetryApp,
                 ...(collectorTopology === 'boundAdd' ? { settledPrivateBinding: binding } : {}),
             })] } };
@@ -609,7 +609,7 @@ it.each([
                 async readEnvironment() { throw new Error('Verify must use captured Domain custody'); },
                 async readReceipt() { throw new Error('Verify must use captured Domain custody'); } });
             const input = { serverId: placement.serverId, environmentId: placement.environmentId, targetLinkId: placement.targetLinkId,
-                collectorMachineId: placement.machineId, collector: { machineId: placement.machineId }, observerNetworks: [network],
+                collectorMachineId: placement.machineId, collector: capture.telemetryCollector, observerNetworks: [network],
                 async list() { return DeploymentDomainListResultV1Schema.parse({ ok: true, environmentId: placement.environmentId,
                     domains: [saved], revision: 1, nextCursor: null }); },
                 async open() { return opened; },
@@ -627,19 +627,7 @@ it.each([
             };
             // The installed leg is healthy and its exact Docker publication exists.
             // Verify must independently establish the private origin before launch can use it.
-            if (collectorTopology === 'rewritesSource') {
-                const requiredFact = 'collectorTailscalePreservedSource';
-                const observation = DeploymentDomainObservationV1Schema.parse(await native(job, {}));
-                expect(observation).toMatchObject({ state: 'warning', networkExposure: {
-                    kind: 'unavailable', reason: 'private_scope_unenforceable', requiredFact,
-                } });
-                expect(await readTelemetryCollectorDomainForHost(input)).toMatchObject({
-                    kind: 'unavailable', reason: 'private_scope_unenforceable', failure: { details: { requiredFact } },
-                });
-                expect(captureNativeSetup).not.toHaveBeenCalled();
-                return;
-            }
-            if (collectorTopology !== 'settled' && collectorTopology !== 'ask' && collectorTopology !== 'unreadableSource') {
+            if (collectorTopology !== 'settled' && collectorTopology !== 'ask' && collectorTopology !== 'stockSettings') {
                 expect(await readTelemetryCollectorDomainForHost(input)).toEqual({ kind: 'unavailable', reason: 'private_scope_unenforceable' });
                 expect(captureNativeSetup).not.toHaveBeenCalled();
                 return;
@@ -648,7 +636,8 @@ it.each([
             expect(verified).toMatchObject({
                 state: 'active', networkExposure: { kind: 'ready', listener: 'privateOrigin' } });
             const collector = await readTelemetryCollectorDomainForHost(input);
-            expect(collector).toEqual({ kind: 'ready', endpoint: `http://100.70.0.2:${privatePort.hostPort}` });
+            // The observer shares the collector's network addresses, so it is the same computer.
+            expect(collector).toEqual({ kind: 'ready', endpoint: `http://100.70.0.2:${privatePort.hostPort}`, viaHost: true });
             if (collector.kind !== 'ready') throw new Error('Expected the admitted private OTLP endpoint');
             const otlp = new URL('/v1/metrics', collector.endpoint);
             expect(material.route.match).toContainEqual({ host: [domain.hostname, otlp.hostname] });
@@ -659,7 +648,7 @@ it.each([
             expect(captureNativeSetup).not.toHaveBeenCalled();
             return;
         }
-        const sealed = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: connectorSubject, installationXWingPublicKey: (await machineSecretGrantTestKeys(fixture.receiver.secretKey)).xWingPublicKey,
+        const sealed = await sealMachineSecretGrant({ issuer: { homeId: placement.serverId, accountId: placement.accountId }, subject: connectorSubject, installationXWingPublicKey: (await machineSecretGrantTestKeys(fixture.receiver.secretKey)).xWingPublicKey,
             content: { kind: 'connectorToken', token } });
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             if (connectorRetirement === 'none' || new URL(request.url!).pathname !== '/v1/deployments/machines/receiver/connector-secret-grant') {
