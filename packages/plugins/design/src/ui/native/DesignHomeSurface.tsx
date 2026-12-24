@@ -516,7 +516,7 @@ const DESIGN_HOME_STARTER_GROUPS: readonly DesignHomeStarterGroupSpec[] = [
       {
         id: 'blank',
         title: 'Blank',
-        subtitle: 'Desktop and phone frames, ready to sketch',
+        subtitle: 'One responsive frame, ready to sketch',
         icon: 'grid',
         testID: 'design.home.start.blank',
       },
@@ -1079,6 +1079,7 @@ export function DesignHomePage({
   const createWorkSheet = createWorkOpen ? (
     <DesignCreateWorkSheet
       hostApi={hostApi}
+      folder={openFolder === null ? undefined : tree.byId.get(openFolder)}
       onClose={() => setCreateWorkOpen(false)}
       onCreate={(options) => {
         setCreateWorkOpen(false);

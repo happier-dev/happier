@@ -775,8 +775,8 @@ describe('Design Home (native)', () => {
     });
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
-    await view.press('Choose owner');
-    expect(view.text()).toContain('Owner: Launch Team');
+    await view.pressStarting('Owner');
+    expect(view.text()).toContain('Launch Team');
     await view.press('Create design');
     await view.press('Pricing actions');
     await view.pressStarting('Copy to', 'menuitem');
@@ -827,14 +827,31 @@ describe('Design Home (native)', () => {
     });
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
-    await view.press('Choose folder');
-    await view.press('Change folder');
+    await view.pressStarting('Folder');
+    expect(view.text()).toContain('FolderLaunches');
+    await view.pressStarting('Folder');
     expect(choices).toBe(2);
     expect(view.calls.some(call => call.id === DESIGN_ACTION_IDS.create)).toBe(false);
     await view.press('Create design');
     expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.create || call.id === 'artifact.folder.set')).toMatchObject([
       { id: DESIGN_ACTION_IDS.create, input: { title: 'Untitled design' } },
       { id: 'artifact.folder.set', input: { artifactId: 'untitled', expectedRevision: 5, folderId: 'launches' } },
+    ]);
+    expect(view.opened).toEqual([studio('work/untitled')]);
+  });
+
+  it('files a new design in the folder the person has open', async () => {
+    const view = await mount(renderHome, (id, input) => {
+      if (id === 'artifact.folders.list') return folderList([['launches', 'Launches', null]], [], 5);
+      if (id === 'artifact.folder.set') return { status: 'updated', revision: 6 };
+      return catalog(id, input);
+    });
+    await view.pressStarting('Open folder Launches');
+    await view.press('New design');
+    await view.pressStarting('Blank', 'menuitem');
+    await view.press('Create design');
+    expect(view.calls.filter(call => call.id === 'artifact.folder.set').map(call => call.input)).toEqual([
+      { artifactId: 'untitled', expectedRevision: 5, folderId: 'launches' },
     ]);
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
@@ -854,8 +871,8 @@ describe('Design Home (native)', () => {
     });
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
-    await view.press('Choose folder');
-    await view.press('Change folder');
+    await view.pressStarting('Folder');
+    await view.pressStarting('Folder');
     await view.press('Create design');
     expect(requests[1]).toMatchObject({ folderId: 'launches' });
     expect(view.calls.filter(call => call.id === 'artifact.folder.set').map(call => call.input)).toEqual(
@@ -1106,7 +1123,11 @@ describe('Design Home (native)', () => {
       await view.press('View options');
       await view.pressStarting('New folder', 'menuitem');
       await view.type('design.home.folder.new.name', 'Brand');
-      await view.press('Create folder');
+      await act(async () => {
+        document.querySelector('[data-testid="design.home.folder.new.name"]')!
+          .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      });
+      await view.settle();
 
       expect(created).toMatchObject({ name: 'Brand', parentId: 'marketing', expectedRevision: 4 });
       await view.pressStarting('Open folder Brand');
@@ -1173,7 +1194,7 @@ describe('Design Home (native)', () => {
     });
 
     it('lays the folder cards out as a wrapping grid of card-sized cells, not one full-width bar per folder', async () => {
-      await mount(renderHome, filed);
+      const view = await mount(renderHome, filed);
       const grid = document.querySelector('[data-testid="design.home.folders.grid"]') as unknown as
         { __reactLayoutHandler?: (event: unknown) => void } | null;
       expect(grid?.__reactLayoutHandler).toBeDefined();
@@ -1183,8 +1204,14 @@ describe('Design Home (native)', () => {
         ?.closest('[data-testid="design.home.folders.cell"]')?.parentElement as HTMLElement | undefined)?.style.width;
       expect(cellWidth('marketing')).toBe('25%');
       expect(cellWidth('archive')).toBe('25%');
-      // A phone's content column still holds two compact folder cards side by side (lab home-home-390).
-      act(() => grid!.__reactLayoutHandler!({ nativeEvent: { layout: { x: 0, y: 0, width: 358, height: 80 } } }));
+      // A phone's content column still holds two compact folder cards side by side (lab home-home-390): the page folds first.
+      const layoutOf = (node: Element | null) => (node as unknown as { __reactLayoutHandler?: (event: unknown) => void } | null)?.__reactLayoutHandler;
+      for (const stage of document.body.querySelectorAll('[data-testid="design.home.layout"], [data-testid$=":stage"]'))
+        act(() => layoutOf(stage)?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }));
+      await view.settle();
+      await view.pressStarting('Folders, ');
+      act(() => layoutOf(document.querySelector('[data-testid="design.home.folders.grid"]'))
+        ?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 80 } } }));
       expect(cellWidth('marketing')).toBe('50%');
     });
 
@@ -1409,6 +1436,7 @@ describe('Project Design tab (native)', () => {
       if (override) return override(input);
       if (id === DESIGN_ACTION_IDS.settings)
         return { preferences: { breakpoints: [1024] } };
+      if (id === 'artifact.folders.shared.list') return { folders: [] };
       if (id === 'projects.sources.read')
         return { ok: true, source, canManage: true };
       if (id === 'artifact.get')
@@ -1947,7 +1975,7 @@ describe('Project Design tab (native)', () => {
       return base(id, input);
     }, { target }, undefined, () => ({ kind: 'artifactFolder', folderId: 'project-folder' }));
     await view.press('New work');
-    await view.press('Choose folder');
+    await view.pressStarting('Folder');
     await view.press('Create design');
     expect(
       view.calls.find((call) => call.id === DESIGN_ACTION_IDS.create)?.input,

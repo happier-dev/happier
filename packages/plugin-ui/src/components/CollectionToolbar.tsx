@@ -308,6 +308,8 @@ function SectionToolbar({ toolbar: props, compact }: Readonly<{
         style={[compactHeadRowStyle, { position: 'relative', gap, minHeight: sectionControls.sizePx },
           searchBelow && search?.shown && { paddingBottom: sectionControls.sizePx + spacing.small }]}>
         {props.sectionSwitch}
+        {/* With the search on its own line nothing else fills the row, and the controls belong at its end. */}
+        {searchBelow ? <View style={sectionSpacerStyle} /> : null}
         {/* Collection gives the search slot a horizontal flex basis at both widths. */}
         {/* A closed search stays mounted (its Find and filter anchors) but draws nothing: its row-wide frame must not
             sit over the section switch and take its clicks, so the frame leaves layout until the field is shown. */}
@@ -979,6 +981,7 @@ const naturalClusterStyle: HappierPortableStyle = { flexDirection: 'row', flexWr
 const compactStackStyle: HappierPortableStyle = { minWidth: 0, flexDirection: 'column', flexWrap: 'nowrap' };
 /** The folded toolbar's search line, as a centred horizontal stack. */
 const compactHeadRowStyle: HappierPortableStyle = { minWidth: 0, flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center' };
+const sectionSpacerStyle: HappierPortableStyle = { flex: 1, minWidth: 0 };
 const compactLeadStyle: HappierPortableStyle = { flexShrink: 1, minWidth: 0 };
 const compactLensStyle: HappierPortableStyle = { flexShrink: 1, minWidth: 0 };
 /** The page's name or switch keeps its words whole beside the search, which gives way instead. */

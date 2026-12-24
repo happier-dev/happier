@@ -600,7 +600,8 @@ it('waits for its place while the page loads, also when a person must choose', a
 });
 
 it('puts an attention chip on a rail when Auto has no eligible Machine', async () => {
-    const fixture = selection({ candidates: [], state: { kind: 'unavailable', storedOrigin: null, candidates: [], reasons: ['offline'] } });
+    const machine = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
+    const fixture = selection({ candidates: [machine], state: { kind: 'unavailable', storedOrigin: null, candidates: [machine], reasons: ['offline'] } });
     const publishLeading = vi.fn();
     const screen = await renderScreen(<PluginMachineExecutionChipFitContext.Provider value={{ rail: true, publishLeading }}>
         <PluginMachineExecutionOriginSelectorView selection={fixture.value} presentation="chip" testIDPrefix="run-on" />
@@ -641,9 +642,11 @@ it('publishes the selected Auto Machine as a rail menu row and opens the same ch
     await screen.unmount();
 }));
 
-it('draws no Run-on chip while there is no Machine to name or choose', async () => {
+it.each(['page', 'rail'] as const)('draws no Run-on chip on a %s while there is no Machine to name or choose', async place => {
     const fixture = selection({ candidates: [], state: { kind: 'unavailable', storedOrigin: null, candidates: [], reasons: ['offline'] } });
-    const screen = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={fixture.value} presentation="chip" testIDPrefix="run-on" />);
+    const screen = await renderScreen(<PluginMachineExecutionChipFitContext.Provider value={place === 'rail' ? { rail: true, publishLeading: vi.fn() } : undefined}>
+        <PluginMachineExecutionOriginSelectorView selection={fixture.value} presentation="chip" testIDPrefix="run-on" />
+    </PluginMachineExecutionChipFitContext.Provider>);
     expect(screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')).toHaveLength(0);
     await screen.unmount();
 });

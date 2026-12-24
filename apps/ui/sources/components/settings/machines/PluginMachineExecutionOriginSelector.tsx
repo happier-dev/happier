@@ -474,14 +474,14 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     React.useLayoutEffect(() => () => publishCanvas?.(undefined), [publishCanvas]);
 
     if (props.presentation === 'chip') {
-        // What Run-on can do now, when a person must act: the rail always says it, and a plain chip says
+        // What Run-on can do now, when a person must act: the rail says it over a name, and a plain chip says
         // it in place of a name it does not have. The reason and its recovery stay with the body.
         const attentionLabel = !current.needsPerson ? undefined
             : current.presence === 'offline' ? t('settingsPlugins.surfaces.runOnMachineOffline')
                 : storedTarget ? current.title : t('settingsPlugins.surfaces.runOnAutoUnavailable');
         const valueLabel = rail && current.needsPerson ? attentionLabel : chipName ?? attentionLabel;
         // No Machine to name, remembered or to choose: a chip would be a control with nothing to say or do.
-        const showsChip = canvasFit ? pickerOpen : rail ? current.needsPerson || pickerOpen
+        const showsChip = canvasFit ? pickerOpen : rail ? pickerOpen || (current.needsPerson && (hasCandidates || Boolean(storedTarget)))
             : (!placePending || pickerOpen)
                 && (chipName !== undefined || hasCandidates || Boolean(storedTarget));
         return <>{projectionDemands}{showsChip ? <SelectionListFilterChip {...(toolbarFit && 'compact' in toolbarFit ? { compactSuffix: toolbarFit } : {})}
