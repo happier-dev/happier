@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import { View } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HAPPIER_WIDGET_FRAME_METRICS,
@@ -11,9 +11,11 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import type { WidgetLayoutGroupV1 } from '@happier-dev/protocol/widgets';
 
+import { resolveCardGridColumns } from '@/components/ui/cardGrid/cardGridMetrics';
 import { ResponsiveCardLayout, type PlaceCard } from '@/components/ui/cardGrid/ResponsiveCardLayout';
 import { EmptySlot } from '@/components/ui/empty/EmptySlot';
 import { ItemLoadStateRowDividersContext } from '@/components/ui/lists/ItemLoadStateRows';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import {
   WidgetFrame,
   type WidgetFramePlacement,
@@ -39,6 +41,7 @@ export type WidgetGroupFrameProps = Readonly<{
   placement: WidgetFramePlacement;
   /** The children's footprints, in reading order (A3 sizes; never changed by the group). */
   cells: readonly WidgetGroupCellInput[];
+  /** At most this many: the group measures its own place and stacks where two columns have no room (the card grid's rule). */
   columns: 1 | 2;
   /** Customize: a lone child keeps its saved half beside an empty slot. */
   customizing: boolean;
@@ -71,21 +74,30 @@ export type WidgetGroupFrameProps = Readonly<{
  * One widget group (lab `widget-groups`): the shared widget frame as the shell — card with the flat
  * edge, or plain on the page — with its children as the body, packed in the group's columns and
  * separated by ink dividers the group draws. Children always render plain inside it. On a phone,
- * or at half width, it is one stacked surface with horizontal hairlines.
+ * at half width, or in a place too narrow for two columns, it is one stacked surface with horizontal hairlines.
  */
 export const WidgetGroupFrame = React.memo(function WidgetGroupFrame(
   props: WidgetGroupFrameProps,
 ) {
+  const textScale = useResolvedUiTextScale();
+  const [measuredWidth, setMeasuredWidth] = React.useState(0);
+  const columns = props.columns === 2 && measuredWidth > 0
+    && resolveCardGridColumns(measuredWidth, { columns: 2, textScale }) < 2 ? 1 : props.columns;
+  const { onDropLayout } = props;
+  const onLayout = React.useCallback((event: LayoutChangeEvent) => {
+    onDropLayout?.();
+    setMeasuredWidth(event.nativeEvent.layout.width);
+  }, [onDropLayout]);
   const bands = React.useMemo(
     () =>
       packWidgetGroupBands(
         // A full group stacked in one column (a phone) reads in its two columns' order; Customize keeps the stored order.
-        props.columns === 1 && props.group.width === 'full' && !props.customizing
+        columns === 1 && props.group.width === 'full' && !props.customizing
           ? orderWidgetGroupCellsForStack(props.cells) : props.cells,
-        props.columns,
+        columns,
         props.customizing ? 'customize' : 'view',
       ),
-    [props.cells, props.columns, props.customizing, props.group.width],
+    [props.cells, columns, props.customizing, props.group.width],
   );
   const titled = props.title !== null;
   const body = React.useMemo(
@@ -99,7 +111,7 @@ export const WidgetGroupFrame = React.memo(function WidgetGroupFrame(
           bands={bands}
           card={props.group.frameStyle === 'card'}
           lines={props.group.dividers === 'hairline'}
-          columns={props.columns}
+          columns={columns}
           // Under a title, the first band starts below the header's own divider.
           lineAbove={titled || props.bar != null}
           renderChild={props.renderChild}
@@ -111,7 +123,7 @@ export const WidgetGroupFrame = React.memo(function WidgetGroupFrame(
     }),
     [
       bands,
-      props.columns,
+      columns,
       props.group.dividers,
       props.group.frameStyle,
       props.onAddToGroup,
@@ -126,7 +138,7 @@ export const WidgetGroupFrame = React.memo(function WidgetGroupFrame(
     <View
       ref={props.dropRef}
       collapsable={false}
-      onLayout={props.onDropLayout}
+      onLayout={onLayout}
       style={[styles.cell, props.carriedStyle]}
       testID={`${props.testID}.group`}
       accessibilityLabel={props.accessibilityLabel}

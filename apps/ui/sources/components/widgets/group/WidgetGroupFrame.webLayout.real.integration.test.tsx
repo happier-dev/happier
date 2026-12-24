@@ -28,6 +28,37 @@ vi.mock('react-native-unistyles', async () => {
 installWebLayoutBridge();
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+it('stacks the columns of a full group whose own place is too narrow for two, whatever the window is', async () => {
+    const viewport = { width: 1440, height: 800 };
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const cells = [{ id: 'daily', columnSpan: 1, rowSpan: 2 }, { id: 'summary', columnSpan: 1, rowSpan: 2 }];
+    const render = (width: number) => root.render(
+        <View style={{ width }}>
+            <WidgetGroupFrame testID="overview" group={{ id: 'overview', width: 'full', frameStyle: 'card', dividers: 'hairline' }}
+                placement="board" cells={cells} columns={2} customizing={false} title={null} accessibilityLabel="Overview"
+                renderChild={id => <View testID={id} style={{ height: 80 }} />} />
+        </View>,
+    );
+    const at = async (width: number) => {
+        await act(async () => render(width));
+        return measureWebLayout(container, { viewport, settle: replay => act(replay) });
+    };
+    try {
+        const wide = await at(900);
+        expect(wide.rect('summary').top).toBe(wide.rect('daily').top);
+        const narrow = await at(270);
+        expect(narrow.rect('summary').top).toBeGreaterThan(narrow.rect('daily').bottom - 1);
+        expect(narrow.rect('summary').left).toBe(narrow.rect('daily').left);
+        const again = await at(900);
+        expect(again.rect('summary').top).toBe(again.rect('daily').top);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 it('keeps an unchanged grouped widget at its held height when the widget below it grows', async () => {
     const viewport = { width: 1200, height: 800 };
     const container = document.createElement('div');
