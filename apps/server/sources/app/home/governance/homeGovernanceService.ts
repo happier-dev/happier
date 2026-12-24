@@ -823,8 +823,8 @@ async function projectHomeAuthenticationOptionsV1(
     const effectiveById = new Map(effective.decisions.map((decision) => [decision.id, decision]));
     return {
         methods: ceiling.decisions.map((decision) => {
-            const viable = decision.actions.some((action) =>
-                action.enabled && (action.id === "login" || action.id === "provision"));
+            // Connect alone counts: on an encrypted-only Home that is what a certificate is for.
+            const viable = decision.actions.some((action) => action.enabled);
             const enableKey = Object.prototype.hasOwnProperty.call(HOME_AUTH_METHOD_ENABLE_KEYS, decision.id)
                 ? HOME_AUTH_METHOD_ENABLE_KEYS[decision.id]!
                 : null;

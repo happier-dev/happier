@@ -39,7 +39,7 @@ async function createOwner(): Promise<string> {
     return created.id;
 }
 
-async function actionEnabled(env: NodeJS.ProcessEnv, methodId: string, actionId: "login" | "provision"): Promise<boolean> {
+async function actionEnabled(env: NodeJS.ProcessEnv, methodId: string, actionId: "login" | "provision" | "connect"): Promise<boolean> {
     const result = await inTx(async (tx) => await resolveEffectiveHomeAuthMethodsInTx(tx, { env }));
     if (result.status !== "ready") throw new Error("decision unavailable");
     return result.decisions.find((decision) => decision.id === methodId)
@@ -92,6 +92,26 @@ describe("Home policy in both directions", () => {
         });
         expect(saved.status).toBe("applied");
         expect(await actionEnabled(MTLS_CAPABLE_ENV, "mtls", "login")).toBe(true);
+    });
+
+    it("offers certificates on an encrypted-only Home, where people connect one to their account", async () => {
+        const owner = await createOwner();
+        const env = {
+            ...MTLS_CAPABLE_ENV,
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: undefined,
+            [STORAGE_POLICY_KEY]: undefined,
+        };
+        const before = await authenticationOptions(owner, env);
+        expect(before.methods.find((method) => method.id === "mtls")).toBeDefined();
+        expect(before.methods.find((method) => method.id === "mtls")?.unavailable).toBeUndefined();
+
+        await expect(save(owner, env, {
+            expectedRevision: 0,
+            confirmWidening: true,
+            authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge", "mtls"] },
+        })).resolves.toMatchObject({ status: "applied" });
+        expect(await actionEnabled(env, "mtls", "connect")).toBe(true);
+        expect(await actionEnabled(env, "mtls", "login")).toBe(false);
     });
 
     it("never lets the Home override a key the deployment set explicitly", async () => {
