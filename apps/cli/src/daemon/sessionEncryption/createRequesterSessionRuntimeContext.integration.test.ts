@@ -750,8 +750,11 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
           if (!guestPool || !target.pathname.startsWith('/v4/connect/qualified/group/')) throw new axios.AxiosError('Unavailable', 'ECONNRESET');
           poolWrites.push(`${target.origin}${target.pathname} ${config?.headers?.Authorization === `Bearer ${requesterToken}` ? 'guest' : 'other'}`);
           guestPool = { ...guestPool, runtimeStateRevision: guestPool.runtimeStateRevision + 1 };
-          if (target.pathname.endsWith('/active-account')) guestPool = { ...guestPool, generation: guestPool.generation + 1,
-            activeConnectedAccountId: QualifiedConnectedAccountGroupActiveAccountV4Schema.parse(body).connectedAccountId };
+          if (target.pathname.endsWith('/active-account')) {
+            const next = QualifiedConnectedAccountGroupActiveAccountV4Schema.parse(body);
+            if (!('connectedAccountId' in next)) throw new Error('Expected one of the guest\'s own accounts');
+            guestPool = { ...guestPool, generation: guestPool.generation + 1, activeConnectedAccountId: next.connectedAccountId };
+          }
           return { status: 200, data: { group: guestPool } };
         });
         const [post, patch] = [writePool('post'), writePool('patch')];
@@ -955,7 +958,8 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         inventoryReads = 0;
         background.connectedServiceQuotasLoopHandle?.resume();
         await settleTicks();
-        expect(selectedProofs).toBeGreaterThan(0);
+        // Nothing in the guest's list is due, so nothing asks whether the Account is still current.
+        expect(selectedProofs).toBe(0);
         expect(authorityReads).toBe(0);
         expect(inventoryReads).toBeGreaterThan(0);
         background.connectedServiceQuotasLoopHandle?.pause();
@@ -967,7 +971,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         selectedProofs = 0;
         background.connectedServiceQuotasLoopHandle?.resume();
         await settleTicks();
-        expect(selectedProofs).toBeGreaterThan(0);
+        expect(selectedProofs).toBe(0);
         expect(credentialReads).toBe(0);
         expect(requester.bootstrap.savedSecretOperationContext.readSnapshot()).toBeNull();
         expect(getActiveAccountSettingsSnapshot()).toBe(alice);
@@ -1901,13 +1905,12 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       let pluginRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
       try {
         // The daemon publishes a registry before resolving purpose bindings.
-        // An empty admitted registry is unavailable service data, not missing
-        // runtime custody; keep the real resolver beneath that boundary.
+        // The service itself is real: only a declared one asks the Home below.
         pluginRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: directory,
-          controller: runPluginRuntimeController, runtimeOptions: { pluginIds: [] } });
+          controller: runPluginRuntimeController, runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
         // The actual requester, assertion and purpose owner run beneath HTTP.
-        // The unavailable service has no admitted binding and returns null
-        // before credential reads. Both adapters consume pushed authority;
+        // The guest's Home has no such account, so there is no binding and no
+        // extra Session read. Both adapters consume pushed authority;
         // the later revoked request must still refuse below.
         for (const callback of [callbacks, callbackWithoutAssertion]) {
           for (let operation = 0; operation < 2; operation++) {
