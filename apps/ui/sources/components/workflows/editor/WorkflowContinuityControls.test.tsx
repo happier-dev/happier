@@ -349,6 +349,34 @@ describe('WorkflowContinuityControls continuation disclosure', () => {
       ),
     ).toHaveLength(0);
   });
+
+  it('offers only Agent steps to continue and tells this round from the previous one', async () => {
+    const onChangeConversation = vi.fn();
+    const draft = createWorkflowEditorDraft({ draftId: 'loop', name: 'Fix', blocks: [
+      { kind: 'action', id: 'command', name: 'Run tests', actionId: 'machines.command.run', input: { command: { kind: 'literal', value: 'npm test' } } },
+      { kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [
+        { ...stepBlock('fix', 'Fix it'), name: 'Fix' }, { ...stepBlock('check', 'Check it'), name: 'Check' },
+      ] },
+    ] });
+    const controls = (conversation: WorkflowConversationSelection) => <WorkflowContinuityControls draft={draft} consumerBlockId="check"
+      conversation={conversation} workspace={{ kind: 'inherit' }} onChangeConversation={onChangeConversation} testIDPrefix="loop" />;
+    const screen = await renderScreen(controls({ kind: 'shared_run' }));
+    await act(async () => { conversationChoice(screen, 'loop').props.onChange('continue'); });
+    const chosen = onChangeConversation.mock.calls[0]![0];
+    expect(chosen).toEqual({ kind: 'from_step', producer: { blockId: 'fix', scope: { kind: 'current' } } });
+    await screen.update(controls(chosen));
+    const field = screen.findAll(node => node.props.testID === 'loop-conversation-continue-field' && Array.isArray(node.props.items))[0]!;
+    const titles = field.props.items.map((item: { title: string }) => item.title);
+    expect(titles).toEqual([
+      'workflows.conversation.fromStep:{"block":"Fix"}',
+      'workflows.conversation.fromStep:{"block":"Fix · workflows.input.scopePreviousIteration"}',
+      'workflows.conversation.fromStep:{"block":"Check · workflows.input.scopePreviousIteration"}',
+    ]);
+    await act(async () => { field.props.onSelect(field.props.items[1].id); });
+    const previous = onChangeConversation.mock.calls[1]![0];
+    await screen.update(controls(previous));
+    expect(formatWorkflowConversationLabel({ draft, conversation: previous })).toBe(titles[1]);
+  });
 });
 
 it('replaces a configured continuation identity during privacy without changing its target', async () => {

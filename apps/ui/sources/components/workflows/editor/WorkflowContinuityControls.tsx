@@ -11,7 +11,7 @@ import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui
 import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
 import { Text } from '@/components/ui/text/Text';
 import {
-    listWorkflowProducerOptions,
+    listWorkflowConversationProducerOptions,
     resolveWorkflowReferenceScopeFacts,
     type WorkflowExistingSessionOption,
     type WorkflowProducerOption,
@@ -24,6 +24,7 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storag
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { t } from '@/text';
 
+import { formatWorkflowReferenceScopeLabel } from '../presentation/workflowValuePresentation';
 import { resolveWorkflowSessionChoice } from '../presentation/workflowSessionChoice';
 import { workflowSessionOptionRow } from '../presentation/workflowSessionOptionRow';
 import { workflowEditorStyles } from './workflowEditorStyles';
@@ -95,7 +96,13 @@ export function formatWorkflowConversationLabel(params: Readonly<{
         case 'fresh': return t('workflows.conversation.fresh');
         case 'origin_session': return t('workflows.page.inspector.originSession');
         case 'input': return t('workflows.input.workflowInput', { name: conversation.name });
-        case 'from_step': return t('workflows.conversation.fromStep', { block: blockLabelOf(params.draft, conversation.producer.blockId, params.producerLabel) });
+        case 'from_step': {
+            const { blockId, scope } = conversation.producer;
+            const block = blockLabelOf(params.draft, blockId, params.producerLabel);
+            // The same step can be offered twice inside a repeat: its conversation of this round and of the one before.
+            return t('workflows.conversation.fromStep', { block: scope.kind === 'previous_iteration'
+                ? `${block} · ${formatWorkflowReferenceScopeLabel(scope)}` : block });
+        }
         case 'existing_session':
             return t('workflows.page.inspector.continues', {
                 // A recorded Session this host cannot list (imported, or no longer
@@ -210,7 +217,7 @@ export function WorkflowContinuityControls(props: Readonly<{
     const { draft, onChangeConversation, testIDPrefix } = props;
     const producers = props.consumerBlockId === undefined
         ? []
-        : listWorkflowProducerOptions(draft, props.consumerBlockId);
+        : listWorkflowConversationProducerOptions(draft, props.consumerBlockId);
     const existingSessions = props.existingSessions ?? NO_EXISTING_SESSIONS;
     const existingSessionOffered = existingSessions.length > 0 && props.onBindExistingSession !== undefined;
     // Only a host that can bind a Session has a chooser to explain; loading and failure are never "none".
@@ -324,11 +331,9 @@ export function WorkflowContinuityControls(props: Readonly<{
         conversationItems.push({ id, title, testID: `${testIDPrefix}-conversation-option-${suffix}` });
     };
     for (const producer of producers) {
-        offerConversation(
-            { kind: 'from_step', producer: producerRef(producer) },
-            t('workflows.conversation.fromStep', { block: producer.label }),
-            `from-step-${producer.blockId}`,
-        );
+        const conversation = { kind: 'from_step' as const, producer: producerRef(producer) };
+        offerConversation(conversation, formatWorkflowConversationLabel({ draft, conversation }),
+            `from-step-${producer.blockId}${producer.scope.kind === 'previous_iteration' ? '-previous-round' : ''}`);
     }
 
     if (props.conversation !== undefined && props.conversation.kind === 'from_step'

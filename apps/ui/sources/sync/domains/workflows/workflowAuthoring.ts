@@ -33,7 +33,7 @@ import {
   createWorkflowEditorDraft,
   type WorkflowEditorDraft,
 } from './workflowEditorDraft';
-import { getWorkflowBlockList, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, getWorkflowBlockList, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 /**
  * The canonical definition ↔ editor projection.
@@ -444,6 +444,15 @@ export function listWorkflowProducerOptions(
     }
   }
   return options;
+}
+
+/** The producers whose conversation a step may continue. Only an Agent step has one; an Action, code or a wait doesn't. */
+export function listWorkflowConversationProducerOptions(
+  draft: WorkflowEditorDraft,
+  consumerBlockId: WorkflowReferenceConsumerTarget,
+): readonly WorkflowProducerOption[] {
+  return listWorkflowProducerOptions(draft, consumerBlockId)
+    .filter(option => findWorkflowBlock(draft, option.blockId)?.kind === 'step');
 }
 
 /**
