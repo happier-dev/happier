@@ -241,7 +241,7 @@ describe('closed startup-failure recovery copy', () => {
     });
 
     it.each(Object.keys(AGENT_STARTUP_FAILURE_PREVIEWS).filter(code =>
-        code.startsWith('plugin_exec_') || code.startsWith('native_adapter_'),
+        code.startsWith('plugin_exec_') || code.startsWith('native_adapter_') || code === 'cloud_target_not_found',
     ))('localizes %s without exposing its diagnostic code', async code => {
         for (const language of SUPPORTED_LANGUAGE_CODES) {
             await useLanguage(language);

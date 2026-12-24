@@ -8407,6 +8407,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               agent_resume_session_in_use: "此原生工作階段已在另一個程序中開啟。請先在該程序中關閉，再回到這裡繼續。",
               cloud_permission_policy_unsupported: "此雲端執行環境無法執行要求的權限政策。",
               codex_cloud_github_origin_required: "Codex Cloud 要求所選工作副本的 origin 指向 GitHub.com。請選擇 GitHub 工作副本，或輸入已儲存的環境 ID。",
+              cloud_target_not_found: "找不到已儲存的雲端環境或電腦。請檢查其 ID，然後開始新的工作階段。",
               cursor_workspace_trust_required: "Cursor 需要你先信任此資料夾。請在機器上的該資料夾中執行 cursor-agent，選擇「Trust this workspace」，然後重新啟動工作階段。",
               codex_refresh_free_auth_unsupported: "Codex 無法使用你已連結的帳號登入。請在 Codex 設定中檢查，然後重新啟動工作階段。",
               codex_refresh_bridge_unavailable: "此機器上的代理程式登入無法使用。請重新連線或更新機器上的 Happier。",

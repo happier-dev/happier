@@ -100,6 +100,23 @@ describe('Factory hosted Droid Session', () => {
     }
   });
 
+  it.each([
+    [404, { code: 'cloud_target_not_found' }],
+    [401, { code: 'provider_endpoint_auth_required', details: { source: 'auth_error' } }],
+    [409, { code: 'factory_cloud_http_409' }],
+  ])('names what the person can change when Factory refuses the first message with %i', async (status, diagnostic) => {
+    const factory = fixture();
+    factory.request.mockImplementationOnce(async request => ({ status, headers: {}, body: new Uint8Array(), finalUrl: request.url }));
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' } });
+    const session = await factory.runtime.sessions.open({ kind: 'create', sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+      runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose: 'factory-cloud', account }] }, factory.context);
+    try {
+      await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected', diagnostic });
+    } finally {
+      await session.dispose();
+    }
+  });
+
   it('keeps the accepted factory session and a vendor-held elicitation through requested history', async () => {
     const factory = fixture();
     const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' } });

@@ -1,5 +1,6 @@
 import { isPluginError, isRecord, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
+  buildAgentProviderAuthDiagnostic,
   createCloudTurnRuntime,
   describeCloudInputCustodyUnknown,
   publishAgentSessionInputCustody,
@@ -22,6 +23,12 @@ type Observation = { receipt: KiloCloudReceipt; turnId: string; settled?: Result
 
 function issue(code: string, message: string): PluginDiagnosticData {
   return { code, message, severity: 'error' };
+}
+
+/** A missing or refused Kilo sign-in is the person's to repair, so it is reported as one. */
+function refusal(diagnostic: { code: string; message: string }): PluginDiagnosticData {
+  return diagnostic.code === 'credentials_missing' || diagnostic.code === 'agent_unauthorized'
+    ? buildAgentProviderAuthDiagnostic(diagnostic.message) : { ...diagnostic, severity: 'error' };
 }
 
 const observationUnavailable = issue('kilo_cloud_observation_unavailable', 'Kilo Cloud turn output is currently unavailable.');
@@ -143,7 +150,7 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
           const response = await transport.send(taskId, input.input.text);
           if (response.receipt) accept(response.receipt);
           else if (response.diagnostic && isKiloCloudPreSubmitRefusal(response.diagnostic)) {
-            return turn.reject(input, { ...response.diagnostic, severity: 'error' });
+            return turn.reject(input, refusal(response.diagnostic));
           } else return unknown(response.diagnostic && { ...response.diagnostic, severity: 'error' });
         } else if (fresh) {
           let stream: ReturnType<typeof createKiloCloudTextObserver> | undefined;
@@ -163,7 +170,7 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
           if (started.cleanupFailed) logger?.warn('Kilo Cloud observer cleanup failed.');
           if (!started.receipt) {
             const diagnostic = started.diagnostic;
-            if (diagnostic && isKiloCloudPreSubmitRefusal(diagnostic)) return turn.reject(input, { ...diagnostic, severity: 'error' });
+            if (diagnostic && isKiloCloudPreSubmitRefusal(diagnostic)) return turn.reject(input, refusal(diagnostic));
             return unknown(diagnostic && { ...diagnostic, severity: 'error' });
           }
           if (started.observation === 'ended' && current && !signal.aborted) {

@@ -1,5 +1,7 @@
 import { isPluginError, isRecord, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
+  AGENT_STARTUP_FAILURE_PREVIEWS,
+  buildAgentProviderAuthDiagnostic,
   createCloudTurnRuntime,
   publishAgentSessionInputCustody,
   describeCloudInputCustodyUnknown,
@@ -152,7 +154,10 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         const code = isPluginError(error) ? error.code : null;
         if (isPluginError(error) && error.data.effectAttempted === false) return reject(issue(error.code, error.message));
         if (code && /^factory_cloud_http_(400|401|403|404|409|422|429)$/u.test(code)) {
-          return reject(issue(code, 'Factory declined the turn.'));
+          if (code.endsWith('_401')) return reject(buildAgentProviderAuthDiagnostic('Factory declined the selected key.'));
+          return reject(code.endsWith('_404') && target.kind !== 'session'
+            ? issue('cloud_target_not_found', AGENT_STARTUP_FAILURE_PREVIEWS.cloud_target_not_found)
+            : issue(code, 'Factory declined the turn.'));
         }
         const diagnostic = describeCloudInputCustodyUnknown(
           issue('input_custody_unknown', 'Factory may have received this turn. Check Factory before retrying.'),
