@@ -710,35 +710,16 @@ export type BundledPluginTranslationKey =
     | 'plugins.azureDevops.ui.policyEvaluationsUnavailable'
     | 'plugins.azureDevops.ui.policyEvaluationsUnavailable.description'
     | 'plugins.azureDevops.ui.publication.comments'
-    | 'plugins.azureDevops.ui.publication.complete'
     | 'plugins.azureDevops.ui.publication.createThread'
     | 'plugins.azureDevops.ui.publication.diffLessNeedsVerdict'
     | 'plugins.azureDevops.ui.publication.empty'
-    | 'plugins.azureDevops.ui.publication.failed'
-    | 'plugins.azureDevops.ui.publication.loading'
-    | 'plugins.azureDevops.ui.publication.partial'
-    | 'plugins.azureDevops.ui.publication.proposalsFailed'
-    | 'plugins.azureDevops.ui.publication.rejected'
     | 'plugins.azureDevops.ui.publication.reply.proposal'
     | 'plugins.azureDevops.ui.publication.reply.publish'
     | 'plugins.azureDevops.ui.publication.reply.title'
-    | 'plugins.azureDevops.ui.publication.result'
-    | 'plugins.azureDevops.ui.publication.stale'
-    | 'plugins.azureDevops.ui.publication.submit'
-    | 'plugins.azureDevops.ui.publication.summary'
-    | 'plugins.azureDevops.ui.publication.summaryPublished'
     | 'plugins.azureDevops.ui.publication.summaryRequired'
     | 'plugins.azureDevops.ui.publication.threadMissing'
     | 'plugins.azureDevops.ui.publication.title'
-    | 'plugins.azureDevops.ui.publication.unknown'
-    | 'plugins.azureDevops.ui.publication.unknown.description'
-    | 'plugins.azureDevops.ui.publication.unreadable'
-    | 'plugins.azureDevops.ui.publication.unsupportedAnchor'
     | 'plugins.azureDevops.ui.publication.verdict'
-    | 'plugins.azureDevops.ui.publication.verdict.approve'
-    | 'plugins.azureDevops.ui.publication.verdict.comment'
-    | 'plugins.azureDevops.ui.publication.verdict.none'
-    | 'plugins.azureDevops.ui.publication.verdict.requestChanges'
     | 'plugins.azureDevops.ui.readFailed'
     | 'plugins.azureDevops.ui.readingCommits'
     | 'plugins.azureDevops.ui.readingFiles'
@@ -856,30 +837,17 @@ export type BundledPluginTranslationKey =
     | 'plugins.bitbucket.ui.mutations.refused.notOpen'
     | 'plugins.bitbucket.ui.mutations.rejected.oversized'
     | 'plugins.bitbucket.ui.mutations.rejected.provider'
-    | 'plugins.bitbucket.ui.mutations.review.approve'
-    | 'plugins.bitbucket.ui.mutations.review.comment'
     | 'plugins.bitbucket.ui.mutations.review.comments'
     | 'plugins.bitbucket.ui.mutations.review.confirmation.body'
     | 'plugins.bitbucket.ui.mutations.review.confirmation.title'
-    | 'plugins.bitbucket.ui.mutations.review.loadingProposals'
     | 'plugins.bitbucket.ui.mutations.review.noProposals'
-    | 'plugins.bitbucket.ui.mutations.review.outcomeCounts'
-    | 'plugins.bitbucket.ui.mutations.review.partial'
-    | 'plugins.bitbucket.ui.mutations.review.proposalsUnavailable'
-    | 'plugins.bitbucket.ui.mutations.review.published'
-    | 'plugins.bitbucket.ui.mutations.review.rejected'
-    | 'plugins.bitbucket.ui.mutations.review.rejectionDetail'
     | 'plugins.bitbucket.ui.mutations.review.replyComment'
     | 'plugins.bitbucket.ui.mutations.review.replyProposal'
     | 'plugins.bitbucket.ui.mutations.review.replyTitle'
-    | 'plugins.bitbucket.ui.mutations.review.requestChanges'
     | 'plugins.bitbucket.ui.mutations.review.settlementUnrecorded'
     | 'plugins.bitbucket.ui.mutations.review.settlementUnrecordedDetail'
     | 'plugins.bitbucket.ui.mutations.review.submit'
-    | 'plugins.bitbucket.ui.mutations.review.summary'
-    | 'plugins.bitbucket.ui.mutations.review.summaryVisible'
     | 'plugins.bitbucket.ui.mutations.review.title'
-    | 'plugins.bitbucket.ui.mutations.review.uncertain'
     | 'plugins.bitbucket.ui.mutations.review.verdict'
     | 'plugins.bitbucket.ui.mutations.reviewComment.confirmation.body'
     | 'plugins.bitbucket.ui.mutations.reviewComment.confirmation.title'
@@ -3549,20 +3517,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.mutations.reopen'
     | 'plugins.github.ui.mutations.reopenIssue'
     | 'plugins.github.ui.mutations.review.includeWalkthrough'
-    | 'plugins.github.ui.mutations.review.outcome.exact'
-    | 'plugins.github.ui.mutations.review.outcome.partial'
-    | 'plugins.github.ui.mutations.review.outcome.published'
-    | 'plugins.github.ui.mutations.review.outcome.verdict.failed'
-    | 'plugins.github.ui.mutations.review.outcome.verdict.notRequested'
-    | 'plugins.github.ui.mutations.review.outcome.verdict.published'
-    | 'plugins.github.ui.mutations.review.outcome.verdict.uncertain'
     | 'plugins.github.ui.mutations.review.proposal'
-    | 'plugins.github.ui.mutations.review.proposals.empty'
-    | 'plugins.github.ui.mutations.review.proposals.failed'
-    | 'plugins.github.ui.mutations.review.proposals.failed.description'
-    | 'plugins.github.ui.mutations.review.proposals.loading'
     | 'plugins.github.ui.mutations.review.submit'
-    | 'plugins.github.ui.mutations.review.summary'
     | 'plugins.github.ui.mutations.review.verdict'
     | 'plugins.github.ui.mutations.review.verdict.approve'
     | 'plugins.github.ui.mutations.review.verdict.comment'
@@ -3996,15 +3952,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.ui.pipelinesLabel'
     | 'plugins.gitlab.ui.pipelinesRead'
     | 'plugins.gitlab.ui.pipelinesUnavailable'
-    | 'plugins.gitlab.ui.publication.anchorUnsupported'
-    | 'plugins.gitlab.ui.publication.cancelled'
-    | 'plugins.gitlab.ui.publication.cancelled.description'
     | 'plugins.gitlab.ui.publication.changed'
     | 'plugins.gitlab.ui.publication.comments'
-    | 'plugins.gitlab.ui.publication.complete'
     | 'plugins.gitlab.ui.publication.continueWithoutDrafts'
     | 'plugins.gitlab.ui.publication.description'
-    | 'plugins.gitlab.ui.publication.empty'
     | 'plugins.gitlab.ui.publication.existingDraftsRemain'
     | 'plugins.gitlab.ui.publication.includeWalkthrough'
     | 'plugins.gitlab.ui.publication.incomplete'
@@ -4012,28 +3963,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.ui.publication.issue.proposal'
     | 'plugins.gitlab.ui.publication.issue.publish'
     | 'plugins.gitlab.ui.publication.issue.title'
-    | 'plugins.gitlab.ui.publication.loading'
-    | 'plugins.gitlab.ui.publication.partial'
     | 'plugins.gitlab.ui.publication.preexistingDrafts'
     | 'plugins.gitlab.ui.publication.preexistingDrafts.description'
     | 'plugins.gitlab.ui.publication.preexistingDrafts.descriptionWithoutCount'
-    | 'plugins.gitlab.ui.publication.proposalsFailed'
-    | 'plugins.gitlab.ui.publication.rejected'
     | 'plugins.gitlab.ui.publication.reply.proposal'
     | 'plugins.gitlab.ui.publication.reply.publish'
     | 'plugins.gitlab.ui.publication.reply.title'
-    | 'plugins.gitlab.ui.publication.result'
     | 'plugins.gitlab.ui.publication.submit'
-    | 'plugins.gitlab.ui.publication.summary'
-    | 'plugins.gitlab.ui.publication.unknown'
-    | 'plugins.gitlab.ui.publication.unknown.description'
-    | 'plugins.gitlab.ui.publication.unreadable'
-    | 'plugins.gitlab.ui.publication.unreadable.description'
     | 'plugins.gitlab.ui.publication.verdict'
-    | 'plugins.gitlab.ui.publication.verdict.approve'
-    | 'plugins.gitlab.ui.publication.verdict.comment'
-    | 'plugins.gitlab.ui.publication.verdict.none'
-    | 'plugins.gitlab.ui.publication.verdict.requestChanges'
     | 'plugins.gitlab.ui.publication.verdictUnsupported'
     | 'plugins.gitlab.ui.readFailed'
     | 'plugins.gitlab.ui.readingActivity'
@@ -5580,6 +5517,30 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.preview.badge.removed'
     | 'plugins.triage.preview.badge.removing'
     | 'plugins.triage.preview.badge.unavailable'
+    | 'plugins.triage.publication.canceled'
+    | 'plugins.triage.publication.canceled.description'
+    | 'plugins.triage.publication.proposals.empty'
+    | 'plugins.triage.publication.proposals.failed'
+    | 'plugins.triage.publication.proposals.loading'
+    | 'plugins.triage.publication.rejected'
+    | 'plugins.triage.publication.rejected.anchor'
+    | 'plugins.triage.publication.rejected.changed'
+    | 'plugins.triage.publication.reload'
+    | 'plugins.triage.publication.result.counts'
+    | 'plugins.triage.publication.result.partial'
+    | 'plugins.triage.publication.result.published'
+    | 'plugins.triage.publication.result.summaryPublished'
+    | 'plugins.triage.publication.result.unknown'
+    | 'plugins.triage.publication.result.unreadable'
+    | 'plugins.triage.publication.result.verdict.failed'
+    | 'plugins.triage.publication.result.verdict.notRequested'
+    | 'plugins.triage.publication.result.verdict.published'
+    | 'plugins.triage.publication.result.verdict.uncertain'
+    | 'plugins.triage.publication.summary'
+    | 'plugins.triage.publication.verdict.approve'
+    | 'plugins.triage.publication.verdict.comment'
+    | 'plugins.triage.publication.verdict.none'
+    | 'plugins.triage.publication.verdict.requestChanges'
     | 'plugins.triage.readPartial'
     | 'plugins.triage.resource.onGithub'
     | 'plugins.triage.resource.open'
@@ -7423,35 +7384,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.azureDevops.ui.policyEvaluationsUnavailable",
   "plugins.azureDevops.ui.policyEvaluationsUnavailable.description",
   "plugins.azureDevops.ui.publication.comments",
-  "plugins.azureDevops.ui.publication.complete",
   "plugins.azureDevops.ui.publication.createThread",
   "plugins.azureDevops.ui.publication.diffLessNeedsVerdict",
   "plugins.azureDevops.ui.publication.empty",
-  "plugins.azureDevops.ui.publication.failed",
-  "plugins.azureDevops.ui.publication.loading",
-  "plugins.azureDevops.ui.publication.partial",
-  "plugins.azureDevops.ui.publication.proposalsFailed",
-  "plugins.azureDevops.ui.publication.rejected",
   "plugins.azureDevops.ui.publication.reply.proposal",
   "plugins.azureDevops.ui.publication.reply.publish",
   "plugins.azureDevops.ui.publication.reply.title",
-  "plugins.azureDevops.ui.publication.result",
-  "plugins.azureDevops.ui.publication.stale",
-  "plugins.azureDevops.ui.publication.submit",
-  "plugins.azureDevops.ui.publication.summary",
-  "plugins.azureDevops.ui.publication.summaryPublished",
   "plugins.azureDevops.ui.publication.summaryRequired",
   "plugins.azureDevops.ui.publication.threadMissing",
   "plugins.azureDevops.ui.publication.title",
-  "plugins.azureDevops.ui.publication.unknown",
-  "plugins.azureDevops.ui.publication.unknown.description",
-  "plugins.azureDevops.ui.publication.unreadable",
-  "plugins.azureDevops.ui.publication.unsupportedAnchor",
   "plugins.azureDevops.ui.publication.verdict",
-  "plugins.azureDevops.ui.publication.verdict.approve",
-  "plugins.azureDevops.ui.publication.verdict.comment",
-  "plugins.azureDevops.ui.publication.verdict.none",
-  "plugins.azureDevops.ui.publication.verdict.requestChanges",
   "plugins.azureDevops.ui.readFailed",
   "plugins.azureDevops.ui.readingCommits",
   "plugins.azureDevops.ui.readingFiles",
@@ -7569,30 +7511,17 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.bitbucket.ui.mutations.refused.notOpen",
   "plugins.bitbucket.ui.mutations.rejected.oversized",
   "plugins.bitbucket.ui.mutations.rejected.provider",
-  "plugins.bitbucket.ui.mutations.review.approve",
-  "plugins.bitbucket.ui.mutations.review.comment",
   "plugins.bitbucket.ui.mutations.review.comments",
   "plugins.bitbucket.ui.mutations.review.confirmation.body",
   "plugins.bitbucket.ui.mutations.review.confirmation.title",
-  "plugins.bitbucket.ui.mutations.review.loadingProposals",
   "plugins.bitbucket.ui.mutations.review.noProposals",
-  "plugins.bitbucket.ui.mutations.review.outcomeCounts",
-  "plugins.bitbucket.ui.mutations.review.partial",
-  "plugins.bitbucket.ui.mutations.review.proposalsUnavailable",
-  "plugins.bitbucket.ui.mutations.review.published",
-  "plugins.bitbucket.ui.mutations.review.rejected",
-  "plugins.bitbucket.ui.mutations.review.rejectionDetail",
   "plugins.bitbucket.ui.mutations.review.replyComment",
   "plugins.bitbucket.ui.mutations.review.replyProposal",
   "plugins.bitbucket.ui.mutations.review.replyTitle",
-  "plugins.bitbucket.ui.mutations.review.requestChanges",
   "plugins.bitbucket.ui.mutations.review.settlementUnrecorded",
   "plugins.bitbucket.ui.mutations.review.settlementUnrecordedDetail",
   "plugins.bitbucket.ui.mutations.review.submit",
-  "plugins.bitbucket.ui.mutations.review.summary",
-  "plugins.bitbucket.ui.mutations.review.summaryVisible",
   "plugins.bitbucket.ui.mutations.review.title",
-  "plugins.bitbucket.ui.mutations.review.uncertain",
   "plugins.bitbucket.ui.mutations.review.verdict",
   "plugins.bitbucket.ui.mutations.reviewComment.confirmation.body",
   "plugins.bitbucket.ui.mutations.reviewComment.confirmation.title",
@@ -10262,20 +10191,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.mutations.reopen",
   "plugins.github.ui.mutations.reopenIssue",
   "plugins.github.ui.mutations.review.includeWalkthrough",
-  "plugins.github.ui.mutations.review.outcome.exact",
-  "plugins.github.ui.mutations.review.outcome.partial",
-  "plugins.github.ui.mutations.review.outcome.published",
-  "plugins.github.ui.mutations.review.outcome.verdict.failed",
-  "plugins.github.ui.mutations.review.outcome.verdict.notRequested",
-  "plugins.github.ui.mutations.review.outcome.verdict.published",
-  "plugins.github.ui.mutations.review.outcome.verdict.uncertain",
   "plugins.github.ui.mutations.review.proposal",
-  "plugins.github.ui.mutations.review.proposals.empty",
-  "plugins.github.ui.mutations.review.proposals.failed",
-  "plugins.github.ui.mutations.review.proposals.failed.description",
-  "plugins.github.ui.mutations.review.proposals.loading",
   "plugins.github.ui.mutations.review.submit",
-  "plugins.github.ui.mutations.review.summary",
   "plugins.github.ui.mutations.review.verdict",
   "plugins.github.ui.mutations.review.verdict.approve",
   "plugins.github.ui.mutations.review.verdict.comment",
@@ -10709,15 +10626,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.ui.pipelinesLabel",
   "plugins.gitlab.ui.pipelinesRead",
   "plugins.gitlab.ui.pipelinesUnavailable",
-  "plugins.gitlab.ui.publication.anchorUnsupported",
-  "plugins.gitlab.ui.publication.cancelled",
-  "plugins.gitlab.ui.publication.cancelled.description",
   "plugins.gitlab.ui.publication.changed",
   "plugins.gitlab.ui.publication.comments",
-  "plugins.gitlab.ui.publication.complete",
   "plugins.gitlab.ui.publication.continueWithoutDrafts",
   "plugins.gitlab.ui.publication.description",
-  "plugins.gitlab.ui.publication.empty",
   "plugins.gitlab.ui.publication.existingDraftsRemain",
   "plugins.gitlab.ui.publication.includeWalkthrough",
   "plugins.gitlab.ui.publication.incomplete",
@@ -10725,28 +10637,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.ui.publication.issue.proposal",
   "plugins.gitlab.ui.publication.issue.publish",
   "plugins.gitlab.ui.publication.issue.title",
-  "plugins.gitlab.ui.publication.loading",
-  "plugins.gitlab.ui.publication.partial",
   "plugins.gitlab.ui.publication.preexistingDrafts",
   "plugins.gitlab.ui.publication.preexistingDrafts.description",
   "plugins.gitlab.ui.publication.preexistingDrafts.descriptionWithoutCount",
-  "plugins.gitlab.ui.publication.proposalsFailed",
-  "plugins.gitlab.ui.publication.rejected",
   "plugins.gitlab.ui.publication.reply.proposal",
   "plugins.gitlab.ui.publication.reply.publish",
   "plugins.gitlab.ui.publication.reply.title",
-  "plugins.gitlab.ui.publication.result",
   "plugins.gitlab.ui.publication.submit",
-  "plugins.gitlab.ui.publication.summary",
-  "plugins.gitlab.ui.publication.unknown",
-  "plugins.gitlab.ui.publication.unknown.description",
-  "plugins.gitlab.ui.publication.unreadable",
-  "plugins.gitlab.ui.publication.unreadable.description",
   "plugins.gitlab.ui.publication.verdict",
-  "plugins.gitlab.ui.publication.verdict.approve",
-  "plugins.gitlab.ui.publication.verdict.comment",
-  "plugins.gitlab.ui.publication.verdict.none",
-  "plugins.gitlab.ui.publication.verdict.requestChanges",
   "plugins.gitlab.ui.publication.verdictUnsupported",
   "plugins.gitlab.ui.readFailed",
   "plugins.gitlab.ui.readingActivity",
@@ -12293,6 +12191,30 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.preview.badge.removed",
   "plugins.triage.preview.badge.removing",
   "plugins.triage.preview.badge.unavailable",
+  "plugins.triage.publication.canceled",
+  "plugins.triage.publication.canceled.description",
+  "plugins.triage.publication.proposals.empty",
+  "plugins.triage.publication.proposals.failed",
+  "plugins.triage.publication.proposals.loading",
+  "plugins.triage.publication.rejected",
+  "plugins.triage.publication.rejected.anchor",
+  "plugins.triage.publication.rejected.changed",
+  "plugins.triage.publication.reload",
+  "plugins.triage.publication.result.counts",
+  "plugins.triage.publication.result.partial",
+  "plugins.triage.publication.result.published",
+  "plugins.triage.publication.result.summaryPublished",
+  "plugins.triage.publication.result.unknown",
+  "plugins.triage.publication.result.unreadable",
+  "plugins.triage.publication.result.verdict.failed",
+  "plugins.triage.publication.result.verdict.notRequested",
+  "plugins.triage.publication.result.verdict.published",
+  "plugins.triage.publication.result.verdict.uncertain",
+  "plugins.triage.publication.summary",
+  "plugins.triage.publication.verdict.approve",
+  "plugins.triage.publication.verdict.comment",
+  "plugins.triage.publication.verdict.none",
+  "plugins.triage.publication.verdict.requestChanges",
   "plugins.triage.readPartial",
   "plugins.triage.resource.onGithub",
   "plugins.triage.resource.open",
