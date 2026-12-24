@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestHelpers';
 import { StyleSheet } from 'react-native';
-import Color from 'color';
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropRuntime';
 import { splitCanvasEntityTargetId, useSplitCanvasDnD, type SplitCanvasEntityDrop } from '../hooks/useSplitCanvasDnD';
 import type { SplitCanvasLeafHostRef } from '../model/splitCanvasTypes';
@@ -81,8 +80,14 @@ describe('SplitCanvasLeafFrame', () => {
             </GlassMaterialSettingsProvider>
             </GlassRuntimeEnvironmentProvider>,
         );
-        const frame = StyleSheet.flatten(screen.findByTestId('split-canvas-leaf-interaction-surface-glass')!.props.style);
-        expect(Color(frame.backgroundColor).alpha()).toBe(0);
+        const surface = screen.findByTestId('split-canvas-leaf-interaction-surface-glass')!;
+        const frame = StyleSheet.flatten(surface.props.style);
+        // The frame mixes its colour by the amount its plane publishes, and the plane leaves none of it.
+        const share = '--happier-glass-content-nested-opacity';
+        expect(frame.backgroundColor).toContain(`#ffffff var(${share}`);
+        let plane: typeof surface | null = surface;
+        while (plane && StyleSheet.flatten(plane.props.style)?.[share] === undefined) plane = plane.parent;
+        expect(StyleSheet.flatten(plane?.props.style)?.[share]).toBe('0%');
         expect(frame.opacity).toBeUndefined();
     });
 

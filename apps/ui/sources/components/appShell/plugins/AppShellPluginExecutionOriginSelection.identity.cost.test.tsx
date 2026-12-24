@@ -104,7 +104,7 @@ describe("AppShellPluginExecutionOriginSelection producer identity cost contract
             snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] },
         });
 
-        const readerSpy = vi.spyOn(availabilityProjection, "useActivePluginAccountAvailabilityReader");
+        const readerSpy = vi.spyOn(availabilityProjection, "usePluginAccountAvailabilityReader");
         let renders = 0;
         let lastSelection: ReturnType<typeof usePluginMachineExecutionOriginSelection> | undefined;
 

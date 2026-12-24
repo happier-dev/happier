@@ -9,7 +9,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1,
     ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, ProfileRowMutationV1Schema,
-    ProfileRowMutationResponseV1Schema, ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+    ProfileRowMutationResponseV1Schema, ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema, ProfileRowReadWithTransferV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { readAiLaunchProfileCollection } from '@happier-dev/protocol/profiles/read';
 import { refreshAcpCatalog } from '@/sync/engine/settings/acpCatalogEngine';
@@ -98,10 +98,12 @@ const runtime = installSessionPaneRuntimeTestHarness({ configureSocket, request:
             cursor: profileRevision, referenceGuardRevision: profileRevision }));
     }
     if (path === PROFILE_RECORD_READ_ROUTE_V1 && init?.method === 'POST') {
-        const { id } = ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init.body)));
-        return Response.json(ProfileRowReadResponseV1Schema.parse(savedRecord?.id === id
+        const { id, includeTransferControl } = ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init.body)));
+        const row = ProfileRowReadResponseV1Schema.parse(savedRecord?.id === id
             ? { status: 'present', revision: profileRevision, content: { t: 'plain', v: savedRecord } }
-            : { status: 'absent' }));
+            : { status: 'absent' });
+        return Response.json(includeTransferControl
+            ? ProfileRowReadWithTransferV1Schema.parse({ row, transferControl: { status: 'absent' } }) : row);
     }
     if (path === PROFILE_ROWS_ROUTE_V1) return Response.json(ProfileRowsListResponseV1Schema.parse({
         status: 'listed', rows: savedRecord ? [{ id: savedRecord.id, revision: profileRevision, content: { t: 'plain', v: savedRecord } }] : [],
@@ -163,10 +165,10 @@ describe('ProfileEditScreen replace fallback', () => {
         await act(async () => save.props.onPress());
         await waitForHomeGovernance(() => expect(profileMutations).toHaveLength(1));
         expect(profileMutations[0]).toMatchObject({ id: 'profile-new', operation: 'create', expectedRevision: 'absent',
-            content: { t: 'plain', v: { id: 'profile-new', definition: { kind: 'inline', profile: { v: 2, name: 'New Profile' } } } } });
+            content: { t: 'plain', v: { id: 'profile-new', definition: { kind: 'inline', profile: { v: 3, name: 'New Profile' } } } } });
         await act(async () => { await refreshProfileCatalog(scope); });
         expect(getProfileCatalogSnapshot(scope)?.data).toEqual([expect.objectContaining({ revision: 4, record: expect.objectContaining({
-            id: 'profile-new', definition: { kind: 'inline', profile: expect.objectContaining({ v: 2, name: 'New Profile' }) },
+            id: 'profile-new', definition: { kind: 'inline', profile: expect.objectContaining({ v: 3, name: 'New Profile' }) },
         }) })]);
         expect(storage.getState().settings).toEqual(retiredProfiles);
         expect(storage.getState().authoringMemory.lastUsedProfile).toBe(rememberedProfile);

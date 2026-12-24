@@ -62,6 +62,8 @@ vi.mock('react-native-unistyles', async () => {
 });
 const settingsHttp = createAccountSettingsHttpBoundary({ serverUrl: 'https://session-pane.test', initialAccounts: [] });
 beforeEach(() => {
+    // The Home signs in next, and where a sign-in is kept depends on the platform a previous case left.
+    surfaceState.platformOS = 'web';
     settingsHttp.replaceAccountSettings('account-a', { content: { t: 'plain', v: { sessionListDensity: 'narrow' } }, version: 0 });
 });
 const runtime = installSessionPaneRuntimeTestHarness({

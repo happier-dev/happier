@@ -16,7 +16,7 @@ import type { IModal } from '@/modal';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1,
     ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, ProfileRowMutationV1Schema,
-    ProfileRowMutationResponseV1Schema, ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+    ProfileRowMutationResponseV1Schema, ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema, ProfileRowReadWithTransferV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { readAiLaunchProfileRecords } from '@happier-dev/protocol/profiles/read';
@@ -118,11 +118,13 @@ async function respondToProfileRequest(url: Parameters<RuntimeFetch>[0], init?: 
             cursor: profileRevision, referenceGuardRevision: profileRevision }));
     }
     if (path === PROFILE_RECORD_READ_ROUTE_V1 && init?.method === 'POST') {
-        const { id } = ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init.body)));
+        const { id, includeTransferControl } = ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init.body)));
         const row = profileRows.get(id);
-        return Response.json(ProfileRowReadResponseV1Schema.parse(row
+        const answer = ProfileRowReadResponseV1Schema.parse(row
             ? { status: 'present', revision: row.revision, content: { t: 'plain', v: row.record } }
-            : { status: 'absent' }));
+            : { status: 'absent' });
+        return Response.json(includeTransferControl
+            ? ProfileRowReadWithTransferV1Schema.parse({ row: answer, transferControl: { status: 'absent' } }) : answer);
     }
     if (path === PROFILE_ROWS_ROUTE_V1) return Response.json(ProfileRowsListResponseV1Schema.parse({
         status: 'listed', rows: [...profileRows.values()].map(row => ({ id: row.record.id,
@@ -296,7 +298,7 @@ describe('ProfileEditScreen (header buttons)', () => {
         await editName(screen);
         await closeAndFlush();
         await chooseDecision('common.save');
-        expect(savedProfiles(), profileFailureContext()).toEqual([expect.objectContaining({ id: 'p1', v: 2, name: 'Edited profile' })]);
+        expect(savedProfiles(), profileFailureContext()).toEqual([expect.objectContaining({ id: 'p1', v: 3, name: 'Edited profile' })]);
         expect(navigationMock.goBack).not.toHaveBeenCalled();
         expect(routerMock.replace).toHaveBeenCalledWith({ pathname: '/new', params: expect.objectContaining({ profileId: 'p1' }) });
     });

@@ -7,7 +7,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import type { PaneBuiltinAdapter } from './types';
 
 const viewport = vi.hoisted(() => ({ width: 1200, height: 900 }));
-const route = vi.hoisted(() => ({ pathname: '/session/source' }));
+const route = vi.hoisted(() => ({ pathname: '/session/source', listeners: new Set<() => void>() }));
 // Native geometry and modal presentation are the only substituted UI boundaries.
 vi.mock('react-native', async () => {
     const dimensions = () => ({ ...viewport, scale: 1, fontScale: 1 });
@@ -17,7 +17,13 @@ vi.mock('react-native', async () => {
     });
 });
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: () => route.pathname }).module);
+vi.mock('expo-router', async () => ({
+    ...(await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: () => route.pathname }).module,
+    // Expo tells every reader about a new path, also one inside a sheet its parent does not rerender.
+    usePathname: () => React.useSyncExternalStore(
+        listener => { route.listeners.add(listener); return () => { route.listeners.delete(listener); }; },
+        () => route.pathname),
+}));
 installDisconnectedServerSocketBoundary();
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 await loadSyncSingletonForTests();
@@ -75,7 +81,10 @@ it.each(['desktop', 'phone'] as const)('retains Start across adapter updates on 
     expect(driverRegistryVersion).toBe(mountedDriverRegistryVersion);
     expect(screen.getTextContent()).toContain(`Updated Start:${tab.key}`);
     expect({ mounts, unmounts }).toEqual({ mounts: 1, unmounts: 0 });
-    route.pathname = '/session/source/template';
+    await act(async () => {
+        route.pathname = '/session/source/template';
+        route.listeners.forEach(listener => listener());
+    });
     await screen.update(<Harness details={adapter('Updated Start')} />);
     expect(screen.root.findAllByType(Body)).toHaveLength(device === 'phone' ? 0 : 1);
     await act(async () => pane.closeDetails());
