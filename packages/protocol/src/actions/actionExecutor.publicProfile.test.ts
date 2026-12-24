@@ -931,7 +931,8 @@ describe('public-profile Actions through the shared executor', () => {
     const executor = createActionExecutor({ homeDomainAction, readActionsSettings: approvalRequired,
       publicProfileActions: bindPublicProfileActionPorts({ homeDomainAction, assertCurrent: () => {} }),
     } as ActionExecutorDeps);
-    const uiOnly = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'account.public_profile.update': ['ui'] } });
+    const uiOnly = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'account.public_profile.update': ['ui'] },
+      actions: { 'account.public_profile.update': { approvalRequiredSurfaces: ['cli'] } } });
     await expect(executor.execute('account.public_profile.update', { layout }, { ...context, actionsSettings: uiOnly }))
       .resolves.toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
     expect(requests).toEqual(['account.public_profile.get']);

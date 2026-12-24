@@ -1,0 +1,54 @@
+import type { ActionId } from './actionIds.js';
+import { MACHINE_ACCESS_GRANT_REMOVE_ACTION_ID_V1, MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from './specs/machine/accessActionIdsV1.js';
+
+/**
+ * A command that a person types at their own command line is their yes. These Actions still ask there, and so does every
+ * Action whose spec says it can't be undone.
+ */
+
+/**
+ * Lets others in or opens the Account. The question is a pause to read who gets what. It is no barrier: whoever uses the
+ * person's sign-in can answer it too.
+ */
+const LETS_OTHERS_IN: readonly ActionId[] = [
+  MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1, 'localServices.publicPreview.create',
+  'session.access.grant.set', 'session.access.context.set', 'session.public_link.create',
+  'discussion.invite', 'discussion.access.grants.set',
+  'artifact.access.grants.set', 'artifact.folders.shared.grants.set', 'artifact.folders.shared.placement.set', 'artifact.folders.shared.reparent',
+  'artifact.public_link.create', 'artifact.public_link.update',
+  'plugins.collections.shared.grants.set', 'projects.sources.moveToTeam',
+  'secrets.shared.create', 'secrets.shared.promote', 'secrets.shared.grants.set',
+  'teams.credentials.create', 'teams.credentials.update', 'teams.credentials.audience.set', 'teams.credentials.externalKeys.create',
+  'teams.credentials.externalKeys.authorize',
+  'teams.members.add', 'teams.members.role.set', 'teams.members.reactivate', 'teams.groups.members.add',
+  'teams.invitations.create', 'teams.invitations.reissue', 'teams.seatRequests.decide',
+  'teams.externalGroupBindings.set', 'teams.directory.sources.create', 'teams.directory.sources.resume',
+  'teams.identity.connections.enable', 'teams.identity.workos.adminPortalLink.create',
+  'teams.policy.set', 'teams.restore', 'teams.groups.restore',
+  'home.accounts.role.set', 'home.accounts.enable', 'home.compute.access.set', 'home.policy.set', 'home.settings.set',
+  'home.identity.connections.enable', 'home.identity.workos.adminPortalLink.create',
+  'identity.providers.create', 'identity.providers.update', 'identity.providers.enable',
+  'account.apiTokens.create', 'account.apiTokens.update', 'account.apiTokens.approvalProfile.bind',
+  'machines.pairing.create',
+];
+
+/** The Home takes these only from the App's sign-in. Without a request the command could only be refused. */
+const TAKEN_FROM_APP_ONLY: readonly ActionId[] = [
+  MACHINE_ACCESS_GRANT_REMOVE_ACTION_ID_V1, 'machines.replacement.set', 'machines.replacement.clear',
+  'account.password.enroll', 'account.password.change', 'account.email.change.request',
+  'account.apiTokens.approvalProfile.retry',
+];
+
+/** The host finds out first what is lost or allowed, and only the question shows it to the person. */
+const SHOWS_WHAT_THE_HOST_FOUND: readonly ActionId[] = [
+  'deployments.rollback', 'scm.change.discard', // data that is replaced or dropped
+  'teams.members.suspend', 'home.accounts.disable', // Team items that nobody can open afterwards
+  'plugins.install', 'plugins.dev.install', // what the plugin may do
+  'localServices.launcher.start', // the command and the Project's setup; this yes also allows a setup nobody allowed yet
+];
+
+const ASKS_DESPITE_TYPED_COMMAND: ReadonlySet<string> = new Set([...LETS_OTHERS_IN, ...TAKEN_FROM_APP_ONLY, ...SHOWS_WHAT_THE_HOST_FOUND]);
+
+export function asksDespiteTypedCommandV1(actionId: string): boolean {
+  return ASKS_DESPITE_TYPED_COMMAND.has(actionId);
+}

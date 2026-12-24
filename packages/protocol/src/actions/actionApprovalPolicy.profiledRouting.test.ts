@@ -36,6 +36,23 @@ describe('profile and admitted target inputs at the approval router', () => {
     });
   });
 
+  it('takes a typed command as the yes, but not while the chosen profile is missing or for a danger the host found', () => {
+    const typedId = 'machines.managed.exec' as const;
+    const route = (context: object, extra: object = {}) => resolveActionApprovalRouting({ actionId: typedId, spec: getActionSpec(typedId),
+      settings: normalizeActionsSettingsV1(undefined), context: { surface: 'cli', authority: 'present_user', ...context }, ...extra }).required;
+    expect(route({})).toBe(false);
+    expect(route({ approvalProfileId: 'picked-profile' })).toBe(true);
+    expect(route({ approvalProfileId: 'picked-profile', approvalProfile: { profile: null,
+      resolution: { status: 'missing', requestedId: 'picked-profile' } } })).toBe(true);
+    expect(route({ approvalProfileId: 'picked-profile', approvalProfile: profile })).toBe(false);
+    // The person typed the start, but not that its folder has to be made.
+    const startId = 'session.spawn_new' as const;
+    const start = (defaultSafety?: 'danger') => resolveActionApprovalRouting({ actionId: startId, spec: getActionSpec(startId),
+      settings: normalizeActionsSettingsV1(undefined), context: { surface: 'cli', authority: 'present_user' }, defaultSafety }).required;
+    expect(start()).toBe(false);
+    expect(start('danger')).toBe(true);
+  });
+
   it('applies an admitted database Ask after a permissive profile', () => {
     const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
     expect(resolveActionApprovalRouting({ actionId, spec, settings, context,

@@ -122,8 +122,8 @@ describe('resolveActionSettingsEntryStatusSummary', () => {
 
     /**
      * `session.responsibility.set` is a dangerous Action exposed on the in-app,
-     * Agent, MCP and CLI surfaces. The present-user app edit is direct, while
-     * automation surfaces retain confirmation; the summary reads that policy
+     * Agent, MCP and CLI surfaces. What a person does in the app or types at
+     * their own command line is direct, while Agent and MCP retain confirmation; the summary reads that policy
      * answer rather than assuming every inherited default means allowed.
      */
     it('reports assignment as direct for the present user and ask-first for automation', () => {
@@ -139,8 +139,8 @@ describe('resolveActionSettingsEntryStatusSummary', () => {
                 target('cli', 'on', 'session.responsibility.set'),
             ],
         })).toMatchObject({
-            allowedCount: 1,
-            askFirstCount: 3,
+            allowedCount: 2,
+            askFirstCount: 2,
             offCount: 0,
             unavailableCount: 0,
         });

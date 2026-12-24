@@ -82,7 +82,7 @@ it('records signed Team Pool membership consent before replay on the selected Ma
   const input = { group, teamCredential, expectedIncarnation: 'pool-life', expectedGeneration: 1 };
   const envelope = { v: 1 as const, requestId: 'pool-add', target, input };
   const keys = nacl.sign.keyPair();
-  const settings = ActionsSettingsV1Schema.parse({ v: 1 });
+  const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } });
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admission', binding: {
     serverIdentityId, accountId, custodianAccountId: accountId,
     authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
@@ -120,7 +120,7 @@ it('records signed Team Pool membership consent before replay on the selected Ma
     connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
   });
   const context = { surface: 'cli' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
-    runtimeAccountId: accountId, serverId, serverIdentityId };
+    runtimeAccountId: accountId, serverId, serverIdentityId, actionsSettings: settings };
   const proposed = await executor.execute(actionId, input, { ...context, actionRequestId: envelope.requestId,
     externalActionExecutionAuthorization: authorization, externalActionTarget: target, originalActionEnvelope: envelope,
     signExternalActionApprovalInput: request => signExternalActionApprovalInputV1({ ...request,

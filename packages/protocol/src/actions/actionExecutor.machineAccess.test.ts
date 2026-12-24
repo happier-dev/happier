@@ -162,7 +162,8 @@ describe('Machine access Action front door', () => {
     for (const surface of ['ui', 'cli', 'agent', 'mcp', 'voice'] as const) {
       for (const id of dangerActions) {
         const direct = surface === 'ui' && (id === 'machines.access.grant.remove' || id === 'machines.access.leave');
-        expect(isApprovalRequiredByActionsSettings(id, settings, { surface, authority: 'present_user' })).toBe(surface !== 'ui');
+        expect(isApprovalRequiredByActionsSettings(id, settings, { surface, authority: 'present_user' }))
+          .toBe(surface === 'cli' ? id === 'machines.access.grant.set' || id === 'machines.access.grant.remove' : surface !== 'ui');
         const routing = resolveActionApprovalRouting({ actionId: id, spec: getActionSpec(id), settings, context: { surface, authority: 'present_user' } });
         expect(routing.uiConfirmationRequired === true).toBe(surface === 'ui' && !direct);
         expect(isApprovalRequiredByActionsSettings(id, waived, { surface, authority: 'present_user' })).toBe(false);

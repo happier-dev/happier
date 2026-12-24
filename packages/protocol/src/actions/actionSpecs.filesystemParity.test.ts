@@ -209,6 +209,7 @@ describe('filesystem Action parity', () => {
     expect(spec.inputSchema.safeParse({ ...input, source: { ...input.source, kind: 'entry_tree', entryTree: { ...entryTree, rootPath: '/invented' } } }).success).toBe(false);
     expect(spec.operation).toMatchObject({ version: 1, visibility: 'activity' });
     expect(resolveActionApprovalRouting({ actionId: spec.id, spec, input,
+      settings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [spec.id]: { approvalRequiredSurfaces: ['cli'] } } }),
       context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } }))
       .toMatchObject({ required: true, flow: 'blocking', result: 'required' });
   });
@@ -226,7 +227,8 @@ describe('filesystem Action parity', () => {
       expect(spec.operation).toMatchObject({ version: 1, visibility: 'activity' });
       // The person's own invocation keeps the live result, so its byte driver stays
       // mounted until the decision. Automation defers to the deciding person.
-      const route = (context: ActionExecutorContext) => resolveActionApprovalRouting({ actionId: spec.id, spec, input, context });
+      const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [id]: { approvalRequiredSurfaces: ['cli'] } } });
+      const route = (context: ActionExecutorContext) => resolveActionApprovalRouting({ actionId: spec.id, spec, input, settings, context });
       expect(route({ surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } }))
         .toMatchObject({ required: true, flow: 'blocking', result: 'required' });
       expect(route({ surface: 'cli', authority: 'account_automation' }))

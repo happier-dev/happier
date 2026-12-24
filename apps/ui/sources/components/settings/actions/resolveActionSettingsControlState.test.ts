@@ -229,7 +229,7 @@ describe('resolveActionSettingsTargetControlState', () => {
         expect(state).not.toHaveProperty('approvalLooseningNotice');
     });
 
-    it.each(['cli', 'agent', 'mcp'] as const)('restores default approval when Ask first is chosen again on %s', (targetId) => {
+    it.each(['agent', 'mcp'] as const)('restores default approval when Ask first is chosen again on %s', (targetId) => {
         const actionId = 'mcp.servers.signIn.start';
         const allowed = applyControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId, targetId, value: 'allowed' });
         expect(resolveControlState({ settings: allowed, actionId, targetId }))
@@ -244,8 +244,8 @@ describe('resolveActionSettingsTargetControlState', () => {
     it('restores a direct UI default while preserving other audience and Action preferences', () => {
         const actionId = 'mcp.servers.tools.set';
         const neighbour = applyControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId: 'review.start', targetId: 'cli', value: 'off' });
-        const cliAllowed = applyControlState({ settings: neighbour, actionId, targetId: 'cli', value: 'allowed' });
-        const asking = applyControlState({ settings: cliAllowed, actionId, targetId: 'contextual_ui', value: 'ask_first' });
+        const agentAllowed = applyControlState({ settings: neighbour, actionId, targetId: 'agent', value: 'allowed' });
+        const asking = applyControlState({ settings: agentAllowed, actionId, targetId: 'contextual_ui', value: 'ask_first' });
         expect(resolveControlState({ settings: asking, actionId, targetId: 'contextual_ui' }))
             .toMatchObject({ value: 'ask_first', approvalRequiredByPolicy: true });
 
@@ -253,7 +253,7 @@ describe('resolveActionSettingsTargetControlState', () => {
         expect(getActionTargetApprovalOverride({ settings: restored, actionId, targetId: 'contextual_ui' })).toBeNull();
         expect(resolveControlState({ settings: restored, actionId, targetId: 'contextual_ui' }))
             .toMatchObject({ value: 'default', approvalRequiredByPolicy: false });
-        expect(restored.approvalWaivedSurfaces?.[actionId]).toEqual(['cli']);
+        expect(restored.approvalWaivedSurfaces?.[actionId]).toEqual(['agent']);
         expect(restored.actions['review.start']).toEqual(neighbour.actions['review.start']);
     });
 

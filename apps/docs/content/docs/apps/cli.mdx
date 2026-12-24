@@ -365,8 +365,9 @@ hdev machines processes list --help
 Use the process reference returned by the machine, not a PID guessed from an
 earlier listing. The commands are compiled from the same Action definitions and
 schemas as the app; nested inputs can use `--input-json`. Stop, Kill and cleanup
-have their own approval settings and default to Ask first on the CLI, Agent and
-MCP surfaces. Approval can narrow a selected set, and the machine rechecks each
+have their own approval settings and default to Ask first for Agents and MCP. A
+command you type yourself usually runs right away; a computer that somebody else
+manages can still ask first. Approval can narrow a selected set, and the machine rechecks each
 identity and expected owner before effects. A refusal or partial result is not a
 successful cleanup. Enabling All processes uses the machine's resources policy,
 not a separate `processes all` command.

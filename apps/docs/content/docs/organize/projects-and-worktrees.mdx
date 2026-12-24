@@ -668,7 +668,7 @@ and saving as `happier project manifest update`. Both take a qualified checkout:
 its Home/server, workspace, machine and root path. Inspection returns the project
 file and its basis, detected definitions and import candidates. Saving takes the
 reviewed basis and intended file text and uses the shared configurable **Ask first**
-default. Form, raw, import, remove and reorder use the same save operation.
+default for Agents. Form, raw, import, remove and reorder use the same save operation.
 
 Keep a project's commands in their native tool files, or declare them in
 `.happier/project.json` in the selected checkout. Passive inspection finds static
@@ -884,8 +884,8 @@ configuration keeps its reviewed native networking settings.
 
 For advanced configuration, creation reviews host initialization and child
 image, build, Compose, Features, mounts, networking and lifecycle effects before
-running them. Rebuild is a separate reviewed operation with an **Ask first**
-default. If the reviewed effects change, review them again before continuing.
+running them. Rebuild is a separate operation that names the effects you
+reviewed. Agents ask first by default. If the reviewed effects change, review them again before continuing.
 Configuration inspection does not run initialization or lifecycle hooks.
 
 The Docker host controls Start, Stop and Rebuild. When it is offline, these

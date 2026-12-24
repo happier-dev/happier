@@ -1745,17 +1745,26 @@ Default in-place UI confirmation and app-owned approval replay share the same
 present-user host predicate, excluding external credentials, external execution
 authorization and Session RPC authority.
 
+A command that a person types at their own signed-in command line is their yes: the danger default doesn't ask again.
+`readPersonsYesV1` in `actionApprovalPolicy.ts` decides it, and `typedCommandActionIds.ts` names the exceptions with
+their reason: Actions that let others in, Actions that Home takes only from the App's
+sign-in, and Actions whose question shows what the host found. Irreversible Actions,
+Actions with `cli` in `requiredSurfaces`, a saved Ask and a Team's or profile's Ask still ask. So does a command
+whose chosen Approval Profile can't be found, and one where the host finds a danger that the person didn't type, such as a
+Session folder that has to be created. An API token, an
+automation or a Session caller on the CLI surface keeps the default.
+
 Connected-account authentication uses the shared direct present-user UI
 rule for starting, continuing, submitting and cancelling an attempt. The
 service's OAuth, device or credential step owns the connection flow. Explicit
-per-Action Ask settings still apply, and Agent, MCP and CLI authentication
-calls retain the danger default.
+per-Action Ask settings still apply, and Agent and MCP authentication calls
+retain the danger default.
 
 Connected-account defaults and names, Resource-purpose defaults, pool creation
 and edits, member add/edit/removal, switching and ordering, pool defaults, and
 the user's entered subscription price use the same direct present-user UI
 rule: explicit Ask
-still asks, and Agent, MCP and CLI requests retain their approval defaults.
+still asks, and Agent and MCP requests retain their approval defaults.
 Credential replacement, account revocation, pool deletion, quota reset and Saved
 Secret changes follow that same UI rule; their automation confirmation defaults
 remain unchanged. Provider Save and Test likewise execute the person's press
@@ -1890,7 +1899,7 @@ rule also covers irreversible writes (discard, merge, rebase, skipping a rebase
 step, aborting a merge or rebase, stash drop, worktree removal and pruning).
 Pressing Stop on a running operation (`action.operations.cancel`) and Save in the Project file
 editor (`projects.manifest.update`) are direct in the same way: the person chose the exact
-operation or sees the exact change. Agents, the CLI, Voice and a plugin's call keep their approval,
+operation or sees the exact change. Agents, Voice and a plugin's call keep their approval,
 and an Ask saved for the app still asks.
 Approval requests from automation use the Action's plain title and `approvalPresentation`
 summary. UI callers must not add a second dialog in front of the Action.

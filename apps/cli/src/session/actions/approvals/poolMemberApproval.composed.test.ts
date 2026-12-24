@@ -19,7 +19,9 @@ it.each([
         encryption: null, credentialProvenance: 'stored_session' as const };
     const app = Fastify();
     const features = registerAccountHomeHttp(app, { accountId, serverId: 'srv_pool_home',
-        settings: accountSettingsParse({}) });
+        // The person keeps this Action on Ask, so the typed command makes a request.
+        settings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {
+            'connectedServices.pools.members.add': { approvalRequiredSurfaces: ['cli'] } } } }) });
     const artifacts = registerPlainArtifactRoutes(app, accountId);
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const group = { v: 1, ref: { service, groupId: 'codex-pool' }, incarnation: 'pool-life', displayName: 'Codex',

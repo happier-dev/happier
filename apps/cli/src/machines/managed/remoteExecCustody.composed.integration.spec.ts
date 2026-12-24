@@ -17,15 +17,17 @@ import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema
 import { ExternalActionRequestEnvelopeV2Schema, ExternalActionResponseEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
-import { buildAccountStoredContentCompatibilitySocketAuthV1, computeContentPublicKeyFingerprint,
+import { buildAccountStoredContentCompatibilitySocketAuthV1,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, encodeBase64, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { createLimaSdkExecutor } from '../../../../../packages/plugins/machine-lima/src/machine/nativeExecutor';
 import { createDeploymentSocketHome } from '../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
-import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '../../../../server/sources/testkit/accountEncryption';
 import { setEligibleMachineAccessGrantInTx } from '../../../../server/sources/testkit/machineAccessGrant.testkit';
 import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { commitMachineRecipientKeyEnvelopesInTx, readMachineRecipientCensusInTx } from '../../../../server/sources/app/machines/machineAccess';
@@ -58,6 +60,7 @@ import { fixture as createNativeProvisioner } from '@/plugins/runtime/invocation
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import type { CliApprovalRequestedHandler } from '@/session/actions/approvals/deferredResult';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { logger as daemonLogger } from '@/ui/logger';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
@@ -75,7 +78,7 @@ async function createManagedExecFixture(initialPower: 'running' | 'stopped' = 'r
     const wire: unknown[] = [];
     const home = await createDeploymentSocketHome({
         dbProvider: process.env.HAPPIER_DB_PROVIDER === 'postgres' && process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID ? 'postgres' : 'sqlite',
-        encryptionMode: 'e2ee',
+        encryptionMode: 'e2ee', enrollPqAccount: true,
         prepareMachineContent: (key, metadata) => createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key,
             encryptionVariant: 'dataKey' }).encodeStored(metadata),
         configureApp: app => {
@@ -353,27 +356,32 @@ async function createManagedExecFixture(initialPower: 'running' | 'stopped' = 'r
     const managed = fromPreset ? await retainGuestFromPreset() : await retainGuest(guest.id, identity);
     const adopted = await retainGuest(adoptedGuest.id, { kind: 'existingUser', role: 'adopted' });
     const member = async (level: 'admin' | 'view') => {
-        const keys = nacl.box.keyPair();
-        const account = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user',
+        const recoverySecret = nacl.randomBytes(32);
+        const keys = nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret));
+        const account = await db.account.create({ data: { encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(keys.publicKey, nacl.sign.keyPair.fromSeed(recoverySecret)) } });
+        const { binding } = await enrollE2eeFixtureAccount(account.id, recoverySecret);
+        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new',
             authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: home.accountId, machineId: guest.id,
             principal: { kind: 'account', accountId: account.id }, level }))).toMatchObject({ kind: 'saved' });
+        // A controller takes another person's sign-in only when it is shared with them with full access.
+        if (level === 'admin') expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: home.accountId,
+            machineId: home.machineId, principal: { kind: 'account', accountId: account.id }, level: 'view', accessClass: 'full' })))
+            .toMatchObject({ kind: 'saved' });
         const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: home.accountId, machineId: guest.id }));
         if ('kind' in census || !census.callerDataEncryptionKey || !census.machineOwnerEnvelopeFingerprint)
             throw new Error('Expected the paired guest key recipient census');
+        const envelope = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey: guestKey, randomBytes: nacl.randomBytes,
+            recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(binding) } });
         expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, {
             actorAccountId: home.accountId, machineId: guest.id, expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
             expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!, expectedMetadataVersion: census.content.metadataVersion,
-            expectedDaemonStateVersion: census.content.daemonStateVersion, recipientKeyEnvelopes: [{ recipientAccountId: account.id,
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-                    purpose: 'machine',
-                    suite: 'legacy',
-                    dataKey: guestKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) }],
+            expectedDaemonStateVersion: census.content.daemonStateVersion, recipientKeyEnvelopes: [envelope],
         }))).toMatchObject({ appliedRecipientAccountIds: [account.id] });
         const credentials = decodeStoredCredentials(encodeStoredCredentials({
-            token, encryption: { type: 'dataKey', machineKey: keys.secretKey, publicKey: keys.publicKey },
+            token, encryption: { type: 'dataKey', machineKey: keys.secretKey, publicKey: keys.publicKey,
+                contentRoot: deriveAccountContentRootV2(recoverySecret) },
         }));
         if (!credentials) throw new Error('Expected stored requester credentials');
         return { accountId: account.id, tokenEpoch: account.tokenEpoch, credentials, cli: cliFor(credentials) };
@@ -407,10 +415,12 @@ it.runIf(process.platform === 'linux')('runs an approved custodian CLI command t
     expect.soft(await mint(requester)).toMatchObject({ ok: true });
     expect.soft(await mint(use)).toMatchObject({ ok: false, code: 'target_unavailable' });
     const usePresenter = vi.fn<CliApprovalRequestedHandler>();
+    // An enrolled Account already keeps records of its own; the refusal adds none.
+    const useArtifacts = await db.artifact.count({ where: { accountId: use.accountId } });
     const refused = await cliFor(use.credentials, usePresenter).execute(MANAGED_EXEC_ACTION_ID_V1, input, context());
     expect.soft(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'controller_unavailable', effectAttempted: false });
     expect(usePresenter).not.toHaveBeenCalled();
-    expect(await db.artifact.count({ where: { accountId: use.accountId } })).toBe(0);
+    expect(await db.artifact.count({ where: { accountId: use.accountId } })).toBe(useArtifacts);
     expect(nativeCalls).toHaveLength(0);
     expect(providerReads).toHaveLength(0);
 
@@ -421,6 +431,11 @@ it.runIf(process.platform === 'linux')('runs an approved custodian CLI command t
         expect(providerReads).toHaveLength(0);
         return await decide('approve');
     });
+    // Typing the command is the yes; a saved Ask for the command line still comes first.
+    const saved = await runWithServerHttpBaseUrl(home.baseUrl, () => updateAccountSettingsV2WithRetry({ credentials,
+        mutation: { operations: [{ op: 'set', key: 'actionsSettingsV1',
+            value: { v: 1, actions: { [MANAGED_EXEC_ACTION_ID_V1]: { approvalRequiredSurfaces: ['cli'] } } } }] } }));
+    expect(saved.status).toBe('applied');
     const execution = await cliFor(credentials, presenter).execute(MANAGED_EXEC_ACTION_ID_V1, input, context());
     expect.soft(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: { exitCode: 3 } });
     expect.soft(presenter).toHaveBeenCalledTimes(1);
@@ -495,19 +510,15 @@ it.runIf(process.platform === 'linux').each([true, false])(
         }
     }, 120_000);
 
-it.runIf(process.platform === 'linux')('wakes the stopped guest after requester CLI Ask and lets that requester find and re-read its operation', async () => {
+it.runIf(process.platform === 'linux')('wakes the stopped guest for a requester\u2019s typed command without asking and lets that requester find and re-read its operation', async () => {
     const { input, requester, cliFor, context, managed, guest, nativeCalls, powerCalls, scope, owner } =
         await createManagedExecFixture('stopped');
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
-    const presenter = vi.fn<CliApprovalRequestedHandler>(async (_artifactId, _signal, decide) => {
-        expect(powerCalls).toHaveLength(0);
-        expect(nativeCalls).toHaveLength(0);
-        return await decide('approve');
-    });
+    const presenter = vi.fn<CliApprovalRequestedHandler>();
     const runContext = context();
     const execution = await cliFor(requester.credentials, presenter).execute(MANAGED_EXEC_ACTION_ID_V1, input, runContext);
     expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: { exitCode: 3 } });
-    expect(presenter).toHaveBeenCalledTimes(1);
+    expect(presenter).not.toHaveBeenCalled();
     expect(powerCalls).toMatchObject([{ intent: 'start' }]);
     expect(nativeCalls).toHaveLength(1);
     expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).toMatchObject({
@@ -535,6 +546,7 @@ it.runIf(process.platform === 'linux')('keeps managed command input and output p
     const { home, credentials, owner, requester, other, use, context, scope, target, input, managed, adopted, guest, guestBin,
         canaries, daemon, readTargetCensus, nativeCalls, providerReads, providerAccount, wire, homeLogs, daemonLogs, providerLogs } =
         await createManagedExecFixture();
+    vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
     const watchActivity = async (token: string) => {
         const activity: ActionOperationRevisionEphemeralV1[] = [];
         const socket = io(home.baseUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
@@ -631,8 +643,10 @@ it.runIf(process.platform === 'linux')('keeps managed command input and output p
     expect(providerReads).toEqual(Array(4).fill(providerAccount.accountId));
     expect(await db.machine.findUniqueOrThrow({ where: { id: guest.id }, select: { active: true } })).toEqual({ active: false });
 
-    const [read, custodianRead, otherRead] = await Promise.all([requester.cli, owner, other.cli]
-        .map(cli => get(cli, operation.operationId)));
+    // One process holds one Account's settings at a time, as each person's own command line does.
+    const read = await get(requester.cli, operation.operationId);
+    const custodianRead = await get(owner, operation.operationId);
+    const otherRead = await get(other.cli, operation.operationId);
     const accountIds = [home.accountId, requester.accountId, other.accountId, use.accountId];
     daemonLogger.flushSync();
     const logs = await readdir(configuration.logsDir, { withFileTypes: true }).catch(error => {
@@ -706,7 +720,8 @@ process.exit(guest.status ?? 125);
 function guestIdentityExecutables(bin: string) {
     return {
         id: '#!/bin/sh\ncase "$*" in "-u happier") echo 1001 ;; "-u") if [ "$USER" = happier ]; then echo 1001; else echo 0; fi ;; "-un") echo "$USER" ;; *) exit 1 ;; esac\n',
-        getent: '#!/bin/sh\ntest "$*" = "passwd happier" && echo "happier:x:1001:1001::/home/happier:/bin/sh"\n',
+        // The command starts in the user's home folder, so that folder has to exist here.
+        getent: `#!/bin/sh\ntest "$*" = "passwd happier" && echo "happier:x:1001:1001::${bin}:/bin/sh"\n`,
         runuser: '#!/bin/sh\n[ "$1" = -u ] && [ "$2" = happier ] && [ "$3" = -- ] || exit 1\nshift 3\nUSER=happier exec "$@"\n',
         // Keep guest OS fixtures visible after the dedicated identity clears
         // the inherited environment and assigns its fixed PATH.

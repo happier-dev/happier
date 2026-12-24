@@ -647,7 +647,8 @@ describe('isApprovalRequiredByActionsSettings', () => {
     for (const context of [host, { surface: 'agent', authority: 'account_automation' },
       { surface: 'mcp', authority: 'account_automation' }, { surface: 'cli', authority: 'present_user' }] as const) {
       for (const settings of [undefined, EMPTY_SETTINGS]) {
-        expect(resolveActionApprovalRouting({ actionId, spec, context, settings }).required, context.surface).toBe(context.surface !== 'ui');
+        expect(resolveActionApprovalRouting({ actionId, spec, context, settings }).required, context.surface)
+          .toBe(context.surface !== 'ui' && context.surface !== 'cli');
       }
       const allowed = normalizeActionsSettingsV1({ v: 1, actions: {},
         approvalWaivedSurfaces: { [actionId]: [context.surface] } });
@@ -1074,7 +1075,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
           authority: 'present_user',
         }),
       ).toBe(false);
-      for (const surface of ['agent', 'mcp', 'cli', 'rpc'] as const) {
+      for (const surface of ['agent', 'mcp', 'rpc'] as const) {
         expect(
           isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, {
             surface,
@@ -1426,7 +1427,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
     'identity.githubApps.manifestSetup.start',
     'identity.githubApps.verifyInstallation',
   ] as const)(
-    'applies declared direct %s only for the present user on UI',
+    'applies declared direct %s only for the present user',
     (actionId) => {
       const spec = getActionSpec(actionId);
       const context = { surface: 'ui', authority: 'present_user' } as const;
@@ -1438,6 +1439,8 @@ describe('isApprovalRequiredByActionsSettings', () => {
             authority: 'account_automation',
             actionCaller: { kind: 'session', sessionId: 'approval-session', starterDepth: 0, turnDepth: 0 },
           }] as const) {
+            // The Provider Settings policy test holds the rule for typed commands and its exceptions.
+            if (surface === 'cli' && caller === context) continue;
             expect(
               resolveActionApprovalRouting({ actionId, spec, settings, context: { ...caller, surface } }).required,
               surface,
@@ -2555,7 +2558,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
       ['registries.sources.create', 'ui', false],
       ['registries.sources.delete', 'ui', false],
       ['registries.sources.create', 'agent', true],
-      ['registries.sources.delete', 'cli', true],
+      ['registries.sources.delete', 'cli', false],
     ] as const) {
       const spec = getActionSpec(id);
       const context = {
@@ -2589,7 +2592,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
       ['skills.update', 'ui', false],
       ['skills.delete', 'ui', false],
       ['skills.install', 'agent', true],
-      ['skills.create', 'cli', true],
+      ['skills.create', 'cli', false],
     ] as const) {
       const spec = getActionSpec(id),
         context = {
@@ -2633,7 +2636,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
           settings: EMPTY_SETTINGS,
           context,
         }).required,
-      ).toBe(surface !== 'ui');
+      ).toBe(surface !== 'ui' && surface !== 'cli');
     }
     const context = {
       surface: 'ui',
@@ -2660,7 +2663,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
       'mcp.found.adopt',
     ] as const) {
       const spec = getActionSpec(id);
-      for (const surface of ['agent', 'cli', 'mcp'] as const)
+      for (const surface of ['agent', 'mcp'] as const)
         expect(
           resolveActionApprovalRouting({
             actionId: id,
@@ -3639,22 +3642,15 @@ describe('isApprovalRequiredByActionsSettings', () => {
       context: { surface: 'agent', authority: 'account_automation' },
       input: { ...base, header: { ...notice, readAt: 1 } } }).required).toBe(true);
   });
-  it('returns durable approvals for CLI, Agent and MCP callers', () => {
+  it('returns durable approvals for automated CLI, Agent and MCP callers', () => {
     for (const actionId of [
       'connectedServices.pools.create',
       'artifact.update',
     ] as const) {
       const spec = getActionSpec(actionId);
-      for (const authority of ['present_user', 'account_automation'] as const) {
-        expect(
-          resolveActionApprovalRouting({
-            actionId,
-            spec,
-            settings: EMPTY_SETTINGS,
-            context: { surface: 'cli', authority },
-          }),
-        ).toEqual({ required: true, flow: 'deferred', result: 'required' });
-      }
+      expect(resolveActionApprovalRouting({ actionId, spec, settings: EMPTY_SETTINGS,
+        context: { surface: 'cli', authority: 'account_automation' } }))
+        .toEqual({ required: true, flow: 'deferred', result: 'required' });
       for (const surface of ['agent', 'mcp'] as const) {
         expect(
           resolveActionApprovalRouting({
@@ -3812,7 +3808,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
         actionId,
         spec,
         settings,
-        context: { ...context, surface: 'cli' },
+        context: { ...context, surface: 'cli', authority: 'account_automation' },
       }),
     ).toMatchObject({ required: true, flow: 'deferred' });
     const waived = normalizeActionsSettingsV1({

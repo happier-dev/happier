@@ -76,12 +76,11 @@ describe('headless settings conditional writes', () => {
         ]) {
             const before = version;
             const cli = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-            await expect(executor.execute('settings.set', voiceSetting, cli))
+            await expect(executor.execute('settings.set', voiceSetting, { ...cli, authority: 'account_automation' }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
             expect(version).toBe(before);
-            await expect(executor.execute('settings.set', voiceSetting, {
-                ...cli, presentUserConfirmation: { actionId: 'settings.set' },
-            })).resolves.toMatchObject({ ok: true, result: voiceSetting });
+            await expect(executor.execute('settings.set', voiceSetting, cli))
+                .resolves.toMatchObject({ ok: true, result: voiceSetting });
         }
     });
 

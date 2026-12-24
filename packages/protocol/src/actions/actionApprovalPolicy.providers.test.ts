@@ -68,7 +68,7 @@ describe('Provider Settings present-user approval policy', () => {
       }
     }, 60_000,
   );
-  it.each(['providers.connections.enabled.set'] as const)(
+  it.each(['providers.connections.enabled.set', 'providers.connections.create_contribution', 'connectedServices.pools.patch', 'machines.processes.stop'] as const)(
     'takes %s typed at the person’s own command line as their yes, unless their settings ask', async actionId => {
       const { getActionSpec } = await import('./actionSpecs.js');
       const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
@@ -95,6 +95,20 @@ describe('Provider Settings present-user approval policy', () => {
       }
     }, 60_000,
   );
+  it.each([
+    ['can’t be undone', 'deployments.environments.delete'], ['can’t be undone', 'account.delete'],
+    ['lets other people in', 'machines.access.grant.set'], ['lets other people in', 'session.access.grant.set'],
+    ['lets other people in', 'teams.credentials.audience.set'], ['opens the Account to a token', 'account.apiTokens.create'],
+    ['lets other people in', 'artifact.folders.shared.reparent'], ['lets other people in', 'teams.credentials.update'],
+    ['lets other people in', 'teams.policy.set'], ['lets other people in', 'teams.restore'], ['lets other people in', 'teams.groups.restore'],
+    ['adds a computer to the Account', 'machines.pairing.create'],
+    ['is taken only from the App', 'machines.replacement.set'], ['shows what the host found', 'deployments.rollback'], ['shows what the host found', 'plugins.install'],
+  ] as const)('still asks about a typed command that %s: %s', async (_reason, actionId) => {
+    const { getActionSpec } = await import('./actionSpecs.js');
+    const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
+    expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings: { v: 1, actions: {} },
+      context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } }).required).toBe(true);
+  }, 60_000);
   it('does not promote Session RPC authority into the person’s direct UI decision', async () => {
     const { getActionSpec } = await import('./actionSpecs.js');
     const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');

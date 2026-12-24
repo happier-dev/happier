@@ -105,7 +105,13 @@ describe('getActionTargetApprovalRequired', () => {
         })).toBe(true);
     });
 
-    it.each(['agent', 'mcp', 'cli'] as const)('keeps the dangerous-Action floor on %s, which has no present user', (targetId) => {
+    it('shows a command that a person types as allowed by default, except where it lets others in', () => {
+        const asks = (actionId: ActionId) => getActionTargetApprovalRequired({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId, targetId: 'cli' });
+        expect(asks('session.responsibility.set')).toBe(false);
+        expect(asks('session.access.grant.set')).toBe(true);
+    });
+
+    it.each(['agent', 'mcp'] as const)('keeps the dangerous-Action floor on %s, which has no present user', (targetId) => {
         expect(getActionTargetApprovalRequired({
             settings: DEFAULT_ACTIONS_SETTINGS_V1,
             actionId: 'session.responsibility.set',

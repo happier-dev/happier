@@ -99,7 +99,7 @@ export function getActionTargetApprovalPolicy(params: Readonly<{
     const context: NonNullable<Parameters<typeof resolveActionApprovalRouting>[0]['context']> = {
         surface,
         ...(foreign ? { authority: 'account_automation' as const, callerSurface: 'foreign_session_html' as const }
-            : surface === 'ui' ? { authority: 'present_user' as const, actionCaller: { kind: 'host' as const } } : {}),
+            : surface === 'ui' || surface === 'cli' ? { authority: 'present_user' as const, actionCaller: { kind: 'host' as const } } : {}),
     };
     // The same manifest default used by the daemon's contributed Action gate.
     const contributedApprovalDefault = params.target?.contributedAction

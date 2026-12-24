@@ -391,7 +391,7 @@ describe('evidence-bound Coach Action admission', () => {
                 coachSuppressions: () => coachKv(() => suppressions, value => { suppressions = value; }) },
         } as ActionExecutorDeps);
         const input = { query, evidenceKey: finding.evidenceKey, dismissed: true };
-        expect(await headless.execute('usage.coach.dismiss', input, { surface: 'cli', authority: 'present_user' }))
+        expect(await headless.execute('usage.coach.dismiss', input, { surface: 'cli', authority: 'account_automation' }))
             .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
         expect(suppressions.suppressions).toEqual([]);
 

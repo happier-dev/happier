@@ -429,7 +429,7 @@ describe('CLI machine Processes Action transport', () => {
     }
   });
 
-  it('reads a guest process, requires Action confirmation and ends only that reviewed native target', async () => {
+  it('reads a guest process, asks when automation ends it and ends only that native target for the person', async () => {
     const fixture = await createLinuxVitalsFixture();
     const sampler = createMachineVitalsSampler({ readers: createLinuxMachineVitalsReader({ root: fixture.root }),
       historyStore: await createMinuteHistoryStore({ directory: join(fixture.root, 'history') }) });
@@ -509,15 +509,14 @@ describe('CLI machine Processes Action transport', () => {
       expect(JSON.stringify(read)).not.toMatch(/ordinary-action-secret|ordinary-url-secret|alice/);
       if (!selected || !('level' in selected)) throw new Error('Expected a Happier process');
       const input = { machineId: 'selected', targets: [{ ref, expect: { level: selected.level, owner } }], tree: false };
-      const unconfirmed = await executor.execute('machines.processes.kill', input, context);
+      const unconfirmed = await executor.execute('machines.processes.kill', input, { ...context, authority: 'account_automation' });
       expect(unconfirmed, JSON.stringify(unconfirmed)).toMatchObject({ ok: true,
         result: { kind: 'approval_request_created', actionId: 'machines.processes.kill', artifactId: expect.any(String) } });
       expect(approval).toMatchObject({ actionId: 'machines.processes.kill', status: 'open',
         approval: { flow: 'deferred' }, actionArgs: input });
       expect(signals).toEqual([]);
       expect(requests).toHaveLength(1);
-      const killed = await executor.execute('machines.processes.kill', input,
-        { ...context, presentUserConfirmation: { actionId: 'machines.processes.kill' } });
+      const killed = await executor.execute('machines.processes.kill', input, context);
       if (!killed.ok) throw new Error(JSON.stringify(killed));
       expect(killed).toMatchObject({ ok: true, result: { status: 'ended', outcomes: [{ ref, outcome: 'ended' }] } });
       expect(signals).toEqual([21]);

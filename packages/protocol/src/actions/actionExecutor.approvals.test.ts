@@ -2061,7 +2061,7 @@ describe('createActionExecutor (approvals)', () => {
         return { ok: true, revision: 1 };
       },
     });
-    const created = await executor.execute('agents.acp.backends.upsert', { backend }, { surface: 'cli', authority: 'present_user',
+    const created = await executor.execute('agents.acp.backends.upsert', { backend }, { surface: 'cli', authority: 'account_automation',
       actionCaller: { kind: 'host' } });
     expect(created, JSON.stringify(created)).toMatchObject({ ok: true,
       result: { kind: 'approval_request_created', artifactId: 'catalog-approval' } });

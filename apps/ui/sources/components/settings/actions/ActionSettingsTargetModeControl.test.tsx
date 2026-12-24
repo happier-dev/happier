@@ -54,7 +54,7 @@ describe('ActionSettingsTargetModeControl', () => {
         for (const choice of ['off', 'ask_first', 'allowed', 'useDefault']) expect(screen.findByTestId(`shared:mode:${choice}`)).toBeNull();
     });
     it('offers Off, Ask first and Allowed, and returns an override to the inherited default', async () => {
-        const screen = await renderScreen(<ControlHarness Control={ActionSettingsTargetModeControl} actionId="mcp.servers.signIn.start" targetId="cli" />);
+        const screen = await renderScreen(<ControlHarness Control={ActionSettingsTargetModeControl} actionId="mcp.servers.signIn.start" targetId="agent" />);
         for (const choice of ['off', 'ask_first', 'allowed']) {
             expect(screen.findByTestId(`confirmation:mode:${choice}`)).not.toBeNull();
         }

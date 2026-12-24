@@ -371,7 +371,7 @@ function buildActions(owners) {
           surface,
           e.surfaces[SURFACES.indexOf(surface)] !== '1'
             ? null
-            : owners.actions.isApprovalRequiredByActionsSettings(e.id, noSettings, { surface })
+            : owners.actions.isApprovalRequiredByActionsSettings(e.id, noSettings, { surface, ...(surface === 'cli' ? { authority: 'present_user' } : {}) })
               ? 'ask'
               : 'allowed',
         ]),

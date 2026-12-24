@@ -171,7 +171,20 @@ describe('plugins command daemon mutations', () => {
     } finally { output.restore(); }
   });
 
-  it.each(['enable', 'disable', 'rollback', 'update'] as const)('routes %s through Action approval before requesting a daemon change', async command => {
+  it.each(['enable', 'disable', 'rollback'] as const)('runs a typed %s without asking again', async command => {
+    daemon.requestChange.mockResolvedValue({ kind: 'committed', pluginId: 'acme.sample', desiredGeneration: null, appliedGeneration: null, pendingSurfaces: [] });
+    const output = captureStdoutJsonOutput();
+    try {
+      await handlePluginsCommand([command, 'acme.sample', '--json'], {
+        isInteractiveTerminal: () => false,
+        actionExecutionDeps: authenticatedActionDeps({ approve: false }),
+      });
+      expect(output.json()).toMatchObject({ ok: true, data: { kind: `plugins_${command}` } });
+      expect(daemon.requestChange).toHaveBeenCalledOnce();
+    } finally { output.restore(); }
+  });
+
+  it.each(['update'] as const)('routes %s through Action approval before requesting a daemon change', async command => {
     daemon.requestChange.mockResolvedValue({ kind: 'committed', pluginId: 'acme.sample', desiredGeneration: null, appliedGeneration: null, pendingSurfaces: [] });
     const output = captureStdoutJsonOutput();
     try {

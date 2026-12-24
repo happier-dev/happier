@@ -186,6 +186,7 @@ import { readInitiatingActionCallerV1, resolveInvocationAuthority } from '@happi
 import { MachineAccessGrantsListResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { projectRequesterSessionCredentialDisclosure, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { callExactMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
@@ -2357,7 +2358,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                                 serverHttpBaseUrl: resolveActionServerApiUrl(), signal: request.signal ?? signal });
                             }
                             if (request.actionId !== MANAGED_EXEC_ACTION_ID_V1) return actionFailure('admission_unavailable');
-                            const reviewed = projectExternalActionRequesterInvocationV1({ actionId: request.actionId, context: request.context,
+                            // Without a question the typed command itself is the yes that the other computer checks.
+                            const answered = request.context.presentUserApproval ? request.context
+                              : bindPresentUserActionConfirmationV1(request.actionId, request.input, { ...request.context,
+                                runtimeAccountId: accountId, serverIdentityId: context.serverIdentityId, actionRequestId: requestId, externalActionTarget: requesterTarget });
+                            const reviewed = projectExternalActionRequesterInvocationV1({ actionId: request.actionId, context: answered,
                               account: { accountId, serverId: approvalServerId, serverIdentityId: context.serverIdentityId },
                               target: requesterTarget, authentication: { kind: provenance?.provenance.kind === 'terminal' ? 'terminal' : 'account' } });
                             if (!reviewed?.presentUserConfirmation) return actionFailure('approval_context_unavailable');

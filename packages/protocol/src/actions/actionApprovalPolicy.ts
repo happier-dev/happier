@@ -4,7 +4,7 @@ import { matchesAdmittedReviewVerificationSuggestion } from '../reviews/reviewRo
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
-import { choosesApprovalProfileV1, evaluateApprovalProfileSessionAttentionAutoDecisionV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ApprovalProfileSessionAttentionActionIdV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
+import { choosesApprovalProfileV1, evaluateApprovalProfileSessionAttentionAutoDecisionV1, getBuiltInApprovalProfileV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ApprovalProfileSessionAttentionActionIdV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
 import { isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
 import { isBrowserStepActionIdV1, isCurrentUiContextActionId, type ActionId } from './actionIds.js';
 
@@ -38,6 +38,7 @@ import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, r
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
 import { APPROVAL_PROFILE_CHOICE_FIELDS_V1 } from './approvalProfileIdV1.js';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
+import { asksDespiteTypedCommandV1 } from './typedCommandActionIds.js';
 import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from './specs/machine/accessActionIdsV1.js';
 import { isApprovalRuleChangeActionId, SESSION_APPROVAL_PROFILE_SET_ACTION_ID } from './actionPolicyActionIds.js';
 import type { MachineAccessClassV1 } from '../machines/machineAccessV1.js';
@@ -91,9 +92,20 @@ export function consumeApprovedEnvironmentApprovalScopeV1(
 }
 
 type ApprovalInvocationContext = Pick<ActionExecutorContext,
-  'surface' | 'callerSurface' | 'authority' | 'presentUserConfirmation' | 'actionCaller'
+  'approvalProfileId' | 'approvalProfile' | 'surface' | 'callerSurface' | 'authority' | 'presentUserConfirmation' | 'actionCaller'
   | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization' | 'workflowTriggerMutationAdmission'
   | 'mountedHostedUiEffect' | 'sideChatUiRouteV1'>;
+
+/**
+ * Who already said yes to this call. `typed_command`: the person typed it at their own command line. That answers the
+ * default question; their settings stay above it.
+ */
+export function readPersonsYesV1(ctx: ApprovalInvocationContext | null | undefined, actionId: ActionSettingsActionId): 'typed_command' | null {
+  // A profile that this call names and that can't be found leaves the question to the settings: its rules are unknown.
+  if (ctx?.approvalProfileId && !(ctx.approvalProfile === undefined
+    ? getBuiltInApprovalProfileV1(ctx.approvalProfileId) : ctx.approvalProfile?.profile)) return null;
+  return ctx?.surface === 'cli' && isOwnPersonInvocation(actionId, ctx) && !asksDespiteTypedCommandV1(actionId) ? 'typed_command' : null;
+}
 
 function usesMountedHostedUiDirectDefault(spec: ActionSpec, ctx: ApprovalInvocationContext | null | undefined, input: unknown): boolean {
   if (ctx?.surface !== 'plugin' || ctx.mountedHostedUiEffect !== true || ctx.callerSurface === 'foreign_session_html') return false;
@@ -276,6 +288,10 @@ function requiresDefaultApprovalFloor(
   // waivers remain resolved by the same ActionsSettings owner above this floor.
   if (surface.kind !== 'ambiguous' && policy?.requiredSurfaces?.includes(surface.surface)) return true;
   if (mountedHostedUiDirect) return false;
+  // What a person types at their own command line is their yes. What can't be undone keeps its question in the
+  // terminal, and so do the Actions named in the list. A danger that only the host found was not in what they typed.
+  const hostFoundDanger = safety === 'danger' && (spec.safetyForInput?.(input) ?? spec.safety) !== 'danger';
+  if (spec.irreversible !== true && !hostFoundDanger && readPersonsYesV1(ctx, actionId) === 'typed_command') return false;
   // Admitted Run cleanup retains its consent; the trigger owner restricts it
   // to the exact firing trigger (FIN 03 §5.7). Ordinary own/led Session access
   // authorizes execution but does not answer the dangerous Action's Ask default.
@@ -315,9 +331,7 @@ function requiresDefaultApprovalFloor(
     || cause !== undefined && cause.kind !== 'manual' && actionId !== 'deployments.deploy')) return false;
   if (safety === 'danger') {
     if (surface.kind === 'ambiguous') return true;
-    // A command that the person typed themselves is their yes; a command line without a present person still asks.
-    if (policy?.directSurfaces?.includes(surface.surface)
-      && (surface.surface !== 'cli' || !!ctx && isOwnPersonInvocation(actionId, ctx))) return false;
+    if (policy?.directSurfaces?.includes(surface.surface)) return false;
     // General RPC remains an internal transport surface. These new semantic
     // filesystem methods are directly reachable effect entry points, however,
     // and use the same configurable Ask-first owner as their other surfaces.

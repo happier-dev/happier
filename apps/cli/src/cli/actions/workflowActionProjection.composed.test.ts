@@ -269,13 +269,11 @@ describe('workflow Action projections', () => {
     })) });
     const context = { surface: 'cli' as const, authority: 'present_user' as const };
     if (id === 'workflow.authoring.draft.discard') {
-      // CLI publication must retain danger's normal human-approval requirement.
-      expect(await executor.execute(id, bound.input, context))
+      // Automation keeps danger's normal human-approval requirement; a person's typed command is the yes.
+      expect(await executor.execute(id, bound.input, { ...context, authority: 'account_automation' }))
         .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
     }
-    expect(await executor.execute(id, bound.input, { ...context,
-      // The transport check below represents the host's approved human replay.
-      bypassApprovals: id === 'workflow.authoring.draft.discard' }))
+    expect(await executor.execute(id, bound.input, context))
       .toEqual(id.startsWith('workflow.library.') ? {
         ok: false, errorCode: 'unavailable', error: 'noClient',
         // Only a read says which app was asked, so its refusal carries the delivery cause.
