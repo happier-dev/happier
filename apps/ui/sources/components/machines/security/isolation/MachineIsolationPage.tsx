@@ -22,6 +22,7 @@ import {
 import { useMachineIsolationPolicy } from '@/hooks/machine/useMachineIsolationPolicy';
 import { Modal } from '@/modal';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
@@ -211,7 +212,9 @@ export function MachineIsolationPage(
         : null;
   const view: ViewBase = {
     machineName,
-    status: isolation.snapshot.status,
+    // Account sync opens each Machine's details by itself; until this one is settled there is nothing to call unreadable.
+    status: isolation.snapshot.status === 'locked' && readMachineInventoryRowReadiness(machine) === 'pending'
+      ? 'loading' : isolation.snapshot.status,
     policy,
     readOnlyReason,
     offline,

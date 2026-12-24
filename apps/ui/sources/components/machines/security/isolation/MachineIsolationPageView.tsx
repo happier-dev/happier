@@ -66,8 +66,8 @@ export type MachineIsolationProviderSignOutAction = Readonly<{
 
 export type MachineIsolationPageViewProps = Readonly<{
   machineName: string;
-  /** The synced read: `ready` carries the policy; the others say why it cannot be shown. */
-  status: 'ready' | 'locked' | 'invalid' | 'unavailable';
+  /** The synced read: `ready` carries the policy, `loading` is still being opened; the others say why it cannot be shown. */
+  status: 'ready' | 'loading' | 'locked' | 'invalid' | 'unavailable';
   policy: MachineIsolationPolicyV1 | null;
   entries: readonly MachineIsolationEntryRow[];
   /** Why nothing here can change right now (offline, not a manager); the policy stays visible. */
@@ -106,6 +106,13 @@ const DIRECTLY = 'directly';
  */
 export function MachineIsolationPageView(props: MachineIsolationPageViewProps) {
   const { policy, machineName } = props;
+  if (props.status === 'loading') {
+    return (
+      <ItemGroup testID="machine-isolation-page" surface="none">
+        <SurfaceStateCard testID="machine-isolation-loading" kind="loading" size="line" title={t('common.loading')} />
+      </ItemGroup>
+    );
+  }
   if (props.status !== 'ready' || !policy) {
     return (
       <ItemGroup testID="machine-isolation-page" surface="none">
