@@ -22,6 +22,30 @@ describe('a person\'s sign-in on a Machine that runs their work without it', () 
     expect(refusal && isActionRefusedWithoutRequesterSignInV1(refusal)).toBe(true);
   });
 
+  const managed = (actionId: string, authority?: 'creator_recovery') => ({ restrictedTarget: true, authentication: { kind: 'account' },
+    accountId: 'member', custodianAccountId: 'owner', actionId,
+    managedAdmission: { actionId, ...(authority ? { authority } : {}) } }) as const;
+
+  it.each([['action.operations.list'], ['action.operations.get'], ['machines.managed.inspect'], ['machines.managed.bootstrap.retry'],
+    ['machines.managed.cancel', 'creator_recovery'], ['machines.managed.delete', 'creator_recovery']] as const)(
+    'lets the creator of a managed computer send %s for it with the codec, never with their sign-in', (actionId, authority) => {
+    const binding = managed(actionId, authority);
+    expect(readRestrictedRequesterAccountRefusalV1(binding, 'forwarded_context')).toBeNull();
+    expect(readRestrictedRequesterAccountRefusalV1(binding, 'account_credentials')).not.toBeNull();
+    // Home named no managed computer of theirs.
+    expect(readRestrictedRequesterAccountRefusalV1({ ...binding, managedAdmission: undefined }, 'forwarded_context')).not.toBeNull();
+  });
+
+  it.each(['machines.managed.exec', 'machines.managed.power.set', 'machines.managed.resize', 'machines.managed.credentials.install',
+    'machines.managed.setup.skip', 'machines.managed.cancel', 'machines.managed.delete'])(
+    'still refuses %s on another person\'s controller without Home\'s creator recovery', actionId => {
+    expect(readRestrictedRequesterAccountRefusalV1(managed(actionId), 'forwarded_context')).not.toBeNull();
+  });
+
+  it('still refuses a new computer on another person\'s Machine without the Preset\'s delegation', () => {
+    expect(readRestrictedRequesterAccountRefusalV1(managed('machines.managed.acquire'), 'forwarded_context')).not.toBeNull();
+  });
+
   it('lets a scoped start travel with its own codec', () => {
     expect(readRestrictedRequesterAccountRefusalV1({ restrictedSessionSpawnCodec: true, actionId: 'session.spawn_new' },
       'forwarded_context')).toBeNull();

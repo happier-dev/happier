@@ -2027,7 +2027,8 @@ describe('ordinary Account managed Action origination', () => {
         } finally { await instance.close(); }
     });
 
-    it.each(['machines.managed.inspect', 'machines.managed.bootstrap.retry', 'action.operations.list', 'action.operations.get'] as const)(
+    it.each(['machines.managed.inspect', 'machines.managed.bootstrap.retry', 'machines.managed.cancel', 'machines.managed.delete',
+        'action.operations.list', 'action.operations.get'] as const)(
         'authorizes only the creator resource for sealed %s recovery on the custodian controller', async actionId => {
         const controller = await fixture(true);
         const requester = await fixture(true, 'e2ee');
@@ -2043,14 +2044,17 @@ describe('ordinary Account managed Action origination', () => {
         const unrelated = await admitManagedAcquire({ custodianAccountId: controller.account.id, requesterAccountId: controller.account.id,
             requestEnvelopeDigest: 'unrelated-admission', input: { input: controller.input,
                 requestId: crypto.randomUUID(), continuationPresent: false } });
-        const instance = await app(async () => { throw new Error('Proof issuance cannot perform a native effect'); });
+        const forwarded: Parameters<ExternalActionForwardRpcCall>[0][] = [];
+        const instance = await app(async call => { forwarded.push(call); throw new Error('Proof issuance cannot perform a native effect'); });
         const makeEnvelope = (managedId: string) => sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
             accountId: requester.account.id, authentication: { kind: 'account', tokenEpoch: requester.account.tokenEpoch },
             actionId, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: controller.controller.machineId } },
             input: actionId === 'action.operations.list' || actionId === 'action.operations.get'
                 ? { serverId: homeId, machineId: controller.controller.machineId, managed: { homeId, managedId },
                     ...(actionId === 'action.operations.get' ? { operationId: 'retained-operation' } : {}) }
-                : { homeId, managedId, ...(actionId === 'machines.managed.bootstrap.retry' ? { expectedIntentRevision: 0 } : {}) },
+                : actionId === 'machines.managed.delete'
+                ? { homeId, managedId, intent: 'delete', when: 'now', expectedRevision: 0, reviewedDependencies: true }
+                : { homeId, managedId, ...(actionId === 'machines.managed.bootstrap.retry' || actionId === 'machines.managed.cancel' ? { expectedIntentRevision: 0 } : {}) },
             material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) }, randomBytes: length => new Uint8Array(length).fill(3) });
         const issue = (managedId: string) => instance.inject({ method: 'POST',
             url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId), headers: { authorization: `Bearer ${requester.token}` },
@@ -2114,6 +2118,22 @@ describe('ordinary Account managed Action origination', () => {
                 expect((await context(unrelated.machine.id)).statusCode).toBe(401);
                 expect((await context(created.machine.id)).statusCode).toBe(200);
             }
+            // The app relays the recovery with the one-use codec, which carries no Account sign-in.
+            const envelope = makeEnvelope(created.machine.id);
+            const relayBody = { v: 1, machineId: controller.controller.machineId, envelope };
+            const minted = await instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${requester.token}` }, payload: relayBody });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const relayed = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
+                headers: { authorization: `Bearer ${requester.token}` }, payload: { ...relayBody,
+                    executionAuthorization: sealManagedControllerActionCodecV1({
+                        authorization: ExternalActionExecutionAuthorizationV1Schema.parse(minted.json()),
+                        material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
+                        installationPublicKey: controller.keys.publicKey, randomBytes: length => new Uint8Array(length).fill(5) }) } });
+            expect(relayed.body).not.toContain('requester_account_material_unavailable');
+            expect(forwarded, relayed.body).toHaveLength(1);
+            expect(forwarded[0]?.receivingMachineAdmission ?? forwarded[0]?.machineAdmission).toMatchObject({
+                actorAccountId: requester.account.id, custodianAccountId: controller.account.id });
             expect(await resolveMachineAccess({ actorAccountId: requester.account.id, machineId: controller.controller.machineId })).toBeNull();
         } finally { await instance.close(); }
     });
