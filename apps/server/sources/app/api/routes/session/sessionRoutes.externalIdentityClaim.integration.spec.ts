@@ -7,6 +7,7 @@ import { sessionRoutes } from "./sessionRoutes";
 
 const IDENTITY_X = `direct:v1:${"1".repeat(64)}`;
 const IDENTITY_Y = `direct:v1:${"2".repeat(64)}`;
+const IDENTITY_Z = `direct:v1:${"4".repeat(64)}`;
 const IDENTITY_TAGGED = `direct:v1:${"3".repeat(64)}`;
 
 describe("sessionRoutes external identity claim (integration)", () => {
@@ -53,26 +54,27 @@ describe("sessionRoutes external identity claim (integration)", () => {
         });
         const first = await createSession(owner.id, "hosted-first");
         const second = await createSession(owner.id, "hosted-second");
+        const third = await createSession(owner.id, "hosted-third");
         await createSession(owner.id, IDENTITY_TAGGED);
         const foreign = await createSession(otherAccount.id, "hosted-foreign");
 
         await withAuthenticatedTestApp(
             (app) => sessionRoutes(app as any),
             async (app) => {
-                const claim = async (accountId: string, sessionId: string, externalIdentityTag: string) => {
+                const claim = async (accountId: string, sessionId: string, externalIdentityTag: string, keepExisting?: true) => {
                     const response = await app.inject({
                         method: "PATCH",
                         url: `/v2/sessions/${sessionId}`,
                         headers: { "content-type": "application/json", "x-test-user-id": accountId },
-                        payload: { externalIdentityTag },
+                        payload: { externalIdentityTag, ...(keepExisting ? { keepExisting } : {}) },
                     });
                     return { status: response.statusCode, body: response.json() };
                 };
 
                 expect(await claim(owner.id, first.id, IDENTITY_X))
-                    .toEqual({ status: 200, body: { externalIdentity: "claimed" } });
+                    .toEqual({ status: 200, body: { externalIdentity: "claimed", externalIdentityTag: IDENTITY_X } });
                 expect(await claim(owner.id, first.id, IDENTITY_X))
-                    .toEqual({ status: 200, body: { externalIdentity: "already_claimed" } });
+                    .toEqual({ status: 200, body: { externalIdentity: "already_claimed", externalIdentityTag: IDENTITY_X } });
                 expect(await claim(owner.id, second.id, IDENTITY_X)).toEqual({
                     status: 409,
                     body: { code: "session_external_identity_conflict", reason: "taken" },
@@ -84,9 +86,18 @@ describe("sessionRoutes external identity claim (integration)", () => {
                 // The Session moved to another conversation: it replaces its own claim
                 // and the old identity stops resolving to it.
                 expect(await claim(owner.id, first.id, IDENTITY_Y))
-                    .toEqual({ status: 200, body: { externalIdentity: "replaced" } });
+                    .toEqual({ status: 200, body: { externalIdentity: "replaced", externalIdentityTag: IDENTITY_Y } });
                 expect(await claim(owner.id, second.id, IDENTITY_X))
-                    .toEqual({ status: 200, body: { externalIdentity: "claimed" } });
+                    .toEqual({ status: 200, body: { externalIdentity: "claimed", externalIdentityTag: IDENTITY_X } });
+                // A writer that only fills a gap never replaces what the Session records.
+                expect(await claim(owner.id, second.id, IDENTITY_Z, true))
+                    .toEqual({ status: 200, body: { externalIdentity: "kept", externalIdentityTag: IDENTITY_X } });
+                expect(await claim(owner.id, third.id, IDENTITY_X, true)).toEqual({
+                    status: 409,
+                    body: { code: "session_external_identity_conflict", reason: "taken" },
+                });
+                expect(await claim(owner.id, third.id, IDENTITY_Z, true))
+                    .toEqual({ status: 200, body: { externalIdentity: "claimed", externalIdentityTag: IDENTITY_Z } });
                 expect(await claim(owner.id, first.id, IDENTITY_X)).toEqual({
                     status: 409,
                     body: { code: "session_external_identity_conflict", reason: "taken" },
@@ -96,7 +107,7 @@ describe("sessionRoutes external identity claim (integration)", () => {
                     body: { code: "session_external_identity_conflict", reason: "taken" },
                 });
                 expect(await claim(otherAccount.id, foreign.id, IDENTITY_X))
-                    .toEqual({ status: 200, body: { externalIdentity: "claimed" } });
+                    .toEqual({ status: 200, body: { externalIdentity: "claimed", externalIdentityTag: IDENTITY_X } });
                 expect((await claim(otherAccount.id, first.id, IDENTITY_Y)).status).toBe(403);
                 expect((await claim(owner.id, "missing-session", IDENTITY_Y)).status).not.toBe(200);
                 expect((await claim(owner.id, second.id, "direct:v1:not-a-hash")).status).toBe(400);

@@ -614,23 +614,24 @@ export async function lookupSessionsByTags(params: Readonly<{
 }
 
 export type SessionExternalIdentityClaimHttpResult =
-  | Readonly<{ status: SessionExternalIdentityClaimResponseV1['externalIdentity'] }>
+  | Readonly<{ status: SessionExternalIdentityClaimResponseV1['externalIdentity']; externalIdentityTag: string }>
   | Readonly<{ status: 'conflict'; reason: SessionExternalIdentityClaimConflictV1['reason'] }>;
 
 /**
  * Records a Session's external identity through the Session PATCH owner. The
- * server sets it at most once and answers a typed conflict instead of
- * overwriting another Session's (or this Session's different) claim.
+ * server answers a typed conflict instead of taking another Session's
+ * identity, and with `keepExisting` returns the identity this Session holds.
  */
 export async function claimSessionExternalIdentity(params: Readonly<{
   token: string;
   sessionId: string;
   externalIdentityTag: string;
+  keepExisting?: true;
   signal?: AbortSignal;
 }>): Promise<SessionExternalIdentityClaimHttpResult> {
   const body = parseOrThrow(
     SessionExternalIdentityClaimRequestV1Schema,
-    { externalIdentityTag: params.externalIdentityTag },
+    { externalIdentityTag: params.externalIdentityTag, ...(params.keepExisting ? { keepExisting: true } : {}) },
     'Invalid Session external identity claim',
   );
   const path = `/v2/sessions/${encodeSessionIdPathSegment(params.sessionId)}`;
@@ -655,7 +656,7 @@ export async function claimSessionExternalIdentity(params: Readonly<{
     response.data,
     'Unexpected Session external identity claim response',
   );
-  return { status: claimed.externalIdentity };
+  return { status: claimed.externalIdentity, externalIdentityTag: claimed.externalIdentityTag };
 }
 
 /**

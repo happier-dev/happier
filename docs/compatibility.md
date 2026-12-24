@@ -3366,7 +3366,8 @@ request. The extended tag limit is the daemon's admitted Browse page size
 multiplied by the bounded alias count per conversation. Ordinary creation-tag
 lookups retain their four-tag limit. `PATCH /v2/sessions/:id` gains a strict
 `{ externalIdentityTag }` body mode (claim, or same-Session replace; another
-Session's identity is a typed 409). Older strict development servers reject
+Session's identity is a typed 409). Its optional `keepExisting` flag fills only a
+missing identity, and every success returns the identity the Session holds. Older strict development servers reject
 both additions; Protocol, server and CLI load together. No predecessor adapter
 or capability gate is introduced.
 

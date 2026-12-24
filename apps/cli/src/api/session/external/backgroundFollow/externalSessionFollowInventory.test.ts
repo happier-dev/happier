@@ -163,7 +163,7 @@ it('reuses committed page progress and performs no Home reads after reopening a 
             credentials, machineId: 'machine', followInventory: createExternalSessionFollowInventory(path),
         }, deps);
 
-        expect(await run()).toMatchObject({ status: 'completed', unresolved: 0 });
+        expect(await run()).toMatchObject({ status: 'completed', unresolved: [] });
         const checkpointReads = home.read.mock.calls.filter(([key]) => key === 'session-legacy-state:v1').length;
         const readsAfterCompletion = home.read.mock.calls.length;
         expect(await run()).toEqual({ status: 'already_complete' });

@@ -45,6 +45,9 @@ export type ExternalSessionIdentityBackfillDeps = Readonly<{
   ): Promise<string | null>;
 }>;
 
+/** The native conversation of one of this Machine's Sessions, while no single configured source is proven to hold it. */
+export type UnresolvedExternalConversation = Readonly<{ sessionId: string; agentId: ExternalSessionsAgentId; remoteSessionId: string }>;
+
 export type ExternalSessionIdentityBackfillResult =
   | Readonly<{ status: 'already_complete' | 'unsupported' }>
   | Readonly<{
@@ -53,12 +56,12 @@ export type ExternalSessionIdentityBackfillResult =
       claimed: number;
       alreadyClaimed: number;
       conflicts: number;
-      unresolved: number;
+      unresolved: readonly UnresolvedExternalConversation[];
     }>;
 
 type RowIdentity =
   | Readonly<{ kind: 'tag'; tag: string }>
-  | Readonly<{ kind: 'unresolved' }>
+  | Readonly<{ kind: 'unresolved' } & Omit<UnresolvedExternalConversation, 'sessionId'>>
   | null;
 
 function isIdentityTag(value: unknown): value is string {
@@ -87,7 +90,7 @@ async function deriveRowIdentity(
     const imported = historyImport.historyImport;
     const agentId = imported.agentId as ExternalSessionsAgentId;
     const owner = await deps.resolveSourceKeyOwner(agentId, imported.source);
-    if (!owner) return { kind: 'unresolved' };
+    if (!owner) return { kind: 'unresolved', agentId, remoteSessionId: imported.remoteSessionId };
     const expected = {
       machineId,
       agentId,
@@ -113,7 +116,7 @@ async function deriveRowIdentity(
     // conversation only through its released link record.
     const agentId = linked.agentId as ExternalSessionsAgentId;
     const owner = await deps.resolveSourceKeyOwner(agentId, linked.source);
-    if (!owner) return { kind: 'unresolved' };
+    if (!owner) return { kind: 'unresolved', agentId, remoteSessionId: linked.remoteSessionId };
     const expected = {
       machineId,
       agentId,
@@ -140,7 +143,7 @@ async function deriveRowIdentity(
     remoteSessionId,
     ...(signal ? { signal } : {}),
   });
-  return tag ? { kind: 'tag', tag } : { kind: 'unresolved' };
+  return tag ? { kind: 'tag', tag } : { kind: 'unresolved', agentId, remoteSessionId };
 }
 
 /**
@@ -187,7 +190,8 @@ export async function runExternalSessionIdentityBackfill(params: Readonly<{
   if (!discovery) return { status: 'unsupported' };
 
   const work = discovery.candidates;
-  const counts = { rows: discovery.discoveredRows, claimed: 0, alreadyClaimed: 0, conflicts: 0, unresolved: 0 };
+  const counts = { rows: discovery.discoveredRows, claimed: 0, alreadyClaimed: 0, conflicts: 0 };
+  const unresolved: UnresolvedExternalConversation[] = [];
   const expectedIdentities = work.filter(row => row.identity && !identitiesComplete);
   if (expectedIdentities.length) {
     const credentials = params.credentials;
@@ -207,7 +211,7 @@ export async function runExternalSessionIdentityBackfill(params: Readonly<{
       }, params.machineId, deps, signal);
       if (!identity) continue;
       if (identity.kind === 'unresolved') {
-        counts.unresolved += 1;
+        unresolved.push({ sessionId, agentId: identity.agentId, remoteSessionId: identity.remoteSessionId });
         continue;
       }
       const result = await claimExternalSessionIdentity({
@@ -220,13 +224,13 @@ export async function runExternalSessionIdentityBackfill(params: Readonly<{
   }
   params.signal?.throwIfAborted();
   pendingInventory?.completeBootstrap(work.filter(row => row.follow).map(row => row.sessionId));
-  if (!identitiesComplete && counts.unresolved === 0) {
+  if (!identitiesComplete && unresolved.length === 0) {
     await markExternalSessionIdentityBackfillComplete({
       credentials: params.credentials, machineId: params.machineId, nowMs: (params.nowMs ?? Date.now)(), signal: params.signal,
     });
   }
   params.signal?.throwIfAborted();
-  if (counts.unresolved === 0) followInventory?.completeIdentityBackfill();
-  logger.debug('[externalSessions.identity] compatibility migration settled', counts);
-  return { status: 'completed', ...counts };
+  if (unresolved.length === 0) followInventory?.completeIdentityBackfill();
+  logger.debug('[externalSessions.identity] compatibility migration settled', { ...counts, unresolved: unresolved.length });
+  return { status: 'completed', ...counts, unresolved };
 }

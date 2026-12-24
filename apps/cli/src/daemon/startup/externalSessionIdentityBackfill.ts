@@ -3,7 +3,7 @@ import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 
 import { getExternalSessionFollowInventory } from '@/api/session/external/backgroundFollow/externalSessionFollowInventory';
 import { resolveHostedExternalSessionIdentityTag } from '@/api/session/external/linking/externalSessionIdentity';
-import { runExternalSessionIdentityBackfill } from '@/api/session/external/linking/externalSessionIdentityBackfill';
+import { runExternalSessionIdentityBackfill, type UnresolvedExternalConversation } from '@/api/session/external/linking/externalSessionIdentityBackfill';
 import type { StoredCredentials } from '@/persistence';
 import { createExternalSessionSourceKeyOwnerFromAgentProjection } from '@/plugins/projection/registry/externalSessionSources';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -15,6 +15,10 @@ import { logger } from '@/ui/logger';
  * (see `runExternalSessionIdentityBackfill`). Source keys come from the current
  * Agent projection; a hosted Session's source is the configured source that
  * holds its native id, resolved by the current global External Sessions owner.
+ *
+ * Settles with the conversations it could not match, or null when it could not
+ * run. Some never match: their history was removed, or several sources share it.
+ * The next daemon start tries them again.
  */
 type BackfillInput = Readonly<{
   credentials: StoredCredentials;
@@ -25,10 +29,12 @@ type BackfillInput = Readonly<{
 
 const pendingBackfills = new WeakMap<
   ReturnType<typeof getExternalSessionFollowInventory>,
-  Readonly<{ signal: AbortSignal; work: Promise<boolean> }>
+  Readonly<{ signal: AbortSignal; work: Promise<readonly UnresolvedExternalConversation[] | null> }>
 >();
 
-export async function startDaemonExternalSessionIdentityBackfill(input: BackfillInput): Promise<boolean> {
+export async function startDaemonExternalSessionIdentityBackfill(
+  input: BackfillInput,
+): Promise<readonly UnresolvedExternalConversation[] | null> {
   input.signal.throwIfAborted();
   const followInventory = getExternalSessionFollowInventory(input.credentials, input.machineId);
   const pending = pendingBackfills.get(followInventory);
@@ -45,7 +51,7 @@ export async function startDaemonExternalSessionIdentityBackfill(input: Backfill
 async function backfill(
   input: BackfillInput,
   followInventory: ReturnType<typeof getExternalSessionFollowInventory>,
-): Promise<boolean> {
+): Promise<readonly UnresolvedExternalConversation[] | null> {
   const resolveSourceKeyOwner = async (agentId: ExternalSessionsAgentId, source: ExternalSessionsSource) => {
     const lease = await acquireAuthoritativePluginRuntimeRegistryLease({ controller: input.reloadController });
     try {
@@ -76,6 +82,7 @@ async function backfill(
       });
     },
   });
+  if (result.status === 'completed') return result.unresolved;
   logger.debug('[DAEMON RUN] External-session identity backfill settled', result);
-  return result.status === 'already_complete' || result.status === 'completed' && result.unresolved === 0;
+  return result.status === 'already_complete' ? [] : null;
 }

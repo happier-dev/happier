@@ -270,7 +270,7 @@ describe("ephemeral Runner Session HTTP authority (integration)", () => {
                 payload: { externalIdentityTag: `direct:v1:${"e".repeat(64)}` },
             });
             expect(externalIdentityClaim.statusCode, externalIdentityClaim.body).toBe(200);
-            expect(externalIdentityClaim.json()).toEqual({ externalIdentity: "claimed" });
+            expect(externalIdentityClaim.json()).toMatchObject({ externalIdentity: "claimed" });
 
             const deniedRequests = [
                 {

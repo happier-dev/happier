@@ -368,7 +368,7 @@ describe('native usage daemon lifetime', () => {
             runtime = createNativeUsageDaemonRuntime({ authority: { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' },
                 installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-retention.test', token,
                 storage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') }), observation,
-                waitForExternalSessionIdentityBackfill: async () => true,
+                waitForExternalSessionIdentityBackfill: async () => [],
                 readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry() });
             const source = (await runtime.owner.service.discover()).find(row => row.agent.pluginId === 'happier.agent.codex');
             if (!source) throw new Error('Codex source must be discoverable');
@@ -647,7 +647,7 @@ describe('native usage daemon lifetime', () => {
                 installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-claude-claim.test', token,
                 storage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') }), observation,
                 readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry(),
-                waitForExternalSessionIdentityBackfill: async () => true });
+                waitForExternalSessionIdentityBackfill: async () => [] });
             const service = runtime.owner.service;
             const initial = (await service.discover()).find(source => source.agent.pluginId === 'happier.agent.claude');
             if (!initial) throw new Error('Claude default must be discoverable');

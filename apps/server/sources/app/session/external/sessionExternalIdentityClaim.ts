@@ -10,7 +10,7 @@ import { isPrismaUniqueConstraintError } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 
 export type SessionExternalIdentityClaimResult =
-    | Readonly<{ ok: true; externalIdentity: SessionExternalIdentityClaimResponseV1["externalIdentity"] }>
+    | Readonly<{ ok: true } & SessionExternalIdentityClaimResponseV1>
     | Readonly<{ ok: false; error: "conflict"; reason: SessionExternalIdentityClaimConflictV1["reason"] }>
     | Readonly<{ ok: false; error: "forbidden" | "session_access_authentication_required" | "session_access_authentication_unavailable" }>;
 
@@ -23,6 +23,7 @@ export type SessionExternalIdentityClaimResult =
  *
  * Inside one transaction:
  * - the Session already records this identity → `already_claimed` (idempotent retry);
+ * - with `keepExisting`, any identity the Session already records stays → `kept`;
  * - another Session of the same Account holds the value as its recorded identity
  *   or as its immutable creation `tag` → conflict `taken` (never taken over);
  * - otherwise a conditional write from the identity this Session holds now
@@ -38,6 +39,7 @@ export async function sessionExternalIdentityClaim(params: Readonly<{
     actorUserId: string;
     sessionId: string;
     externalIdentityTag: SessionExternalIdentityTagV1;
+    keepExisting?: boolean;
     authentication: SessionAccessAuthentication;
 }>): Promise<SessionExternalIdentityClaimResult> {
     try {
@@ -60,7 +62,7 @@ export async function sessionExternalIdentityClaim(params: Readonly<{
             ) {
                 return { ok: false, error: "forbidden" } as const;
             }
-            return await claimInTx(tx, params.sessionId, params.externalIdentityTag);
+            return await claimInTx(tx, params.sessionId, params.externalIdentityTag, params.keepExisting === true);
         });
     } catch (error) {
         if (isPrismaUniqueConstraintError(error)) {
@@ -74,6 +76,7 @@ async function claimInTx(
     tx: Tx,
     sessionId: string,
     externalIdentityTag: string,
+    keepExisting: boolean,
 ): Promise<SessionExternalIdentityClaimResult> {
     const current = await tx.session.findUnique({
         where: { id: sessionId },
@@ -83,7 +86,10 @@ async function claimInTx(
         return { ok: false, error: "forbidden" };
     }
     if (current.externalIdentityTag === externalIdentityTag) {
-        return { ok: true, externalIdentity: "already_claimed" };
+        return { ok: true, externalIdentity: "already_claimed", externalIdentityTag };
+    }
+    if (keepExisting && current.externalIdentityTag !== null) {
+        return { ok: true, externalIdentity: "kept", externalIdentityTag: current.externalIdentityTag };
     }
     const holder = await tx.session.findFirst({
         where: {
@@ -101,7 +107,7 @@ async function claimInTx(
         data: { externalIdentityTag },
     });
     if (written.count === 1) {
-        return { ok: true, externalIdentity: current.externalIdentityTag === null ? "claimed" : "replaced" };
+        return { ok: true, externalIdentity: current.externalIdentityTag === null ? "claimed" : "replaced", externalIdentityTag };
     }
     // A concurrent write by this Session changed the identity: equal is the same fact.
     const reread = await tx.session.findUnique({
@@ -109,6 +115,6 @@ async function claimInTx(
         select: { externalIdentityTag: true },
     });
     return reread?.externalIdentityTag === externalIdentityTag
-        ? { ok: true, externalIdentity: "already_claimed" }
+        ? { ok: true, externalIdentity: "already_claimed", externalIdentityTag }
         : { ok: false, error: "conflict", reason: "taken" };
 }

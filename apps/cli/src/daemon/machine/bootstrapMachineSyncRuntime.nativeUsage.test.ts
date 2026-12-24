@@ -112,7 +112,7 @@ it.each(['unchanged source', 'held row'] as const)('wakes native Usage on legacy
                 registration = registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager: rpc,
                     nativeUsage: { authority, installationId: 'installation', activeServerDir: homeDir, storage, token,
                         serverHttpBaseUrl: resolveServerHttpBaseUrl(), readCredentials: async () => credentials, budgetRegistry,
-                        waitForExternalSessionIdentityBackfill: async () => backfillComplete },
+                        waitForExternalSessionIdentityBackfill: async () => backfillComplete ? [] : null },
                 });
                 return { requestNativeUsagePublication: registration.requestNativeUsagePublication,
                     connectivityResources: registration.connectivityResource ? [registration.connectivityResource] : [] };

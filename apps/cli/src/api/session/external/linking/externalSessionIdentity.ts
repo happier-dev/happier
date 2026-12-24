@@ -189,6 +189,26 @@ export async function claimExternalSessionIdentity(params: Readonly<{
 }
 
 /**
+ * The identity `sessionId` holds, recording `externalIdentityTag` when it holds none.
+ * Null when another Session holds that identity.
+ */
+export async function ensureExternalSessionIdentity(params: Readonly<{
+  credentials: StoredCredentials;
+  sessionId: string;
+  externalIdentityTag: string;
+  signal?: AbortSignal;
+}>): Promise<string | null> {
+  const result = await claimSessionExternalIdentity({
+    token: params.credentials.token,
+    sessionId: params.sessionId,
+    externalIdentityTag: params.externalIdentityTag,
+    keepExisting: true,
+    ...(params.signal ? { signal: params.signal } : {}),
+  });
+  return result.status === 'conflict' ? null : result.externalIdentityTag;
+}
+
+/**
  * Hosted-Session writer: called for every new native session id the runtime
  * reports, so a Session that moves to another native thread replaces its own
  * identity. Resolves the conversation's identity and records it on the hosted

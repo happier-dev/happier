@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
-import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { areSameAgentRoutingIdentity, indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import axios from '@/api/client/credentialAxios';
 import { createCoalescedScheduler } from '@happier-dev/plugin-sdk/async';
 import type { AgentExternalSessionSource, AgentExternalSessionsReadAccountingRequest, AgentExternalSessionsReadAccountingResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
@@ -26,7 +26,8 @@ import { createNativeUsageCaptureStore, type NativeUsageCaptureAuthority, type N
 import { createNativeUsageCollector, type NativeUsageCollectorDependencies } from './nativeUsageCollector';
 import { discoverNativeUsageSourceMetadata, resolveNativeUsageSourceMetadata, type NativeUsageSourceBoundary } from './nativeUsageSourceDiscovery';
 import { logger } from '@/ui/logger';
-import { lookupClaimedExternalSessionIdentities } from '@/api/session/external/linking/externalSessionIdentity';
+import { ensureExternalSessionIdentity, lookupClaimedExternalSessionIdentities } from '@/api/session/external/linking/externalSessionIdentity';
+import type { UnresolvedExternalConversation } from '@/api/session/external/linking/externalSessionIdentityBackfill';
 import { resolveExternalSessionIdentityTag } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
 import { createNativeUsageProjectResolver } from './nativeUsageProjectResolver';
 
@@ -40,7 +41,8 @@ export type NativeUsageDaemonRuntimeInput = Readonly<{
     budgetRegistry: ExecutionBudgetRegistry;
     /** Capture Account Project key material once for this Machine lifetime. */
     readCredentials(): Promise<StoredCredentials | null>;
-    waitForExternalSessionIdentityBackfill?(): Promise<boolean>;
+    /** Conversations whose Session is not matched yet, or null while that isn't known. */
+    waitForExternalSessionIdentityBackfill?(): Promise<readonly UnresolvedExternalConversation[] | null>;
     observation: Pick<ReturnType<typeof createExternalSessionObservationDaemonProjection>, 'registerAccountingSource'>;
     invalidateSources?(): void;
 }>;
@@ -129,11 +131,16 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
         emitUsageEvent: () => null });
     const custodyKey = input.storage.deriveOpaqueIdentity({ purpose: 'usage_accounting_identity',
         value: JSON.stringify(['capture', input.authority.serverId, input.authority.accountId, input.authority.machineId]) });
+    let unresolvedConversations: readonly UnresolvedExternalConversation[] = [];
     const collector = createNativeUsageCollector({
         authority: input.authority, storage: input.storage, budgetRegistry: input.budgetRegistry,
         ...(input.waitForExternalSessionIdentityBackfill ? {
             nativeSessionLinks: {
-                waitForBackfill: input.waitForExternalSessionIdentityBackfill,
+                waitForBackfill: async () => {
+                    const unresolved = await input.waitForExternalSessionIdentityBackfill?.();
+                    unresolvedConversations = unresolved ?? [];
+                    return Boolean(unresolved);
+                },
                 resolve: async (source, threads, signal) => {
                     const hasQualifiedSources = [...threads.values()].some(thread => thread.sessionSourceFields);
                     if (hasQualifiedSources && !sourceAgents.length) await acquireBoundary(source.agent);
@@ -143,24 +150,42 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                     const sourceKeyOwner = hasQualifiedSources
                         ? createExternalSessionSourceKeyOwnerFromAgentProjection({ agents: sourceAgents }, agentId, source.source)
                         : null;
-                    const tags = new Map<string, string>();
-                    const claims = new Map<string, { sessionId: string; externalIdentityTag: string } | null>();
+                    const sourceTag = (nativeSessionId: string, sourceKey: string) => resolveExternalSessionIdentityTag({
+                        machineId: input.authority.machineId, agentId, remoteSessionId: nativeSessionId,
+                    }, sourceKey);
+                    // A Session Happier ran is recorded under the source root, a Browse link under the row's own selector (a Claude project).
+                    const tags = new Map<string, { root: string; selector: string | null }>();
                     for (const [key, { nativeSessionId, sessionSourceFields }] of threads) {
-                        let sourceKey: string | null = source.sourceKey;
-                        if (sessionSourceFields) {
-                            if (!sourceKeyOwner) continue;
-                            const sessionSource = { ...source.source, ...sessionSourceFields };
-                            sourceKey = preservesExternalSessionSourceIdentity(source.source, sessionSource)
-                                ? sourceKeyOwner.resolveSourceKey(sessionSource) : null;
-                        }
-                        if (sourceKey === null) claims.set(key, null);
-                        else tags.set(key, resolveExternalSessionIdentityTag({
-                            machineId: input.authority.machineId, agentId, remoteSessionId: nativeSessionId,
-                        }, sourceKey));
+                        const root = sourceTag(nativeSessionId, source.sourceKey);
+                        if (!sessionSourceFields) { tags.set(key, { root, selector: null }); continue; }
+                        if (!sourceKeyOwner) continue;
+                        const sessionSource = { ...source.source, ...sessionSourceFields };
+                        const selectorKey = preservesExternalSessionSourceIdentity(source.source, sessionSource)
+                            ? sourceKeyOwner.resolveSourceKey(sessionSource) : null;
+                        tags.set(key, { root, selector: selectorKey === null ? null : sourceTag(nativeSessionId, selectorKey) });
                     }
-                    const { claims: indexed, failed } = await lookupClaimedExternalSessionIdentities({ token: input.token, tags: [...tags.values()], signal });
-                    for (const [key, tag] of tags) {
-                        const claim = indexed.get(tag);
+                    const { claims: indexed, failed } = await lookupClaimedExternalSessionIdentities({ token: input.token,
+                        tags: [...tags.values()].flatMap(({ root, selector }) => selector === null ? [root] : [root, selector]), signal });
+                    const claims = new Map<string, { sessionId: string; externalIdentityTag: string } | null>();
+                    for (const [key, { root, selector }] of tags) {
+                        let claim = indexed.get(root);
+                        if (claim === undefined) continue;
+                        if (claim === null) {
+                            const { nativeSessionId } = threads.get(key)!;
+                            const session = unresolvedConversations.find(conversation => conversation.remoteSessionId === nativeSessionId
+                                && areSameAgentRoutingIdentity(conversation.agentId, agentId));
+                            if (session) {
+                                // The Session's own identity goes with these rows, also when another source of this
+                                // conversation recorded it first. Without it they would count beside its earlier totals.
+                                const credentials = await capturedCredentials;
+                                if (!credentials) continue;
+                                const externalIdentityTag = await ensureExternalSessionIdentity({ credentials, sessionId: session.sessionId,
+                                    externalIdentityTag: root, signal }).catch(() => undefined);
+                                if (externalIdentityTag === undefined) continue;
+                                if (externalIdentityTag !== null) claim = { sessionId: session.sessionId, externalIdentityTag };
+                            }
+                        }
+                        if (claim === null && selector !== null) claim = indexed.get(selector);
                         if (claim !== undefined) claims.set(key, claim);
                     }
                     return { claims, failed };

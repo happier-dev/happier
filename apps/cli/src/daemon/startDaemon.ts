@@ -2421,34 +2421,35 @@ export async function startDaemon(
     });
     // The connected Account lifecycle starts migration. Native capture can
     // observe that work without starting an inventory on a Session event.
-    let externalSessionIdentityBackfill: { machineId: string; readiness: Promise<boolean> } | undefined;
-    const migrateLegacySessionState = (requestedSignal: AbortSignal): Promise<boolean> => {
+    type IdentityBackfill = ReturnType<typeof startDaemonExternalSessionIdentityBackfill>;
+    let externalSessionIdentityBackfill: { machineId: string; settled: IdentityBackfill } | undefined;
+    const migrateLegacySessionState = async (requestedSignal: AbortSignal): Promise<boolean> => {
       const binding = machineId;
       const signal = AbortSignal.any([requestedSignal, homeTransportCancellation.signal]);
-      if (signal.aborted) return Promise.resolve(false);
+      if (signal.aborted) return false;
       const retained = externalSessionIdentityBackfill;
-      if (retained && retained.machineId === binding) return retained.readiness;
-      const readiness = (async () => {
-        if (!binding || signal.aborted) return false;
-        let applied = false;
-        const settled = await settleDaemonOptionalCapability(
+      if (retained && retained.machineId === binding) return await retained.settled !== null;
+      const settled: IdentityBackfill = (async () => {
+        if (!binding || signal.aborted) return null;
+        let unresolved: Awaited<IdentityBackfill> = null;
+        const capability = await settleDaemonOptionalCapability(
           'external_session_identity_backfill',
           startDaemonExternalSessionIdentityBackfill({
             credentials, machineId: binding, reloadController: pluginReloadController, signal,
-          }).then(ready => { applied = ready; }),
+          }).then(result => { unresolved = result; }),
           failure => { if (!signal.aborted) reportOptionalCapabilityUnavailable(failure); },
         );
-        return settled.status === 'ready' && applied && binding === machineId;
-      })().then(ready => {
-        if (!ready && externalSessionIdentityBackfill?.readiness === readiness) externalSessionIdentityBackfill = undefined;
-        return ready;
+        return capability.status === 'ready' && binding === machineId ? unresolved : null;
+      })().then(unresolved => {
+        if (!unresolved && externalSessionIdentityBackfill?.settled === settled) externalSessionIdentityBackfill = undefined;
+        return unresolved;
       });
-      externalSessionIdentityBackfill = { machineId: binding, readiness };
-      return readiness;
+      externalSessionIdentityBackfill = { machineId: binding, settled };
+      return await settled !== null;
     };
-    const waitForExternalSessionIdentityBackfill = () => {
+    const waitForExternalSessionIdentityBackfill = async () => {
       const retained = externalSessionIdentityBackfill;
-      return retained && retained.machineId === machineId ? retained.readiness : Promise.resolve(false);
+      return retained && retained.machineId === machineId ? await retained.settled : null;
     };
     await accountCatalogReadiness;
     const registryUpdateCheck = createCliRegistryUpdateCheck({ credentials, secretSources: daemonSecretSources, signal: homeTransportCancellation.signal });

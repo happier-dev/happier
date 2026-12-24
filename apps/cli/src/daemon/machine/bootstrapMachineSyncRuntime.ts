@@ -632,7 +632,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   orphanedDeadDaemonSessions?: ReadonlyArray<OrphanedDeadDaemonSession>;
   isPublicationQuiescing?: () => boolean;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
-  waitForExternalSessionIdentityBackfill?(): Promise<boolean>;
+  waitForExternalSessionIdentityBackfill?: MachineRpcHandlerDeps['waitForExternalSessionIdentityBackfill'];
   migrateLegacySessionState?(signal: AbortSignal): Promise<boolean>;
   preferredHost: string;
   happyHomeDir: string;

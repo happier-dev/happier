@@ -380,13 +380,15 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     const claim = SessionExternalIdentityClaimRequestV1Schema.safeParse(request.body);
     if (claim.success) {
       const claimed = claim.data.externalIdentityTag;
+      const held = row.externalIdentityTag;
+      if (claim.data.keepExisting && typeof held === 'string' && held !== claimed) return { externalIdentity: 'kept', externalIdentityTag: held };
       if ([...state.sessions.entries()].some(([id, other]) => id !== sessionId
         && (other.externalIdentityTag === claimed || other.tag === claimed))) {
         return reply.code(409).send({ code: 'session_external_identity_conflict', reason: 'taken' });
       }
-      const held = row.externalIdentityTag;
       state.sessions.set(sessionId, { ...row, externalIdentityTag: claimed });
-      return { externalIdentity: held === claimed ? 'already_claimed' : typeof held === 'string' ? 'replaced' : 'claimed' };
+      return { externalIdentity: held === claimed ? 'already_claimed' : typeof held === 'string' ? 'replaced' : 'claimed',
+        externalIdentityTag: claimed };
     }
     const parsed = SessionMetadataTuplePatchV1Schema.safeParse(request.body);
     // This Home stores owner tuples only; other tuple modes are outside what it serves.

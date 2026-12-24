@@ -81,7 +81,7 @@ it('opens no history file before consent, and then only the files of the source 
         authority: { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' },
         installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-consent.test', token, observation,
         storage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') }),
-        waitForExternalSessionIdentityBackfill: async () => true,
+        waitForExternalSessionIdentityBackfill: async () => [],
         readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry(),
     });
     // By file name: discovery and the reader may spell the same folder differently once links are resolved.

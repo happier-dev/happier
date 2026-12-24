@@ -5230,6 +5230,15 @@ owner's error code and any acknowledged progress. A batched Machine inventory
 read carries each root's latest import to Sources. Sources shows one line per
 Agent on that Machine and gives an in-progress import priority.
 
+Each usage row carries the Happier Session that ran its conversation, so usage
+the Session already reported is counted once. The daemon matches older Sessions
+to their conversations at start. A Session stays unmatched when its history was
+removed or when several sources could hold it; it delays nothing. When the
+collector later reads rows of such a conversation, that source is recorded on
+the Session unless it already records one, and the rows are sent with the
+Session. Rows wait only while the Home cannot be asked. Rows of conversations no
+Session ran are sent without one.
+
 The daemon owns per-root consent and sealed pending accounting. Stop retires
 capture demand but retains pending rows and captured history. A root change
 retires the old capture and requires consent for the new root. Delete history

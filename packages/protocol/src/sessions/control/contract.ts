@@ -593,6 +593,8 @@ export type SessionLookupByTagsResponseV2 = z.infer<typeof SessionLookupByTagsRe
  */
 export const SessionExternalIdentityClaimRequestV1Schema = lazyZodSchema(() => z.strictObject({
     externalIdentityTag: SessionExternalIdentityTagV1Schema,
+    /** Record the identity only while this Session has none; otherwise answer with the one it holds. */
+    keepExisting: z.optional(z.literal(true)),
   }));
 export type SessionExternalIdentityClaimRequestV1 = z.infer<typeof SessionExternalIdentityClaimRequestV1Schema>;
 
@@ -600,8 +602,10 @@ export const SessionExternalIdentityClaimResponseV1Schema = lazyZodSchema(() => 
     /**
      * `claimed`: recorded now. `already_claimed`: this Session already held it.
      * `replaced`: this Session's previous identity was replaced and no longer resolves to it.
+     * `kept`: `keepExisting` was set and this Session already holds the returned other identity.
      */
-    externalIdentity: z.enum(['claimed', 'already_claimed', 'replaced']),
+    externalIdentity: z.enum(['claimed', 'already_claimed', 'replaced', 'kept']),
+    externalIdentityTag: SessionExternalIdentityTagV1Schema,
   }));
 export type SessionExternalIdentityClaimResponseV1 = z.infer<typeof SessionExternalIdentityClaimResponseV1Schema>;
 

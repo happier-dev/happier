@@ -136,9 +136,10 @@ export function registerSessionPatchRoute(app: Fastify) {
                 actorUserId: userId,
                 sessionId,
                 externalIdentityTag: request.body.externalIdentityTag,
+                keepExisting: request.body.keepExisting,
                 authentication: readSessionAccessAuthenticationFromRequest(request),
             });
-            if (claim.ok) return reply.send({ externalIdentity: claim.externalIdentity });
+            if (claim.ok) return reply.send({ externalIdentity: claim.externalIdentity, externalIdentityTag: claim.externalIdentityTag });
             if (claim.error === "conflict") {
                 return reply.code(409).send({ code: "session_external_identity_conflict" as const, reason: claim.reason });
             }
