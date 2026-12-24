@@ -1,4 +1,4 @@
-import { isPluginError, type Disposable, type PluginCancellationOptions, type PluginInvocationContext,
+import { isPluginError, PluginError, type Disposable, type PluginCancellationOptions, type PluginInvocationContext,
     type PluginProjectNativeFailureV1 } from '@happier-dev/plugin-sdk';
 import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeLogReadV1, ManagedServiceNativeLogWatchV1,
     ManagedServiceNativeLogResultV1, ManagedServiceNativeObservationV1 } from '@happier-dev/plugin-sdk/managed-services';
