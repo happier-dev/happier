@@ -19337,7 +19337,7 @@ const shareSheetTranslations = { 'zh-Hans': {
             title: '共享',
             shareTitle: ({ name }) => `共享 “${name}”`,
             publishDescription: '任何人都能找到、使用和改编的公开副本',
-            signedInLink: { title: '持有链接的已登录用户', off: '关闭。只有上方的人员可以打开。', on: '开启。任何通过链接登录此 Home 的人都可以打开。' },
+            signedInLink: { title: '持有链接的已登录用户', off: '关闭。只有上方的人员可以打开。', on: '开启。任何通过链接登录此 Home 的人都可以打开。', replace: '创建新链接' },
             summary: { live: '实时副本。更改会为所有有权访问的人同步。', sealed: '以每个人的密钥封存。你的 Home 永远看不到内容。' },
             guestPreview: { emptyTitle: '还没有公开链接', emptyBody: '任何拥有链接的人都可以在没有帐户的情况下打开此作品的冻结预览。', publish: '发布冻结预览' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? '人' : '人'}`; const tl = `${teams} ${teams === 1 ? '个团队' : '个团队'}`; if (teams === 0 && people <= 1) return '只有你能打开。'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl}和${tl}可以打开。` : `${only}可以打开。`; },

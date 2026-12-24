@@ -47,7 +47,7 @@ export function DocumentSignedInLinkDetails(props: Readonly<{
         {props.shareUrl ? <CopyValueField value={props.shareUrl} accessibilityLabel={t('shareSheet.documents.signedInLink.title')}
             scope={props.scope} testID={`${props.idPrefix}document-share-signed-in-link-url`}
             copyTestID={`${props.idPrefix}document-share-signed-in-link-copy`} /> : props.value && props.onReplace ? <RoundButton size="small" display="secondary"
-            title={t('session.sharing.regeneratePublicLink')} loading={pending} disabled={props.disabled || pending}
+            title={t('shareSheet.documents.signedInLink.replace')} loading={pending} disabled={props.disabled || pending}
             onPress={() => { void perform(props.onReplace!); }} /> : null}
         {issue?.diagnosticDetail ? <SurfaceStateCard size="line" kind="error" title={issue.message}
             diagnosticCode={issue.code} diagnosticDetail={issue.diagnosticDetail} accessibilitySemantics="status" />

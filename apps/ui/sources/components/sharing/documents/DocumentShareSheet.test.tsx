@@ -1688,8 +1688,12 @@ describe('DocumentShareSheet', () => {
             expect(screen.findByTestId('document-share-pane:link')).toBeNull();
             const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link'
                 && typeof node.props.onValueChange === 'function');
+            const audience = t('shareSheet.documents.audience', { people: 2, teams: 1 });
+            expect(screen.getTextContent()).toContain(audience);
             await act(async () => { await toggle.props.onValueChange(true); });
             await settle();
+            // Whoever holds the link can open it now, so the sheet stops counting who can.
+            expect(screen.getTextContent()).not.toContain(audience);
             expect(host.signedInRequests.filter(request => request.method === 'POST')).toMatchObject([
                 { body: { artifactId: 'wf-1', lookupId: expect.any(String) } },
             ]);

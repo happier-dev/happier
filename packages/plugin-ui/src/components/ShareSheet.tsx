@@ -115,16 +115,18 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     }, [expanded, model.draft, model.grants]);
 
     const linkPath = adapter.linkPath;
-    const copyLink = linkPath ? {
-        copied: copiedPath === linkPath,
+    const linkUrl = adapter.linkUrl;
+    const copyTarget = linkUrl ?? linkPath;
+    const copyLink = copyTarget ? {
+        copied: copiedPath === copyTarget,
         onCopy: () => {
             void (async () => {
-                const copied = await writeClipboard(`${host.applicationBaseUrl()}${linkPath}`);
+                const copied = await writeClipboard(linkUrl ?? `${host.applicationBaseUrl()}${copyTarget}`);
                 if (!copied) {
                     host.copyLinkFailed();
                     return;
                 }
-                setCopiedPath(linkPath);
+                setCopiedPath(copyTarget);
                 host.announce(host.text('shareSheet.linkCopied'));
             })();
         },
@@ -159,7 +161,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     const publishHeaderActions = props.publishHeaderActions;
     React.useEffect(() => {
         if (!publishHeaderActions) return undefined;
-        const copy = linkPath ? { label: copyLabel, testID: `${idPrefix}${adapter.namespace}-copy-link`,
+        const copy = copyTarget ? { label: copyLabel, testID: `${idPrefix}${adapter.namespace}-copy-link`,
             onPress: () => latest.current.copyLink?.onCopy() } : undefined;
         publishHeaderActions(<host.HeaderActions menuTestID={`${idPrefix}${adapter.namespace}-more`}
             {...(copy && !copyLinkInMenu ? { copyLink: copy } : {})}
@@ -169,7 +171,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
                     onSelect: () => latest.current.setExpanded('access-help') }] : []),
             ]} />);
         return () => publishHeaderActions(null);
-    }, [adapter.namespace, copyLabel, copyLinkInMenu, helpLabel, host, idPrefix, linkPath, publishHeaderActions]);
+    }, [adapter.namespace, copyLabel, copyLinkInMenu, helpLabel, host, idPrefix, copyTarget, publishHeaderActions]);
     const [inviting, setInviting] = React.useState(false);
     const inviteRequest = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => inviteRequest.current?.abort(), []);

@@ -19357,7 +19357,7 @@ const shareSheetTranslations = { 'zh-Hant': {
             title: '共享',
             shareTitle: ({ name }) => `共享 「${name}」`,
             publishDescription: '任何人都能找到、使用和改編的公開副本',
-            signedInLink: { title: '持有連結的已登入使用者', off: '關閉。只有上方的人員可以開啟。', on: '開啟。任何透過連結登入此 Home 的人都可以開啟。' },
+            signedInLink: { title: '持有連結的已登入使用者', off: '關閉。只有上方的人員可以開啟。', on: '開啟。任何透過連結登入此 Home 的人都可以開啟。', replace: '建立新連結' },
             summary: { live: '即時副本。變更會為所有有權存取的人同步。', sealed: '以每個人的金鑰封存。你的 Home 永遠看不到內容。' },
             guestPreview: { emptyTitle: '還沒有公開連結', emptyBody: '任何擁有連結的人都可以在沒有帳戶的情況下開啟此作品的凍結預覽。', publish: '發布凍結預覽' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? '人' : '人'}`; const tl = `${teams} ${teams === 1 ? '個團隊' : '個團隊'}`; if (teams === 0 && people <= 1) return '只有你能開啟。'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl}和${tl}可以開啟。` : `${only}可以開啟。`; },

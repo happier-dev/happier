@@ -38,6 +38,8 @@ export type ShareSheetAdapter<TRow extends ShareGrantRowModel = ShareGrantRowMod
     helpLabel?: string;
     /** The in-app route Copy link copies; absent when the thing has no link yet. */
     linkPath?: string;
+    /** A live link that lets its reader in: Copy link hands this over instead of the address only members can open. */
+    linkUrl?: string;
     /** The common public-link row; each domain supplies its current state and its existing editor. */
     publicLink?: Readonly<{
         label?: string;

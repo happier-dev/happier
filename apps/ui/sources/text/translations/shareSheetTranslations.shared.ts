@@ -270,7 +270,7 @@ export const shareSheetTranslationsEnglish = { en: {
             title: 'Sharing',
             shareTitle: ({ name }) => `Share “${name}”`,
             publishDescription: 'A public copy anyone can find, use and remix',
-            signedInLink: { title: 'Anyone signed in with the link', off: 'Off. Only the people above can open it.', on: 'On. Anyone signed in to this Home with the link can open it.' },
+            signedInLink: { title: 'Anyone signed in with the link', off: 'Off. Only the people above can open it.', on: 'On. Anyone signed in to this Home with the link can open it.', replace: 'Make a new link' },
             summary: { live: 'The live copy. Changes sync for everyone with access.', sealed: 'Sealed to each person’s key. Your Home never sees the content.' },
             guestPreview: { emptyTitle: 'No public link yet', emptyBody: 'Anyone with the link can open a frozen preview of this Work, without an account.', publish: 'Publish a frozen preview' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'person' : 'people'}`; const tl = `${teams} ${teams === 1 ? 'Team' : 'Teams'}`; if (teams === 0 && people <= 1) return 'Only you can open it.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} and ${tl} can open it.` : `${only} can open it.`; },

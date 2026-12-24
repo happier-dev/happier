@@ -171,10 +171,13 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const audienceFact = t('shareSheet.documents.audience', {
         people: (controller.model.owner ? 1 : 0) + controller.model.grants.length - teamGrants, teams: teamGrants });
     const settled = !controller.loading && !controller.issue;
+    // With the signed-in link on, its own row says who can open it; a count of the people above would deny it.
+    const linkOpensIt = signedInRow && signedInLink.publication !== null;
     const shownFolderSections = settled ? folderSections : NO_SECTIONS;
     const adapter = {
         ...baseAdapter,
         ...(publishToStore ? { publishToStore } : {}),
+        ...(signedInRow && signedInLink.shareUrl ? { linkUrl: signedInLink.shareUrl } : {}),
         sections: (context: Parameters<NonNullable<typeof baseAdapter.sections>>[0]) => {
             const base = baseAdapter.sections?.(context) ?? {};
             const publication = signedInLink.publication !== null;
@@ -215,7 +218,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
             summary: [
                 { icon: props.description ? 'info' as const : 'live' as const, text: props.description ?? t('shareSheet.documents.summary.live') },
                 ...(props.sealed ? [{ icon: 'lock' as const, text: t('shareSheet.documents.summary.sealed') }] : []),
-                ...(settled ? [{ icon: 'users' as const, text: audienceFact }] : []),
+                ...(settled && !linkOpensIt ? [{ icon: 'users' as const, text: audienceFact }] : []),
             ],
         } : {}),
         ...(canManagePublicLink ? { publicLink: {

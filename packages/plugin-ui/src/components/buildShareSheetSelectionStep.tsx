@@ -42,7 +42,7 @@ export function ShareHelp<TRow extends ShareGrantRowModel>(props: Readonly<{
     });
     return <HappierShareHelp host={presentationHost} testID={props.testID} levels={lines}
         noteIcon={props.markNote === false ? undefined : <props.host.Icon name="info" />}
-        note={[...(props.adapter.notes ?? []), ...(props.adapter.linkPath ? [props.host.text('shareSheet.membersOnlyLink')] : [])].join(' ')} />;
+        note={[...(props.adapter.notes ?? []), ...(props.adapter.linkPath && !props.adapter.linkUrl ? [props.host.text('shareSheet.membersOnlyLink')] : [])].join(' ')} />;
 }
 
 export type ShareSheetStepInput<TRow extends ShareGrantRowModel> = Readonly<{

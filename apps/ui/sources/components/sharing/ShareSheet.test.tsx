@@ -788,6 +788,19 @@ describe('ShareSheet full presentation', () => {
             await screen.pressByTestIdAsync('document-share-public-link');
             expect(screen.findByTestId('document-share-pane:link')).not.toBeNull();
         });
+
+        it('copies the live link that lets its reader in, once there is one', async () => {
+            let head: React.ReactNode = null;
+            const writeClipboard = vi.fn(async (_value: string) => true);
+            const host = { ...SHARE_SHEET_HOST,
+                usePresentation() { return { ...SHARE_SHEET_HOST.usePresentation(), phone: false, writeClipboard }; } };
+            await renderScreen(<ShareSheet host={host} model={peopleModel} actions={actions}
+                adapter={{ ...peopleAdapter, linkUrl: 'https://app.example/share/artifact/key' }} onRequestClose={noop} presentation="full"
+                testID="document-share-editor" publishHeaderActions={actions => { head = actions; }} />);
+            const headScreen = await renderScreen(<>{head}</>);
+            await headScreen.pressByTestIdAsync('document-share-copy-link');
+            expect(writeClipboard).toHaveBeenCalledWith('https://app.example/share/artifact/key');
+        });
     });
 
     it('retains an adapter before-grant disclosure when browsing a pushed directory step', async () => {

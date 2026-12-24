@@ -19268,7 +19268,7 @@ const shareSheetTranslations = { de: {
             title: 'Teilen',
             shareTitle: ({ name }) => `„${name}“ teilen`,
             publishDescription: 'Eine öffentliche Kopie, die alle finden, nutzen und weiterverwenden können',
-            signedInLink: { title: 'Alle Angemeldeten mit dem Link', off: 'Aus. Nur die Personen oben können es öffnen.', on: 'An. Alle, die sich mit dem Link an diesem Home anmelden, können es öffnen.' },
+            signedInLink: { title: 'Alle Angemeldeten mit dem Link', off: 'Aus. Nur die Personen oben können es öffnen.', on: 'An. Alle, die sich mit dem Link an diesem Home anmelden, können es öffnen.', replace: 'Neuen Link erstellen' },
             summary: { live: 'Das Original. Änderungen werden für alle mit Zugriff synchronisiert.', sealed: 'Für jede Person mit ihrem Schlüssel versiegelt. Dein Home sieht den Inhalt nie.' },
             guestPreview: { emptyTitle: 'Noch kein öffentlicher Link', emptyBody: 'Alle mit dem Link können eine eingefrorene Vorschau dieser Arbeit ohne Konto öffnen.', publish: 'Eingefrorene Vorschau veröffentlichen' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'Person' : 'Personen'}`; const tl = `${teams} ${teams === 1 ? 'Team' : 'Teams'}`; if (teams === 0 && people <= 1) return 'Nur du kannst es öffnen.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} und ${tl} können es öffnen.` : `${only} können es öffnen.`; },
